@@ -715,6 +715,72 @@
       (disj acc' (first acc'))
       acc')))
 
+;; -----------------------------------------------------------------------------
+;; Explicit-lifetime embedding matrix — hoist the embedding scan out of a
+;; per-query loop. A caller that will issue MANY embedding-signal queries against
+;; the SAME scope (the reconcile check-before-mint probe pass: one hybrid-search
+;; per candidate draft) used to re-stream + Fressian-decode the ENTIRE
+;; concept-embedding event log per query (O(queries x store) — a live run burned
+;; 461s CPU inside cosine-similarity before OOMing). `load-embedding-matrix`
+;; folds the stream ONCE into a compact primitive structure; the matrix is then
+;; threaded through hybrid-search -> semantic-search-concepts ->
+;; stream-top-k-concept-similarities. NO process-global cache, NO TTL — the
+;; matrix's lifetime is the loop that built it (explicit-lifetime, no
+;; invalidation problem).
+;; -----------------------------------------------------------------------------
+
+(defn- row-magnitude
+  "L2 norm of a float row, accumulated LEFT-TO-RIGHT in doubles — the same
+   product/sum sequence as `embedding/magnitude` (`Math/sqrt (reduce + (map #(* % %) v))`),
+   so for float-precision values the result is bit-identical."
+  ^double [^floats row]
+  (let [n (alength row)]
+    (loop [i 0 acc 0.0]
+      (if (< i n)
+        (let [x (double (aget row i))]
+          (recur (inc i) (+ acc (* x x))))
+        (Math/sqrt acc)))))
+
+(defn load-embedding-matrix
+  "Fold `concept-stream/reduce-concept-embeddings` ONCE for `ontology-ids` into a
+   compact in-memory matrix for repeated similarity scoring:
+
+     {:uris  <vector of concept URIs, one per row, in stream order>
+      :vecs  <object array; one float[] row per streamed (uri, vector)>
+      :norms <double[]; per-row L2 norm, same math as embedding/magnitude>
+      :seen  <int row count — the streaming path's :seen for this scope>}
+
+   Every streamed occurrence keeps its OWN row (a URI embedded twice yields two
+   rows), exactly matching how `stream-top-k-concept-similarities` scores each
+   streamed (uri, vector) independently. Rows are floats: production embedding
+   values are DJL float[]s widened to double (`embed-text` coerces via
+   `mapv double`), so the double->float->double round-trip is LOSSLESS and
+   matrix similarities are numerically identical to the streaming path.
+   (~35k x 384 floats ~= 54MB — bounded, vs O(queries x store) streaming.)
+
+   EXPLICIT LIFETIME: hold the matrix only for the loop that built it; never
+   cache it process-globally."
+  [ctx ontology-ids]
+  (let [uris (java.util.ArrayList.)
+        rows (java.util.ArrayList.)
+        rf (fn [acc uri vector]
+             (.add uris uri)
+             (.add rows (float-array vector))
+             acc)]
+    (reduce (fn [acc id]
+              (concept-stream/reduce-concept-embeddings ctx id rf acc))
+            nil
+            ontology-ids)
+    (let [n (.size rows)
+          ^objects vecs (.toArray rows)
+          norms (double-array n)]
+      (dotimes [i n]
+        (aset norms i (row-magnitude (aget vecs i))))
+      {:uris (vec uris)
+       :vecs vecs
+       :norms norms
+       :seen n})))
+
 (defn- stream-top-k-concept-similarities
   "Fold `concept-stream/reduce-concept-embeddings` for each id in `ontology-ids`,
    scoring each streamed (uri, vector) with `embedding/cosine-similarity` (the SAME
@@ -722,22 +788,69 @@
    bounded top-`limit` set of {:uri :similarity} ≥ `min-similarity`. Returns
    `{:top <vec of {:uri :similarity} in search-concepts-by-embedding order> :seen n}`
    where `seen` = number of embeddings visited (mirrors `(seq concept-embeddings)`
-   for the nil-vs-[] contract)."
-  [ctx query-embedding ontology-ids limit min-similarity]
-  (let [rf (fn [{:keys [top seen]} uri vector]
-             (let [sim (embedding/cosine-similarity query-embedding vector)]
-               {:seen (inc seen)
-                :top  (if (>= sim min-similarity)
-                        (top-k-conj limit top {:uri uri :similarity sim})
-                        top)}))
-        init {:top (sorted-set-by top-k-similarity-comparator) :seen 0}
-        {:keys [top seen]} (reduce (fn [acc id]
-                                     (concept-stream/reduce-concept-embeddings ctx id rf acc))
-                                   init
-                                   ontology-ids)]
-    {:seen seen
-     ;; MATCH search-concepts-by-embedding's tail EXACTLY: sort desc, take limit.
-     :top  (->> top (sort-by :similarity >) (take limit) vec)}))
+   for the nil-vs-[] contract).
+
+   The optional `matrix` arity (a `load-embedding-matrix` result for the SAME
+   ontology-ids) scores the query against the in-memory rows with a primitive
+   dot-product loop instead of re-streaming the event log — same bounded top-K
+   fold (`top-k-conj`, same comparator), same `min-similarity` filter, same
+   zero-norm guard as `embedding/cosine-similarity`, same `:seen` = rows visited,
+   same final sort/take. For float-precision embedding values (all production
+   values — DJL float[]s widened to double) the similarities are numerically
+   identical, so the two paths are byte-identical."
+  ([ctx query-embedding ontology-ids limit min-similarity]
+   (stream-top-k-concept-similarities ctx query-embedding ontology-ids limit min-similarity nil))
+  ([ctx query-embedding ontology-ids limit min-similarity matrix]
+   (if matrix
+     ;; --- matrix path: score the pre-loaded rows; NO event-log stream ---
+     (let [uris (:uris matrix)
+           ^objects vecs (:vecs matrix)
+           ^doubles norms (:norms matrix)
+           n (int (:seen matrix))
+           ;; the query stays DOUBLE precision — exactly the values
+           ;; embedding/cosine-similarity multiplies on the streaming path.
+           ^doubles q (double-array query-embedding)
+           qlen (alength q)
+           ;; mag-a computed ONCE from the same boxed vector cosine-similarity
+           ;; folds per call — identical double.
+           qmag (double (embedding/magnitude query-embedding))]
+       (loop [i 0 top (sorted-set-by top-k-similarity-comparator)]
+         (if (< i n)
+           (let [^floats row (aget vecs i)
+                 ;; (map * a b) stops at the shorter vector — replicate.
+                 len (min qlen (alength row))
+                 dot (loop [j 0 acc 0.0]
+                       (if (< j len)
+                         (recur (inc j) (+ acc (* (aget q j) (double (aget row j)))))
+                         acc))
+                 mag-b (aget norms i)
+                 ;; the EXACT cosine-similarity zero-norm guard + division shape:
+                 ;; (if (or (zero? mag-a) (zero? mag-b)) 0.0 (/ dot (* mag-a mag-b)))
+                 sim (if (or (zero? qmag) (zero? mag-b))
+                       0.0
+                       (/ dot (* qmag mag-b)))]
+             (recur (inc i)
+                    (if (>= sim min-similarity)
+                      (top-k-conj limit top {:uri (nth uris i) :similarity sim})
+                      top)))
+           {:seen n
+            ;; MATCH search-concepts-by-embedding's tail EXACTLY: sort desc, take limit.
+            :top  (->> top (sort-by :similarity >) (take limit) vec)})))
+     ;; --- streaming path (unchanged, byte-identical) ---
+     (let [rf (fn [{:keys [top seen]} uri vector]
+                (let [sim (embedding/cosine-similarity query-embedding vector)]
+                  {:seen (inc seen)
+                   :top  (if (>= sim min-similarity)
+                           (top-k-conj limit top {:uri uri :similarity sim})
+                           top)}))
+           init {:top (sorted-set-by top-k-similarity-comparator) :seen 0}
+           {:keys [top seen]} (reduce (fn [acc id]
+                                        (concept-stream/reduce-concept-embeddings ctx id rf acc))
+                                      init
+                                      ontology-ids)]
+       {:seen seen
+        ;; MATCH search-concepts-by-embedding's tail EXACTLY: sort desc, take limit.
+        :top  (->> top (sort-by :similarity >) (take limit) vec)}))))
 
 (defn semantic-search-concepts
   "Search concepts using embedding similarity.
@@ -761,13 +874,21 @@
                           streaming and full-scan scoring paths — same vector,
                           computed cheaper (e.g. by embed-texts-batch upstream).
                           nil → embed per-call exactly as before.
+       :embedding-matrix - optional PRE-LOADED `load-embedding-matrix` result for
+                           the SAME ontology-id(s) scope. When supplied (and the
+                           streaming branch applies — no :scope filter, ids set),
+                           the query is scored against the in-memory rows and the
+                           embedding event log is NOT re-streamed. Results are
+                           byte-identical to the streaming path. Explicit
+                           lifetime: build it once per multi-query loop; never
+                           cache globally. nil → stream exactly as before.
 
    Returns:
      Vector of {:uri :similarity :label :description} sorted by similarity
 
    Requires concept embeddings to be generated first via ontology/embed-concepts-batch."
   [ctx query-text & {:keys [scope ontology-id ontology-ids limit min-similarity model-id
-                            query-embedding]
+                            query-embedding embedding-matrix]
                       :or {limit 10 min-similarity 0.5}}]
   (when (and ctx query-text)
     (let [;; Query embedding: the caller's precomputed vector wins (MS-3 batched
@@ -799,9 +920,12 @@
                        :else              nil)]
       (when query-embedding
         (if (and (nil? scope) stream-ids)
-          ;; --- streaming bounded top-K (no vector map materialized) ---
+          ;; --- streaming bounded top-K (no vector map materialized); with a
+          ;; caller-supplied :embedding-matrix the rows are scored in-memory
+          ;; instead (byte-identical result, zero event-log streams) ---
           (let [{:keys [top seen]} (stream-top-k-concept-similarities
-                                    ctx query-embedding stream-ids limit min-similarity)]
+                                    ctx query-embedding stream-ids limit min-similarity
+                                    embedding-matrix)]
             (when (pos? seen)                 ;; mirror `(seq concept-embeddings)`: nil vs []
               (mapv enrich top)))
           ;; --- fallback: :scope filter or whole-store (exact pre-conversion path) ---
@@ -1162,6 +1286,15 @@
                           computed cheaper — e.g. batched upstream). nil-safe:
                           omitted/nil → the embedding signal embeds per-call
                           as before. NO search-semantics change.
+       :embedding-matrix - optional PRE-LOADED `load-embedding-matrix` result
+                           covering the (auto-widened) ontology-id(s) scope,
+                           forwarded to the embedding signal so each call scores
+                           the in-memory rows instead of re-streaming the
+                           concept-embedding event log. Byte-identical results.
+                           For callers issuing MANY hybrid-searches against the
+                           same scope (the reconcile check-before-mint probe
+                           loop) — build once per loop, never cache globally.
+                           nil → the embedding signal streams as before.
        :max-depth - BFS expansion depth (default 2)
        :decay - BFS decay factor (default 0.6)
        :colbert-index-id - UUID of ColBERT index (required for ColBERT signal)
@@ -1188,7 +1321,7 @@
       :batches-used [:graph :embedding :colbert]}"
   [ctx {:keys [seed-uris query-text scope ontology-id ontology-ids limit min-similarity max-depth decay
                        colbert-index-id weights signals per-source-cap
-                       auto-widen-alignments? query-embedding]
+                       auto-widen-alignments? query-embedding embedding-matrix]
                 :or {limit 10 min-similarity 0.3 max-depth 2 decay 0.6
                      weights {:graph 1.0 :embedding 1.0 :colbert 1.0 :lexical 1.0}
                      signals #{:graph :embedding :colbert :lexical}
@@ -1285,7 +1418,9 @@
 
         ;; Embedding-based results (when enabled and query provided). MS-3: a
         ;; caller-supplied :query-embedding rides through so the per-call embed
-        ;; is skipped (nil → semantic-search-concepts embeds as before).
+        ;; is skipped (nil → semantic-search-concepts embeds as before). A
+        ;; caller-supplied :embedding-matrix rides through so the embedding
+        ;; event log is scored in-memory instead of re-streamed (nil → stream).
         embedding-results (when (and embedding-enabled? query-text)
                             (semantic-search-concepts ctx query-text
                                                        :scope scope
@@ -1293,7 +1428,8 @@
                                                        :ontology-ids ontology-ids
                                                        :limit cap
                                                        :min-similarity min-similarity
-                                                       :query-embedding query-embedding))
+                                                       :query-embedding query-embedding
+                                                       :embedding-matrix embedding-matrix))
 
         ;; ColBERT results (when enabled, query provided, and index available).
         ;; ColBERT scoping is implicit: each ontology has its OWN

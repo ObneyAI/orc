@@ -82,6 +82,12 @@
             [ai.obney.orc.ontology.core.embed-index-subbehavior :as embed]
             [ai.obney.orc.ontology.core.validate-cq-subbehavior :as vcq]
             [ai.obney.orc.ontology.core.vocabulary-binding :as vb]
+            [ai.obney.orc.ontology.core.commands :as cmds]
+            [ai.obney.grain.command-processor-v2.interface :as cp]
+            [ai.obney.grain.event-store-v3.interface :as es]
+            [ai.obney.grain.time.interface :as time]
+            [clojure.core.async :as async]
+            [clojure.set :as set]
             [clojure.string :as str]))
 
 ;; =============================================================================
@@ -134,6 +140,26 @@
    their derived budgets (`model-extract-timeout-ms`, `reconcile-timeout-ms`)."
   600000)
 
+(defn canonicalize-model-spec-node
+  "BUG-B — the pipeline's deterministic TYPE-CANONICALIZATION `:code` node fn. It
+   runs BETWEEN Model and Extract on the shared child blackboard: it reads the
+   Model's `:model-spec` and the threaded-in `:graph-context` snapshot (the landed
+   graph's existing types), snaps any singular/plural (inflection) type variant to
+   the ALREADY-LANDED scheme (`vb/canonicalize-model-spec` — same-keying + near-
+   inflection-name), and writes the canonicalized `:model-spec` back so Extract
+   binds + mints against ONE canonical type per real entity (GC-1 exact-collapse
+   across the greenfield + CQ-loop focal re-extract passes).
+
+   It first `extract/normalize-model-spec`s (coerces a C1 string-form
+   `:entity-types` to a vector of maps — the SAME coercion the Extract boundary
+   does) so canonicalization sees clean data. A nil/EMPTY graph-context (the
+   greenfield first-source path, nothing landed yet) is a behavior-preserving
+   no-op (nothing to snap against). Pure over its inputs — no Grain, no LLM."
+  [{:keys [inputs]}]
+  (let [{:keys [model-spec graph-context]} inputs]
+    {:model-spec (vb/canonicalize-model-spec
+                  (extract/normalize-model-spec model-spec) graph-context)}))
+
 (defn model-extract-pipeline-def
   "The fixed-composed per-source pipeline sheet: `:delegate` Model → `:delegate`
    Extract, mapping Model's `:model-spec` → Extract's `:reads` on the ISOLATED
@@ -154,7 +180,10 @@
       (dsl/blackboard
        {;; public :reads
         :goal :string
-        :profile [:map {:closed false}]
+        ;; SURVEY-MAP(A) C1-mirror: the delegate-side :profile read schema mirrors
+        ;; the Survey sheet's DESCRIBED contract so the Model node sees the same
+        ;; per-key build guidance and the profile stays a parsed MAP across :delegate.
+        :profile survey/profile-contract-schema
         :source [:map {:closed false}]
         ;; GC-6 — the shared discovered vocabulary, delegated IN to the Model so the
         ;; same real entity gets the same canonical type/key across sources. Optional
@@ -164,6 +193,11 @@
         ;; + a sample), delegated IN to the Model so it models new data AGAINST the graph
         ;; built so far. Optional ([:maybe …]) so the empty-graph first-source path runs.
         gcs/graph-context-key [:maybe gcs/graph-context-schema]
+        ;; SL-A2 — the subordination EVIDENCE (SL-A1 reference signal + treatment
+        ;; proposal + optional grain-floor feedback), delegated IN to the Model so
+        ;; it models subordinate containers at a non-row grain. Optional ([:maybe …])
+        ;; so the no-evidence path is behavior-preserving.
+        model/subordination-evidence-key [:maybe [:map {:closed false}]]
         ;; GC-9 — the reduced-cap knobs, delegated IN to the Extract step (below) so a
         ;; caller can bound the per-source draft volume for a reduced-cap build.
         ;; Optional ([:maybe …]) so the unset → extract-default path still runs.
@@ -189,15 +223,29 @@
         (dsl/delegate "delegate-model"
           :target-sheet-id model-sid
           ;; GM-1 — also thread the graph-context snapshot into the Model.
-          :reads [:goal :profile :vocabulary gcs/graph-context-key]
+          ;; SL-A2 — also thread the subordination evidence + treatment proposal.
+          :reads [:goal :profile :vocabulary gcs/graph-context-key
+                  model/subordination-evidence-key]
           :writes [:reasoning :model-spec :candidate-axioms]
           ;; MS-5b — the LAST flat-180s literal: the Model node is ~10s on a
           ;; fast provider, but on a slow-provider day a single Model call can
           ;; exceed 180s, and every EB9 ladder rung re-pays it (witnessed as a
           ;; 36-min :failed-at-model-extract churn on the accretion series).
           :timeout-ms default-llm-delegate-timeout-ms)
+        ;; STEP 1.5 (BUG-B) — DETERMINISTIC type-canonicalization. Between Model
+        ;; and Extract, snap any singular/plural type-name VARIANT the Model just
+        ;; declared to the ALREADY-LANDED scheme (from the threaded-in
+        ;; :graph-context), so a CQ-loop focal re-extract that names the same
+        ;; observation `Occupation Statistics` mints the greenfield-landed
+        ;; `occupationstatistic` scheme (GC-1 exact-collapse) instead of forking a
+        ;; second scheme. Pure/deterministic (NO LLM, NO pluralization library);
+        ;; a nil/empty graph-context (first source) is a no-op.
+        (dsl/code "canonicalize-model-spec-types"
+          :fn "ai.obney.orc.ontology.core.central-evolver/canonicalize-model-spec-node"
+          :reads [:model-spec gcs/graph-context-key]
+          :writes [:model-spec])
         ;; STEP 2 — :delegate Extract (model-spec × source → drafts). Reads the
-        ;; model-spec Model just wrote onto the central child blackboard.
+        ;; model-spec Model wrote + STEP-1.5 canonicalized onto the child blackboard.
         (dsl/delegate "delegate-extract"
           :target-sheet-id extract-sid
           ;; GC-9 — cross the reduced-cap knobs onto the Extract sheet (the Extract
@@ -338,6 +386,209 @@
 ;; the PARENT tick blackboard (discipline 7 — the projection, not the return value)
 ;; =============================================================================
 
+(def default-delegate-stall-ms
+  "PW-1 — the progress-watchdog STALL window: the no-progress span (zero live
+   execution-stream envelopes from the delegate tick + its linked children)
+   after which a delegate is declared STALLED and cancelled honestly. The
+   ratified principle (CONTEXT.md 'Progress watchdog'): abort only when
+   progress STOPS, never because a clock ran out while progress continued —
+   so slow-but-advancing work finishes, and a genuine stall aborts EARLIER
+   than the outer ceiling. A single in-flight LLM call emits nothing mid-call
+   (measured slow-provider calls ran ~70s, pathological ones a few minutes),
+   so the window must comfortably exceed the longest plausible single call:
+   10 min. Runner-overridable like the existing delegate knobs; `:stall-ms`
+   is the per-call option on `delegate-subbehavior!`. The existing
+   `:timeout-ms` KEEPS its meaning as the outer catastrophic bound — it just
+   rarely fires now (the watchdog aborts stalls earlier)."
+  600000)
+
+(def ^:private stall-cancel-drain-ms
+  "PW-1 — how long the watchdog waits, AFTER cancelling a stalled delegate,
+   for the in-flight execute to unblock (streaming/cancel! -> the todo
+   processor's deliver-cancellation delivers the completion promise almost
+   immediately). Purely a drain bound — the honest stall `:timeout` return
+   stands either way, exactly like runtime/execute's own best-effort cancel."
+  10000)
+
+(defn execute-with-progress-watchdog
+  "PW-1 — run a blocking execute under a PROGRESS watchdog: abort only when
+   progress stops (no live-stream envelope for `:stall-ms`), never because a
+   clock ran out while progress continued. Injected-capability seams (real
+   impls in production `delegate-subbehavior!`, fakes in tests):
+
+     :subscribe! () -> {:events-ch ch :close! fn} | nil | anomaly map
+                  the live execution stream for the tick about to be
+                  dispatched (call order matters: subscribe BEFORE dispatch
+                  so no early events are missed — the watchdog subscribes
+                  first, then starts execute).
+     :execute!   () -> the blocking execute result map (carries its OWN
+                  outer `:timeout-ms` — the unchanged catastrophic bound).
+     :cancel!    () -> best-effort cancel of the stalled tick (the existing
+                  honest abort path; failures are swallowed).
+     :stall-ms   the no-progress window (see `default-delegate-stall-ms`).
+
+   Behavior:
+   - DEGRADE SAFELY: when :subscribe! yields no usable stream (nil, anomaly
+     map, no :events-ch, or throws), run :execute! plainly — byte-identical
+     to the pre-watchdog behavior. Never fail a delegate because the
+     watchdog couldn't arm.
+   - Completion (any status) beats the watchdog: the result returns as-is
+     the moment execute finishes, envelopes or not.
+   - Any envelope resets the stall window (an in-flight LLM call emits
+     nothing mid-call; the window exceeds the longest plausible single call).
+   - A full stall window with NO envelope and execute still pending ->
+     :cancel!, brief drain, and the SAME shape today's outer timeout
+     produces ({:status :timeout :error ... :duration-ms ...}) with the
+     error naming the STALL — downstream `:status` mapping is unchanged.
+   - The subscription is closed on EVERY exit path (success, stall, stream
+     close, throw): no channel/registry leak across the hundreds of
+     delegate calls in a build."
+  [{:keys [subscribe! execute! cancel! stall-ms]
+    :or {stall-ms default-delegate-stall-ms}}]
+  (let [sub (try (subscribe!) (catch Throwable _ nil))
+        sub (when (and (map? sub)
+                       (not (:cognitect.anomalies/category sub))
+                       (:events-ch sub))
+              sub)]
+    (if-not sub
+      ;; Degrade: no watchdog machinery — today's plain blocking execute.
+      (execute!)
+      (let [events-ch (:events-ch sub)
+            close! (or (:close! sub) (fn []))
+            start (System/currentTimeMillis)
+            done-ch (async/chan 1)
+            _fut (future
+                   (async/>!! done-ch
+                              (try {::result (execute!)}
+                                   (catch Throwable t {::error t}))))
+            unwrap (fn [{::keys [result error]}]
+                     (if error (throw error) result))]
+        (try
+          (loop []
+            (let [[v ch] (async/alts!! [done-ch events-ch (async/timeout stall-ms)]
+                                       :priority true)]
+              (cond
+                ;; Execute finished (any status) — completion beats the watchdog.
+                (= ch done-ch)
+                (unwrap v)
+
+                ;; Stream envelope: progress -> reset the window and keep
+                ;; waiting. A closed stream (nil) means the tick reached a
+                ;; terminal state (:stream-closed emitted) — the bounded
+                ;; execute result is imminent; just wait for it.
+                (= ch events-ch)
+                (if (nil? v)
+                  (unwrap (async/<!! done-ch))
+                  (recur))
+
+                ;; A full stall window with zero envelopes and execute still
+                ;; pending: a genuine stall. Cancel honestly (the existing
+                ;; abort path — only the TRIGGER changed), drain briefly
+                ;; (deliver-cancellation unblocks the waiting deref), and
+                ;; return the SAME shape today's outer timeout produces.
+                :else
+                (do (try (cancel!) (catch Throwable _ nil))
+                    (async/alts!! [done-ch (async/timeout stall-cancel-drain-ms)]
+                                  :priority true)
+                    {:status :timeout
+                     :error (str "delegate stalled: no execution events for "
+                                 (quot stall-ms 1000) "s — cancelled")
+                     :duration-ms (- (System/currentTimeMillis) start)}))))
+          (finally (close!)))))))
+
+(def reconcile-error-max-chars
+  "MS-4 — the bound on an error string carried in a source-report /
+   focal-close / recovered-delegate return. The FULL error lives in the
+   node-execution events; the report carries a readable prefix so forensics
+   never require decoding those giant payloads (the live accretion series'
+   reconcile :failure was unreadable — a targeted 8g es/read OOMed on the
+   fressian decode of the node event that held the error). Named, never a
+   magic literal. (Moved above `delegate-subbehavior!` for PF-1's recovery;
+   value and semantics unchanged.)"
+  500)
+
+(defn- bounded-error-str
+  "MS-4 — the error as a BOUNDED string: a string error is kept verbatim
+   (truncated to `reconcile-error-max-chars`); a non-string error (anomaly
+   map, ex-data) travels as its pr-str prefix; nil stays nil."
+  [error]
+  (when (some? error)
+    (let [s (if (string? error) error (pr-str error))]
+      (subs s 0 (min (count s) reconcile-error-max-chars)))))
+
+(def recover-delegate-error-max-ticks
+  "PF-1 — the bound on how many descendant ticks the nil-error recovery walks.
+   A delegation is one central tick → one child tick (→ occasionally an RLM
+   Phase-2 grandchild), so 32 is generous headroom, not a scan."
+  32)
+
+(defn- recover-failing-leaf-error
+  "PF-1 — recover the REAL error for a non-:success delegate result that
+   reached the seam with `:error nil` (the live incident: the RLM terminal
+   path returns the failed tree's error only as `:phase2-error`, so no
+   `:error` rides the leaf-completion → root → child-tick → delegate chain,
+   and the pipeline report said `:failed-at-survey :error nil`).
+
+   Reads the tick LINEAGE's `:sheet/node-execution-completed` events:
+   1. the central tick's own `:sheet/tree-tick-started` event id is the
+      time cursor — every event of this delegation (child + grandchild
+      ticks) has a LATER uuid-v7 id, so the tenant-wide tree-tick-started
+      read is bounded to this run's window, never the whole store;
+   2. descendant ticks come from `:parent-tick-id` on the started events
+      (transitive, bounded by `recover-delegate-error-max-ticks`);
+   3. per-tick completions are tag+type-scoped reads; the first (earliest)
+      failing event carrying `:error` is the root cause — distinct errors
+      are joined (bounded per MS-4) when several leaves failed.
+
+   Failure-path-only (never on :success), and NEVER throws — anything
+   unrecoverable returns nil so the caller's nil-error shape is unchanged."
+  [ctx tick-id]
+  (try
+    (let [event-store (:event-store ctx)
+          tenant-id (:tenant-id ctx)]
+      (when (and event-store tenant-id tick-id)
+        (let [root-started (first (into [] (es/read event-store
+                                             {:tenant-id tenant-id
+                                              :tags #{[:tick tick-id]}
+                                              :types #{:sheet/tree-tick-started}})))
+              cursor (:event/id root-started)
+              descendant-ticks
+              (when cursor
+                (let [started (into [] (es/read event-store
+                                         {:tenant-id tenant-id
+                                          :types #{:sheet/tree-tick-started}
+                                          :after cursor}))
+                      children-of (reduce (fn [acc e]
+                                            (if-let [p (:parent-tick-id e)]
+                                              (update acc p (fnil conj []) (:tick-id e))
+                                              acc))
+                                          {} started)]
+                  (loop [frontier [tick-id] acc [] seen #{tick-id}]
+                    (if (or (empty? frontier)
+                            (>= (count acc) recover-delegate-error-max-ticks))
+                      acc
+                      (let [nxt (->> frontier
+                                     (mapcat children-of)
+                                     (remove seen)
+                                     distinct
+                                     vec)]
+                        (recur nxt (into acc nxt) (into seen nxt)))))))
+              lineage (cons tick-id (or descendant-ticks []))
+              errors (->> lineage
+                          (mapcat (fn [t]
+                                    (into [] (es/read event-store
+                                               {:tenant-id tenant-id
+                                                :tags #{[:tick t]}
+                                                :types #{:sheet/node-execution-completed}}))))
+                          (filter #(and (some? (:error %))
+                                        (not= :success (:status %))))
+                          (sort-by :event/timestamp)
+                          (map (comp bounded-error-str :error))
+                          distinct)]
+          (when (seq errors)
+            (str/join " | " (take 3 errors))))))
+    (catch Throwable _ nil)))
+
 (defn delegate-subbehavior!
   "Run a subbehavior sheet via a CENTRAL `:delegate` tree and read its `:writes`
    back off the PARENT tick blackboard from the projection (discipline 7 — NOT the
@@ -352,9 +603,18 @@
 
    The judge-fn (a Clojure fn value) CANNOT cross `:delegate` (event-sourced
    blackboard) — so a step needing the judge (the CQ gate) does NOT use this seam;
-   it runs in-process (see `run-cq-gate!`)."
-  [ctx {:keys [central-name target-sheet-id bb-schema reads writes inputs timeout-ms]
-        :or {timeout-ms 180000}}]
+   it runs in-process (see `run-cq-gate!`).
+
+   PW-1 — the wait runs under `execute-with-progress-watchdog`: the central
+   tick's live stream (which covers the target subbehavior's linked child
+   ticks) is the progress signal; `:stall-ms` (default
+   `default-delegate-stall-ms`) is the no-progress window; the UNCHANGED
+   `:timeout-ms` stays the outer catastrophic bound. When no stream is
+   available the delegate degrades to today's plain blocking execute."
+  [ctx {:keys [central-name target-sheet-id bb-schema reads writes inputs timeout-ms
+               stall-ms]
+        :or {timeout-ms 180000
+             stall-ms default-delegate-stall-ms}}]
   (let [central-id (dsl/build-workflow!
                     ctx (dsl/workflow central-name
                           (dsl/blackboard bb-schema)
@@ -365,8 +625,23 @@
                               :writes (vec writes)
                               :timeout-ms timeout-ms))))
         tick-id (random-uuid)
-        result (dsl/execute ctx central-id inputs
-                                :timeout-ms timeout-ms :tick-id tick-id)
+        result (execute-with-progress-watchdog
+                {:stall-ms stall-ms
+                 ;; Subscribe BEFORE dispatch (the watchdog calls subscribe!
+                 ;; first, then starts execute!) so no early events are missed.
+                 ;; Light envelopes: node lifecycle/RLM activity is the signal,
+                 ;; values are not needed. TTL outlives the outer bound so the
+                 ;; hub's backstop close can't beat a legitimate slow run.
+                 :subscribe! (fn [] (dsl/subscribe-execution
+                                     ctx tick-id
+                                     :include-values? false
+                                     :ttl-ms (+ timeout-ms 60000)))
+                 :execute! (fn [] (dsl/execute ctx central-id inputs
+                                               :timeout-ms timeout-ms
+                                               :tick-id tick-id))
+                 ;; The existing honest abort path (cascades to child ticks;
+                 ;; deliver-cancellation unblocks the waiting deref).
+                 :cancel! (fn [] (dsl/cancel! ctx tick-id))})
         parent-bb (dsl/get-tick-blackboard ctx tick-id)
         outputs (reduce (fn [acc k]
                           (assoc acc k (get-in parent-bb [k :value])))
@@ -374,7 +649,15 @@
     {:status (:status result)
      :tick-id tick-id
      :outputs outputs
-     :error (:error result)}))
+     ;; PF-1 — a non-:success result whose :error is nil (the RLM terminal
+     ;; path's `:phase2-error`-only return erases it) recovers the failing
+     ;; leaf's error from the tick lineage's node-execution events, so a
+     ;; `:failed-at-survey` report carries the real diagnosis instead of nil.
+     ;; The status mapping / return contract is otherwise unchanged; nothing
+     ;; recoverable keeps nil.
+     :error (or (:error result)
+                (when (not= :success (:status result))
+                  (recover-failing-leaf-error ctx tick-id)))}))
 
 ;; ------- the per-subbehavior production delegation seams (default fns) --------
 
@@ -498,15 +781,26 @@
    read-back vocabulary is NON-empty (a genuine extract-stage failure) never
    retries — behavior-preserving apart from the surfaced `:vocabulary-retries 0`."
   [ctx {:keys [source goal profile vocabulary graph-context pipeline-sheet-id max-containers max-windows
-               selected-containers]}]
-  (let [run-delegate!
-        (fn []
-          (delegate-subbehavior!
+               selected-containers reference-signal delegate-fn]}]
+  (let [;; SL-A2 — the injectable delegate seam (default: the real central `:delegate`;
+        ;; tests inject a fake to drive the grain-floor gate + re-ask deterministically).
+        delegate-fn (or delegate-fn delegate-subbehavior!)
+        ;; SL-A2 — the deterministic treatment PROPOSAL derived from SL-A1's reference
+        ;; signal; bundled with the raw signal as the Model's subordination EVIDENCE
+        ;; (guidance only — the deterministic layer NEVER mutates the model-spec, GC-16).
+        ;; nil when no signal was threaded (behavior-preserving no-evidence path).
+        base-evidence (when (seq reference-signal)
+                        {:reference-signal reference-signal
+                         :treatment-proposal (extract/treatment-proposal reference-signal)})
+        run-delegate!
+        (fn [grain-feedback]
+          (delegate-fn
            ctx {:timeout-ms (model-extract-timeout-ms {:max-containers max-containers})
                 :central-name (str "ontology-central/pipeline-" (name (:type source)) "@v1")
                 :target-sheet-id pipeline-sheet-id
                 :bb-schema {:goal :string
-                            :profile [:map {:closed false}]
+                            ;; SURVEY-MAP(A) C1-mirror — see model-extract-pipeline-def.
+                            :profile survey/profile-contract-schema
                             :source [:map {:closed false}]
                             ;; GC-6 — the shared discovered vocabulary (optional;
                             ;; [:maybe …] tolerates the no-vocab path). STRUCTURED so
@@ -525,13 +819,18 @@
                             ;; [:maybe …] tolerates the no-select → take-cap path).
                             ;; STRUCTURED so it crosses :delegate parsed into Extract.
                             :selected-containers [:maybe csel/selected-containers-schema]
+                            ;; SL-A2 — the subordination evidence (reference signal +
+                            ;; treatment proposal + optional grain-floor feedback),
+                            ;; optional so the no-evidence path is behavior-preserving.
+                            model/subordination-evidence-key [:maybe [:map {:closed false}]]
                             :model-spec model/model-spec-contract-schema
                             :candidate-axioms model/candidate-axioms-schema
                             :concept-drafts extract/concept-drafts-schema
                             :relationship-drafts extract/relationship-drafts-schema
                             :extraction-report extract/extraction-report-schema}
                 :reads [:goal :profile :source :vocabulary gcs/graph-context-key
-                        :max-containers :max-windows :selected-containers]
+                        :max-containers :max-windows :selected-containers
+                        model/subordination-evidence-key]
                 :writes [:model-spec :candidate-axioms
                          :concept-drafts :relationship-drafts :extraction-report]
                 :inputs {"goal" goal "profile" profile "source" source
@@ -544,14 +843,26 @@
                          "max-windows" max-windows
                          ;; MT-2 — forward the survey-driven selection to the Extract
                          ;; orchestrator (nil → the orchestrator falls back to take-cap).
-                         "selected-containers" selected-containers}}))]
-    ;; MT-7d — bounded retry loop: run the delegate; when the attempt FAILED and
-    ;; its read-back model-spec normalizes to an EMPTY vocabulary (the transient
-    ;; C1 crossing loss), re-run up to `max-vocabulary-recovery-retries` times, keeping
-    ;; attempt 1's raw PRE-normalize spec verbatim as the dossier.
+                         "selected-containers" selected-containers
+                         ;; SL-A2 — the subordination evidence (nil when no signal was
+                         ;; threaded); the grain-floor feedback is added ONLY on a re-ask.
+                         "subordination-evidence"
+                         (when base-evidence
+                           (cond-> base-evidence
+                             grain-feedback (assoc :grain-floor-feedback grain-feedback)))}}))]
+    ;; MT-7d — bounded retry loop: run the delegate; re-run up to
+    ;; `max-vocabulary-recovery-retries` times when EITHER (a) the attempt FAILED and
+    ;; its read-back model-spec normalizes to an EMPTY vocabulary (the transient C1
+    ;; crossing loss — keep attempt 1's raw PRE-normalize spec verbatim as the
+    ;; dossier), OR (b) SL-A2 — the read-back model-spec VIOLATES the subordination
+    ;; grain floor (a proven-subordinate container modeled to mint at raw-row grain);
+    ;; the re-ask carries the specific reason (the deterministic layer NEVER mutates
+    ;; the spec — GC-16 — it gates + re-asks). A persistent grain-floor violation
+    ;; after the SAME bound fails the source LOUDLY (never a silent accept — #5).
     (loop [retries 0
-           first-degraded-raw nil]
-      (let [r (run-delegate!)
+           first-degraded-raw nil
+           grain-feedback nil]
+      (let [r (run-delegate! grain-feedback)
             raw-model-spec (get-in r [:outputs :model-spec])
             ;; GC-10 Fix A — coerce a STRING-form `:entity-types` (the intermittent C1
             ;; parse failure) back to a vector of maps at the model-spec read-back
@@ -559,20 +870,30 @@
             ;; embed steps AND the Extract orchestrator's canonicalizer) sees clean data,
             ;; never a 100%-degrade from a reduce over the string's characters.
             ;; Behavior-preserving for an already-parsed vector.
-            model-spec (extract/normalize-model-spec raw-model-spec)]
+            model-spec (extract/normalize-model-spec raw-model-spec)
+            ;; the empty-vocabulary retry condition (MT-7d) — a FAILED attempt whose
+            ;; read-back vocabulary is empty (the SAME deterministic predicate as the
+            ;; MT-7a hard stop — NEVER the error string, #7).
+            empty-vocab? (and (not= :success (:status r))
+                              (vb/empty-vocabulary? model-spec))
+            ;; SL-A2 — the deterministic subordination GRAIN-FLOOR verdict over the
+            ;; read-back model-spec (empty vector = conforms). Measures the read-back
+            ;; spec against the signal + selected containers; it NEVER mutates the spec.
+            grain-violations (extract/subordinate-grain-floor-violations
+                              model-spec reference-signal selected-containers)]
         (if (and (< retries max-vocabulary-recovery-retries)
-                 (not= :success (:status r))
-                 ;; the retry condition is the SAME deterministic predicate as the
-                 ;; MT-7a hard stop — NEVER the error string (#7). Applied to the
-                 ;; NORMALIZED read-back (nil read-back → {:entity-types []} →
-                 ;; empty, covered honestly). A non-empty vocabulary = a GENUINE
-                 ;; extract-stage failure → no retry (never swallow a real failure).
-                 (vb/empty-vocabulary? model-spec))
-          ;; the FIRST attempt's raw pre-normalize spec is the dossier; keep it
-          ;; VERBATIM (#11) across any further attempt.
+                 (or empty-vocab? (seq grain-violations)))
+          ;; RE-ASK. The FIRST empty-vocab attempt's raw pre-normalize spec is the
+          ;; dossier (#11); the grain-floor re-ask carries the specific reason.
           (recur (inc retries)
-                 (if (zero? retries) raw-model-spec first-degraded-raw))
-          (cond-> {:status (:status r)
+                 (cond first-degraded-raw first-degraded-raw
+                       empty-vocab? raw-model-spec
+                       :else nil)
+                 (extract/grain-floor-feedback grain-violations))
+          (cond-> {;; SL-A2 — a PERSISTENT grain-floor violation after the bound fails
+                   ;; the source LOUDLY (the per-source loop treats a non-:success mx as
+                   ;; a hard failure), never a silent accept of a fragmenting spec.
+                   :status (if (seq grain-violations) :failed-at-grain-floor (:status r))
                    :model-spec model-spec
                    :candidate-axioms (get-in r [:outputs :candidate-axioms])
                    ;; embed-fields are folded into the model-spec (EB3); surface them for Embed.
@@ -581,9 +902,18 @@
                    :relationship-drafts (vec (or (get-in r [:outputs :relationship-drafts]) []))
                    :extraction-report (get-in r [:outputs :extraction-report])
                    :tick-id (:tick-id r)
-                   :error (:error r)
+                   ;; SL-A2 — a persistent grain-floor violation carries a self-contained
+                   ;; loud reason; otherwise the delegate's own error passes through.
+                   :error (if (seq grain-violations)
+                            {:reason :grain-floor-unsatisfied
+                             :message (extract/grain-floor-feedback grain-violations)
+                             :grain-floor-violations (vec grain-violations)}
+                            (:error r))
                    ;; MT-7d — the retry is SURFACED on EVERY return (#5).
                    :vocabulary-retries retries}
+            ;; SL-A2 — surface the grain-floor violations (present only when non-empty:
+            ;; evidence for the loud fail + observability), never a spec mutation.
+            (seq grain-violations) (assoc :grain-floor-violations (vec grain-violations))
             (pos? retries) (assoc :degraded-model-spec-raw first-degraded-raw)))))))
 
 (def per-probe-budget-ms
@@ -646,9 +976,20 @@
                 :inputs {"ontology-id" ontology-id
                          "concept-drafts" (vec (or concept-drafts []))
                          "relationship-drafts" (vec (or relationship-drafts []))
-                         "source-uri-sets" source-uri-sets}})]
-    {:status (:status r)
-     :reconcile-report (get-in r [:outputs reconcile/reconcile-report-key])
+                         "source-uri-sets" source-uri-sets}})
+        report (get-in r [:outputs reconcile/reconcile-report-key])
+        report-status (:status report)]
+    ;; W4 — surface a REPORT-level failure (`:failed-unverified-landing`: the
+    ;; landing gate tripped, nothing landed) as the seam's :status so the manifest
+    ;; does NOT advance on it. A `:code` node that RETURNS a failure report still
+    ;; completes the tick :success, so `(:status r)` alone would fabricate a green.
+    ;; Precedence: a non-:success TICK status (timeout/failure) still wins (it means
+    ;; the reconcile never produced a report at all).
+    {:status (cond
+               (not= :success (:status r)) (:status r)
+               (and report-status (not= :success report-status)) report-status
+               :else (:status r))
+     :reconcile-report report
      :tick-id (:tick-id r)
      :error (:error r)}))
 
@@ -744,9 +1085,18 @@
                                             concepts)
                       (sequential? concepts) (vec concepts)
                       :else [])
+        ;; URI-S1 — the ENTITY-KEY-AWARE correspondence: {normalized single-field
+        ;; keying-field -> entity-type} from the SAME aggregated model-specs. A
+        ;; linking-key that IS an entity's single-field keying field reuses the
+        ;; entity's GC-1 canonical URI `<entity-type>/<value>` instead of minting a
+        ;; DUPLICATING `<key>/<value>` junction node (the ipeds `unitid` fix). Empty
+        ;; when no single-field entity key exists → the spine behaves exactly as before.
+        keying-field->entity-type (extract/single-field-keying-index (or model-specs []))
         {:keys [concept-drafts relationship-drafts truncated-relations pairs-considered]}
         (if (seq linking-keys)
-          (extract/linking-key-relationship-drafts concept-seq linking-keys)
+          (extract/linking-key-relationship-drafts
+           concept-seq linking-keys extract/default-max-attach-per-code
+           keying-field->entity-type)
           ;; no discovered linking key on ANY source → no spine (honest no-op,
           ;; behavior-preserving for a single-source / no-cross-source-code run).
           {:concept-drafts [] :relationship-drafts [] :truncated-relations []
@@ -764,6 +1114,37 @@
      :truncated-count (count truncated-relations)
      :truncated truncated-relations
      :pairs-considered pairs-considered}))
+
+(defn land-value-based-recovery!
+  "URI-S2b — the GLOBAL reconcile-time VALUE-BASED RECOVERY NET. After EVERY source
+   has landed + reconciled (and after the linking-key spine), a `:no-entity-type`-
+   degraded concept may still carry an entity's keying VALUE. This DETERMINISTIC
+   step (NO LLM) reads the global concept set, computes the URI-S1
+   `single-field-keying-index` from the aggregated model-specs, runs the pure
+   matcher `extract/value-recovery-equivalence-drafts`, and records each value-
+   identity match via the EXISTING `record-equivalence` path (`:same-as`,
+   `reconcile/record-recovery-equivalences!`). No fabrication — a degraded concept
+   matching no existing entity is SURFACED. ADDITIVE + global — does NOT touch
+   `resolve-then-commit!`'s core, the delegate contract, or the KEEP-guards;
+   default no-op when the index (or the degraded set) is empty. Domain-agnostic
+   (#12) — names no field. Returns {:recovered-count :surfaced-count :surfaced}."
+  [ctx {:keys [ontology-id model-specs]}]
+  (let [keying-field->entity-type (extract/single-field-keying-index (or model-specs []))
+        concepts (rm/get-concepts ctx {:ontology-id ontology-id})
+        concept-seq (cond
+                      (map? concepts) (mapv (fn [[uri c]]
+                                              (if (map? c) (assoc c :uri (or (:uri c) uri))
+                                                  {:uri uri}))
+                                            concepts)
+                      (sequential? concepts) (vec concepts)
+                      :else [])
+        {:keys [equivalences surfaced]}
+        (extract/value-recovery-equivalence-drafts concept-seq keying-field->entity-type)
+        rec (when (seq equivalences)
+              (reconcile/record-recovery-equivalences! ctx ontology-id equivalences))]
+    {:recovered-count (:recorded-count rec 0)
+     :surfaced-count (count surfaced)
+     :surfaced surfaced}))
 
 (defn delegate-axiom!
   "Production Axiom/TBox seam: `:delegate` Axiom/TBox (candidate axioms → S07)."
@@ -1030,6 +1411,51 @@
   (dsl/build-workflow! ctx (select-rank-subbehavior-def
                             {:model model :competency-questions competency-questions})))
 
+(defn- normalized-tokens
+  "The lowercase alphanumeric tokens of a name/scheme, dropping trivially-short
+   tokens (< 3 chars — `id`, `of`, `a`) so a match rests on a MEANINGFUL shared
+   token, not a stopword. Pure structural string logic — names no domain (#12)."
+  [s]
+  (->> (str/split (str/lower-case (str s)) #"[^a-z0-9]+")
+       (remove str/blank?)
+       (filter #(>= (count %) 3))
+       set))
+
+(defn- tokens-match?
+  "Do two normalized tokens denote the SAME concept? Equal, OR one is a PREFIX of the
+   other with the shorter token >= 4 chars — so singular/plural (`occupation` ~
+   `occupations`) and stem variants match without a brittle per-word list, while a
+   short accidental prefix cannot force a spurious match. Pure structural (#12)."
+  [a b]
+  (or (= a b)
+      (and (>= (min (count a) (count b)) 4)
+           (or (str/starts-with? a b) (str/starts-with? b a)))))
+
+(defn- graph-parent-resolver
+  "SL-A3 CROSS-SOURCE seam: build a pure `(fn [parent-name] -> boolean)` that answers
+   \"does this subordinate's parent entity already EXIST in the accreted graph?\" from
+   the GM-1 graph-context SNAPSHOT (the same digest the Model receives — a bounded
+   `:entity-types` list, NOT a whole-graph scan). Because SL-A1's parent identifier is
+   a same-source CONTAINER NAME while the graph indexes entities by URI SCHEME, the
+   match is a GENERAL normalized-token overlap between the parent name and the existing
+   entity-type schemes (+ their content-sample types) — no domain literal, no per-source
+   rule. Conservative: a parent with no meaningful shared token does NOT resolve (→ the
+   subordinate is surfaced as an orphan for the orchestrator, never silently ridden
+   along). nil/empty graph-context → nil (no cross-source resolution; same-source only).
+
+   Known limitation (surfaced, not hidden): the container-name ↔ entity-URI-scheme
+   bridge is heuristic. The robust seam is to thread the parent's DISCOVERED canonical
+   entity-type through the reference-signal so resolution is an EXACT scheme lookup — a
+   small future slice; this default is the honest interim."
+  [graph-context]
+  (let [types (concat (map :type (:entity-types graph-context))
+                      (map :type (:content-sample graph-context)))
+        type-tokens (into #{} (mapcat normalized-tokens) types)]
+    (when (seq type-tokens)
+      (fn [parent-name]
+        (let [pt (normalized-tokens parent-name)]
+          (boolean (some (fn [a] (some #(tokens-match? a %) type-tokens)) pt)))))))
+
 (defn delegate-select-containers!
   "MT-2 production SELECT-CONTAINERS seam: turn a source's containers into the
    SELECTED, ranked, bounded `:selected-containers` list the Extract orchestrator
@@ -1055,8 +1481,20 @@
    the flat take-cap. nil/empty CQs → empty `:serves-cqs` → no promotion (back-compat).
 
    Returns `{:selected-containers [<container+shape+roles> …]|nil :selection-report …}`.
-   `list-fn`/`sample-fn` default to the uniform container contract; tests inject fakes."
-  [ctx {:keys [source goal model max-containers list-fn sample-fn competency-questions]}]
+   `list-fn`/`stream-fn` default to the uniform container contract; tests inject fakes.
+
+   W1b — when `ctx` (carrying an `:event-store`) and `:ontology-id` are both
+   supplied, each classified container's SHAPE verdict is persisted as an
+   `:ontology/container-shape-classified` event (pure observability; a future
+   forensic reads the shape directly instead of re-inferring it). Emission is
+   BEST-EFFORT — a persistence failure NEVER fails selection; the return value
+   is unchanged whether or not the events land. Scope boundary: only the
+   MULTI-container path classifies, so shape verdicts are persisted only for
+   multi-container sources (workbooks / multi-table DBs). The ≤1-container path
+   (single CSV/SQL sources) returns early WITHOUT classifying (take-cap), so it
+   emits no shape event."
+  [ctx {:keys [ontology-id source goal model max-containers list-fn stream-fn
+               competency-questions graph-context]}]
   (try
     (let [list-fn (or list-fn csel/default-list-fn)
           all (vec (list-fn source))
@@ -1070,9 +1508,41 @@
          :selection-report {:containers-total (count all)
                             :reason (str "single-container (or empty) source — no "
                                          "selection needed; Extract uses take-cap")}}
-        (let [candidates (csel/classify-source-containers
+        (let [;; Slice I — paired phase markers bound the container PROFILING /
+              ;; shape-classification + rank phase (the pseo forensic's 10.5-min
+              ;; uninstrumented gap). Best-effort; never fails selection.
+              _ (cmds/record-phase-marker! ctx ontology-id :container-profiling :started
+                                           "profile + shape-classify + rank containers")
+              candidates (csel/classify-source-containers
                           source (cond-> {:list-fn (constantly all)}
-                                   sample-fn (assoc :sample-fn sample-fn)))
+                                   stream-fn (assoc :stream-fn stream-fn)))
+              ;; W1b — BEST-EFFORT persist each container's shape verdict as an
+              ;; :ontology/container-shape-classified event. Pure observability;
+              ;; a persistence error NEVER fails selection (each dispatch is
+              ;; wrapped, and the return value below is independent of this).
+              ;; Only when ctx carries an :event-store AND an :ontology-id is
+              ;; supplied — tests injecting fakes without a store skip emission
+              ;; entirely (skipped, not errored).
+              _ (when (and ontology-id (:event-store ctx))
+                  (doseq [c candidates]
+                    (try
+                      (cp/process-command
+                       (assoc ctx :command
+                              (cond-> {:command/name :ontology/record-container-shape
+                                       :command/id (random-uuid)
+                                       :command/timestamp (time/now)
+                                       :ontology-id ontology-id
+                                       :container-name (:name c)
+                                       :keep? (:keep? c)
+                                       :bounded-sample? (:bounded-sample? c)
+                                       :row-count (:row-count c)
+                                       :header (vec (:header c))
+                                       :stats (vec (:stats c))}
+                                (some? (:shape c)) (assoc :shape (:shape c))
+                                (some? (:roles c)) (assoc :roles (:roles c))
+                                (some? (:type source)) (assoc :source-type (:type source))
+                                (some? (:path source)) (assoc :source-path (:path source)))))
+                      (catch Throwable _ nil))))
               rank-degrade (atom nil)
               rank-fn
               (fn [g survivors]
@@ -1145,10 +1615,30 @@
                   (catch Throwable t
                     (reset! rank-degrade (.getMessage t))
                     nil)))
+              ;; SL-A1 — the deterministic, domain-agnostic REFERENCE SIGNAL over THIS
+              ;; source's containers (per-container role + outgoing/incoming references +
+              ;; cardinality + measured hints). Computed here where every candidate's
+              ;; stats/signatures are in scope; pure (no store read, no new scan).
+              reference-signal (csel/reference-signal candidates)
+              ;; SL-A3 — the CROSS-SOURCE parent resolver, built from the GM-1 graph-context
+              ;; snapshot ALREADY computed for this source's Model (no extra scan). nil when
+              ;; no graph-context is threaded → same-source ride-along only.
+              parent-in-graph? (graph-parent-resolver graph-context)
               result (csel/select-containers candidates
                                              {:goal goal :cqs cqs :cap cap
-                                              :rank-fn rank-fn})]
+                                              ;; SL-A3 — ROLE-AWARE budget + subordinate
+                                              ;; ride-along: the cap is an ENTITY budget;
+                                              ;; a subordinate rides along a selected parent
+                                              ;; (this source OR the accreted graph) without
+                                              ;; consuming a slot; a relevant-but-parentless
+                                              ;; subordinate is surfaced as :orphan-subordinate.
+                                              :reference-signal reference-signal
+                                              :parent-in-graph? parent-in-graph?
+                                              :rank-fn rank-fn})
+              _ (cmds/record-phase-marker! ctx ontology-id :container-profiling :completed
+                                           "profile + shape-classify + rank containers")]
           {:selected-containers (:selected result)
+           :reference-signal reference-signal
            :selection-report (assoc (:report result)
                                     :rank-degraded (boolean @rank-degrade)
                                     :rank-degrade-reason @rank-degrade)})))
@@ -1235,26 +1725,19 @@
 (def default-evolver-config
   "EB10 adaptive-loop budget + gate knobs (re-housed from `dt/default-cq-loop-config`).
    `:max-iterations` is the HARD bound on focused route-and-close iterations after
-   the initial build (so the loop ALWAYS terminates regardless of model behavior)."
-  {:max-iterations 3})
+   the initial build (so the loop ALWAYS terminates regardless of model behavior).
 
-(def reconcile-error-max-chars
-  "MS-4 — the bound on a reconcile error string carried in a source-report /
-   focal-close return. The FULL error lives in the node-execution events; the
-   report carries a readable prefix so forensics never require decoding those
-   giant payloads (the live accretion series' reconcile :failure was
-   unreadable — a targeted 8g es/read OOMed on the fressian decode of the
-   node event that held the error). Named, never a magic literal."
-  500)
-
-(defn- bounded-error-str
-  "MS-4 — the reconcile error as a BOUNDED string: a string error is kept
-   verbatim (truncated to `reconcile-error-max-chars`); a non-string error
-   (anomaly map, ex-data) travels as its pr-str prefix; nil stays nil."
-  [error]
-  (when (some? error)
-    (let [s (if (string? error) error (pr-str error))]
-      (subs s 0 (min (count s) reconcile-error-max-chars)))))
+   CQ-1 `:futility-epsilon` — the PRE-RECONCILE futility cost-guard. A focal
+   :extract/:model close reconciles every draft against the graph (the dominant
+   cost); when the re-extract's drafts add a NEW-distinct-canonical-URI FRACTION
+   (new / drafts) BELOW this epsilon, the close is a near-total RE-MINT that cannot
+   answer the :extract CQ, so the reconcile+embed are SKIPPED and the CQ is marked
+   unanswerable. A documented cost-guard grounded against the real pseo store
+   (18,439 landed; the futile iteration-2's +10-new = 0.000542 fraction is 18× below
+   0.01; ~185+ new distinct entities on an 18k re-extract stays productive) — NOT a
+   constant fitted to any one build's exact new-count."
+  {:max-iterations 3
+   :futility-epsilon 0.01})
 
 (defn- focal-close!
   "Re-invoke the routed CLOSING subbehavior FOCALLY (NOT a full rebuild) for a
@@ -1269,8 +1752,11 @@
   [ctx {:keys [route ontology-id source goal profile vocabulary model resilient?
                pipeline-sheet-id source-uri-sets held-candidate-axioms held-model-spec
                held-embed-fields max-containers max-windows
+               graph-concept-uris futility-epsilon
                seams]}]
-  (let [{:keys [model-extract-fn reconcile-fn axiom-fn embed-fn]} seams]
+  (let [{:keys [model-extract-fn reconcile-fn axiom-fn embed-fn]} seams
+        ;; CQ-1 — the cost-guard epsilon (caller-overridable; default from config).
+        futility-epsilon (or futility-epsilon (:futility-epsilon default-evolver-config))]
     (case route
       (:extract :model)
       ;; re-run the per-source pipeline (re-model + re-extract) → re-land + re-embed.
@@ -1286,7 +1772,31 @@
                      :pipeline-sheet-id pipeline-sheet-id :model model :resilient? resilient?})]
         (if (not= :success (:status mx))
           {:status :failed :closed route :error (:error mx) :stage :model-extract}
-          (let [rc ((or reconcile-fn delegate-reconcile!)
+          ;; CQ-1 — the PRE-RECONCILE futility gate. The extract's drafts already
+          ;; carry GC-1-canonical URIs (canonicalize-drafts runs INSIDE the extract
+          ;; sheet), so the new-distinct-URI fraction vs the CURRENT graph is a valid
+          ;; canonical-space measure. `graph-concept-uris` is the loop's pre-close
+          ;; snapshot (before the extract could land anything); if absent, read the
+          ;; current projection (production model-extract does NOT land, so a fresh
+          ;; read is the same set). When the fraction is below the cost-guard epsilon
+          ;; the re-extract is a near-total RE-MINT that cannot answer the :extract CQ
+          ;; — SKIP the reconcile (the ~18min dominant cost) AND the embed, and return
+          ;; :futile? so the loop marks the CQ unanswerable without re-gating.
+          (let [draft-uris (into #{} (keep :uri) (:concept-drafts mx))
+                graph-uris (or graph-concept-uris
+                               (into #{} (map :uri) (rm/get-concepts ctx {:ontology-id ontology-id})))
+                new-uris (set/difference draft-uris graph-uris)
+                new-count (count new-uris)
+                draft-count (count draft-uris)
+                new-fraction (if (pos? draft-count) (/ (double new-count) draft-count) 0.0)
+                futile? (or (zero? draft-count) (< new-fraction futility-epsilon))]
+           (if futile?
+             {:status :ok :closed route :futile? true
+              :new-concept-uris new-count
+              :draft-concept-uris draft-count
+              :new-concept-fraction new-fraction
+              :reconcile-status :skipped-futile}
+             (let [rc ((or reconcile-fn delegate-reconcile!)
                     ctx {:ontology-id ontology-id
                          :concept-drafts (:concept-drafts mx)
                          :relationship-drafts (:relationship-drafts mx)
@@ -1304,7 +1814,7 @@
               ;; history entry is forensically readable without the giant
               ;; node-execution events.
               (some? (:error rc))
-              (assoc :reconcile-error (bounded-error-str (:error rc)))))))
+              (assoc :reconcile-error (bounded-error-str (:error rc)))))))))
 
       :reconcile
       ;; re-link the CURRENT graph (no new extraction — connect what is already
@@ -1372,15 +1882,25 @@
                source-uri-sets held-candidate-axioms held-model-spec held-embed-fields
                max-containers max-windows
                gate-fn route-fn model-extract-fn reconcile-fn axiom-fn embed-fn]}]
-  (let [{:keys [max-iterations]} (merge default-evolver-config evolver-config)
+  (let [{:keys [max-iterations futility-epsilon]} (merge default-evolver-config evolver-config)
         gate-fn (or gate-fn run-cq-gate!)
         route-fn (or route-fn route-decision!)
         seams {:model-extract-fn model-extract-fn :reconcile-fn reconcile-fn
                :axiom-fn axiom-fn :embed-fn embed-fn}
-        graph-size (fn [] (let [cs (count (rm/get-concepts ctx {:ontology-id ontology-id}))
-                                rs (count (filterv #(= ontology-id (:ontology-id %))
-                                                   (rm/get-relationships ctx)))]
-                            (+ cs rs)))
+        ;; SL-B6 — the PROGRESS signal must reflect GENUINE new entity data toward
+        ;; the failing CQ, NOT raw graph-size count churn. The old signal counted
+        ;; (concepts + relationships): a focal re-extract aimed at a CQ whose data
+        ;; the source LACKS still re-emits edges / re-mints URIs, so the raw count
+        ;; ticked up with ZERO new distinct entity → the loop read it as "grew" and
+        ;; burned every iteration on slow full re-extracts. We snapshot the set of
+        ;; DISTINCT concept URIs instead (exact-URI re-mints collapse — they add no
+        ;; member); relationships are OUT of the futility signal (an idempotent /
+        ;; re-linked edge is not new entity data). See `made-progress?` below.
+        distinct-concept-uris (fn [] (into #{} (map :uri)
+                                           (rm/get-concepts ctx {:ontology-id ontology-id})))
+        ;; the set of still-failing CQ texts a gate reports (fail/unknown = a gap).
+        failing-cq-texts (fn [gate] (into #{} (map :cq-text)
+                                          (dt/failing-cq-verdicts (:evaluated gate))))
         ;; the initial gate over the freshly-built graph.
         initial (gate-fn ctx {:ontology-id ontology-id :judge-fn judge-fn})]
     (loop [iteration 0
@@ -1430,7 +1950,8 @@
           ;; re-gate. One CQ per iteration (the most-actionable gap), budget-bounded.
           (let [failing (first targetable)
                 cq-text (:cq-text failing)
-                before (graph-size)
+                before-uris (distinct-concept-uris)
+                before-failing (failing-cq-texts gate)
                 routed (route-fn ctx {:route-sheet-id route-sheet-id
                                       :failing-cq (str cq-text)
                                       :graph-health (:graph-health gate)})
@@ -1456,28 +1977,68 @@
                                 :held-candidate-axioms held-candidate-axioms
                                 :held-model-spec held-model-spec
                                 :held-embed-fields held-embed-fields
-                                :seams seams})
-                    after (graph-size)
-                    graph-grew? (> after before)
-                    ;; UNANSWERABLE detection (honest negative): a focused close
-                    ;; aimed at THIS CQ supplied NO new graph data → the source
-                    ;; genuinely lacks what it needs. Mark it unanswerable so the
-                    ;; loop stops chasing it.
-                    newly-unanswerable (if (and (= :ok (:status close)) graph-grew?)
-                                         #{} #{cq-text})
-                    unanswerable' (into unanswerable newly-unanswerable)
-                    next-gate (if graph-grew?
-                                (gate-fn ctx {:ontology-id ontology-id :judge-fn judge-fn})
-                                gate)
-                    entry {:iteration (inc iteration)
-                           :failing-cq cq-text
-                           :route route
-                           :route-reasoning (:reasoning routed)
-                           :close-status (:status close)
-                           :graph-grew? graph-grew?
-                           :before before :after after
-                           :newly-unanswerable (vec newly-unanswerable)}]
-                (recur (inc iteration) next-gate (conj history entry) unanswerable')))))))))
+                                ;; CQ-1 — the PRE-close graph URI snapshot (taken BEFORE
+                                ;; the extract could land) is the futility baseline; the
+                                ;; epsilon is the cost-guard. The focal-close's :extract
+                                ;; route compares the drafts against THIS set and skips a
+                                ;; futile reconcile.
+                                :graph-concept-uris before-uris
+                                :futility-epsilon futility-epsilon
+                                :seams seams})]
+                (if (:futile? close)
+                  ;; CQ-1 — the focal :extract close was a near-total RE-MINT: the
+                  ;; reconcile+embed were SKIPPED (nothing landed). Treat it as the B6
+                  ;; NO-PROGRESS honest-negative WITHOUT re-gating (nothing changed):
+                  ;; mark the CQ unanswerable so the loop stops chasing data the source
+                  ;; lacks, rather than paying another ~18min futile reconcile.
+                  (let [unanswerable' (conj unanswerable cq-text)
+                        entry {:iteration (inc iteration)
+                               :failing-cq cq-text
+                               :route route
+                               :route-reasoning (:reasoning routed)
+                               :close-status (:status close)
+                               :futile? true
+                               :made-progress? false
+                               :graph-grew? false
+                               :new-concept-uris (:new-concept-uris close)
+                               :newly-unanswerable [cq-text]}]
+                    (recur (inc iteration) gate (conj history entry) unanswerable'))
+                  (let [after-uris (distinct-concept-uris)
+                        ;; SL-B6 — re-gate ALWAYS (not only on a raw-count bump) so a
+                        ;; verdict flip is observable even from a close that added no
+                        ;; new concept (an :axiom/:reconcile close that links EXISTING
+                        ;; entities can move a verdict). The re-gate is a projection
+                        ;; read, cheap relative to a focal re-extract.
+                        next-gate (gate-fn ctx {:ontology-id ontology-id :judge-fn judge-fn})
+                        after-failing (failing-cq-texts next-gate)
+                        ;; PROGRESS = GENUINE new data toward the objective:
+                        ;;  - a NEW DISTINCT concept URI landed (re-mints collapse — no
+                        ;;    new member), OR
+                        ;;  - some CQ moved OUT of the failing set (verdict → pass).
+                        ;; Relationships are intentionally NOT in this signal.
+                        new-concept? (boolean (seq (set/difference after-uris before-uris)))
+                        verdict-improved? (boolean (seq (set/difference before-failing after-failing)))
+                        made-progress? (and (= :ok (:status close))
+                                            (or new-concept? verdict-improved?))
+                        ;; UNANSWERABLE detection (honest negative): a focused close
+                        ;; aimed at THIS CQ supplied NO new distinct entity AND moved no
+                        ;; verdict → the source genuinely lacks what it needs. Mark it
+                        ;; unanswerable so the loop stops chasing it (rather than burning
+                        ;; the budget on repeat full re-extracts that only re-mint).
+                        newly-unanswerable (if made-progress? #{} #{cq-text})
+                        unanswerable' (into unanswerable newly-unanswerable)
+                        entry {:iteration (inc iteration)
+                               :failing-cq cq-text
+                               :route route
+                               :route-reasoning (:reasoning routed)
+                               :close-status (:status close)
+                               :made-progress? made-progress?
+                               :new-concept? new-concept?
+                               :verdict-improved? verdict-improved?
+                               :concepts-before (count before-uris)
+                               :concepts-after (count after-uris)
+                               :newly-unanswerable (vec newly-unanswerable)}]
+                    (recur (inc iteration) next-gate (conj history entry) unanswerable')))))))))))
 
 ;; =============================================================================
 ;; run-evolver-pipeline! — the SHARED per-source subbehavior pipeline (survey →
@@ -1635,9 +2196,16 @@
                            ;; goal's facets (any residual uncovered CQ is surfaced in
                            ;; the :selection-report, feeding the STEP-6 CQ-gate loop).
                            ;; nil/empty CQs → today's take-cap (back-compat).
-                           sel (select-fn ctx {:source src :goal goal :model model
+                           sel (select-fn ctx {:ontology-id ontology-id
+                                               :source src :goal goal :model model
                                                :max-containers max-containers
-                                               :competency-questions (:competency-questions derive)})
+                                               :competency-questions (:competency-questions derive)
+                                               ;; SL-A3 — thread the SAME graph-context
+                                               ;; snapshot (already computed above for the
+                                               ;; Model — no extra scan) so cross-source
+                                               ;; subordinate ride-along can resolve a parent
+                                               ;; entity landed by an earlier source.
+                                               :graph-context graph-context})
                            mx (model-extract-fn
                                ctx {:source src :goal goal :profile profile
                                     :vocabulary vocab
@@ -1650,6 +2218,10 @@
                                     ;; MT-2 — thread the selected containers into Extract
                                     ;; (nil → the orchestrator falls back to take-cap).
                                     :selected-containers (:selected-containers sel)
+                                    ;; SL-A2 — thread SL-A1's REFERENCE SIGNAL so the Model
+                                    ;; gets it (+ the derived treatment proposal) as evidence
+                                    ;; and the grain-floor gate binds on the measured role.
+                                    :reference-signal (:reference-signal sel)
                                     :pipeline-sheet-id pipeline-sheet-id
                                     :model model :resilient? resilient?})]
                        ;; MS-2 — the reconcile/axiom/embed returns are CAPTURED per
@@ -1736,6 +2308,23 @@
                        ctx {:ontology-id ontology-id :model model
                             :reconcile-fn reconcile-fn :source-uri-sets source-uri-sets
                             :model-specs (keep :model-spec per-source)})
+                      ;; --- STEP 4.7: URI-S2b — the deterministic VALUE-BASED
+                      ;;     RECOVERY NET (the safety net BELOW S-2a). Now that
+                      ;;     EVERY source has landed + reconciled (and the spine
+                      ;;     ran), a `:no-entity-type`-degraded concept may still
+                      ;;     carry an entity's keying VALUE. Compute the URI-S1
+                      ;;     single-field keying index from the SAME aggregated
+                      ;;     model-specs, and for each degraded concept whose
+                      ;;     recovered value byte-matches an EXISTING canonical
+                      ;;     entity URI `<entity-type>/<value>`, record a `:same-as`
+                      ;;     equivalence into that entity via the EXISTING
+                      ;;     record-equivalence path. No fabrication — a degraded
+                      ;;     concept matching no entity is SURFACED. Additive /
+                      ;;     global — default no-op on an empty index.
+                      value-recovery-report
+                      (land-value-based-recovery!
+                       ctx {:ontology-id ontology-id
+                            :model-specs (keep :model-spec per-source)})
                       ;; --- STEP 5: build! (deterministic skeleton — dedup +
                       ;;             S15 exit-criterion over the landed graph) ---
                       build-result (build-fn ctx (cond-> {:ontology-id ontology-id
@@ -1788,6 +2377,10 @@
                     ;; GC-10 Fix B2 — surface the family↔detail hierarchy bridging
                     ;; report (edge-count + honest truncation) so it is observable.
                     :hierarchy-report hierarchy-report
+                    ;; URI-S2b — surface the value-based recovery net's report
+                    ;; (recovered-count + surfaced degraded concepts) so the
+                    ;; reconcile-time recovery is OBSERVABLE, not a silent step.
+                    :value-recovery-report value-recovery-report
                     ;; MT-2 — surface the per-source survey-driven SELECTION reports
                     ;; (containers-total vs selected + drop reasons + rank-degraded)
                     ;; so the dropped noise + any LLM-rank degrade is OBSERVABLE, not a

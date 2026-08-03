@@ -213,9 +213,13 @@
 ;; =============================================================================
 
 (def contract-operations
-  "The four logical operations of the uniform container contract (see the ns
-   docstring for the full shapes). Format-agnostic — the names a consumer calls."
-  #{:list-containers :sample-rows :stream-all :relations})
+  "The logical operations of the uniform container contract (see the ns docstring
+   for the full shapes). Format-agnostic — the names a consumer calls. `:count-rows`
+   reports a container's TOTAL row cardinality WITHOUT loading it (a COUNT(*) for
+   sql, a line-count for csv, a <row>-element count for excel) — the cheap true-count
+   the bounded shape sampler needs to place a starvation-proof stratified sample and
+   to report an honest cardinality."
+  #{:list-containers :sample-rows :stream-all :relations :count-rows})
 
 (def ^:private contract->tool-symbol
   "DECLARATION: for each structured format, which EXISTING per-format tool
@@ -238,14 +242,17 @@
   {:sql   {:list-containers 'list-tables
            :sample-rows     'sample-rows
            :stream-all      'stream-all
+           :count-rows      'count-rows
            :relations       'foreign-keys}
    :csv   {:list-containers nil           ; single-container — synthesized below
            :sample-rows     'sample-rows
            :stream-all      'stream-all
+           :count-rows      'count-rows
            :relations       nil}          ; crosswalk hints ride on peek-columns
    :excel {:list-containers 'excel-dir-sheets ; or list-sheets for one workbook
            :sample-rows     'sample-rows  ; POSITIONAL today — keyed in MC-2
            :stream-all      'stream-all   ; POSITIONAL today — keyed in MC-2
+           :count-rows      'count-rows
            :relations       nil}})        ; CONNECT-2 builds it directly over the
                                           ; source path (make-excel-relations-fn) —
                                           ; a shared-key cross-sheet heuristic, not a
@@ -374,6 +381,21 @@
                             (fn stream-all
                               ([container] (per-row-call fmt raw container {}))
                               ([container opts] (per-row-call fmt raw container (or opts {})))))
+         ;; CQ-2 — the cheap TRUE row-count per container (no data load). The raw
+         ;; per-format count tool takes NO opts, only the container's addressing:
+         ;; csv is 0-arg (single file), sql takes the table name, excel takes the
+         ;; workbook :path + :sheet. Returns the raw `{:row-count N …}` map verbatim.
+         :count-rows      (when-let [raw (tool-fn :count-rows)]
+                            (fn count-rows [container]
+                              (case fmt
+                                :csv   (raw)
+                                :sql   (raw (container-name container))
+                                :excel (let [m     (when (map? container) container)
+                                             wpath (or (:path m) path)
+                                             sheet (or (:sheet m) (:name m)
+                                                       (container-name container))]
+                                         (raw wpath sheet))
+                                (raw))))
          ;; CONNECT-2 — excel exposes a shared-key cross-sheet relations op (built
          ;; over the whole source path, not a single per-sheet tool symbol), so
          ;; MC-6's cross-container edge-derivation fires for O*NET (it was nil). sql

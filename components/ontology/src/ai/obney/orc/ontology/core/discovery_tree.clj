@@ -89,6 +89,7 @@
             [ai.obney.grain.command-processor-v2.interface :as cp]
             [ai.obney.grain.read-model-processor-v2.interface :as rmp]
             [ai.obney.grain.time.interface :as time]
+            [clojure.set :as set]
             [clojure.string :as str]))
 
 ;; =============================================================================
@@ -1827,7 +1828,9 @@
   [ctx ontology-id]
   (->> (rm/get-concepts ctx {:ontology-id ontology-id})
        (mapv (fn [c]
-               (cond-> (select-keys c [:uri :label :description :type])
+               ;; K2 — carry :kind so the whole-graph reconcile candidate is
+               ;; kind-aware (byte-parity with draft-light / blocking-index).
+               (cond-> (select-keys c [:uri :label :description :type :kind])
                  (seq (:broader c)) (assoc :broader (vec (:broader c))))))))
 
 (defn graph-exists?
@@ -1905,6 +1908,100 @@
   (java.util.UUID/nameUUIDFromBytes
    (.getBytes (str "dt7-cross-source-alignment:" ontology-id) "UTF-8")))
 
+(defn- delta-candidate-pairs
+  "W5-S2 — DELTA-SCOPED candidate-pair generation for the accretion hot path.
+   O(change × bucket), NOT O(graph): instead of re-signing + re-banding EVERY
+   in-scope concept per source (`dedup/lsh-candidate-pairs`), it judges only the
+   NEW concepts' bucket NEIGHBORHOODS via the persisted W5-S1
+   `:ontology/blocking-index`, then hydrates the actual cascade-input light
+   concepts from the PROJECTION.
+
+   The load-bearing correctness subtlety: the blocking index's `:by-uri` folds
+   CONCEPT events only, so its light `:broader` MISSES `skos:broader` EDGE-sourced
+   broader — whereas the concepts projection (what `current-graph-concepts` reads,
+   `read_models.clj`) FOLDS those edges into `:broader`. The T1 disjointness guard
+   (`dedup/prefilter-verdict` → `disjoint-under-axioms?`) reads `:broader`, so
+   feeding the INDEX's light concepts to the cascade would DIVERGE from the
+   whole-graph path on any concept carrying an edge-sourced broader. Therefore the
+   index is used for NEIGHBORHOOD DISCOVERY ONLY (which URIs are candidates —
+   O(bucket)); the actual light concepts are HYDRATED from the projection via
+   `get-concept-by-uri` point lookups on just the delta ∪ neighbor URIs (the SAME
+   section-scoped projection + SAME coercion `current-graph-concepts` uses),
+   guaranteeing `:broader` (and every field) matches the whole-graph path exactly
+   while staying O(change) (point lookups on the delta+neighbors, no whole-graph
+   scan / re-block).
+
+   Emits `[light-a light-b]` pairs with `a-uri < b-uri` — the SAME shape
+   `lsh-candidate-pairs` emits — for every unordered {delta-uri, neighbor-uri}
+   pair (deduped; a delta-vs-delta pair counts once). Every pair TOUCHES a delta
+   URI (the only pairs the accretion changed); pre-existing-vs-pre-existing pairs
+   were already judged in the pass that landed them. Feeds `prefilter-verdict` +
+   the per-survivor `:ontology/run-dedup-cascade` command UNCHANGED."
+  [ctx ontology-id delta-uris]
+  (let [index (rmp/project ctx :ontology/blocking-index)
+        delta (set delta-uris)
+        ;; (1) O(bucket) neighborhood discovery. Only the mate URIs are read off
+        ;; the index — its light concepts' :broader may miss edge-sourced broader,
+        ;; so they are NEVER trusted as cascade input (hydrated from the projection
+        ;; below). Collect the UNORDERED candidate pair URI-set (a delta-vs-delta
+        ;; pair, seen from either endpoint's neighborhood, dedups to ONE set entry).
+        ;; W5-S2 SCALE FIX — apply the SAME bounds `lsh-candidate-pairs` applies,
+        ;; so the delta path is bounded exactly like the whole-graph path it
+        ;; replaced (uncapped, a delta concept whose label band-collides with
+        ;; thousands of existing concepts produced an unbounded neighborhood →
+        ;; the prefilter ran on far more than the old 2M ceiling → the accretion
+        ;; reconcile burned its whole timeout). Per-neighborhood cap
+        ;; (`default-max-pairs-per-bucket`, 1000 mates/delta-concept) + total cap
+        ;; (`default-max-candidate-pairs`, 2M). Verdict-invariance vs the whole-
+        ;; graph path holds while the caps do NOT bite (the S2 gate); at scale
+        ;; BOTH paths are the same recall-limited approximation (the old path's
+        ;; accepted trade-off), so the bound is consistent, not a new drop.
+        max-per   dedup/default-max-pairs-per-bucket
+        max-total dedup/default-max-candidate-pairs
+        pair-uris (reduce
+                   (fn [acc d]
+                     (if (>= (count acc) max-total)
+                       (reduced acc)
+                       (let [[_ mates] (rm/candidate-neighborhood index ontology-id d)]
+                         (reduce (fn [a mate]
+                                   (let [n (:uri mate)]
+                                     (cond-> a (not= n d) (conj #{d n}))))
+                                 acc
+                                 (take max-per mates)))))
+                   #{}
+                   delta)
+        _ (when (>= (count pair-uris) max-total)
+            (println ">>> W5 delta-candidate-pairs: total candidate-pair cap"
+                     max-total "reached over" (count delta)
+                     "delta concepts — bounded like lsh-candidate-pairs (recall trade-off surfaced)"))
+        ;; (2) HYDRATE every URI in (delta ∪ neighbors) to its PROJECTION light
+        ;; concept — the SAME section-scoped read + SAME coercion
+        ;; `current-graph-concepts` performs, so :broader (edge-sourced included)
+        ;; and every field match the whole-graph path byte-for-byte. Point lookups
+        ;; on the delta+neighbors only — O(change), not a whole-graph scan.
+        needed (reduce into #{} pair-uris)
+        hydrated (persistent!
+                  (reduce
+                   (fn [m uri]
+                     (if-let [c (rm/get-concept-by-uri ctx uri {:ontology-id ontology-id})]
+                       (assoc! m uri
+                               (cond-> (select-keys c [:uri :label :description :type :kind])
+                                 (seq (:broader c)) (assoc :broader (vec (:broader c)))))
+                       m))
+                   (transient {})
+                   needed))]
+    ;; (3) emit [a b] light-concept pairs, a-uri < b-uri (lsh-candidate-pairs'
+    ;; emitted order). A pair whose endpoint failed to hydrate (a URI in the index
+    ;; but not the scoped projection) is dropped rather than fed a nil concept.
+    (into []
+          (keep (fn [uri-set]
+                  (let [[u1 u2] (vec uri-set)
+                        [lo hi] (if (neg? (compare u1 u2)) [u1 u2] [u2 u1])
+                        a (get hydrated lo)
+                        b (get hydrated hi)]
+                    (when (and a b) [a b]))))
+          pair-uris)))
+
 (defn reconcile-graph!
   "DT7 — the graph-level cross-source reconciliation pass (PRD M5).
 
@@ -1964,13 +2061,27 @@
    Idempotent by construction (the load-bearing seam): re-running merges / no-ops
    (re-mint of a shared URI is a projection no-op; an S08 equivalence pair is a
    set, so re-assertion is a set no-op) — it does NOT duplicate."
-  [ctx {:keys [ontology-id source-uri-sets alignment-ontology-id llm-budget]
+  [ctx {:keys [ontology-id source-uri-sets alignment-ontology-id llm-budget
+               delta-uris]
         :or {llm-budget 0}}]
   (when-not ontology-id
     (throw (ex-info "reconcile-graph! requires :ontology-id (the granted scope)"
                     {:params {:ontology-id ontology-id}})))
   (let [alignment-ontology-id (or alignment-ontology-id
                                   (default-alignment-section-id ontology-id))
+
+        ;; W5-S2 — the accretion path (`:delta-uris` supplied) generates candidate
+        ;; pairs DELTA-scoped (O(change)) instead of re-blocking the whole graph.
+        ;; The V18 pass below can auto-mint IMPLIED endpoints (their own concept-
+        ;; created events → they enter the graph + the blocking index); a freshly-
+        ;; implied concept must participate in THIS source's dedup, so its URI has
+        ;; to be in the delta set. Snapshot the pre-V18 concept URIs so the V18
+        ;; mints (the URIs that appear AFTER the pass) can be UNIONED into the
+        ;; effective delta below — a missed V18-implied concept would be a coverage
+        ;; gap (the delta path would never query its bucket neighborhood).
+        delta? (some? delta-uris)
+        pre-v18-uris (when delta?
+                       (set (map :uri (current-graph-concepts ctx ontology-id))))
 
         ;; --- V18: reconcile referential integrity over the CURRENT graph FIRST.
         ;;     A cross-source edge can reference an endpoint a DIFFERENT source
@@ -1988,6 +2099,15 @@
         relationships (filterv #(= ontology-id (:ontology-id %))
                                (rm/get-relationships ctx))
         concept-uris (set (map :uri concepts))
+
+        ;; W5-S2 — the effective delta for delta-scoped pair generation: the
+        ;; caller-supplied new URIs PLUS any endpoints the V18 pass just auto-
+        ;; minted (URIs present now that were absent pre-V18). Union guarantees a
+        ;; V18-implied concept's bucket neighborhood is judged, same as the whole-
+        ;; graph path would. Nil when no delta was supplied (whole-graph fallback).
+        effective-delta (when delta?
+                          (set/union (set delta-uris)
+                                     (set/difference concept-uris pre-v18-uris)))
 
         ;; --- S03: ensure the alignment section exists so cross-source
         ;;     equivalences register against a real section (idempotent: the
@@ -2018,7 +2138,17 @@
         ;; LSH/MinHash blocker the intra-source dedup-stage uses (no forked
         ;; similarity notion). Project the S07 disjointness ONCE (project-once
         ;; discipline — not per pair).
-        pairs (dedup/lsh-candidate-pairs concepts)
+        ;; W5-S2 — the KEYSTONE SWAP. On the accretion path (`:delta-uris`
+        ;; supplied) generate candidate pairs DELTA-scoped via the persisted W5-S1
+        ;; blocking index (O(change) — no whole-graph re-block); hydrate the light
+        ;; concepts from the PROJECTION so :broader (edge-sourced included) matches
+        ;; the whole-graph verdicts exactly. On the standalone / greenfield path
+        ;; (no `:delta-uris`) keep the whole-graph re-block verbatim (backward-
+        ;; compatible). Everything downstream — prefilter, cascade, accumulated-
+        ;; evidence fold — is UNTOUCHED; W5-S2 changes only pair GENERATION.
+        pairs (if effective-delta
+                (delta-candidate-pairs ctx ontology-id effective-delta)
+                (dedup/lsh-candidate-pairs concepts))
         disjointness (or (get-in (rmp/project ctx :ontology/axioms)
                                  [ontology-id :disjointness])
                          {})

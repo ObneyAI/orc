@@ -39,6 +39,35 @@
                outputs)))
 
 ;; =============================================================================
+;; W6: Throwable guard — diagnosable error message for fire-and-forget futures
+;; =============================================================================
+;;
+;; The node-executor processors run their work in fire-and-forget futures. When
+;; a worker throws, the future's catch converts the throwable into an honest
+;; :sheet/fail-node-execution so the tick COMPLETES (as a failure) instead of
+;; dying silently and hanging the sync waiter. The catch is `Throwable` (not
+;; just `Exception`) so an ERROR — OutOfMemoryError, StackOverflowError — is
+;; ALSO converted rather than escaping into the void (the run-10 OOM incident:
+;; an Error escaped a `catch Exception` future and the run read as a hang).
+;;
+;; The message must be DIAGNOSABLE: an ordinary Exception keeps its bare
+;; (.getMessage) verbatim (backward-compat), but an Error — whose (.getMessage)
+;; is frequently nil — is prefixed with the throwable CLASS so an OOM
+;; node-failure SAYS it was an OOM instead of surfacing a bare nil.
+
+(defn- throwable->error-message
+  "Build the :error string for a fail-node-execution emitted from a
+   fire-and-forget node-executor future. An ordinary Exception keeps its bare
+   message (today's behavior, verbatim); an Error (OOM / stack overflow / bare
+   Error) is qualified with its class name so the failure is diagnosable."
+  [^Throwable t]
+  (let [msg (.getMessage t)]
+    (if (instance? Exception t)
+      msg
+      (str (.getName (class t))
+           (when msg (str ": " msg))))))
+
+;; =============================================================================
 ;; LLM Call Budget Tracking (Opt-in Only)
 ;; =============================================================================
 ;;
@@ -1041,7 +1070,19 @@
             ;; Works at any depth: composites resolve leaves through the same
             ;; per-tick context.
             tool-context (:tool-context (rm/get-tick-execution-context context tick-id))
-            leaf-context (cond-> context
+            ;; SL-B5: thread the streaming correlation keys onto the context
+            ;; handed to execute-leaf -> execute-code. A long-lived :code node
+            ;; (the windowed reconcile) that makes durable progress via STORE
+            ;; events but emits NO stream envelopes would otherwise be invisible
+            ;; to the PW-1 progress watchdog and false-cancelled as a stall.
+            ;; With :tick-id in ctx the node can emit a live progress heartbeat
+            ;; per committed unit (`streaming/emit! (:tick-id ctx) ...`) so the
+            ;; watchdog SEES the progress. Additive/backward-compatible: existing
+            ;; leaves that ignore these keys are byte-identical.
+            leaf-context (cond-> (assoc context
+                                        :tick-id tick-id
+                                        :sheet-id sheet-id
+                                        :node-id node-id)
                            tool-context (assoc :tool-context tool-context))
             ;; Use provider from context, fall back to default, or use mock if nil
             provider (or dscloj-provider *default-dscloj-provider*)
@@ -1182,16 +1223,18 @@
                                     :usage usage}
                              (seq input-profile)
                              (assoc :input-profile input-profile)))))))))
-            ;; WS-2a: catch Throwable (not just Exception) so a block signal
+            ;; WS-2a + W6: catch Throwable (not just Exception) so a block signal
             ;; that escapes execute-code's own catch (e.g. thrown from an :ai
             ;; leaf or fn resolution) still COMPLETES the node :blocked rather
             ;; than dying in the future and hanging the tick. Preserves today's
-            ;; behavior for everything else: an ordinary Exception -> :failure;
-            ;; a non-blocking Error/Throwable -> re-thrown exactly as before
-            ;; (it escaped the future previously too — no new swallowing).
+            ;; behavior for a block (-> :blocked) and an ordinary Exception (->
+            ;; :failure with the bare message). W6: a non-blocking Error (OOM /
+            ;; stack overflow) is NO LONGER re-thrown into the void — it too
+            ;; becomes an honest :sheet/fail-node-execution (with the throwable
+            ;; class named so the failure is diagnosable), so a worker death
+            ;; surfaces as a FAILED NODE, not a silent hang.
             (catch Throwable t
-              (cond
-                (block/blocking-condition? t)
+              (if (block/blocking-condition? t)
                 (cp/process-command
                   (assoc context :command
                          {:command/id (random-uuid)
@@ -1203,8 +1246,6 @@
                           :status :blocked
                           :writes {}
                           :block-payload (block/block-payload t)}))
-
-                (instance? Exception t)
                 (cp/process-command
                   (assoc context :command
                          {:command/id (random-uuid)
@@ -1213,9 +1254,7 @@
                           :sheet-id sheet-id
                           :tick-id tick-id
                           :node-id node-id
-                          :error (.getMessage t)}))
-
-                :else (throw t)))))))
+                          :error (throwable->error-message t)}))))))))
         ;; Return nil - completion will be handled by the future via process-command
         nil))))
 
@@ -1395,7 +1434,11 @@
                          ;; Propagate :usage (including :by-node from Phase 2)
                          ;; so per-node detail bubbles up to the parent tick.
                          (seq usage) (assoc :usage usage)))))
-            (catch Exception e
+            ;; W6: catch Throwable (not just Exception) so an Error (OOM / stack
+            ;; overflow) in this fire-and-forget worker becomes an honest
+            ;; fail-node-execution (with the throwable class named) rather than
+            ;; escaping the future silently and hanging the tick.
+            (catch Throwable t
               (cp/process-command
                 (assoc context :command
                        {:command/id (random-uuid)
@@ -1404,7 +1447,7 @@
                         :sheet-id sheet-id
                         :tick-id tick-id
                         :node-id node-id
-                        :error (.getMessage e)})))))
+                        :error (throwable->error-message t)})))))
         nil))))
 
 ;; =============================================================================
@@ -1517,7 +1560,11 @@
                          (assoc :inputs (merge read-inputs exec-context))
                          (:error result) (assoc :error (:error result))))))
 
-            (catch Exception e
+            ;; W6: catch Throwable (not just Exception) so an Error (OOM / stack
+            ;; overflow) in this fire-and-forget worker becomes an honest
+            ;; fail-node-execution (with the throwable class named) rather than
+            ;; escaping the future silently and hanging the tick.
+            (catch Throwable t
               ;; Fail node execution (ORC pattern)
               (cp/process-command
                 (assoc context :command
@@ -1527,7 +1574,7 @@
                         :sheet-id sheet-id
                         :tick-id tick-id
                         :node-id node-id
-                        :error (.getMessage e)})))))
+                        :error (throwable->error-message t)})))))
         ;; Return nil - completion handled async via process-command
         nil))))
 
@@ -1640,7 +1687,11 @@
                         duration-ms (assoc :duration-ms duration-ms)
                         error (assoc :error error)
                         (seq exec-context) (assoc :inputs exec-context)))))
-            (catch Exception e
+            ;; W6: catch Throwable (not just Exception) so an Error (OOM / stack
+            ;; overflow) in this fire-and-forget worker becomes an honest
+            ;; fail-node-execution (with the throwable class named) rather than
+            ;; escaping the future silently and hanging the tick.
+            (catch Throwable t
               (cp/process-command
                (assoc context :command
                       {:command/id (random-uuid)
@@ -1649,7 +1700,7 @@
                        :sheet-id sheet-id
                        :tick-id tick-id
                        :node-id node-id
-                       :error (.getMessage e)})))))
+                       :error (throwable->error-message t)})))))
         ;; Return nil - completion handled by future
         nil)
 
@@ -2648,13 +2699,21 @@
             started-event (first (filter #(= :sheet/tree-tick-started (:event/type %))
                                          tick-events))
             start-ts (some-> started-event :event/timestamp)
-            ;; Query ALL completions across the event store (parent +
-            ;; any child sheets spawned during Phase 2). The timestamp
-            ;; filter scopes us to events emitted on or after this
-            ;; tick's start.
+            ;; Query completions across tick-ids (parent + any child sheets
+            ;; spawned during Phase 2) — but CURSOR-BOUNDED to this tick's
+            ;; lifetime via :after = the tree-tick-started event id (event
+            ;; ids are UUIDv7, so id order is time order and the store skips
+            ;; earlier events without decoding them). Without the cursor
+            ;; this read decodes EVERY completion the tenant ever recorded,
+            ;; on EVERY tick delivery, BEFORE the completion promise is
+            ;; delivered — on a multi-source accretion store that is
+            ;; minutes-to-hours of CPU and the waiting deref burns its whole
+            ;; budget (the 2026-07 pseo survey-hang root cause). The
+            ;; timestamp filter below stays as the semantic guard.
             all-completions (into [] (es/read event-store
                                       (cond-> {:types #{:sheet/node-execution-completed}}
-                                        tenant-id (assoc :tenant-id tenant-id))))]
+                                        tenant-id (assoc :tenant-id tenant-id)
+                                        started-event (assoc :after (:event/id started-event)))))]
         (->> all-completions
              (filter (fn [ev]
                        (let [ts (:event/timestamp ev)]
@@ -2938,8 +2997,15 @@
                               :node-traces node-traces}
                        version-number (assoc :version-number version-number)
                        (:error event) (assoc :error (:error event)))))
-            (catch Exception _e
-              ;; Log but don't fail — trace storage is best-effort
+            (catch Throwable _t
+              ;; Log but don't fail — trace storage is best-effort. W6: catch
+              ;; Throwable (not just Exception) so an Error (OOM / stack
+              ;; overflow) while building/storing the trace is swallowed as the
+              ;; best-effort contract intends, rather than escaping this
+              ;; fire-and-forget future to the default uncaught handler. This
+              ;; future does NOT gate a tick completion (it fires AFTER
+              ;; tree-tick-completed), so there is no fail-node-execution to
+              ;; emit here — the swallow is correct.
               nil)))
         ;; No events to emit directly
         nil))))

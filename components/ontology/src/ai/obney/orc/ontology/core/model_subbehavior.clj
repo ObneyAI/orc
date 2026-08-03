@@ -154,6 +154,14 @@
     [:vector {:description "The entity types discovered in this source"}
      [:map {:closed false}
       [:type {:optional true} [:string {:description "The entity type name, e.g. Occupation"}]]
+      ;; W2a (ADR-0003) — the DECLARED entity/observation marker. A concrete string
+      ;; :enum (exactly like :grain-strategy below): a bare keyword / :any would
+      ;; arrive as raw text and not parse (the C1 per-field rule). ABSENT is treated
+      ;; as "entity" (behavior-preserving — every existing spec stays an entity). An
+      ;; "observation" declares its :uri-keying-fields ARE the coarse grain-tuple (the
+      ;; qualifier dimensions that identify ONE observation), so canonicalize-drafts
+      ;; collapses row-grain drafts to that grain (the pseo row-explosion fix).
+      [:kind {:optional true} [:enum "entity" "observation"]]
       [:uri-keying-fields {:optional true}
        [:vector {:description "Column name(s) that uniquely identify this entity"} :string]]
       ;; PROTOTYPE — string :enum (not :any / bare keyword): the model emits a QUOTED
@@ -421,18 +429,81 @@
        "as their own nodes), optionally plus a period/time qualifier. A category/"
        "level/element/band that merely LABELS or SLICES ONE subject's own measures "
        "is NOT a second entity and does NOT qualify.\n"
-       "  - ONLY when BOTH hold: model ONE Observation entity type whose ONE instance "
-       "is ONE grain-tuple (its `:uri-keying-fields` are the COMBINATION of the two "
-       "dimension keys, so each distinct pair is one node — NOT one node per raw row, "
-       "NOT a cross-product of unrelated values). Its numeric MEASURES ride as "
-       "native-number `:attributes`; its two ENTITY-dimensions become EDGES to the "
-       "EXISTING entities from `graph-context` (match them by meaning/key — do NOT "
-       "re-mint them). Any period/band qualifier rides as an attribute on the "
-       "observation, not as its own node.\n"
+       "  - ONLY when BOTH hold: model ONE Observation entity type — MARK it "
+       "`:kind \"observation\"` (a plain entity omits `:kind` / uses "
+       "`\"entity\"`). Its ONE instance is ONE grain-tuple, so its "
+       "`:uri-keying-fields` MUST be the DELIBERATE, COARSE grain-tuple: EXACTLY "
+       "the dimensions that identify one observation (the ones the goal's "
+       "questions distinguish), NOT every column and NOT the raw-row identity. "
+       "Choosing the grain-tuple TOO FINE (adding every qualifier column) mints one "
+       "node per raw row and fragments the graph — that is the failure to avoid; "
+       "when unsure, keep the grain COARSER. Any dimension you deliberately leave "
+       "OUT of the grain-tuple (a period/band/slice qualifier) is carried as a "
+       "qualifier `:attribute` on the observation, NOT as part of the key and NOT "
+       "as its own node. Its numeric MEASURES ride as native-number `:attributes`; "
+       "its two ENTITY-dimensions become EDGES to the EXISTING entities from "
+       "`graph-context` (match them by meaning/key — do NOT re-mint them).\n"
+       "  - LABEL each Observation from its GRAIN-TUPLE's HUMAN values (use the "
+       "source's name/label columns for those grain dimensions where present, "
+       "else the grain key values), composed so two observations reading the same "
+       "measures are DISTINGUISHABLE at a glance. The label is for LEGIBILITY "
+       "ONLY — identity is ALWAYS the grain-tuple URI, never the label.\n"
        "  - WHEN IN DOUBT, DO NOT REIFY. If EITHER condition is unclear, use the "
        "default (numbers as flat attributes on the one entity) or a plain edge (a "
        "pairing). A missed reification is a minor loss; an over-eager one fabricates "
        "one node per row and fragments the graph.\n"))
+
+(def subordination-evidence-key
+  "SL-A2 — the blackboard key carrying the deterministic SUBORDINATION EVIDENCE the
+   Model reads: the SL-A1 per-container reference signal (measured cross-container
+   foreign-key overlap + cardinality + role), the derived treatment PROPOSAL, and —
+   ONLY on a re-ask — the grain-floor feedback. Threaded IN by the central evolver;
+   OPTIONAL so the no-evidence path is behavior-preserving."
+  :subordination-evidence)
+
+(defn- subordination-evidence-block
+  "SL-A2 — present the deterministic subordination EVIDENCE to the Model. The Model
+   reads a `subordination-evidence` input carrying, per source container: its
+   measured ROLE (`:subordinate` = its rows reference an entity defined in another
+   container; `:referenced` = an entity/vocabulary others point at; `:standalone` =
+   independent), its outgoing foreign-key `:references`, its cardinality, and a
+   deterministic treatment `:treatment-proposal` (`:edge` / `:observation` /
+   `:vocabulary` / `:model-choice`). It is EVIDENCE + a strong DEFAULT — the Model
+   keeps full modeling freedom and MAY override a proposal WITH justification in its
+   reasoning — but a HARD grain floor binds: a container proven `:subordinate` may
+   NOT be modeled to mint at RAW-ROW grain (one node per row). The Model satisfies
+   the floor by ANY non-row grain: an `:edge` (a pairing between two entities is an
+   edge, not a node), a `:kind observation` with a deliberately COARSE grain-tuple, a
+   bounded controlled vocabulary (a plain entity keyed on a low-cardinality column),
+   or by folding the rows as attributes onto the referenced parent. Domain-agnostic
+   (#12): it names the measured role + proposal, never a source or a column list."
+  []
+  (str "\n\nSUBORDINATION EVIDENCE (measured — use it, you may override WITH reason):\n"
+       "  - You may be given a `subordination-evidence` input: for each source "
+       "container, its measured ROLE (`:subordinate` / `:referenced` / "
+       "`:standalone`), its measured foreign-key `:references` (which other "
+       "container's entity its rows point at), its cardinality, and a deterministic "
+       "treatment `:treatment-proposal`. Treat the proposal as a STRONG DEFAULT.\n"
+       "  - The proposal maps measured structure to a treatment: a container "
+       "spanning TWO OR MORE parents (fk-arity >= 2) → an EDGE; a subordinate "
+       "container carrying numeric MEASURES → a coarse-grain OBSERVATION; a single "
+       "foreign key + its own detail → your CALL (edge, coarse observation, or "
+       "vocabulary). A `:referenced` container (an entity others point at) is ALSO "
+       "your CALL: model it as the PRIMARY ENTITY (it mints normally) or, if it is a "
+       "small controlled hierarchy, a bounded VOCABULARY — it is never forced to "
+       "vocabulary.\n"
+       "  - You MAY override a proposal — but SAY WHY in your `reasoning`. What you "
+       "may NOT do is mint at RAW-ROW grain from a `:subordinate` container: its "
+       "rows are qualifiers of / relationships between / attributes of an entity "
+       "defined ELSEWHERE, so one node per row fragments the graph. Satisfy the "
+       "floor by ANY non-row grain — an edge, a `:kind observation` with a COARSE "
+       "grain-tuple, a bounded vocabulary (a plain entity keyed on a LOW-cardinality "
+       "column), or by folding the rows as attributes onto the referenced parent. A "
+       "`:standalone` or `:referenced` primary entity mints normally.\n"
+       "  - If a `:grain-floor-feedback` is present, a PRIOR attempt modeled a "
+       "subordinate container at raw-row grain: re-model exactly those containers at "
+       "a coarser grain (edge / coarse observation / vocabulary), keeping everything "
+       "else the same.\n"))
 
 (defn- output-framing
   "Spell out the `:llm` node's declared `:writes` for the model — `:reasoning`
@@ -489,6 +560,9 @@
    ;; GM-1 — model against the graph so far + the grain/reify principle (measures of a
    ;; grain reify as Observations IFF multi-subject-qualified; single-subject → flat).
    (grain-reify-block)
+   ;; SL-A2 — the measured subordination evidence + treatment proposal + the grain
+   ;; floor (a proven-subordinate container may not mint at raw-row grain).
+   (subordination-evidence-block)
    ;; The #13 reasoning-first output framing across the three write keys.
    (output-framing)))
 
@@ -569,7 +643,9 @@
             :instruction prompt
             ;; GC-6 — also read the shared discovered :vocabulary (when threaded in).
             ;; GM-1 — also read the :graph-context snapshot (when threaded in).
-            :reads [:goal :profile :vocabulary gcs/graph-context-key]
+            ;; SL-A2 — also read the subordination evidence + treatment proposal.
+            :reads [:goal :profile :vocabulary gcs/graph-context-key
+                    subordination-evidence-key]
             ;; #13 — :reasoning FIRST (chain-of-thought before the structured spec).
             :writes [:reasoning :model-spec :candidate-axioms]))
         body
@@ -620,6 +696,11 @@
          ;; evolver's pre-Model step). STRUCTURED so it crosses :delegate parsed;
          ;; [:maybe …] tolerates the empty-graph first-source path.
          gcs/graph-context-key [:maybe gcs/graph-context-schema]
+         ;; SL-A2 — the subordination EVIDENCE (reference signal + treatment proposal
+         ;; + optional grain-floor feedback), threaded IN by the central evolver.
+         ;; STRUCTURED so it crosses :delegate parsed; [:maybe …] tolerates the
+         ;; no-evidence path (behavior-preserving).
+         subordination-evidence-key [:maybe [:map {:closed false}]]
          :reasoning :string
          ;; C1 — STRUCTURED schemas for the map contracts that cross
          ;; :delegate; NEVER a bare :map (the :llm-node failure mode).

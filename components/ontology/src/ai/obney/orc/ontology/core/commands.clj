@@ -19,7 +19,7 @@
             [ai.obney.orc.ontology.core.dedup-cascade :as dedup]
             [ai.obney.orc.ontology.core.evidence :as evidence]
             [ai.obney.grain.event-store-v3.interface :as es :refer [->event]]
-            [ai.obney.grain.command-processor-v2.interface :refer [defcommand]]
+            [ai.obney.grain.command-processor-v2.interface :as cp :refer [defcommand]]
             [ai.obney.grain.read-model-processor-v2.interface :as rmp]
             [ai.obney.grain.time.interface :as time]
             [cognitect.anomalies :as anom]))
@@ -323,7 +323,10 @@
   [{{:keys [ontology-id uri label description scope broader indicators
             ;; S04 representation bundle additions
             labels comments comment see-also is-defined-by model-guidance
-            attributes]} :command
+            attributes
+            ;; K2 — the DECLARED :kind + canonical :type (both optional/additive).
+            kind]
+     concept-type :type} :command
     :keys [event-store]}]
   (let [concept-id (generate-uuid)
         now (now-str)
@@ -351,7 +354,11 @@
                 (seq see-also)      (assoc :see-also (vec see-also))
                 is-defined-by       (assoc :is-defined-by is-defined-by)
                 model-guidance      (assoc :model-guidance model-guidance)
-                (seq attributes)    (assoc :attributes attributes))})]}))
+                (seq attributes)    (assoc :attributes attributes)
+                ;; K2 — persist the declared kind + canonical type so the concept
+                ;; (graph + blocking index) self-describes. Optional/additive.
+                kind                (assoc :kind kind)
+                concept-type        (assoc :type concept-type))})]}))
 
 ;; S14 — record an ORSD spec revision for an ontology-id. Append-only,
 ;; mirroring the descriptions-event pattern:
@@ -379,6 +386,55 @@
       :body {:ontology-id ontology-id
              :body body
              :recorded-at (now-str)}})]})
+
+;; W1b — persist the per-container SHAPE verdict W1a's exact-stats classifier
+;; assigned. Pure observability: a future forensic reads the shape directly
+;; from the event log instead of re-inferring it. Emits ONE
+;; :ontology/container-shape-classified event tagged [:ontology ontology-id].
+;; Every body field except :ontology-id is optional and only landed when
+;; supplied (cond-> like record-ontology-metadata), so absent fields stay
+;; absent. `:header` / `:stats` are defensively capped to `container-shape-
+;; max-columns` so a pathologically wide container can't bloat the event; when
+;; the cap fires, `:columns-truncated` records how many columns were DROPPED
+;; (honest surface — never a silent drop).
+(def ^:private container-shape-max-columns
+  "Defensive per-container column cap on the persisted :header / :stats.
+   The stats are already compact (two doubles per column); this bounds a
+   pathologically wide container regardless."
+  200)
+
+(defcommand :ontology record-container-shape
+  "W1b: record ONE container's shape verdict (shape / keep? / roles /
+   bounded-sample? / row-count / header / per-column stats) as a
+   :ontology/container-shape-classified event. Append-only side-channel — it
+   changes no decision; W1a's classifier already made the call and this only
+   persists it. `:header` and `:stats` are capped to 200 columns; a cap that
+   fires is surfaced via `:columns-truncated` (the dropped-column count)."
+  [{{:keys [ontology-id source-type source-path container-name
+            shape keep? roles bounded-sample? row-count header stats]} :command}]
+  (let [header* (vec (or header []))
+        stats* (vec (or stats []))
+        n-cols (max (count header*) (count stats*))
+        truncated (max 0 (- n-cols container-shape-max-columns))
+        capped-header (if (pos? truncated) (vec (take container-shape-max-columns header*)) header*)
+        capped-stats (if (pos? truncated) (vec (take container-shape-max-columns stats*)) stats*)]
+    {:command-result/events
+     [(->event
+       {:type :ontology/container-shape-classified
+        :tags #{[:ontology ontology-id]}
+        :body (cond-> {:ontology-id ontology-id
+                       :recorded-at (now-str)}
+                (some? source-type)     (assoc :source-type source-type)
+                (some? source-path)     (assoc :source-path source-path)
+                (some? container-name)  (assoc :container-name container-name)
+                (some? shape)           (assoc :shape shape)
+                (some? keep?)           (assoc :keep? keep?)
+                (some? roles)           (assoc :roles roles)
+                (some? bounded-sample?) (assoc :bounded-sample? bounded-sample?)
+                (some? row-count)       (assoc :row-count row-count)
+                (seq capped-header)     (assoc :header capped-header)
+                (seq capped-stats)      (assoc :stats capped-stats)
+                (pos? truncated)        (assoc :columns-truncated truncated))})]}))
 
 ;; S04 — Ontology-level metadata for the export header.
 ;; Per-ontology-id, NOT per-concept. Every annotation field is
@@ -1494,7 +1550,7 @@
    Idempotency: re-recording the same (kind, URI-pair) is benign — the
    projection canonicalizes endpoints as a sorted-pair set so re-
    assertion is a set no-op."
-  [{{:keys [ontology-id source-uri target-uri kind evidence]} :command}]
+  [{{:keys [ontology-id source-uri target-uri kind evidence deciding-tier]} :command}]
   (let [equivalence-id (generate-uuid)
         now (now-str)]
     {:command-result/events
@@ -1506,13 +1562,100 @@
         ;; the slice's load-bearing cleanliness property.
         :tags #{[:ontology ontology-id]
                 [:equivalence equivalence-id]}
+        ;; Slice I — carry the queryable `:deciding-tier` + the STRUCTURED
+        ;; `:evidence` map (a `dedup/verdict->evidence` map, or the legacy
+        ;; string-vector from an older caller) so the merge is explainable
+        ;; FROM THE STORE ALONE. Both keys are additive + optional — a caller
+        ;; without them (e.g. the S08 ttl_ingest path) records the same clean
+        ;; body it always did.
         :body (cond-> {:equivalence-id equivalence-id
                        :ontology-id ontology-id
                        :source-uri source-uri
                        :target-uri target-uri
                        :kind kind
                        :recorded-at now}
-                (seq evidence) (assoc :evidence (vec evidence)))})]}))
+                (some? deciding-tier) (assoc :deciding-tier deciding-tier)
+                (some? evidence)      (assoc :evidence evidence))})]}))
+
+(defcommand :ontology reconcile-window-committed
+  "SL-B2 (ADR-0005): mark ONE resolve-then-commit WINDOW as durably committed —
+   the resume watermark. `resolve-then-commit!` emits this AFTER a window has
+   landed its concept slice + recorded its equivalences (and once more, with the
+   sentinel `:window-index` == `:window-count`, after the terminal
+   relationship/V18 commit). The `:run-key` deterministically identifies the
+   reconcile run (the granted scope + the uri-sorted draft set), so a re-entry
+   with the SAME drafts folds these events via the `reconcile-watermark`
+   projection and SKIPS the already-committed windows — resume at the next
+   window, never a double-commit. Idempotent: re-emitting the same
+   (run-key, window-index) is a set no-op in the projection."
+  [{{:keys [ontology-id run-key window-index window-count
+            concept-count equivalence-count]} :command}]
+  (let [now (now-str)]
+    {:command-result/events
+     [(->event
+       {:type :ontology/reconcile-window-committed
+        :tags #{[:ontology ontology-id]}
+        ;; Slice I — per-window `:concept-count` (drafts landed this window) +
+        ;; `:equivalence-count` (equivalences recorded this window) answer "how
+        ;; big was each window" FROM THE STORE ALONE. Additive + optional so a
+        ;; caller that omits them records the same watermark it always did.
+        :body (cond-> {:ontology-id ontology-id
+                       :run-key run-key
+                       :window-index window-index
+                       :window-count window-count
+                       :committed-at now}
+                (some? concept-count)    (assoc :concept-count concept-count)
+                (some? equivalence-count) (assoc :equivalence-count equivalence-count))})]}))
+
+;; =============================================================================
+;; Slice I — phase markers (paired start/done observability)
+;; =============================================================================
+;;
+;; A build's long-running deterministic phases (embed, late-interaction index
+;; create, container profiling/shape-classification) previously emitted only
+;; TERMINAL results — the pseo forensic saw a 10.5-min gap between "synthesize"
+;; and "rank" with NO store trace of what was running. A PAIRED
+;; `:ontology/phase-marker` (`:state :started` then `:state :completed`, each
+;; timestamped) makes the phase boundaries — and their wall-clock cost —
+;; readable FROM THE STORE ALONE. Pure observability; never a decision input.
+
+(defcommand :ontology record-phase-marker
+  "Slice I: record a phase-boundary marker (`:started` / `:completed`) for a
+   long-running build phase, tagged to the ontology, so a forensic can bound
+   each phase's wall-clock cost from the event stream. `:phase` is the phase
+   keyword (e.g. `:embed` / `:index` / `:container-profiling`); `:state` is
+   `:started` or `:completed`; `:label` is a human string."
+  [{{:keys [ontology-id phase state label]} :command}]
+  (let [now (now-str)]
+    {:command-result/events
+     [(->event
+       {:type :ontology/phase-marker
+        :tags #{[:ontology ontology-id]}
+        :body (cond-> {:ontology-id ontology-id
+                       :phase phase
+                       :state state
+                       :at now}
+                (some? label) (assoc :label label))})]}))
+
+(defn record-phase-marker!
+  "BEST-EFFORT emit of a `:ontology/phase-marker` (Slice I). Degrades silently —
+   a marker is pure observability and must NEVER fail the phase it wraps, and it
+   is skipped entirely when `ctx` carries no `:event-store` or no `ontology-id`
+   (unit tests injecting fakes). Returns nil."
+  [ctx ontology-id phase state label]
+  (when (and ontology-id (:event-store ctx))
+    (try
+      (cp/process-command
+       (assoc ctx :command
+              {:command/name :ontology/record-phase-marker
+               :command/id (generate-uuid)
+               :command/timestamp (time/now)
+               :ontology-id ontology-id
+               :phase phase
+               :state state
+               :label label}))
+      (catch Throwable _ nil)))
+  nil)
 
 ;; =============================================================================
 ;; S12 — Dedup-cascade command
@@ -1644,10 +1787,16 @@
          ::anom/message "run-dedup-cascade: :merge verdict requires :alignment-ontology-id"
          :command-result/data {:verdict verdict}}
         (let [equivalence-id (generate-uuid)
-              evidence-vec (vec (remove nil?
-                                        [(when-let [d (:detail verdict)] d)
-                                         (when-let [r (:reason verdict)] (str r))
-                                         (str (:tier verdict))]))]
+              ;; Slice I — the STRUCTURED evidence map (uniform with the reconcile
+              ;; path) + the top-level queryable :deciding-tier, so EVERY
+              ;; :ontology/equivalence-recorded event explains WHY it merged FROM
+              ;; THE STORE ALONE. Additive observability — the verdict is UNCHANGED.
+              evidence (dedup/verdict->evidence
+                        verdict
+                        {:source-uri a-uri
+                         :target-uri b-uri
+                         :source-label (:label a)
+                         :target-label (:label b)})]
           {:command-result/data result-data
            :command-result/events
            ;; The equivalence event is CONSUMED (S08/reconcile) — always emitted.
@@ -1664,7 +1813,8 @@
                          :source-uri a-uri
                          :target-uri b-uri
                          :kind (:kind verdict)
-                         :evidence evidence-vec
+                         :deciding-tier (:tier verdict)
+                         :evidence evidence
                          :recorded-at now}})]
                (cond-> persist-pair-ledger? (conj co-occurrence-event)))}))
 

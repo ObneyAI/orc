@@ -97,9 +97,17 @@
   (testing "the structured profile schema accepts a real, model-variable profile map"
     (is (m/validate survey/profile-contract-schema sample-profile)
         "a real profile contract map (mixed value shapes) validates")
+    ;; SURVEY-MAP(A): fields are now TYPED collections (so the schema carries
+    ;; per-key build guidance + lets the PF-1 salvage trigger). Model-variance is
+    ;; tolerated WITHIN the typed shape — e.g. a field may be empty, and the map
+    ;; values under :identifying-keys stay :any (a vector of keys OR a single key
+    ;; string). The prompt itself documents grain-signals as a "vector of notes",
+    ;; so a bare prose string there is no longer the contract.
     (is (m/validate survey/profile-contract-schema
-                    (assoc sample-profile :grain-signals "a prose string instead of a vector"))
-        "field value-shapes are tolerated (the DT3/DT5 model-variance carry-forward)")
+                    (assoc sample-profile
+                           :grain-signals []
+                           :identifying-keys {"Field of Study" "CIP_Code"}))
+        "model-variance is tolerated WITHIN the typed shape (empty vector; :any map values)")
     (is (m/validate survey/profile-contract-schema {})
         "an (empty) map still validates the SHAPE — keys are optional; the live verify gates on content")
     (is (not (m/validate survey/profile-contract-schema "a json string"))

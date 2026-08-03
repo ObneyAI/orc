@@ -227,7 +227,10 @@
       (let [r (run-cascade-cmd! ctx
                                 {:ontology-id primary-p
                                  :alignment-ontology-id align-pq
-                                 :a equiv-prop-a :b equiv-prop-b})
+                                 :a equiv-prop-a :b equiv-prop-b}
+                                ;; K1: the mock is a TEST judge, injected
+                                ;; EXPLICITLY (no silent default at T9).
+                                :llm-fn dedup/mock-llm-verdict)
             v (get-in r [:command-result/data :verdict])]
         (is (= :merge (:verdict v)))
         (is (= :llm-verdict (:tier v))
@@ -294,12 +297,149 @@
     (h/with-test-context [ctx]
       (let [r (run-cascade-cmd! ctx
                                 {:ontology-id primary-p
-                                 :a paris-city-a :b paris-person-b})
+                                 :a paris-city-a :b paris-person-b}
+                                ;; K1: the mock is a TEST judge, injected
+                                ;; EXPLICITLY (no silent default at T9).
+                                :llm-fn dedup/mock-llm-verdict)
             v (get-in r [:command-result/data :verdict])]
         (is (= :distinct (:verdict v)))
         (is (= :llm-verdict (:tier v))
             "label-match-but-desc-disagree pairs reach the LLM tier")
         (is (= :entity (:reason v)))))))
+
+;; =============================================================================
+;; W3 — same-scheme identity KEEP-guard (T-identity), between T5 and T6.
+;;
+;; Two concepts minted under the SAME canonical keying scheme (shared URI
+;; type-prefix, `mint-canonical-uri`'s `<type>/<key-values>`) whose canonical
+;; URIs DIFFER are DISTINCT identities — even when their LABELS are byte-equal
+;; and descriptions agree (which is exactly what would send them to T6 :merge).
+;; The discriminating value lives in the URI, unseen by T2 (label numbers) or
+;; T6 (label normalization). The boundary: the guard fires ONLY on a shared
+;; type-prefix, so a DIFFERENT-scheme cross-source pair still merges as today.
+;; =============================================================================
+
+;; -- cohort-year shape (synthetic): identical labels, same scheme, diff URI ----
+;; NB the label is ≥3 non-stopword chars with no numeric token so it clears the
+;; T2 number-guard and T4 entropy-gate — the pair reaches T-identity, and would
+;; reach T6 :merge without the guard (byte-equal labels + agreeing descriptions).
+(def ^:private cohort-a
+  {:uri "obs/A/2011" :label "Program Outcome" :description "same desc" :type "Obs"})
+(def ^:private cohort-b
+  {:uri "obs/A/2016" :label "Program Outcome" :description "same desc" :type "Obs"})
+
+(deftest w3-cohort-year-pair-kept-not-merged-prefilter
+  (testing "RED→GREEN cycle 1: two same-scheme (`obs`) concepts with IDENTICAL
+            labels and agreeing descriptions but DIFFERENT canonical URIs
+            (cohort year in the URI) are KEPT by the identity guard — they do
+            NOT reach T6 :merge, which they would today."
+    (let [v (dedup/prefilter-verdict {:a cohort-a :b cohort-b})]
+      (is (= :distinct (:verdict v)))
+      (is (= :identity-keying-guard (:tier v)))
+      (is (= :identity-values (:reason v)))
+      ;; the pair does NOT survive to the full cascade's T6 merge tier
+      (is (not= :merge (:verdict v))))))
+
+(deftest w3-cohort-year-pair-kept-not-merged-run-cascade
+  (testing "cycle 1 (pure run-cascade): the full cascade reaches the SAME
+            identity verdict — the guard sits between T5 and T6 so the
+            merge tier is never reached for a same-scheme different-URI pair."
+    (let [v (dedup/run-cascade {:a cohort-a :b cohort-b})]
+      (is (= :distinct (:verdict v)))
+      (is (= :identity-keying-guard (:tier v)))
+      (is (= :identity-values (:reason v))))))
+
+;; -- boundary: DIFFERENT scheme MUST still be mergeable (guard must NOT fire) --
+(def ^:private cross-scheme-a
+  {:uri "occupation/151252" :label "Software Engineer" :description "d" :type "Occ"})
+(def ^:private cross-scheme-b
+  {:uri "legacy-occ:15-1252" :label "Software Engineer" :description "d" :type "Occ"})
+
+(deftest w3-different-scheme-pair-not-short-circuited-by-guard
+  (testing "cycle 2 (the boundary): a cross-source pair keyed under DIFFERENT
+            schemes (a canonical `occupation/…` URI vs a legacy colon URI with
+            no `/`) does NOT share a type-prefix → the identity guard does NOT
+            fire → the pair falls through to the normal tiers (here T6 merges
+            the identical labels). The guard never blocks a legitimate
+            cross-source merge."
+    (let [vp (dedup/prefilter-verdict {:a cross-scheme-a :b cross-scheme-b})
+          vc (dedup/run-cascade {:a cross-scheme-a :b cross-scheme-b})]
+      ;; prefilter: a T6 candidate SURVIVES (nil) — never short-circuited to a
+      ;; spurious identity keep.
+      (is (nil? vp) "different-scheme pair survives the prefilter to the cascade")
+      ;; full cascade: normal tiers decide it — NOT the identity guard.
+      (is (not= :identity-values (:reason vc)))
+      (is (not= :identity-keying-guard (:tier vc)))
+      (is (= :merge (:verdict vc)) "identical labels + agreeing descs → T6 merge, as today")
+      (is (= :exact-normalization (:tier vc))))))
+
+(deftest w3-identical-uri-is-not-a-guard-candidate
+  (testing "cycle 3: identical URIs are not a same-scheme-DIFFERENT-URI pair —
+            `(not= a-uri b-uri)` is false, so the guard does not fire; the pair
+            is left to the normal path."
+    (let [same {:uri "obs/A/2011" :label "Program Outcome" :description "same desc" :type "Obs"}
+          vp (dedup/prefilter-verdict {:a same :b same})
+          vc (dedup/run-cascade {:a same :b same})]
+      (is (nil? vp) "identical-URI pair is not identity-kept in the prefilter")
+      (is (not= :identity-keying-guard (:tier vc)))
+      (is (not= :identity-values (:reason vc))))))
+
+(deftest w3-cascade-command-parity-on-cohort-pair
+  (testing "cycle 4 (pre-filter/cascade agreement invariant): the
+            run-dedup-cascade COMMAND returns the SAME
+            :distinct/:identity-values verdict for the cohort pair as the pure
+            prefilter-verdict."
+    (h/with-test-context [ctx]
+      (let [r (run-cascade-cmd! ctx {:ontology-id primary-p
+                                     :a cohort-a :b cohort-b})
+            v (get-in r [:command-result/data :verdict])]
+        (is (= :distinct (:verdict v)))
+        (is (= :identity-keying-guard (:tier v)))
+        (is (= :identity-values (:reason v)))))))
+
+;; -- cycle 5: REAL-poison regression against ~/orc-poison-fixture -------------
+;; Three real pairs extracted from the poison fixture
+;; (~/orc-poison-fixture/poison-fixture-events.db) — each was recorded as a
+;; WRONG `:ontology/equivalence-recorded` `:kind :same-as` merge. The linked
+;; `:ontology/concept-created` events carry BYTE-IDENTICAL labels + agreeing
+;; descriptions; the only difference is the trailing cohort-year segment in the
+;; canonical `postsecondaryoutcome/…` URI. These are the EXACT merges the guard
+;; must now refuse. (URIs/labels are the fixture's real values, verbatim.)
+(def ^:private sowela-assoc-label
+  "SOWELA Technical\nCommunity College | Vehicle Maintenance and Repair\nTechnologies/Technicians | Associates")
+(def ^:private sowela-cert-label
+  "SOWELA Technical\nCommunity College | Vehicle Maintenance and Repair\nTechnologies/Technicians | Certificate 1-2 years")
+(def ^:private sowela-desc "Source evidence:\n- ?: \"\"")
+
+(def ^:private poison-pairs
+  ;; each pair was :merge :same-as in the poison store
+  [[{:uri "postsecondaryoutcome/00546700/47.06/03/00/00/2011"
+     :label sowela-assoc-label :description sowela-desc :scope :custom}
+    {:uri "postsecondaryoutcome/00546700/47.06/03/00/00/2016"
+     :label sowela-assoc-label :description sowela-desc :scope :custom}]
+   [{:uri "postsecondaryoutcome/00546700/47.06/03/00/00/2001"
+     :label sowela-assoc-label :description sowela-desc :scope :custom}
+    {:uri "postsecondaryoutcome/00546700/47.06/03/00/00/2006"
+     :label sowela-assoc-label :description sowela-desc :scope :custom}]
+   [{:uri "postsecondaryoutcome/00546700/47.06/02/00/00/2011"
+     :label sowela-cert-label :description sowela-desc :scope :custom}
+    {:uri "postsecondaryoutcome/00546700/47.06/02/00/00/2016"
+     :label sowela-cert-label :description sowela-desc :scope :custom}]])
+
+(deftest w3-real-poison-cohort-merges-now-refused
+  (testing "cycle 5 (THE real-poison regression): every real cohort-year pair
+            that the poison store wrongly merged :same-as is now KEPT by the
+            identity guard — :distinct :identity-values, never :merge."
+    (doseq [[a b] poison-pairs]
+      (let [vp (dedup/prefilter-verdict {:a a :b b})
+            vc (dedup/run-cascade {:a a :b b})]
+        (is (= :distinct (:verdict vp)) (str "prefilter kept: " (:uri a) " / " (:uri b)))
+        (is (= :identity-keying-guard (:tier vp)))
+        (is (= :identity-values (:reason vp)))
+        ;; and the full cascade agrees — it was :merge :same-as in the poison
+        (is (= :distinct (:verdict vc)))
+        (is (= :identity-keying-guard (:tier vc)))
+        (is (not= :merge (:verdict vc)) "the exact poison merge is refused")))))
 
 ;; =============================================================================
 ;; AC3 — Disjointness KEEP-guard fires BEFORE any LLM call (zero LLM calls
@@ -558,6 +698,66 @@
                                   align-events)))
             "no equivalence event — budget exhaustion did NOT silently
              merge")))))
+
+;; =============================================================================
+;; K1 — zero real-LLM budget NEVER merges (the pseo incident's root cause).
+;;
+;; A T9 pair can MERGE only when a REAL judge (`:llm-fn`) is injected AND budget
+;; remains. With NO real judge, or a zero/exhausted budget, the pair is KEPT and
+;; surfaced as :requires-review — the cascade NEVER merges a T9 pair via a silent
+;; default mock. `equiv-prop-a`/`equiv-prop-b` (hasAuthor/hasWriter, descs agree)
+;; is a known T9 survivor: it clears T1-T8 and lands in the ambiguity band.
+;; =============================================================================
+
+(deftest k1-cycle1-zero-budget-no-judge-requires-review
+  (testing "RED→GREEN cycle 1 — the reconcile's EXACT call: a T9 survivor with
+            NO :llm-fn and :llm-budget 0 (and NO counter) returns
+            :verdict :requires-review — NOT :merge (today: :merge via the silent
+            mock default; the pseo incident)."
+    (let [v (dedup/run-cascade {:a equiv-prop-a :b equiv-prop-b :llm-budget 0})]
+      (is (= :requires-review (:verdict v))
+          "zero-budget / no-judge T9 pair is KEPT for review, never merged")
+      (is (not= :merge (:verdict v))
+          "ADVERSARIAL: the mock must NEVER decide a merge at budget 0")
+      (is (contains? #{:no-judge :budget} (:reason v))
+          "the KEEP carries an honest reason (no real judge / budget)"))))
+
+(deftest k1-cycle2-injected-real-judge-preserves-merge-seam
+  (testing "RED→GREEN cycle 2 — the seam is preserved: the SAME T9 pair with an
+            EXPLICITLY injected real :llm-fn returning :merge (+ budget 1 + a
+            counter) still merges via T9, and the counter increments."
+    (let [counter (atom 0)
+          judge (fn [_] {:verdict :merge :kind :equivalent-property
+                         :reason "injected judge says merge"})
+          v (dedup/run-cascade {:a equiv-prop-a :b equiv-prop-b
+                                :llm-fn judge :llm-budget 1 :llm-counter counter})]
+      (is (= :merge (:verdict v)) "a real injected judge still decides the merge")
+      (is (= :llm-verdict (:tier v)) "the verdict came from the T9 LLM tier")
+      (is (= :equivalent-property (:kind v)))
+      (is (= 1 @counter) "the budget counter incremented on the real LLM call"))))
+
+(deftest k1-cycle3-cheaper-tiers-unchanged-regression
+  (testing "cycle 3 (regression guard) — removing the silent mock default did NOT
+            change the cheaper tiers: T6 exact-norm merge, T8a string-sim merge,
+            T2 number KEEP, T1 disjointness KEEP all return their SAME verdicts
+            (none reach T9)."
+    ;; T6 — exact normalization merge (whitespace variant, descs agree)
+    (let [v (dedup/run-cascade {:a whitespace-variant-a :b whitespace-variant-b})]
+      (is (= :merge (:verdict v)))
+      (is (= :exact-normalization (:tier v))))
+    ;; T8a — string-similarity-high merge (Organization vs Organisation)
+    (let [v (dedup/run-cascade {:a jw-near-a :b jw-near-b})]
+      (is (= :merge (:verdict v)))
+      (is (= :string-similarity-high (:tier v))))
+    ;; T2 — number guard KEEP (Model 3 vs Model 30)
+    (let [v (dedup/run-cascade {:a number-3-vs-30-a :b number-3-vs-30-b})]
+      (is (= :distinct (:verdict v)))
+      (is (= :number-guard (:tier v))))
+    ;; T1 — disjointness KEEP (fires first, never reaches T9)
+    (let [v (dedup/run-cascade {:a disjoint-whale-a :b disjoint-crocodile-b
+                                :disjoint-pair-fn (constantly true)})]
+      (is (= :distinct (:verdict v)))
+      (is (= :disjointness-guard (:tier v))))))
 
 ;; =============================================================================
 ;; AC8 — Merge verdict requires alignment-ontology-id (no silent downgrade)
@@ -978,3 +1178,93 @@
               "the :broader concept survived the streamed light projection")
           (is (= 3 (count streamed))
               "all three single-ontology concepts are loaded"))))))
+
+;; =============================================================================
+;; K2 — cross-`:kind` KEEP-guard (entity ↔ observation is a category error)
+;;
+;; An entity may NEVER be owl:equivalentClass-merged to an observation (100% of
+;; the pseo incident: an institution entity merged to its outcome observations).
+;; The guard is a STRUCTURAL KEEP placed BEFORE any LLM tier, keyed on each
+;; concept's declared `:kind`. Fires ONLY when BOTH sides expose `:kind` and the
+;; kinds are incompatible; a kind-absent pair falls through (no guess).
+;; =============================================================================
+
+;; The entity + observation share the SAME Harvard identity (a shared key) and
+;; carry BYTE-EQUAL labels + agreeing descriptions, and NO :type / no shared URI
+;; type-prefix — so WITHOUT the guard the pair reaches T6 and MERGES (the exact
+;; category error). The ONLY thing distinguishing them is their declared :kind.
+(def ^:private xk-entity
+  {:uri "inst:Harvard" :label "Graduate Outcomes"
+   :description "Harvard graduate outcomes" :kind "entity"})
+(def ^:private xk-observation
+  {:uri "obs:Harvard" :label "Graduate Outcomes"
+   :description "Harvard graduate outcomes" :kind "observation"})
+
+(deftest k2-cross-kind-entity-vs-observation-kept-run-cascade
+  (testing "cycle 1 (pure run-cascade): an entity vs an observation sharing a key
+            is KEPT by the cross-kind guard — :distinct with :tier
+            :cross-kind-guard — BEFORE any LLM tier. WITHOUT the guard the pair
+            (equal labels + agreeing descs, no shared URI scheme) would T6-MERGE."
+    (let [v (dedup/run-cascade {:a xk-entity :b xk-observation})]
+      (is (= :distinct (:verdict v)))
+      (is (= :cross-kind-guard (:tier v)))
+      (is (= :kind-mismatch (:reason v)))
+      (is (not= :merge (:verdict v)) "a cross-kind pair NEVER merges")
+      (is (not= :llm-verdict (:tier v)) "decided BEFORE any LLM tier"))))
+
+(deftest k2-cross-kind-entity-vs-observation-kept-prefilter
+  (testing "cycle 1 (pure prefilter): the cheap prefilter reaches the SAME
+            cross-kind KEEP verdict, so a cross-kind pair NEVER SURVIVES to the
+            full cascade's merge tiers (prefilter/run-cascade invariance holds)."
+    (let [v (dedup/prefilter-verdict {:a xk-entity :b xk-observation})]
+      (is (= :distinct (:verdict v)))
+      (is (= :cross-kind-guard (:tier v)))
+      (is (= :kind-mismatch (:reason v))))))
+
+;; -- cycle 2: SAME-kind pairs are NOT blocked by this guard (falls through) ----
+(def ^:private obs-a
+  {:uri "obs:Harvard" :label "Graduate Outcomes" :description "same desc"
+   :kind "observation"})
+(def ^:private obs-b
+  {:uri "obs:Yale" :label "Graduate Outcomes" :description "same desc"
+   :kind "observation"})
+(def ^:private ent-a
+  {:uri "inst:Harvard" :label "Institution" :description "same desc"
+   :kind "entity"})
+(def ^:private ent-b
+  {:uri "inst:Yale" :label "Institution" :description "same desc"
+   :kind "entity"})
+
+(deftest k2-two-observations-not-blocked-by-cross-kind-guard
+  (testing "cycle 2: two OBSERVATIONS (same kind) are NOT blocked by the
+            cross-kind guard — it falls through; K4 discriminates observations
+            by grain-tuple. Here equal labels + agreeing descs → T6 merge."
+    (let [vc (dedup/run-cascade {:a obs-a :b obs-b})
+          vp (dedup/prefilter-verdict {:a obs-a :b obs-b})]
+      (is (not= :cross-kind-guard (:tier vc)) "guard does NOT fire for same-kind")
+      (is (not= :kind-mismatch (:reason vc)))
+      (is (= :merge (:verdict vc)) "same-kind equal labels still merge (as today)")
+      (is (nil? vp) "same-kind pair SURVIVES the prefilter (not cross-kind-kept)"))))
+
+(deftest k2-two-entities-not-blocked-by-cross-kind-guard
+  (testing "cycle 2: two ENTITIES (same kind) are NOT blocked by the cross-kind
+            guard — genuine same-kind dups still merge."
+    (let [vc (dedup/run-cascade {:a ent-a :b ent-b})]
+      (is (not= :cross-kind-guard (:tier vc)))
+      (is (= :merge (:verdict vc)) "same-kind equal labels still merge"))))
+
+(deftest k2-kind-absent-on-either-side-guard-does-not-fire
+  (testing "cycle 2 (boundary): when :kind is ABSENT on EITHER side the guard
+            does NOT fire (no guess) — the pair falls through to the normal
+            tiers exactly as today."
+    (let [only-a (dissoc xk-observation :kind)   ;; b keeps :kind, a has none
+          vc (dedup/run-cascade {:a xk-entity :b only-a})
+          neither-a (dissoc xk-entity :kind)
+          neither-b (dissoc xk-observation :kind)
+          vc2 (dedup/run-cascade {:a neither-a :b neither-b})]
+      (is (not= :cross-kind-guard (:tier vc))
+          "one-side-absent → guard falls through")
+      (is (not= :cross-kind-guard (:tier vc2))
+          "both-absent → guard falls through")
+      ;; with no kind signal, the equal-label pair merges as today.
+      (is (= :merge (:verdict vc2))))))

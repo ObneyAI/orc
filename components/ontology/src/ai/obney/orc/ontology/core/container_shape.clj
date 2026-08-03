@@ -19,13 +19,17 @@
    as :entity and left for MT-2's relevance rank to drop — NOT dropped here."
   (:require [clojure.string :as str]))
 
-(def ^:private unique-key-threshold
+(def unique-key-threshold
   "A NON-numeric column whose sampled distinct-ratio is at/above this is a unique
    identifier (one row per entity). The entity/non-entity gap is wide, so 0.9 is a
-   safe separator." 0.9)
+   safe separator. PUBLIC so the CROSS-container reference signal (container-select)
+   reuses the SAME notion of an entity-key column — one definition, no drift between
+   the single-container shape verdict and the cross-container overlap analysis." 0.9)
 
-(def ^:private numeric-threshold
-  "A column at/above this numeric fraction is a numeric measure/value column." 0.9)
+(def numeric-threshold
+  "A column at/above this numeric fraction is a numeric measure/value column. PUBLIC
+   so the reference signal's measure-column count (container-select) reads measures
+   with the IDENTICAL threshold the shape classifier uses — one definition, no drift." 0.9)
 
 (def ^:private tiny-row-count
   "At/below this row count a container is a lookup/reference dictionary, not a real
@@ -35,7 +39,12 @@
   "An entity-shaped container carrying at least this many numeric measure columns is
    wide-stats (many measures for one subject) rather than a plain entity." 5)
 
-(defn- numeric-like? [v]
+(defn numeric-like?
+  "Is `v` a number, or a string that is entirely a (optionally signed/decimal)
+   numeral? The numeric-fraction predicate the shape thresholds read. PUBLIC so the
+   exact-stats fold (container-select) shares the EXACT same notion — one definition,
+   no drift between the sample path and the whole-container fold."
+  [v]
   (or (number? v)
       (and (string? v) (re-matches #"\s*-?\d+(?:\.\d+)?\s*" v) true)))
 
@@ -54,17 +63,20 @@
                                0.0)}))
           header)))
 
-(defn classify-container-shape
-  "Classify a container from its structural facts
-   `{:header [col …] :sample [{col val} …] :row-count n}`. Returns
+(defn classify-from-stats
+  "The DECISION rules — classify a container from its per-column `:stats` (the
+   `column-stats`/`exact-container-stats` shape: a vector of
+   `{:col :distinct-ratio :numeric-frac}`) + its `:row-count`. This is the body of
+   `classify-container-shape` that runs AFTER the statistics are computed, exposed as
+   a `:stats`-consuming entry point so the WHOLE-container exact-stats path
+   (container-select) reuses the IDENTICAL rules (no duplication, byte-identical
+   verdicts for the same stats+row-count). Returns
    `{:shape :entity|:long-form|:wide-stats|:bridge|:reference
      :keep? boolean
      :roles {…}          ;; :key for entity/wide-stats; :key/:element/:value for long-form
-     :stats [col-stat …]}`. Pure + total — never throws; an empty/degenerate
-   container classifies as :bridge (nothing to extract), dropped."
-  [{:keys [header sample row-count]}]
-  (let [stats (column-stats header sample)
-        ;; a KEY is a NON-numeric near-unique column (a numeric near-unique column
+     :stats [col-stat …]}`. Pure + total — never throws; empty stats → :bridge, dropped."
+  [{:keys [stats row-count]}]
+  (let [;; a KEY is a NON-numeric near-unique column (a numeric near-unique column
         ;; — a measure — is NOT a key; the MT-1 prototype nuance).
         key-cols (filter #(and (>= (:distinct-ratio %) unique-key-threshold)
                                (< (:numeric-frac %) numeric-threshold))
@@ -93,3 +105,15 @@
           ;; no key, no measure → a pairing/bridge (an EDGE, not an entity table)
           :else {:shape :bridge :keep? false})]
     (assoc result :stats stats)))
+
+(defn classify-container-shape
+  "Classify a container from its structural facts
+   `{:header [col …] :sample [{col val} …] :row-count n}`. Computes `column-stats`
+   over the sample then defers to `classify-from-stats`. Returns
+   `{:shape :entity|:long-form|:wide-stats|:bridge|:reference
+     :keep? boolean
+     :roles {…}          ;; :key for entity/wide-stats; :key/:element/:value for long-form
+     :stats [col-stat …]}`. Pure + total — never throws; an empty/degenerate
+   container classifies as :bridge (nothing to extract), dropped."
+  [{:keys [header sample row-count]}]
+  (classify-from-stats {:stats (column-stats header sample) :row-count row-count}))

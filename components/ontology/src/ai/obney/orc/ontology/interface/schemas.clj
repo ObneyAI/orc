@@ -172,6 +172,33 @@
    per the reranker's instruction."
   [:vector reranked-result])
 
+(def equivalence-evidence
+  "Slice I — the STRUCTURED evidence attached to `:ontology/equivalence-recorded`
+   so a merge is explainable FROM THE STORE ALONE. Either the legacy string
+   vector (pre-Slice-I events / older callers) OR the structured map built by
+   `dedup/verdict->evidence`: the deciding tier, the equivalence kind, the
+   verdict, the structured reason, the human-readable detail (scores/labels ride
+   here), an optional numeric score, and the compared endpoints (uris +
+   best-effort labels). Inner keys are OPTIONAL + nil-tolerant — this is
+   write-only observability, never a decision input."
+  [:or
+   [:vector :string]
+   [:map
+    [:deciding-tier {:optional true} [:maybe :keyword]]
+    [:kind          {:optional true} [:maybe :keyword]]
+    [:verdict       {:optional true} [:maybe :keyword]]
+    ;; `:reason` is a STRUCTURED keyword on the cheap tiers but an LLM-supplied
+    ;; free-text STRING on the `:llm-verdict` tier — accept either (nil-safe).
+    [:reason        {:optional true} [:maybe [:or :keyword :string]]]
+    [:detail        {:optional true} [:maybe :string]]
+    [:score         {:optional true} [:maybe number?]]
+    [:compared      {:optional true}
+     [:map
+      [:source-uri   {:optional true} [:maybe :string]]
+      [:target-uri   {:optional true} [:maybe :string]]
+      [:source-label {:optional true} [:maybe :string]]
+      [:target-label {:optional true} [:maybe :string]]]]]])
+
 ;; =============================================================================
 ;; Event Schemas
 ;; =============================================================================
@@ -204,6 +231,12 @@
     [:scope ontology-scope]
     [:broader {:optional true} [:vector :string]]  ;; Parent URIs
     [:indicators {:optional true} [:vector :string]]  ;; Text patterns
+    ;; K2 (ADR-0003) — the DECLARED :kind + canonical :type, stamped from the
+    ;; entity-type by canonicalize-drafts. Optional/additive so legacy
+    ;; concept-created events validate unchanged. The cross-kind KEEP-guard +
+    ;; T5 type-blocking read these off the landed light concept.
+    [:kind {:optional true} [:enum "entity" "observation"]]
+    [:type {:optional true} :string]
     ;; S04 — representation bundle additions, ALL optional. Existing
     ;; concept-created events validate unchanged. The shipped serializer
     ;; consumes only the structured shapes — `:label`/`:description`
@@ -264,6 +297,35 @@
     [:ontology-id :uuid]
     [:body        ontology-spec-body]
     [:recorded-at :string]]
+
+   ;; W1b — persist the per-container SHAPE verdict W1a's exact-stats
+   ;; classifier assigned (pure observability; a future forensic reads the
+   ;; verdict directly instead of re-inferring it). One event per classified
+   ;; container of a MULTI-container source (workbooks / multi-table DBs);
+   ;; single-container sources take the early take-cap path and emit none.
+   ;; Types are permissive on the medium-variant fields (container-name / col
+   ;; keys / roles vary string↔keyword across excel/csv/sql) — this is a
+   ;; side-channel record, not a decision input. `:columns-truncated` is the
+   ;; count of columns DROPPED by the defensive cap (present only when the cap
+   ;; fired — an honest surface, never a silent drop).
+   :ontology/container-shape-classified
+   [:map
+    [:ontology-id       :uuid]
+    [:source-type       {:optional true} :any]
+    [:source-path       {:optional true} :any]
+    [:container-name    {:optional true} :any]
+    [:shape             {:optional true} :keyword]
+    [:keep?             {:optional true} :boolean]
+    [:roles             {:optional true} :any]
+    [:bounded-sample?   {:optional true} :boolean]
+    [:row-count         {:optional true} :int]
+    [:header            {:optional true} [:vector :any]]
+    [:stats             {:optional true} [:vector [:map
+                                                   [:col           :any]
+                                                   [:distinct-ratio :double]
+                                                   [:numeric-frac   :double]]]]
+    [:columns-truncated {:optional true} :int]
+    [:recorded-at       :string]]
 
    :ontology/relationship-created
    [:map
@@ -894,6 +956,12 @@
    ;; record in a section-keyed :ontology/equivalences projection — NOT
    ;; as a proxy-concept in the alignment section (that path corrupts the
    ;; URI-keyed concept projection via last-write-wins collapse).
+   ;; Slice I — ROOT-TRACEABLE observability. `:deciding-tier` (the cascade tier
+   ;; that closed the merge) and a STRUCTURED `:evidence` map make the merge
+   ;; explainable FROM THE STORE ALONE (no concept replay). Both ADDITIVE +
+   ;; OPTIONAL so pre-Slice-I events (no tier; `:evidence` a bare string vector)
+   ;; and the S08 ttl_ingest path (neither key) stay valid — `:evidence` is an
+   ;; `:or` of the legacy vector and the structured map.
    :ontology/equivalence-recorded
    [:map
     [:equivalence-id :uuid]
@@ -901,8 +969,50 @@
     [:source-uri     :string]
     [:target-uri     :string]
     [:kind           [:enum :same-as :equivalent-class :equivalent-property]]
-    [:evidence       {:optional true} [:vector :string]]
+    [:deciding-tier  {:optional true} [:maybe :keyword]]
+    [:evidence       {:optional true} equivalence-evidence]
     [:recorded-at    :string]]
+
+   ;; -------------------------------------------------------------------------
+   ;; SL-B2 (ADR-0005) — RESOLVE-then-COMMIT window watermark
+   ;; -------------------------------------------------------------------------
+   ;;
+   ;; The durable committed-window watermark for the WINDOWED
+   ;; resolve-then-commit accretion path. Each window that has fully committed
+   ;; (landed its concept slice + recorded its equivalences) emits ONE of these,
+   ;; keyed by a deterministic `:run-key` (a content digest of the granted scope
+   ;; + the uri-sorted draft set). On re-entry the `reconcile-watermark`
+   ;; projection folds these so already-committed windows are SKIPPED (resume at
+   ;; the next window; a window is never double-committed). `:window-index` is the
+   ;; 0-based window ordinal; the terminal RELATIONSHIP/V18 commit records the
+   ;; sentinel index `:window-count` (== the number of concept windows).
+   :ontology/reconcile-window-committed
+   [:map
+    [:ontology-id  :uuid]
+    [:run-key      :string]
+    [:window-index :int]
+    [:window-count :int]
+    ;; Slice I — per-window sizing counts (additive + optional so pre-Slice-I
+    ;; watermark events stay valid).
+    [:concept-count     {:optional true} :int]
+    [:equivalence-count {:optional true} :int]
+    [:committed-at :string]]
+
+   ;; -------------------------------------------------------------------------
+   ;; Slice I — phase-boundary observability marker
+   ;; -------------------------------------------------------------------------
+   ;;
+   ;; A paired (`:started` then `:completed`) timestamped marker around a
+   ;; long-running deterministic build phase (embed / late-interaction index
+   ;; create / container profiling) so a forensic can bound each phase's
+   ;; wall-clock cost FROM THE STORE ALONE. Pure observability.
+   :ontology/phase-marker
+   [:map
+    [:ontology-id :uuid]
+    [:phase       :keyword]                 ;; :embed / :index / :container-profiling
+    [:state       [:enum :started :completed]]
+    [:label       {:optional true} [:maybe :string]]
+    [:at          :string]]
 
    ;; -------------------------------------------------------------------------
    ;; S12 — Dedup cascade verdict events
@@ -1046,6 +1156,10 @@
     [:scope ontology-scope]
     [:broader {:optional true} [:vector :string]]
     [:indicators {:optional true} [:vector :string]]
+    ;; K2 — the declared :kind + canonical :type, forwarded verbatim to the
+    ;; emitted concept-created body. Optional/additive.
+    [:kind {:optional true} [:enum "entity" "observation"]]
+    [:type {:optional true} :string]
     ;; S04 — representation bundle additions. Mirror the event schema;
     ;; the defcommand forwards these to the emitted concept-created body.
     [:labels         {:optional true} [:vector [:map [:value :string] [:lang :string]]]]
@@ -1080,6 +1194,26 @@
    [:map
     [:ontology-id :uuid]
     [:body        ontology-spec-body]]
+
+   ;; W1b — record ONE container-shape verdict (the fields carried by a
+   ;; `classify-source-containers` candidate). All body fields except
+   ;; `:ontology-id` are optional; the handler defensively caps `:header` /
+   ;; `:stats` and stamps `:recorded-at` + (when the cap fires)
+   ;; `:columns-truncated`. Permissive types on the medium-variant fields —
+   ;; this is a best-effort observability record, not a decision input.
+   :ontology/record-container-shape
+   [:map
+    [:ontology-id     :uuid]
+    [:source-type     {:optional true} :any]
+    [:source-path     {:optional true} :any]
+    [:container-name  {:optional true} :any]
+    [:shape           {:optional true} :keyword]
+    [:keep?           {:optional true} :boolean]
+    [:roles           {:optional true} :any]
+    [:bounded-sample? {:optional true} :boolean]
+    [:row-count       {:optional true} :int]
+    [:header          {:optional true} [:vector :any]]
+    [:stats           {:optional true} [:vector :any]]]
 
    :ontology/create-relationship
    [:map
@@ -1623,7 +1757,33 @@
     [:source-uri  :string]
     [:target-uri  :string]
     [:kind        [:enum :same-as :equivalent-class :equivalent-property]]
-    [:evidence    {:optional true} [:vector :string]]]
+    ;; Slice I — optional root-traceable observability threaded from the
+    ;; deciding cascade verdict (the reconcile path). Legacy/S08 callers omit
+    ;; both and record the same clean body they always did.
+    [:deciding-tier {:optional true} [:maybe :keyword]]
+    [:evidence    {:optional true} equivalence-evidence]]
+
+   ;; SL-B2 — mark a resolve-then-commit WINDOW as durably committed (the
+   ;; resume watermark). Emitted after a window lands its concept slice +
+   ;; records its equivalences (or after the terminal relationship/V18 commit,
+   ;; with the sentinel `:window-index` == `:window-count`).
+   :ontology/reconcile-window-committed
+   [:map
+    [:ontology-id  :uuid]
+    [:run-key      :string]
+    [:window-index :int]
+    [:window-count :int]
+    ;; Slice I — optional per-window sizing counts passed from the window loop.
+    [:concept-count     {:optional true} :int]
+    [:equivalence-count {:optional true} :int]]
+
+   ;; Slice I — record a phase-boundary observability marker.
+   :ontology/record-phase-marker
+   [:map
+    [:ontology-id :uuid]
+    [:phase       :keyword]
+    [:state       [:enum :started :completed]]
+    [:label       {:optional true} [:maybe :string]]]
 
    ;; -------------------------------------------------------------------------
    ;; S12 — Dedup-cascade verdict command
@@ -1843,6 +2003,11 @@
     [:until       {:optional true} :string]]  ;; RFC-3339 upper-bound
 
    :ontology/get-registered-shapes
+   [:map
+    [:ontology-id :uuid]]
+
+   ;; W1b — list the persisted container-shape verdicts for an ontology-id.
+   :ontology/list-container-shapes
    [:map
     [:ontology-id :uuid]]})
 

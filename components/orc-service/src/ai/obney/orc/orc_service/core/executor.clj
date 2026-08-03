@@ -18,6 +18,7 @@
    - DSCloj output values → Blackboard writes"
   (:require [dscloj.core :as dscloj]
             [sci.core :as sci]
+            [clojure.edn :as edn]
             [clojure.string :as str]
             [clojure.set]
             [clojure.walk :as walk]
@@ -510,10 +511,20 @@
                                   ;; Handle optional {:optional true} map
                                   opts (when (map? (first rest)) (first rest))
                                   field-schema (if opts (second rest) (first rest))
-                                  optional? (:optional opts)]
+                                  optional? (:optional opts)
+                                  ;; SURVEY-MAP(A): surface the field's OWN
+                                  ;; :description (in its schema properties) so a
+                                  ;; described [:map …] write carries per-key
+                                  ;; MEANING + example, not just the bare type.
+                                  ;; Inlined (extract-schema-description is defined
+                                  ;; later); nil when the field has no description.
+                                  field-desc (when (and (vector? field-schema)
+                                                        (map? (second field-schema)))
+                                               (:description (second field-schema)))]
                               (str (name field-key)
                                    (when optional? "?")
-                                   ": " (malli-schema->description field-schema))))]
+                                   ": " (malli-schema->description field-schema)
+                                   (when field-desc (str " — " field-desc)))))]
           (str "object with {" (clojure.string/join ", " field-descs) "}"))
 
         :vector
@@ -1065,6 +1076,104 @@
                      outputs))
     outputs))
 
+(defn- collection-spec?
+  "PF-1 — true when a declared Malli output spec is a COLLECTION schema: a
+   spec for which a raw String can never be the correct blackboard value.
+   This is the collection subset of DSCloj's `complex-spec?` (which routes
+   these fields through its JSON path): :map, :map-of, :vector, :sequential,
+   :set, :tuple — as bare keywords or vector-form heads. Composite heads
+   (:or / :and / :maybe) are deliberately NOT included: a string may
+   legitimately satisfy them, so those keys stay untouched."
+  [spec]
+  (boolean
+   (or (#{:map :map-of :vector :sequential :set :tuple} spec)
+       (and (vector? spec)
+            (#{:map :map-of :vector :sequential :set :tuple} (first spec))))))
+
+(defn- strip-markdown-code-fence
+  "Strip markdown code-fence formatting (```edn / ```json / ``` …) from a
+   string — the same normalization DSCloj's own strip-markdown-code-block
+   applies before its JSON parse, mirrored here so the EDN salvage sees the
+   same cleaned text DSCloj's parser saw."
+  [s]
+  (let [trimmed (str/trim s)]
+    (if (str/starts-with? trimmed "```")
+      (let [first-newline (str/index-of trimmed "\n")
+            content-start (if first-newline (inc first-newline) 3)
+            closing-idx (str/last-index-of trimmed "```")
+            content (if (and closing-idx (> closing-idx content-start))
+                      (subs trimmed content-start closing-idx)
+                      (subs trimmed content-start))]
+        (str/trim content))
+      trimmed)))
+
+(defn- safe-edn-collection-parse
+  "PF-1 — safe EDN parse of fence-stripped text: `clojure.edn/read-string`
+   (NEVER `read-string` — no eval, no reader macros), returning the parsed
+   value only when it is a collection, else nil. EDN reads `;` comments
+   natively, so a model-authored Clojure map literal with ;; comments (the
+   live-incident payload) parses correctly. Any parse throw → nil."
+  [s]
+  (try
+    (let [v (edn/read-string (strip-markdown-code-fence s))]
+      (when (coll? v) v))
+    (catch Exception _ nil)))
+
+(defn- salvage-collection-string-writes
+  "PF-1 — collection-schema writes must never land as raw Strings. DSCloj's
+   `parse-json-value` lenient fallback returns the RAW text when a
+   complex-spec field's value fails its JSON parse (e.g. the model answered
+   with a Clojure/EDN literal). For each declared output FIELD whose spec is
+   a collection schema (`output-fields` is the module's `:outputs` — one
+   entry per DSCloj field, so a flattened [:map …] write contributes one
+   entry per NESTED field, addressed via :original-key + :nested-key) and
+   whose reassembled value is a String:
+     - a safe EDN parse yielding a collection REPLACES the value (salvage);
+     - otherwise the path is reported :unsalvageable for the loud-failure
+       branch (same shape as the nil-parse failure, so node-level :retry
+       re-asks).
+   Scalar-spec fields and non-String values pass through untouched. `outputs`
+   may be nil/non-map (error path) — passed through untouched.
+   Returns {:outputs outputs' :salvaged [path …] :unsalvageable [path …]}."
+  [outputs output-fields]
+  (if-not (map? outputs)
+    {:outputs outputs :salvaged [] :unsalvageable []}
+    (reduce
+     (fn [acc {:keys [original-key nested-key spec]}]
+       (let [path (if nested-key
+                    [original-key (keyword nested-key)]
+                    [original-key])
+             v (get-in (:outputs acc) path)]
+         (if (and (collection-spec? spec) (string? v))
+           (if-let [parsed (safe-edn-collection-parse v)]
+             (-> acc
+                 (update :outputs assoc-in path parsed)
+                 (update :salvaged conj path))
+             (update acc :unsalvageable conj path))
+           acc)))
+     {:outputs outputs :salvaged [] :unsalvageable []}
+     output-fields)))
+
+(defn- salvage-final-collection-writes
+  "SURVEY-MAP(C) — a repl-researcher (final! {...}) write whose DECLARED
+   blackboard schema is a collection (:map / :map-of / :vector …) must never
+   cross the :delegate seam as a raw String. Gemini (marker parsing) can
+   stringify a model-authored map into JSON/EDN text and pass that to final!.
+   REUSES the PF-1 salvage-collection-string-writes (no new parser): each
+   declared write is one top-level field ({:original-key k :nested-key nil
+   :spec <blackboard schema>}); a String value under a collection schema is
+   safe-EDN-parsed (salvage), an unsalvageable String is reported for the
+   loud-failure branch — NEVER silent-coerced. `final-output` may be nil (no
+   final! yet) or a non-map — passed through untouched.
+   Returns {:outputs final-output' :salvaged [path …] :unsalvageable [path …]}."
+  [final-output node blackboard]
+  (salvage-collection-string-writes
+    final-output
+    (for [k (:writes node)]
+      {:original-key k
+       :nested-key nil
+       :spec (get-in blackboard [k :schema])})))
+
 (defn execute-ai
   "Execute a leaf node using DSCloj AI.
 
@@ -1198,7 +1307,18 @@
                 {:error (.getMessage e)}))
             ;; Drop nil best-effort writes so an omitted evidence array is the
             ;; node's declared-optional absence, not a nil-gate failure.
-            outputs (strip-nil-optional-writes outputs optional-writes)]
+            outputs (strip-nil-optional-writes outputs optional-writes)
+            ;; PF-1 — collection-schema writes must never land as raw Strings.
+            ;; Runs HERE, once in the outer loop, so both the blocking path and
+            ;; try-once-streaming are covered. Salvage (safe EDN parse) costs no
+            ;; retry; an unsalvageable String routes to the same loud failure
+            ;; branch as a nil parse below.
+            {outputs :outputs salvaged :salvaged unsalvageable :unsalvageable}
+            (salvage-collection-string-writes outputs (:outputs module))
+            _ (when (seq salvaged)
+                (obs/log-edn-salvage!
+                  {:node-id (:id node) :node-name (:name node) :model model
+                   :salvaged-paths salvaged :trace-id nil}))]
         (cond
           ;; Exception — retry with backoff (handles rate limits, transient errors)
           (and error (< attempt max-retries))
@@ -1231,16 +1351,30 @@
           ;; retry above stays reserved for transport errors. The verbatim raw
           ;; response is carried on the result and logged in full so the parse
           ;; failure is diagnosable.
-          (outputs-have-nil? outputs)
+          (or (outputs-have-nil? outputs) (seq unsalvageable))
           (let [nil-keys (vec (for [[k v] outputs
                                     :when (or (nil? v)
                                               (and (map? v) (every? nil? (vals v))))]
                                 k))
+                ;; PF-1 — collection-schema writes whose String value survived
+                ;; both DSCloj's JSON parse and the safe EDN salvage. Named
+                ;; alongside the nil keys so the node-level :retry re-ask names
+                ;; every offending write.
+                bad-keys (mapv (fn [path] (if (= 1 (count path)) (first path) path))
+                               unsalvageable)
+                all-keys (into nil-keys bad-keys)
                 raw-len (count (str raw-response))
                 preview (when raw-response
                           (subs raw-response 0 (min 1000 (count raw-response))))
-                error-msg (str "LLM output unparseable for keys " nil-keys
-                               " — no value could be extracted for these declared writes."
+                error-msg (str "LLM output unparseable for keys " all-keys
+                               (when (seq nil-keys)
+                                 (str " — no value could be extracted for the declared writes "
+                                      nil-keys "."))
+                               (when (seq bad-keys)
+                                 (str " Keys " bad-keys " declare collection schemas but the"
+                                      " model returned text that is neither valid JSON nor"
+                                      " valid EDN — a raw String must never land on the"
+                                      " blackboard for these."))
                                (if raw-response
                                  (str " Raw response captured (" raw-len " chars; full text"
                                       " retrievable via (node-output <node-id>) using this"
@@ -1258,7 +1392,7 @@
                         :usage usage :model model}]
             (obs/log-unparseable-output!
               {:node-id (:id node) :node-name (:name node) :model model
-               :nil-keys nil-keys :raw-length raw-len
+               :nil-keys all-keys :raw-length raw-len
                :raw-response raw-response :trace-id nil})
             (obs/log-ai-execution!
               {:node-id (:id node) :node-name (:name node) :model model
@@ -2499,7 +2633,15 @@
         ;; explicit opt-out via :rlm {:recursive? false}. :rlm true, :rlm {},
         ;; and :rlm {:debug? true} (no explicit :recursive? key) all default
         ;; to recursive.
-        recursive-mode? (not= false (get-in node [:rlm :recursive?]))]
+        recursive-mode? (not= false (get-in node [:rlm :recursive?]))
+        ;; SURVEY-MAP(B): emit-tree! opt-out. Defaults to ALLOW (backward-compat:
+        ;; every RLM node that SHOULD build trees is unaffected). A terminal
+        ;; profiling node (e.g. Survey) opts out via
+        ;; :rlm {:allow-emit-tree? false}: a Phase-1 emit-tree! then becomes a
+        ;; HARD iteration error that re-prompts, NEVER a Phase-2 dispatch — which
+        ;; structurally blocks the String→Associative crash where a profiling
+        ;; node's emitted tree runs map ops on a stringified profile.
+        allow-emit-tree? (not= false (get-in node [:rlm :allow-emit-tree?]))]
 
     (try
       (loop [iteration 0
@@ -2784,7 +2926,22 @@
                                        :stdout (:stdout exec-result)
                                        :error (:error exec-result)
                                        :vars-created (vec new-vars)})
-                    final-output (:final-output exec-result)
+                    ;; SURVEY-MAP(C): loud String→collection salvage on the
+                    ;; final! capture. A declared collection-schema write that
+                    ;; the model stringified into JSON/EDN text must be parsed
+                    ;; back to a collection (salvage) or fail LOUD — never a raw
+                    ;; String crossing the :delegate seam. Reuses the PF-1
+                    ;; helper; nil final-output passes through untouched.
+                    {final-output :outputs
+                     final-salvaged :salvaged
+                     final-unsalvageable :unsalvageable}
+                    (salvage-final-collection-writes
+                      (:final-output exec-result) node blackboard)
+                    _ (when (seq final-salvaged)
+                        (obs/log-edn-salvage!
+                          {:node-id (:id node) :node-name (:name node)
+                           :model (:model node) :salvaged-paths final-salvaged
+                           :trace-id nil}))
                     _ (streaming/emit! (:tick-id context)
                                        (cond-> {:orc.stream/type :rlm-sandbox-completed
                                                 :iteration (inc iteration)
@@ -2875,6 +3032,32 @@
                                                                         new-vars))})]
                     (recur (inc iteration) guard-history))
 
+                  ;; SURVEY-MAP(C): a declared collection-schema final! write came
+                  ;; back as a String that is neither valid JSON nor valid EDN
+                  ;; (the safe-EDN salvage failed). It must NEVER cross the
+                  ;; :delegate seam as a raw String — fail LOUD naming the key +
+                  ;; carrying the raw text; the node-level :retry re-asks. Placed
+                  ;; before the final-output success branch so an unsalvageable
+                  ;; write can't land silently.
+                  (and final-output (seq final-unsalvageable))
+                  (let [bad-keys (mapv (fn [path] (if (= 1 (count path)) (first path) path))
+                                       final-unsalvageable)
+                        raw-vals (into {} (for [path final-unsalvageable]
+                                            [(if (= 1 (count path)) (first path) path)
+                                             (get-in final-output path)]))
+                        error-msg (str "final! write(s) " bad-keys " declare collection "
+                                       "schemas but the captured value is a String that is "
+                                       "neither valid JSON nor valid EDN — a raw String must "
+                                       "never land on the blackboard for these. Build a real "
+                                       "Clojure map/vector and pass it to (final! ...). Raw "
+                                       "captured value(s): " (pr-str raw-vals))]
+                    {:status :failure
+                     :error error-msg
+                     :outputs final-output
+                     :iterations new-history
+                     :duration-ms (- (System/currentTimeMillis) start-time)
+                     :usage @total-usage})
+
                   ;; final! was called - return the validated output
                   final-output
                   (let [total-elapsed (- (System/currentTimeMillis) start-time)
@@ -2902,6 +3085,35 @@
                              :cumulative-thinking-ms (max 0 (- total-elapsed @cumulative-tree-ms))}
                       generated-tree-raw
                       (assoc :generated-tree-raw generated-tree-raw)))
+
+                  ;; SURVEY-MAP(B): emit-tree! opt-out (e.g. terminal Survey).
+                  ;; When the node set :rlm {:allow-emit-tree? false}, a Phase-1
+                  ;; emit-tree! must NOT dispatch Phase 2 — it is a HARD iteration
+                  ;; error that re-prompts. Placed AFTER the final! branch (a
+                  ;; final! that ALSO emitted a tree still returns the final!, so
+                  ;; today's terminal behavior is preserved for callers without
+                  ;; the opt-out) and BEFORE the dispatch branch (default allow).
+                  (and (not allow-emit-tree?)
+                       (contains? @sandbox-vars :generated-tree))
+                  (let [optout-error
+                        (str "You called (emit-tree! ...), but this node does NOT "
+                             "build behavior trees — it profiles the source with a few "
+                             "DIRECT tool calls and then calls (final! ...). Call the "
+                             "granted tools directly as bare top-level expressions, "
+                             "assemble your answer as a real Clojure MAP, and call "
+                             "(final! {...}) with it. Do NOT call (emit-tree! ...).")
+                        ;; Clear the pending tree markers so the dispatch branch
+                        ;; can't fire on them; non-marker vars (store! etc.) persist.
+                        _ (swap! sandbox-vars dissoc :generated-tree :generated-tree-raw)
+                        optout-history (conj history
+                                            {:code code
+                                             :result nil
+                                             :stdout (:stdout exec-result)
+                                             :error optout-error
+                                             :vars-created (vec (remove #{:generated-tree
+                                                                          :generated-tree-raw}
+                                                                        new-vars))})]
+                    (recur (inc iteration) optout-history))
 
                   ;; emit-tree! was called - trigger Phase 2 execution automatically
                   ;; Phase 1 generated the tree, now execute it via child ORC tick

@@ -37,3 +37,75 @@ _Avoid_: index files, the .ragatouille directory
 **Graceful degradation**:
 Hybrid search's contract that an absent or failing ColBERT signal silently narrows the search to the remaining signals, never erroring.
 _Avoid_: fallback mode
+
+**Observation**:
+A reified node carrying measures qualified by more than one subject dimension. Statistical sources land observations; single-dimension measures stay flat attributes on the one entity they qualify.
+_Avoid_: stat row, data point, record
+
+**Grain-tuple**:
+The declared set of qualifier dimensions that identifies one observation. Declared explicitly in the model-spec by the Model; never an emergent property of row iteration.
+_Avoid_: grain (bare — ambiguous with the event-sourcing framework), row key
+
+**Declared grain**:
+The model-spec contract naming an observation entity-type and its grain-tuple. Downstream identity (canonical URIs), volume expectations, and gates all key off the declaration.
+_Avoid_: inferred grain, detected grain
+
+**Qualifier attribute**:
+A dimension deliberately left OUT of the grain-tuple and carried as an attribute on the observation instead — a modeling choice made against the competency questions.
+_Avoid_: extra dimension, breakdown column
+
+**Unverified draft**:
+A concept draft that reached landing having been neither exact-URI-resolved nor probed against the graph. Unverified drafts fail the source loudly; they never land silently.
+_Avoid_: unchecked draft, overflow draft
+
+**Landing gate**:
+The reconcile checkpoint between the identity probe and the landing loop: a source may not land more drafts than the identity machinery verified. Overridable only explicitly, and the override is recorded.
+_Avoid_: landing cap, draft limit
+
+**Progress watchdog**:
+Stall detection on long-running work: abort only when progress stops, never because a clock ran out while progress continued. Replaces wall-clock ceilings on the probe pass.
+_Avoid_: timeout, deadline (for this mechanism)
+
+**Identity keying scheme**:
+The set of fields the shared vocabulary declares as identifying a given entity-type (uri-keying-fields; for observations, the grain-tuple). Two concepts with the SAME scheme and DIFFERENT values are distinct by definition.
+_Avoid_: key columns (source-level), URI format
+
+**Blocking index**:
+The persisted read model of dedup candidate neighborhoods (LSH bucket membership folded from concept events). A new concept's dedup cost is its bucket, not the graph.
+_Avoid_: LSH cache, candidate table
+
+**Subordinate container**:
+A source container whose key (or a column) is a foreign key into another container's entity key — so its rows are details, qualifiers, or relationships of that entity, not standalone entities. Determined by measured value-overlap, never by name.
+_Avoid_: detail sheet, junction table, child table
+
+**Reference signal**:
+The deterministic, domain-agnostic measurement that one container's column values are a high-fraction subset of another container's entity-key values — the evidence a container is subordinate. Same kind of structural statistic as the shape classifier's distinct-ratio; carries no domain knowledge.
+_Avoid_: foreign key (bare — DB term), join key
+
+**Subordination backstop**:
+The deterministic refusal that binds on GRAIN: when the reference signal proves a container's rows reference another entity, the builder will not let that container mint concepts at raw-row grain. The Model keeps full modeling freedom — it may still make nodes, but only by declaring a coarser grain (an observation grain-tuple) or routing to an edge or vocabulary. A consistency check between measured structure and the Model's grain choice, never a threshold on volume and never a dictate of treatment.
+_Avoid_: entity cap, row limit, dedup
+
+**Treatment proposal**:
+The default modeling treatment the reference signal derives from a subordinate container's measured structure — two foreign keys with no own measures suggests an edge; a foreign key plus measure columns suggests an observation; a standalone hierarchy other containers reference suggests a vocabulary; a single foreign key plus own detail is the Model's call. A strong default the Model may override with justification, not a mandate.
+_Avoid_: shape verdict (that is the single-container classifier's term), rule
+
+**Role-aware selection**:
+Container selection that reads each container's role (entity, subordinate, or vocabulary) from the reference signal. The count budget applies to entity and vocabulary containers; subordinate containers are not candidates for an entity slot.
+_Avoid_: relevance rank (bare — that is only the ordering it extends)
+
+**Ride-along**:
+A subordinate container is selected not by competing for an entity slot but because a parent entity it references is already selected — in the current source or in the accreted graph (a cross-source parent must resolve against the graph, not just the current source).
+_Avoid_: include, attach
+
+**Land-as-you-go**:
+The landing architecture in which a source's drafts are processed in bounded windows rather than one all-at-once landing followed by one whole-source reconcile. Each window resolves identity and commits atomically, so a failure bounds to a single window and the source resumes from the last committed window. The invariant: a run that fails partway and is retried produces byte-identical final state to one that never failed — no duplicates, no orphans, no lost merges — and a chunked run produces byte-identical state to an un-chunked one (dedup is complete across window boundaries).
+_Avoid_: streaming (bare — overloaded with the live-observation stream), batching
+
+**Resolve-identity-then-commit**:
+Within a window, a draft's identity is resolved BEFORE anything persists — it is blocked in memory against the persisted blocking index and either merges into an existing concept or mints new, and only the resolved result commits. Nothing un-reconciled is ever visible, even transiently. Unifies what were three separate steps — the check-before-mint probe, the landing gate, and the post-landing reconcile cascade — into one.
+_Avoid_: land-then-reconcile (the superseded ordering), pre-check
+
+**Well-formedness guard**:
+The structural check, applied during identity resolution, that a draft's normalized type / URI-prefix is admissible: at least two characters, not equal to nor a trivial affix of a real source column-header, and resolving to the model-spec vocabulary. A violator can resolve no valid identity, so it is quarantined and surfaced in provenance (never silently dropped, never silently repaired); a systemic malformed fraction fails the source loudly. All checks are structural or relational — never a banned-word list.
+_Avoid_: type validation (bare), sanitizer, phrase filter

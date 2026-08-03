@@ -160,6 +160,20 @@
    subscription can deliver. For consumer-side validation/codegen."
   stream-schemas/stream-envelope)
 
+(def emit-stream!
+  "Push an ephemeral progress envelope for tick-id into every covering
+   subscription (root + linked child ticks). No-op when nobody is
+   subscribed; never blocks. The map must carry :orc.stream/type — the hub
+   stamps :seq/:ts/:root-tick-id/:tick-id.
+
+   (emit-stream! tick-id {:orc.stream/type :progress ...})
+
+   A long-lived :code node that makes durable progress via STORE events (but
+   emits no stream envelopes) can call this so the PW-1 progress watchdog SEES
+   its progress and does not false-cancel it as a stall. The node reaches its
+   tick-id off the ctx the executor threads (`(:tick-id ctx)`)."
+  streaming/emit!)
+
 ;; =============================================================================
 ;; Workflow DSL
 ;; =============================================================================

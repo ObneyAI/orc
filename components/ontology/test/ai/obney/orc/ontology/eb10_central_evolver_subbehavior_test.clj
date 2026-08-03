@@ -165,6 +165,12 @@
             :emitted-concepts [{:uri uri :label label}]
             :emitted-relationships []}))
 
+(defn- land-rel! [ctx oid s p t]
+  (ontology/compile-discovery-source!
+   ctx oid {:status :emitted-drafts
+            :emitted-concepts []
+            :emitted-relationships [{:source-uri s :predicate p :target-uri t}]}))
+
 ;; ---- 1. fail → route :extract → focal close grows graph → re-gate PASSES ----
 
 (deftest failing-cq-routes-to-extract-closes-focally-and-re-gate-passes-test
@@ -333,6 +339,125 @@
         (is (= :cq-gate-passed (get-in result [:cq-loop :termination-reason])))
         (is (zero? @route-calls) "no route when the gate already passed")
         (is (zero? (get-in result [:cq-loop :iterations])))))))
+
+;; =============================================================================
+;; SL-B6 — the PROGRESS signal reflects GENUINE new entity data toward the CQ,
+;; NOT raw graph-size count churn. The old signal was `graph-grew? = (> after
+;; before)` over (concepts + relationships) count. A focal re-extract aimed at a
+;; CQ whose data the source LACKS still re-emits idempotent edges / re-mints
+;; existing concept URIs — raw count can tick up with ZERO new distinct entity.
+;; The fix: progress iff the set of DISTINCT concept URIs gained a member OR some
+;; CQ verdict moved toward pass; relationships are OUT of the futility signal.
+;; =============================================================================
+
+;; ---- cycle 4: relationship-only churn is NOT progress (the core RED) ----
+
+(deftest slb6-relationship-only-close-is-futile-and-marks-cq-unanswerable-test
+  (testing "SL-B6 — a focal close that adds a NEW RELATIONSHIP edge but NO new
+            distinct concept (and moves no CQ verdict) is FUTILE: idempotent /
+            re-linked edge re-emission is NOT new entity data toward the CQ. The
+            CQ is marked unanswerable on the FIRST attempt → :all-remaining-
+            unanswerable — NOT :budget-exhausted after N slow re-extracts (the old
+            count signal read the edge growth as `graph-grew?` and spun to budget)."
+    (h/with-async-test-context [ctx]
+      (let [oid (random-uuid)
+            close-calls (atom 0)
+            n (atom 0)]
+        ;; endpoints pre-exist (already counted before the loop starts).
+        (land-one! ctx oid "concept:a" "A")
+        (land-one! ctx oid "concept:b" "B")
+        (let [gate-fn (fn [_ _]
+                        {:graph-health {:pass-rate 0.0 :unknown-rate 1.0}
+                         :evaluated [{:cq-text "NeedsAbsentData" :verdict :unknown}]
+                         :cq-verdict [{:cq-text "NeedsAbsentData" :verdict :unknown}]})
+              route-fn (fn [_ _] {:route :extract :reasoning "re-extract"})
+              ;; every close emits a DISTINCT edge (raw count grows) but lands NO
+              ;; new concept — the source genuinely lacks the CQ's entity data.
+              model-extract-fn (fn [c _p]
+                                 (swap! close-calls inc)
+                                 (land-rel! c oid "concept:a" (str "rel:" (swap! n inc)) "concept:b")
+                                 {:status :success :concept-drafts [] :relationship-drafts []
+                                  :embed-fields []})
+              reconcile-fn (fn [_ _] {:status :success})
+              embed-fn (fn [_ _] {:status :success})
+              result (ce/cq-objective-loop!
+                      ctx {:ontology-id oid :source {:type :csv :path "x"} :goal "g" :profile {}
+                           :evolver-config {:max-iterations 5}
+                           :pipeline-sheet-id (random-uuid) :route-sheet-id (random-uuid)
+                           :gate-fn gate-fn :route-fn route-fn
+                           :model-extract-fn model-extract-fn
+                           :reconcile-fn reconcile-fn :embed-fn embed-fn})]
+          (is (= :all-remaining-unanswerable (get-in result [:cq-loop :termination-reason]))
+              "rel-only growth is NOT progress → unanswerable, not a budget spin")
+          (is (= ["NeedsAbsentData"] (get-in result [:cq-loop :unanswerable-cqs])))
+          (is (= 1 @close-calls)
+              "ONE futile close, then stop — NOT max-iterations (5) slow re-extracts"))))))
+
+;; ---- cycle 1: re-minting an existing URI is NOT new distinct data ----
+
+(deftest slb6-re-mint-of-existing-uri-is-not-progress-test
+  (testing "SL-B6 — re-minting an ALREADY-PRESENT concept URI (an exact-URI re-mint,
+            which the URI-keyed projection collapses) adds NO new distinct concept →
+            the CQ is unanswerable on the first attempt. Distinct-concept progress,
+            not raw create-concept event count."
+    (h/with-async-test-context [ctx]
+      (let [oid (random-uuid)
+            close-calls (atom 0)]
+        (land-one! ctx oid "concept:dup" "Dup")   ;; already in the graph
+        (let [gate-fn (fn [_ _] {:graph-health {:pass-rate 0.0 :unknown-rate 1.0}
+                                 :evaluated [{:cq-text "Q" :verdict :fail}]
+                                 :cq-verdict [{:cq-text "Q" :verdict :fail}]})
+              route-fn (fn [_ _] {:route :extract :reasoning "re-extract"})
+              model-extract-fn (fn [c _p]
+                                 (swap! close-calls inc)
+                                 (land-one! c oid "concept:dup" "Dup")  ;; RE-MINT same URI
+                                 {:status :success :concept-drafts [] :relationship-drafts []
+                                  :embed-fields []})
+              result (ce/cq-objective-loop!
+                      ctx {:ontology-id oid :source {:type :csv :path "x"} :goal "g" :profile {}
+                           :evolver-config {:max-iterations 5}
+                           :pipeline-sheet-id (random-uuid) :route-sheet-id (random-uuid)
+                           :gate-fn gate-fn :route-fn route-fn
+                           :model-extract-fn model-extract-fn
+                           :reconcile-fn (fn [_ _] {:status :success})
+                           :embed-fn (fn [_ _] {:status :success})})]
+          (is (= :all-remaining-unanswerable (get-in result [:cq-loop :termination-reason])))
+          (is (= 1 @close-calls) "re-mint is not progress → ONE close, then stop"))))))
+
+;; ---- verdict-progress arm: a verdict flip WITHOUT a new concept IS progress ----
+
+(deftest slb6-verdict-progress-without-new-concept-is-not-marked-unanswerable-test
+  (testing "SL-B6 — a close that lands NO new distinct concept but MOVES a CQ
+            verdict toward pass (e.g. a :reconcile close that links EXISTING
+            entities) is PROGRESS, not futile: the CQ that improved is NOT wrongly
+            marked unanswerable. Only a CQ that NEITHER gains new entity data NOR
+            improves any verdict is unanswerable."
+    (h/with-async-test-context [ctx]
+      (let [oid (random-uuid)
+            gate-calls (atom 0)
+            ;; two failing CQs; after the first close, A flips to pass (verdict
+            ;; progress) with NO new concept; B stays failing forever.
+            gate-fn (fn [_ _]
+                      (if (= 1 (swap! gate-calls inc))
+                        {:graph-health {:pass-rate 0.0 :unknown-rate 1.0}
+                         :evaluated [{:cq-text "A" :verdict :unknown}
+                                     {:cq-text "B" :verdict :unknown}]}
+                        {:graph-health {:pass-rate 0.5 :unknown-rate 0.5}
+                         :evaluated [{:cq-text "A" :verdict :pass}
+                                     {:cq-text "B" :verdict :unknown}]}))
+            route-fn (fn [_ _] {:route :reconcile :reasoning "re-link existing"})
+            reconcile-fn (fn [_ _] {:status :success})   ;; no concept landed
+            result (ce/cq-objective-loop!
+                    ctx {:ontology-id oid :source {:type :csv :path "x"} :goal "g" :profile {}
+                         :evolver-config {:max-iterations 4}
+                         :pipeline-sheet-id (random-uuid) :route-sheet-id (random-uuid)
+                         :gate-fn gate-fn :route-fn route-fn
+                         :reconcile-fn reconcile-fn :embed-fn (fn [_ _] {:status :success})})
+            unans (set (get-in result [:cq-loop :unanswerable-cqs]))]
+        (is (not (contains? unans "A"))
+            "the CQ that made verdict progress is NOT wrongly marked unanswerable")
+        (is (contains? unans "B")
+            "the CQ that never gains data nor improves IS unanswerable")))))
 
 ;; =============================================================================
 ;; greenfield-vs-maintain :condition (DT9 reuse) selects correctly

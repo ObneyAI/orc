@@ -31,6 +31,10 @@
   "Dimension count for default model."
   384)
 
+;; forward ref — `embed-text` (below) caps its input via this; defined after
+;; `embed-batch-size` alongside the batch path's cap.
+(declare truncate-for-embed)
+
 ;; =============================================================================
 ;; DJL Embedding Model Management
 ;; =============================================================================
@@ -160,12 +164,15 @@
   ([text {:keys [model-id] :or {model-id default-model-id}}]
    (when (and text (not (str/blank? text)))
      (try
-       (let [model (get-embedding-model model-id)]
+       (let [model (get-embedding-model model-id)
+             ;; CAP before .predict — same pad-to-length overflow guard as the
+             ;; batch path; lossless (model truncates far below the cap).
+             text  (truncate-for-embed text)]
          (with-open [predictor (.newPredictor model)]
            ;; .predict returns a float[]; coerce to doubles so emitted
            ;; :ontology/concept-embedded events satisfy the [:vector :double] schema
            (mapv double (.predict predictor text))))
-       (catch Exception e
+       (catch Throwable e
          (println "[DJL] Error generating embedding:" (.getMessage e))
          nil)))))
 
@@ -174,6 +181,27 @@
    input list can't OOM, while still amortizing the per-call overhead across a batch
    (the measured ~4.5x win over single-item `.predict` saturates well below this)."
   64)
+
+(def ^:const max-embed-text-chars
+  "Hard per-text length cap applied BEFORE any DJL call. `embed-batch-size` bounds
+   the batch (first) tensor dimension, but `.batchPredict` still pads the SEQUENCE
+   dimension to the LONGEST text in the chunk — so a SINGLE pathologically long text
+   (e.g. a concept with a giant description) makes the padded array exceed the JVM's
+   ~2^31 element limit → `OutOfMemoryError: Requested array size exceeds VM limit`
+   (an ERROR, not caught by the batch fallback's `catch`). all-MiniLM-L6-v2 truncates
+   at 256 tokens internally, so text beyond that window contributes NOTHING to the
+   vector — capping at 8000 chars (~2000 tokens, comfortably above the model's useful
+   window) is LOSSLESS for the embedding while making the padded sequence bounded."
+  8000)
+
+(defn truncate-for-embed
+  "Cap a text at `max-embed-text-chars` before embedding. nil/blank pass through.
+   Lossless for the vector (the model truncates far below this); prevents the
+   pad-to-longest sequence-array overflow. Pure."
+  [text]
+  (if (and (string? text) (> (count text) max-embed-text-chars))
+    (subs text 0 max-embed-text-chars)
+    text))
 
 (defn embed-texts-batch
   "Generate embeddings for multiple texts using BATCHED DJL inference: ONE
@@ -209,7 +237,11 @@
                      live-idx (into [] (keep-indexed
                                         (fn [i t] (when (and t (not (str/blank? t))) i)))
                                     chunk)
-                     live     (mapv chunk live-idx)
+                     ;; CAP each text BEFORE batchPredict: the padded sequence
+                     ;; array is bounded by the longest text in the chunk, so one
+                     ;; giant text would overflow (>2^31). Lossless (model truncates
+                     ;; at 256 tokens, far below max-embed-text-chars).
+                     live     (mapv #(truncate-for-embed (chunk %)) live-idx)
                      out      (when (seq live)
                                 (.batchPredict predictor
                                                (java.util.ArrayList. ^java.util.List live)))
@@ -217,7 +249,10 @@
                  ;; reassemble in input order; blanks/nil stay nil
                  (mapv (fn [i] (get idx->vec i)) (range (count chunk))))))
             (partition-all embed-batch-size texts)))
-         (catch Exception e
+         ;; catch Throwable, not just Exception: the pad-to-longest overflow is an
+         ;; OutOfMemoryError (an Error). Fall back to the per-text path, which also
+         ;; caps each text (truncate-for-embed inside embed-text).
+         (catch Throwable e
            (println "[DJL] Batch embedding error, falling back to per-text:" (.getMessage e))
            (mapv #(embed-text % {:model-id model-id}) texts)))))))
 

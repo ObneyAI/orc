@@ -81,6 +81,44 @@
       (is (= :reference (:shape out)))
       (is (false? (:keep? out))))))
 
+(deftest classify-from-stats-matches-classify-container-shape-test
+  (testing "W1a extract-refactor guard: `classify-from-stats` (the :stats-consuming
+            decision entry point) returns the IDENTICAL verdict as
+            `classify-container-shape` for the same stats+row-count — across an entity,
+            a long-form, a wide-stats, and a tiny/reference fixture. Feeding a verdict's
+            own exposed :stats back through classify-from-stats round-trips byte-identically."
+    (let [entity-in   {:header ["k" "t" "d"]
+                       :sample (rep ["k" "t" "d"] 30
+                                    {"k" #(str "E-" %) "t" #(str "t-" (mod % 5))
+                                     "d" #(str "d-" (mod % 5))})
+                       :row-count 1017}
+          long-in     {:header ["k" "e" "s" "v" "err"]
+                       :sample (rep ["k" "e" "s" "v" "err"] 30
+                                    {"k" (fn [_] "K-1") "e" #(str "e-" (mod % 15))
+                                     "s" #(if (even? %) "IM" "LV")
+                                     "v" #(str (+ 1.0 (* 0.13 %))) "err" #(str (* 0.01 %))})
+                       :row-count 59005}
+          ;; wide-stats: a unique NON-numeric key + >= 5 numeric measure columns.
+          wide-in     {:header ["k" "m0" "m1" "m2" "m3" "m4"]
+                       :sample (rep ["k" "m0" "m1" "m2" "m3" "m4"] 30
+                                    {"k"  #(str "W-" %)
+                                     "m0" #(str (* 1.0 %))   "m1" #(str (* 2.0 %))
+                                     "m2" #(str (* 3.0 %))   "m3" #(str (* 4.0 %))
+                                     "m4" #(str (* 5.0 %))})
+                       :row-count 800}
+          tiny-in     {:header ["k" "label"]
+                       :sample (rep ["k" "label"] 30
+                                    {"k" #(str "S-" %) "label" #(str "l-" %)})
+                       :row-count 32}]
+      (doseq [[label in] [[:entity entity-in] [:long-form long-in]
+                          [:wide-stats wide-in] [:reference tiny-in]]]
+        (let [via-shape (cs/classify-container-shape in)
+              via-stats (cs/classify-from-stats {:stats (:stats via-shape)
+                                                 :row-count (:row-count in)})]
+          (is (= via-shape via-stats)
+              (str label ": classify-from-stats matches classify-container-shape byte-for-byte"))
+          (is (= label (:shape via-shape)) (str label ": fixture classifies as expected")))))))
+
 (deftest entity-shaped-reference-falls-through-to-relevance-test
   (testing "an entity-SHAPED reference (unique key + name + description, NOT tiny)
             is structurally indistinguishable from a real entity → kept as :entity

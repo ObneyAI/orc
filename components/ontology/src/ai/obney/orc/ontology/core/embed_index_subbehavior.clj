@@ -76,6 +76,7 @@
             [ai.obney.orc.ontology.core.concept-stream :as concept-stream]
             [ai.obney.orc.ontology.core.embedding :as embedding]
             [ai.obney.orc.ontology.core.colbert-indexer :as colbert-indexer]
+            [ai.obney.orc.ontology.core.commands :as cmds]
             [ai.obney.orc.ontology.interface :as ontology]
             [ai.obney.grain.command-processor-v2.interface :as cp]
             [ai.obney.grain.time.interface :as time]
@@ -473,8 +474,21 @@
         already-embedded-uris (concept-stream/reduce-concept-embeddings
                                ctx ontology-id
                                (fn [acc uri _vec] (conj acc uri)) #{})
-        embed-r (embed-concepts! ctx fields concepts already-embedded-uris)
-        index-r (index-concepts! ctx ontology-id fields concepts)
+        ;; Slice I — paired phase markers wrap the EMBED work + the
+        ;; late-interaction INDEX create so a forensic bounds each phase's
+        ;; wall-clock cost from the store (best-effort; never fails the phase).
+        embed-r (do (cmds/record-phase-marker! ctx ontology-id :embed :started
+                                               "embed in-scope concepts")
+                    (let [r (embed-concepts! ctx fields concepts already-embedded-uris)]
+                      (cmds/record-phase-marker! ctx ontology-id :embed :completed
+                                                 "embed in-scope concepts")
+                      r))
+        index-r (do (cmds/record-phase-marker! ctx ontology-id :index :started
+                                               "create late-interaction index")
+                    (let [r (index-concepts! ctx ontology-id fields concepts)]
+                      (cmds/record-phase-marker! ctx ontology-id :index :completed
+                                                 "create late-interaction index")
+                      r))
         ;; DISCIPLINE 7 — read the embeddings + index BACK from the projection.
         ;; STREAM Slice 2: a STREAMED COUNT of the embedded events — byte-identical
         ;; to `(count (get-all-concept-embeddings …))` with NO vector materialized.

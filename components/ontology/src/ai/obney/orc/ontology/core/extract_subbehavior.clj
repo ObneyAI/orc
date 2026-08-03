@@ -76,6 +76,7 @@
             [ai.obney.orc.ontology.core.resilience :as res]
             [ai.obney.orc.ontology.core.container-select :as csel]
             [ai.obney.orc.ontology.core.container-aggregate :as cagg]
+            [ai.obney.orc.ontology.core.container-shape :as cs]
             [ai.obney.orc.ontology.core.vocabulary-binding :as vb]
             [clojure.edn :as edn]
             [clojure.string :as str]))
@@ -269,6 +270,18 @@
    ;; `{:proposed n :admitted […] :merged n :requires-review […] :rejected […]}`).
    ;; Present only on the aggregate report of a run where ≥1 container proposed.
    [:vocabulary-proposals {:optional true} :any]
+   ;; wide-stats URI-explosion guard — `{:distinct-uris n :distinct-keys n
+   ;; :distinct-types n :exploded? bool}`. Present whenever the container's
+   ;; MT-1 shape is :wide-stats and the per-row apply ran (an `:exploded? false`
+   ;; entry is evidence the check RAN — never a claimed-but-not-run check).
+   [:wide-stats-guard {:optional true} :any]
+   ;; W2b observation grain-conformance guard — `{:distinct-uris n
+   ;; :distinct-grain-tuples n :distinct-types n :exploded? bool
+   ;; :grain-equals-row? bool}`. Present whenever the container produced
+   ;; observation-typed drafts and the per-row apply ran (an `:exploded? false`
+   ;; entry is evidence the check RAN). `:grain-equals-row?` is a modeling-
+   ;; judgment ADVISORY (observability only — never gates).
+   [:grain-guard {:optional true} :any]
    [:errors-sample {:optional true} :any]])
 
 ;; =============================================================================
@@ -545,6 +558,290 @@
         (when (= 1 (count fields))
           (first fields))))))
 
+(def wide-stats-guard-min-rows
+  "The wide-stats URI-explosion guard's minimum streamed-row FLOOR: below this
+   the guard never flags (a small container cannot establish a grain violation
+   with confidence, and the witnessed failure mode is a large sheet — 85k rows
+   minting 256k row-grain drafts). Named like `wide-stats-min-measures` in
+   `container-shape` so the threshold is a documented decision, not a magic
+   number."
+  500)
+
+(def wide-stats-uri-slack
+  "The wide-stats guard's slack multiplier on the URI-per-key invariant:
+   `distinct-draft-URIs <= distinct-key-values x distinct-entity-types x SLACK`.
+   Legitimate subject-grain authoring may mint a couple of extra nodes per
+   subject (a shared category/reference node alongside the subject); the
+   witnessed row-grain explosion violates the bound by >10x, so 2 separates the
+   two cleanly while a legitimate unique-key sheet (distinct keys = rows) always
+   passes."
+  2)
+
+(defn- col->str
+  "Normalize a column name to a plain string for set-membership between a
+   container's `:header` column and a declared keying field. A keyword `:G1` →
+   `\"G1\"`; a string passes through; a C1-stringified keyword `\":G1\"` (a keyword
+   stringified across the child-tick map-write boundary) → `\"G1\"` (strip the
+   leading colon, the SAME tolerance `container-aggregate/wide-stats-key-col`
+   uses). Pure + total."
+  [c]
+  (let [s (if (keyword? c) (name c) (str c))]
+    (if (str/starts-with? s ":") (subs s 1) s)))
+
+(defn container-observation-grain-tuple
+  "W2b — the declared observation GRAIN-TUPLE this container produces, or nil.
+
+   The composite grain-tuple is the RICHER, correct identity key for observation
+   drafts (it SUBSUMES the single-column wide-stats key). Determining it PRE-apply
+   (so it can be streamed as the composite `:count-distinct-col`) is deterministic:
+   pick the model-spec entity-type marked `:kind observation` (W2a
+   `vb/observation-type?`) whose declared `:uri-keying-fields` are ALL present as
+   REAL columns of THIS container. Columns come from the container's MT-1 `:header`
+   (the source's real columns), falling back to the keys present in `sample-rows`.
+
+   When SEVERAL observation types match, the RICHEST grain (most fields) wins;
+   declaration order breaks ties (stable). Returns the grain-tuple as a VECTOR of
+   column-name strings — the shape `apply-extraction-transform!`'s composite
+   `:count-distinct-col` consumes. nil when the spec declares no observation, the
+   container exposes no columns, or no observation type's full grain-tuple resolves
+   against this container's columns (honest absence — the observation guard then
+   does not run; never a guessed key). Pure + total; domain-agnostic (#12) — the
+   type + fields all come from the runtime model-spec + container."
+  [model-spec container sample-rows]
+  (let [cols (let [hdr (or (:header container) (get container "header"))
+                   raw (cond
+                         (seq hdr) hdr
+                         (seq sample-rows) (keys (first sample-rows))
+                         :else nil)]
+               (set (map col->str raw)))]
+    (when (seq cols)
+      (->> (vb/canonical-types model-spec)
+           (filter vb/observation-type?)
+           (keep (fn [{:keys [uri-keying-fields]}]
+                   (let [tuple (vec (remove #(str/blank? (str %))
+                                            (or uri-keying-fields [])))]
+                     (when (and (seq tuple)
+                                (every? #(contains? cols (col->str %)) tuple))
+                       (mapv col->str tuple)))))
+           ;; stable sort → ties keep declaration order; richest grain first
+           (sort-by (comp - count))
+           (first)))))
+
+;; ===========================================================================
+;; SL-A2 — the SUBORDINATION GRAIN FLOOR (deterministic backstop) + the TREATMENT
+;; PROPOSAL derived from SL-A1's reference signal.
+;;
+;; These MEASURE + gate; they NEVER mutate the model-spec (GC-16). The floor binds
+;; on GRAIN, not on which treatment the Model chose: a container the SL-A1 signal
+;; proves :subordinate is CONFORMANT when modeled at ANY non-row grain (a :kind
+;; observation with a coarse grain-tuple, a plain entity keyed on a NON-row-unique
+;; column — a bounded vocabulary, an edge, or attributes folded onto a parent — no
+;; entity grounded on it at all). It VIOLATES only when a PLAIN entity is grounded
+;; on it at its own ROW grain (one node per row). Type<->container association is by
+;; COLUMN MEMBERSHIP (a type's uri-keying-fields subset of the container's real
+;; columns) — the SAME seam `container-observation-grain-tuple` uses (composed, not
+;; forked). Domain-agnostic (#12): the gate reads the measured ROLE + measured
+;; per-column distinctness + the runtime model-spec, and reuses the SAME
+;; `container-shape/unique-key-threshold` the shape classifier uses — it names no
+;; source, no column, no tuned constant.
+;; ===========================================================================
+
+(defn container-columns
+  "The SET of a container's real column-name STRINGS (normalized via `col->str`),
+   from its MT-1 `:header` (the source's real columns), falling back to the keys of
+   `sample-rows`. Empty when neither is present. Pure + total."
+  ([container] (container-columns container nil))
+  ([container sample-rows]
+   (let [hdr (or (:header container) (get container "header"))
+         raw (cond
+               (seq hdr) hdr
+               (seq sample-rows) (keys (first sample-rows))
+               :else nil)]
+     (set (map col->str raw)))))
+
+(defn container-row-grain-columns
+  "The SET of a container's ROW-UNIQUE key columns (normalized strings): the
+   NON-numeric columns whose sampled `:distinct-ratio` is at/above
+   `container-shape/unique-key-threshold` — the SAME notion of a per-row entity key
+   the shape classifier uses. Read from the container's carried classify `:stats`
+   (`[{:col :distinct-ratio :numeric-frac} …]`). A column at this distinctness mints
+   one node per row when keyed on; the FK / low-cardinality columns fall BELOW it
+   (many rows per value → a coarser grain). Empty when `:stats` is absent. Pure +
+   total."
+  [container]
+  (->> (or (:stats container) (get container "stats"))
+       (filter (fn [{:keys [distinct-ratio numeric-frac]}]
+                 (and (number? distinct-ratio)
+                      (>= (double distinct-ratio) cs/unique-key-threshold)
+                      (< (double (or numeric-frac 0)) cs/numeric-threshold))))
+       (map (comp col->str :col))
+       (set)))
+
+(defn- fields-mint-at-row-grain?
+  "Does the resolved key FIELD-VECTOR, grounded on container `C`, mint at C's ROW
+   grain? True iff its fields are all real columns of C AND EITHER (a) at least one
+   field is a ROW-UNIQUE column of C (`row-grain-cols`), OR (b) the fields span >= 2
+   DISTINCT parent references of C (`ref-col->parent`) — a junction PAIR that mints
+   one node per pair. A key confined to a SINGLE parent's non-row-unique FK (attaching
+   to that parent) or to low-cardinality columns (a bounded vocabulary / coarse
+   observation dimension) is NOT row grain.
+
+   Finding 2 (KNOWN LIMITATION — documented, not fixed here): a key that is a
+   COMPOSITE of NON-row-unique columns which is JOINTLY row-unique yet spans only a
+   SINGLE parent (e.g. `[ParentFK detail-col]` where neither column alone is
+   row-unique) is NOT flagged — per-column `:distinct-ratio` cannot see composite
+   cardinality. This is NARROW: the multi-entity over-mint (>= 2 FKs, the pseo
+   full-tuple case) IS caught by the >= 2-parents rule; only a single-FK composite
+   slips. It is backstopped by the treatment proposal (steers to observation/edge) +
+   the SL-B landing bounds + SL-C's measured-delta check. A future enhancement would
+   capture the composite grain-tuple's cardinality during the classify fold. Pure +
+   total."
+  [fields cols row-grain-cols ref-col->parent]
+  (let [fields (mapv col->str (remove #(str/blank? (str %)) (or fields [])))]
+    (boolean
+     (and (seq fields)
+          (every? cols fields)
+          (or (some row-grain-cols fields)
+              (>= (count (distinct (keep ref-col->parent fields))) 2))))))
+
+(defn- type-mints-at-row-grain?
+  "Does entity-type `t` (its `:uri-keying-fields`), grounded on container `C`, mint at
+   C's ROW grain? Delegates to `fields-mint-at-row-grain?` — applied identically to a
+   PLAIN type's key AND (via the caller) to an OBSERVATION's declared grain-tuple: a
+   :kind observation whose grain-tuple is row-unique still mints one node per row and
+   is just as much a violation as a plain raw-row entity. Pure + total."
+  [t cols row-grain-cols ref-col->parent]
+  (fields-mint-at-row-grain? (:uri-keying-fields t) cols row-grain-cols ref-col->parent))
+
+(defn subordinate-grain-floor-violations
+  "SL-A2 — the deterministic SUBORDINATION GRAIN-FLOOR verdict. Given the MODEL-SPEC,
+   the SL-A1 REFERENCE-SIGNAL (`container-name -> signal`), and the SELECTED
+   containers (each carrying its real `:header` + classify `:stats` — SL-A1
+   carry-forward), return the VECTOR of selected containers the signal proves
+   `:subordinate` that the model-spec would nonetheless mint at RAW-ROW grain. Empty
+   vector = the spec CONFORMS to the floor.
+
+   A subordinate + selected container VIOLATES when it would mint at its own ROW
+   grain via EITHER (a) a PLAIN (non-observation) entity-type grounded on it at row
+   grain (`type-mints-at-row-grain?`), OR (b) a `:kind observation` whose declared
+   GRAIN-TUPLE is itself row-unique — a fine-grained observation still mints one node
+   per row, so relabeling a raw-row type `:kind observation` does NOT evade the floor.
+   The observation grain-tuple is the one the container actually mints at
+   (`container-observation-grain-tuple` — the richest resolving tuple, the SAME seam
+   extraction uses; composed, not forked), and the SAME row-grain test is applied to
+   it. It is CONFORMANT only at a genuinely COARSER grain: a coarse observation
+   grain-tuple (a non-row-unique keying column / dimension), a plain entity keyed on a
+   non-row-unique column (a bounded vocabulary), an edge, or attributes folded onto a
+   parent (no entity grounded on it at row grain).
+
+   Each violation entry: `{:container <name> :role :subordinate :parents [<parent> …]
+   :row-grain-columns [<col> …] :offending-types [<plain-type> …]
+   :offending-observation-grain-tuple [<col> …]?}` — EVIDENCE for the re-ask, never a
+   mutation of the spec. Only SELECTED containers are checked (an unselected container
+   is never extracted → can never mint). Pure + total."
+  [model-spec reference-signal selected-containers]
+  (let [types (vb/canonical-types model-spec)
+        plain-types (remove vb/observation-type? types)]
+    (->> (or selected-containers [])
+         (keep (fn [container]
+                 (let [nm (or (:name container) (get container "name"))
+                       signal (get reference-signal nm)]
+                   (when (= :subordinate (:role signal))
+                     (let [cols (container-columns container)
+                           row-grain-cols (container-row-grain-columns container)
+                           ;; each FK column -> its canonical parent (SL-A1 :references).
+                           ref-col->parent (into {} (map (fn [{:keys [via to]}]
+                                                           [(col->str via) to])
+                                                         (:references signal)))
+                           ;; (a) PLAIN entity-types grounded on C at row grain.
+                           plain-offending (filterv #(type-mints-at-row-grain?
+                                                      % cols row-grain-cols ref-col->parent)
+                                                    plain-types)
+                           ;; (b) the OBSERVATION grain-tuple THIS container would mint
+                           ;; at (the richest resolving tuple — the SAME one extraction
+                           ;; uses; container-observation-grain-tuple, composed not
+                           ;; forked). A ROW-UNIQUE observation grain-tuple still mints
+                           ;; one node per row → a violation, exactly like the plain
+                           ;; case; a genuinely COARSER tuple passes.
+                           obs-tuple (container-observation-grain-tuple
+                                      model-spec container nil)
+                           obs-row-grain? (and (seq obs-tuple)
+                                               (fields-mint-at-row-grain?
+                                                obs-tuple cols row-grain-cols ref-col->parent))]
+                       (when (or (seq plain-offending) obs-row-grain?)
+                         (cond-> {:container nm
+                                  :role :subordinate
+                                  :parents (vec (:parents signal))
+                                  :row-grain-columns (vec row-grain-cols)
+                                  :offending-types (mapv :type plain-offending)}
+                           obs-row-grain? (assoc :offending-observation-grain-tuple
+                                                 (vec obs-tuple)))))))))
+         (vec))))
+
+(defn grain-floor-feedback
+  "SL-A2 — a concise, self-contained RE-ASK reason for a set of grain-floor
+   `violations` (the `subordinate-grain-floor-violations` output). Names each
+   floored container, the parent(s) its rows reference, and the offending raw-row
+   type(s), then states the allowed non-row grains. Fed back to the Model VERBATIM
+   on the re-ask (never a spec mutation). nil for an empty violation set. Pure."
+  [violations]
+  (when (seq violations)
+    (str "A prior modeling attempt minted at RAW-ROW grain from container(s) whose "
+         "rows the measured signal proves SUBORDINATE (they reference an entity "
+         "defined in another container). Re-model ONLY these at a coarser grain — an "
+         "edge, a :kind observation with a COARSE grain-tuple, a bounded vocabulary, "
+         "or attributes folded onto the referenced parent — keeping the rest of the "
+         "model the same:\n"
+         (str/join "\n"
+                   (map (fn [{:keys [container parents offending-types]}]
+                          (str "  - container \"" container "\" (references "
+                               (str/join ", " (map #(str "\"" % "\"") parents))
+                               ") was modeled as raw-row entity type(s) "
+                               (str/join ", " (map #(str "\"" % "\"") offending-types))
+                               " — one node per row fragments the graph."))
+                        violations)))))
+
+(defn treatment-proposal
+  "SL-A2 — the deterministic TREATMENT PROPOSAL the Model REFINES (never a mutation).
+   Derived PURELY from SL-A1's reference signal's measured hints, per container:
+
+     :observation   — a :subordinate container carrying numeric MEASURES (measures
+                      need a home → reify to a coarse-grain observation);
+     :edge          — a :subordinate container spanning >= 2 parents (fk-arity >= 2)
+                      with no measures (a pairing → an edge, not a node);
+     :model-choice  — a :subordinate container with a single FK + its own detail (the
+                      Model decides: edge, coarse observation, or vocabulary), OR a
+                      :referenced container (an entity others point at). The
+                      entity-vs-vocabulary split for a :referenced container is
+                      DEFERRED to the Model (the grill decision): the PRIMARY entity is
+                      also `:referenced`, so it must NOT be nudged toward vocabulary —
+                      the Model models it as the primary entity (it mints normally) or,
+                      if it is a small controlled hierarchy, a bounded vocabulary.
+
+   Returns `container-name -> {:proposed <keyword> :role <role> :fk-arity <n>
+   :has-measures? <bool>}`. A `:standalone` container gets no proposal (it mints
+   normally). Guidance ONLY — the Model may override with justification; the grain
+   floor still binds. Pure + total; domain-agnostic (#12)."
+  [reference-signal]
+  (into {}
+        (keep (fn [[nm signal]]
+                (let [role (:role signal)
+                      arity (or (get-in signal [:hints :fk-arity]) 0)
+                      measures? (boolean (:has-measures? signal))
+                      proposed (cond
+                                 ;; the entity-vs-vocabulary split for a :referenced
+                                 ;; container is the Model's call — the primary entity
+                                 ;; is also :referenced and must mint normally.
+                                 (= role :referenced) :model-choice
+                                 (and (= role :subordinate) measures?) :observation
+                                 (and (= role :subordinate) (>= arity 2)) :edge
+                                 (= role :subordinate) :model-choice
+                                 :else nil)]
+                  (when proposed
+                    [nm {:proposed proposed :role role
+                         :fk-arity arity :has-measures? measures?}]))))
+        (or reference-signal {})))
+
 (defn apply-transform-for-container-code
   "The per-container APPLY `:code` `:fn`. REUSES `apply-extraction-transform!`
    (Node 3, no fork) — same bounded `:max-windows`, same per-row error counting —
@@ -632,6 +929,28 @@
                  spec)
                spec)
         aggregate? (cagg/aggregating-apply? container spec sample-rows)
+        ;; wide-stats URI-explosion guard — on a :wide-stats container the entity
+        ;; URIs must be a FUNCTION OF THE KEY ROLE (subject grain). Stream-count
+        ;; the key column's distinct values (inside the EXISTING per-row stream —
+        ;; no second pass) so the invariant can be checked after apply.
+        wide-stats? (cagg/wide-stats-container? container)
+        wide-stats-key (when wide-stats? (cagg/wide-stats-key-col container))
+        ;; W2b — the observation grain-conformance guard. When this container
+        ;; produces drafts of a declared `:kind observation` type, its COMPOSITE
+        ;; grain-tuple (`:uri-keying-fields`) is the correct identity key — it
+        ;; SUBSUMES the single-column wide-stats key (precedence: observation wins
+        ;; for observation-typed drafts, so the single-key wide-stats guard does
+        ;; NOT also run — no double-count). nil for every non-observation container
+        ;; (the wide-stats single-key path is untouched). The SET of observation
+        ;; type NAMES scopes the URI count to observation drafts.
+        observation-grain-tuple (container-observation-grain-tuple
+                                 model-spec container sample-rows)
+        observation? (boolean (seq observation-grain-tuple))
+        obs-type-names (when observation? (vb/observation-types model-spec))
+        ;; the distinct-key column streamed inside the per-row apply: the composite
+        ;; grain-tuple for an observation container (W2b), else the single
+        ;; wide-stats key (nil for every other shape → byte-identical behavior).
+        count-distinct-col (if observation? observation-grain-tuple wide-stats-key)
         result (if aggregate?
                  (rlm-discovery/apply-aggregation-transform!
                   {:descriptor source
@@ -648,7 +967,12 @@
                    :transform-source transform-source
                    :selector effective-selector
                    :max-windows max-windows
-                   :linking-keys linking-keys}))
+                   :linking-keys linking-keys
+                   ;; grain guard — accumulate the distinct KEY during the stream:
+                   ;; the COMPOSITE observation grain-tuple (W2b) OR the single
+                   ;; wide-stats key (W1), nil for every other shape → behavior
+                   ;; byte-identical.
+                   :count-distinct-col count-distinct-col}))
         ;; MT-7a — the DETERMINISTIC binding over the produced concept-drafts:
         ;; matching drafts SNAP to the canonical spelling; freelanced drafts are
         ;; EXCLUDED (they would only land as unfixable fragments) + surfaced in
@@ -671,10 +995,88 @@
                               :types (mapv :entity-type excluded)}
                        rejected-agg-type
                        (assoc :rejected-aggregation-type rejected-agg-type)))
-        relationship-drafts (vec (:relationship-drafts result))]
+        relationship-drafts (vec (:relationship-drafts result))
+        ;; wide-stats URI-explosion guard — computed over the BOUND drafts (the
+        ;; set that would actually land) whenever the container is :wide-stats
+        ;; and the PER-ROW path ran (the aggregating fold mints per-key by
+        ;; construction). Present with :exploded? false is evidence the check
+        ;; RAN — never a claimed-but-not-run check. The invariant: distinct
+        ;; draft URIs <= distinct key values x distinct entity types x slack;
+        ;; only established when the container is large enough
+        ;; (`wide-stats-guard-min-rows`) and the key column actually resolved
+        ;; (`:distinct-key-count` positive). A STRUCTURAL check — no phrase
+        ;; matching.
+        ;; W2b precedence — the single-key wide-stats guard runs ONLY when the
+        ;; container is NOT observation-typed; for observation drafts the composite
+        ;; grain-guard (below) SUBSUMES it (the grain-tuple is the richer, correct
+        ;; key), so it never double-counts.
+        wide-stats-guard
+        (when (and wide-stats? (not aggregate?) (not observation?))
+          (let [distinct-uris (count (distinct (keep :uri concept-drafts)))
+                distinct-keys (or (:distinct-key-count result) 0)
+                distinct-types (max 1 (count (distinct (keep :entity-type
+                                                            concept-drafts))))
+                exploded? (boolean
+                           (and (>= (or (:rows-streamed result) 0)
+                                    wide-stats-guard-min-rows)
+                                (pos? distinct-keys)
+                                (> distinct-uris
+                                   (* distinct-keys distinct-types
+                                      wide-stats-uri-slack))))]
+            {:distinct-uris distinct-uris
+             :distinct-keys distinct-keys
+             :distinct-types distinct-types
+             :exploded? exploded?}))
+        ;; W2b — the OBSERVATION grain-conformance guard. GENERALIZES the wide-stats
+        ;; single-key invariant to the declared COMPOSITE grain-tuple: distinct
+        ;; author OBSERVATION URIs <= distinct declared grain-TUPLES x distinct-types
+        ;; x slack. Runs PRE-canonicalize over the observation drafts that would land
+        ;; whenever this container produces observation-typed drafts and the per-row
+        ;; path ran. Present with :exploded? false is evidence the check RAN (never a
+        ;; claimed-but-not-run check). A STRUCTURAL cardinality invariant — no phrase
+        ;; matching. The :grain-equals-row? flag is a MODELING-JUDGMENT ADVISORY
+        ;; (distinct tuples ~= rows → the grain doesn't aggregate) — OBSERVABILITY
+        ;; ONLY: it false-fires on a clean already-at-grain source, so it NEVER
+        ;; affects :extraction-sane (W4 / a human weighs it — neither deterministic
+        ;; gate can decide it).
+        grain-guard
+        (when (and observation? (not aggregate?))
+          (let [obs-drafts (filter #(contains? obs-type-names (:entity-type %))
+                                   concept-drafts)
+                distinct-uris (count (distinct (keep :uri obs-drafts)))
+                distinct-grain-tuples (or (:distinct-key-count result) 0)
+                distinct-types (max 1 (count (distinct (keep :entity-type
+                                                            obs-drafts))))
+                rows-streamed (or (:rows-streamed result) 0)
+                exploded? (boolean
+                           (and (>= rows-streamed wide-stats-guard-min-rows)
+                                (pos? distinct-grain-tuples)
+                                (> distinct-uris
+                                   (* distinct-grain-tuples distinct-types
+                                      wide-stats-uri-slack))))
+                grain-equals-row? (boolean
+                                   (and (pos? rows-streamed)
+                                        (>= (/ (double distinct-grain-tuples)
+                                               rows-streamed)
+                                            0.95)))]
+            {:distinct-uris distinct-uris
+             :distinct-grain-tuples distinct-grain-tuples
+             :distinct-types distinct-types
+             :exploded? exploded?
+             ;; ADVISORY — observability only, NEVER folded into :extraction-sane.
+             :grain-equals-row? grain-equals-row?}))
+        ;; the FLAT sanity-gate key: a non-empty draft set that did NOT explode on
+        ;; EITHER guard (wide-stats single-key OR observation composite grain).
+        ;; For every non-guarded container this is exactly the old
+        ;; (pos? concept-count) semantics. The advisory :grain-equals-row? is NOT
+        ;; here (advisory != gate — no false-positive re-ask on at-grain sources).
+        extraction-sane (boolean (and (pos? (count concept-drafts))
+                                      (not (:exploded? wide-stats-guard))
+                                      (not (:exploded? grain-guard))))]
     {:concept-drafts concept-drafts
      :relationship-drafts relationship-drafts
      :concept-count (count concept-drafts)
+     :extraction-sane extraction-sane
      :extraction-report
      (cond-> {:selector (:selector result)
               :rows-streamed (:rows-streamed result)
@@ -688,6 +1090,15 @@
               :relationship-count (count relationship-drafts)
               :errors-sample (vec (:errors-sample result))}
        freelanced (assoc :freelanced-drafts freelanced)
+       ;; the honest wide-stats guard surface — present WHENEVER the container
+       ;; is :wide-stats and the per-row path ran (an :exploded? false entry is
+       ;; evidence the check ran).
+       wide-stats-guard (assoc :wide-stats-guard wide-stats-guard)
+       ;; W2b — the honest OBSERVATION grain-guard surface — present WHENEVER this
+       ;; container produced observation-typed drafts and the per-row path ran (an
+       ;; :exploded? false entry is evidence the check ran). Mirrors the wide-stats
+       ;; surface; carries the :grain-equals-row? modeling-judgment advisory.
+       grain-guard (assoc :grain-guard grain-guard)
        ;; MT-7b — the admission outcome (admitted / snapped-to-existing /
        ;; rejected+reason), surfaced per container so the orchestrator can
        ;; reconcile admitted proposals + the ledger can carry every outcome
@@ -761,7 +1172,12 @@
    container's unit returns a CLEAN `:failure` (never a poisoned empty success —
    #4/#5) — which the orchestrator records HONESTLY in the per-container report."
   [{:keys [model key-shape resilient?] :or {resilient? true}}]
-  (let [nm (extract-per-container-name)
+  (let [;; default-true must survive an EXPLICIT nil too (an orchestrator
+        ;; threading an absent option arrives as `:resilient? nil`, and
+        ;; map-destructuring `:or` fires only on ABSENT keys) — otherwise the
+        ;; unit silently builds FLAT and the sanity gate never runs.
+        resilient? (not (false? resilient?))
+        nm (extract-per-container-name)
         mdl (or model "google/gemini-3-flash-preview")
         ;; the AUTHOR → APPLY sub-pipeline (the failure-prone unit — the
         ;; concept-count is only known AFTER apply). `author-prompt` selects the
@@ -781,6 +1197,10 @@
               ;; alternative to freelancing when the vocabulary missed a type).
               :instruction (str author-prompt
                                 (cagg/aggregation-author-guidance)
+                                ;; wide-stats grain discipline — one entity per
+                                ;; key value; URIs NEVER carry measure/breakdown
+                                ;; values (the preventive half of the guard).
+                                (cagg/wide-stats-author-guidance)
                                 (vb/vocabulary-binding-guidance)
                                 (vb/vocabulary-proposal-guidance))
               ;; MT-3 — the AUTHOR now reads :container so it can see the MT-1 :shape
@@ -808,18 +1228,22 @@
               ;; MT-7b — :entity-type-proposal feeds the LOCAL admission at the seam.
               :reads [:source :transform-source :selector :container :max-windows
                       :model-spec :aggregation-spec :sample-rows :entity-type-proposal]
-              ;; EB9 — declare the FLAT :concept-count so the sanity :condition
-              ;; can gate the intermediate state.
+              ;; EB9 — declare the FLAT :extraction-sane so the sanity :condition
+              ;; can gate the intermediate state (non-empty AND no wide-stats
+              ;; URI explosion); :concept-count stays written for observability.
               :writes [:concept-drafts :relationship-drafts
-                       :extraction-report :concept-count])))
+                       :extraction-report :concept-count :extraction-sane])))
         resilient-author-apply
         (res/with-resilience
           {:step "extract"
            :primary (author-apply "primary" (transform-author-prompt key-shape))
            :robust  (author-apply "robust"  (robust-author-prompt key-shape))
-           ;; deterministic sanity gate — a non-empty draft set (the 0-concept
-           ;; false-empty). NO hardcoded phrase matching — a structural threshold.
-           :gate {:check {:key :concept-count :op :gt :value 0}}
+           ;; deterministic sanity gate — the flat :extraction-sane boolean the
+           ;; APPLY :fn computes: a non-empty draft set (the 0-concept
+           ;; false-empty, the old :concept-count > 0 check, SUBSUMED) AND no
+           ;; wide-stats URI explosion (row-grain minting on a :wide-stats
+           ;; container). NO hardcoded phrase matching — a structural check.
+           :gate {:check {:key :extraction-sane :op :equals :value true}}
            :troubleshoot
            {:reads [:model-spec :sample-rows :transform-source
                     :concept-count :extraction-report]
@@ -853,8 +1277,13 @@
          ;; back in the APPLY :fn (parse-entity-type-proposal, mirroring
          ;; parse-aggregation-spec).
          :entity-type-proposal [:maybe [:map {:closed false}]]
-         ;; EB9 — the flat intermediate-state count the sanity gate checks.
+         ;; EB9 — the flat intermediate-state count (observability; the gate
+         ;; formerly checked it directly).
          :concept-count :int
+         ;; the flat sanity-gate boolean the APPLY :fn computes: non-empty draft
+         ;; set AND no wide-stats URI explosion. The resilience gate checks THIS
+         ;; key (structural — no phrase matching).
+         :extraction-sane :boolean
          ;; :writes — the draft set + the coverage report (this container's)
          :concept-drafts concept-drafts-schema
          :relationship-drafts relationship-drafts-schema
@@ -882,6 +1311,8 @@
             ;; MT-7b — plus the vocabulary-proposal block + its optional write.
             :instruction (str (transform-author-prompt key-shape)
                               (cagg/aggregation-author-guidance)
+                              ;; wide-stats grain discipline (see resilient path).
+                              (cagg/wide-stats-author-guidance)
                               (vb/vocabulary-binding-guidance)
                               (vb/vocabulary-proposal-guidance))
             :reads [:model-spec :sample-rows :container]
@@ -1080,9 +1511,54 @@
     (when (every? some? values)
       (str normalized-type "/" (str/join "/" values)))))
 
+;; URI-S1's `single-field-keying-index` is defined further down (it composes the
+;; GC-11b spine). `canonicalize-drafts` REUSES it (URI-S2a) to close the
+;; no-entity-type escape, so forward-declare it here — no reimplementation of the
+;; correspondence.
+(declare single-field-keying-index)
+
+(defn- stamp-recoverable-entity-type
+  "URI-S2a — CLOSE the no-entity-type escape at the GC-1 chokepoint. A concept-draft
+   with NO `:entity-type` takes the `:no-entity-type` branch in `canonicalize-drafts`
+   and LANDS with its free-form author `:uri` (the ipeds `inst:<unitid>`
+   fragmentation) — the SAME entity another draft lands under its canonical
+   `<entity-type>/<value>` scheme. When such a no-type draft carries an attribute
+   whose NORMALIZED key IS a SINGLE-FIELD entity keying field, that value already
+   identifies the entity, so STAMP that field's `:entity-type` on the DRAFT. The
+   existing `:else` branch then mints `<entity-type>/<value>` via `mint-canonical-uri`
+   and the two same-entity drafts collapse.
+
+   `keying-field->entity-type` is URI-S1's `single-field-keying-index` (the SAME
+   `{normalized-single-field-keying-field -> normalized-entity-type}` correspondence
+   the linking-key spine reuses) — this does NOT reimplement it. An AMBIGUOUS field
+   (≥2 entity-types) and a COMPOSITE key are ALREADY excluded from that index, so
+   this inherits that safety (no fabrication). A draft that already carries an
+   `:entity-type` is returned UNCHANGED (this fires ONLY on the no-type escape). A
+   no-type draft whose attributes match NO single-field entity key is returned
+   UNCHANGED → it stays `:no-entity-type` and degrades honestly. NO model-spec
+   mutation — the DRAFT is stamped, never the spec. Purely structural (attribute-key
+   ↔ single-field keying-field) — names NO domain field (#12)."
+  [keying-field->entity-type draft]
+  (if (or (some? (:entity-type draft))
+          (not (seq keying-field->entity-type))
+          (not (map? (:attributes draft))))
+    draft
+    (if-let [et (some (fn [[k _]]
+                        (get keying-field->entity-type (normalize-key-name k)))
+                      (:attributes draft))]
+      (assoc draft :entity-type et)
+      draft)))
+
 (defn canonicalize-drafts
   "GC-1 — the PURE canonicalizer (model-spec + drafts → rewritten drafts). NO Grain,
    NO LLM — unit-testable in isolation.
+
+   URI-S2a — a concept-draft with NO `:entity-type` that carries a SINGLE-FIELD
+   entity keying attribute is STAMPED with that `:entity-type` BEFORE classification
+   (`stamp-recoverable-entity-type`, REUSING URI-S1's `single-field-keying-index`),
+   so it mints its canonical `<entity-type>/<value>` URI here instead of escaping via
+   `:no-entity-type` with its free-form author URI. A no-type draft matching NO
+   single-field entity key is left as-is → it still degrades honestly.
 
    For each concept-draft: look up its `:entity-type`'s `:uri-keying-fields` in the
    model-spec, recover those values from `:attributes` (MC-6 helpers — NOT the URI),
@@ -1091,10 +1567,20 @@
    relationship-draft `:source-uri`/`:target-uri` (so the two same-entity drafts
    collapse AND no edge dangles).
 
-   A draft whose `:entity-type` is absent / unknown to the spec, or whose keying-field
-   values can't be recovered, KEEPS its original `:uri` and is surfaced in
-   `:degraded` (#4/#5 — never a fabricated canonical URI). Its URI is therefore NOT
-   in the rewrite map, so edges pointing at it stay pointed at its original URI.
+   A draft whose `:entity-type` is ABSENT, or whose keying-field values can't be
+   recovered, KEEPS its original `:uri` and is surfaced in `:degraded` (#4/#5 —
+   never a fabricated canonical URI). Its URI is therefore NOT in the rewrite map,
+   so edges pointing at it stay pointed at its original URI.
+
+   SL-B3 — a draft whose `:entity-type` is UNKNOWN to the spec vocabulary is a
+   FREELANCED type (a field VALUE used as a type, or a char-stripped name): its URI
+   type-prefix would form its OWN permanent keying-scheme and entrench as
+   irreversible fragmentation, so it is EXCLUDED from `:concept-drafts` (never
+   landed) while STILL surfaced in `:degraded` with reason `:unknown-entity-type`
+   (counted + reasoned — never a silent drop). This enforces, at the ONE chokepoint
+   holding both the drafts and the vocabulary, the same contract the transform
+   authors are held to (a draft whose entity-type is not in the vocabulary is
+   EXCLUDED at apply time).
 
    Returns:
      {:concept-drafts       [<draft with :uri rewritten where minted> …]
@@ -1103,11 +1589,29 @@
       :degraded             [{:uri <old-uri> :entity-type <as-given> :reason <kw>} …]}"
   [model-spec concept-drafts relationship-drafts]
   (let [type-index (entity-type-keying-fields model-spec)
+        ;; URI-S2a — the SINGLE-FIELD entity-key correspondence (REUSE URI-S1's
+        ;; `single-field-keying-index`, wrapping the one model-spec in the collection
+        ;; it expects). Built ONCE. Used to STAMP a no-entity-type draft that carries
+        ;; a single-field entity keying attribute so it mints `<entity-type>/<value>`
+        ;; instead of escaping via `:no-entity-type` with its free-form author URI.
+        single-field-index (single-field-keying-index [model-spec])
+        ;; W2c (ADR-0003) — the set of NORMALIZED entity-type names the model-spec
+        ;; declared `:kind observation`. `canonicalize-drafts` is the ONLY step
+        ;; that has BOTH the drafts and the model-spec, so it STAMPS each
+        ;; observation draft with transient routing markers the union step (which
+        ;; sees only drafts) reads to fold non-grain dimensions into multi-valued
+        ;; qualifier attributes instead of review-flagged conflicts.
+        observation-set (into #{} (map normalize-key-name) (vb/observation-types model-spec))
         ;; Per concept-draft: decide the canonical URI (or an honest-degrade reason).
         decided
         (mapv
-         (fn [draft]
-           (let [et (:entity-type draft)
+         (fn [draft0]
+           ;; URI-S2a — stamp a recoverable `:entity-type` on a no-type draft BEFORE
+           ;; classification (no-op for a draft that already has one, or that matches
+           ;; no single-field entity key). The stamped type is a declared entity-type,
+           ;; so the `:else` branch mints its canonical URI.
+           (let [draft (stamp-recoverable-entity-type single-field-index draft0)
+                 et (:entity-type draft)
                  norm-et (normalize-key-name et)
                  fields (get type-index norm-et)]
              (cond
@@ -1132,9 +1636,53 @@
                             {}
                             decided)
         rewrite (fn [uri] (get rewrite-map uri uri))
+        ;; SL-B3 — EXCLUDE a draft whose `:entity-type` is UNKNOWN to the declared
+        ;; vocabulary from landing. Such a type is FREELANCED — a field VALUE used
+        ;; as a type, or a char-stripped name (the pseo `Research` → `esearch`
+        ;; off-by-one): its URI TYPE-PREFIX would form its OWN permanent identity
+        ;; keying-scheme (`dedup-cascade/uri-type-prefix`) and entrench as
+        ;; irreversible fragmentation (thousands of one-off type nodes that never
+        ;; merge with the real entity). This ENFORCES the extraction contract the
+        ;; transform authors are held to ("a draft whose entity-type is not in the
+        ;; vocabulary is EXCLUDED at apply time") at the ONE chokepoint that holds
+        ;; BOTH the drafts and the vocabulary — the min-length landing gate can't
+        ;; catch it (a stripped name is ≥ 2 chars). It is STILL surfaced in
+        ;; `:degraded` below (counted + reasoned — never a silent drop). A
+        ;; `:no-entity-type` / `:unrecoverable-keying-values` draft is a REAL concept
+        ;; that merely can't mint a canonical URI, so it still lands with its
+        ;; original URI (behavior-preserving). Purely structural / vocabulary-
+        ;; relational — NO source names, NO banned-word list.
+        landing-decided (into [] (remove #(= :unknown-entity-type (:reason %))) decided)
         out-concepts (mapv (fn [{:keys [draft canonical]}]
-                             (if canonical (assoc draft :uri canonical) draft))
-                           decided)
+                             (let [d (if canonical (assoc draft :uri canonical) draft)
+                                   norm-et (normalize-key-name (:entity-type draft))
+                                   known? (contains? type-index norm-et)
+                                   observation? (contains? observation-set norm-et)]
+                               (cond-> d
+                                 ;; K2 (ADR-0003) — STAMP the DECLARED `:kind` +
+                                 ;; canonical `:type` on every KNOWN-type draft (entity
+                                 ;; AND observation), derived from the declared
+                                 ;; entity-type (NOT a model-spec rewrite). The
+                                 ;; cross-kind KEEP-guard + T5 type-blocking read them
+                                 ;; off the light concept. A no-entity-type draft is
+                                 ;; NOT known? → NOT stamped (`:kind` absent so the
+                                 ;; guard does not guess). Additive/optional — legacy
+                                 ;; concepts stay valid. `:kind` is a STRING ("entity"
+                                 ;; / "observation") matching the model-spec enum.
+                                 known? (assoc :kind (if observation? "observation" "entity")
+                                               :type norm-et)
+                                 ;; W2c — ADDITIVE observation routing markers (routing
+                                 ;; metadata, NOT domain attributes; namespaced so
+                                 ;; unmistakable). A degraded observation draft is
+                                 ;; stamped too — its type is still an observation; the
+                                 ;; stamp is read by union regardless of whether a
+                                 ;; canonical URI minted. Entity drafts are NOT stamped.
+                                 ;; This changes NO URI / collapse / degrade behavior.
+                                 observation? (assoc :grain/observation? true
+                                                     :grain/fields
+                                                     (into #{} (map normalize-key-name)
+                                                           (get type-index norm-et))))))
+                           landing-decided)
         out-rels (mapv (fn [r]
                          (cond-> r
                            (:source-uri r) (update :source-uri rewrite)
@@ -1514,6 +2062,125 @@
     (when (and (seq nk) (seq (str normalized-value)))
       (str nk "/" normalized-value))))
 
+(defn single-field-keying-index
+  "URI-S1 — the ENTITY-KEY-AWARE spine correspondence. Build a
+   `{normalized-single-field-keying-field -> normalized-entity-type}` map from the
+   aggregated per-source `model-specs`. An entity-type contributes its keying field
+   to this map ONLY when it has EXACTLY ONE `:uri-keying-field` — that single field
+   is the entity's whole identity, so the entity's canonical GC-1 URI is
+   `<entity-type>/<value>` and a linking-key carrying that same value names the SAME
+   entity. A COMPOSITE (multi-field) key is NOT a single value → it can never be an
+   entity's identity via one linking-key, so it is EXCLUDED (invariant: composite
+   keys don't collapse). A field claimed by >1 DIFFERENT entity-types is AMBIGUOUS
+   (we could not know which entity a value belongs to) → EXCLUDED (honest, no
+   fabrication). Field NAMES + entity-type NAMES are normalized via the SAME
+   `normalize-key-name` GC-1 mints canonical URIs with, so a linking-key that
+   normalizes to a field in this map resolves to the byte-identical entity scheme.
+
+   REUSES `entity-type-keying-fields` (the GC-1 model-spec index). Purely structural
+   (single keying-field name ↔ entity-type) — names NO domain field (#12)."
+  [model-specs]
+  (let [field->types
+        (reduce
+         (fn [acc ms]
+           (reduce-kv
+            (fn [a norm-type fields]
+              (if (= 1 (count fields))
+                (update a (normalize-key-name (first fields)) (fnil conj #{}) norm-type)
+                a))
+            acc
+            (entity-type-keying-fields ms)))
+         {}
+         (or model-specs []))]
+    (into {} (keep (fn [[field types]]
+                     (when (= 1 (count types)) [field (first types)]))
+                   field->types))))
+
+(defn value-recovery-equivalence-drafts
+  "URI-S2b — the reconcile-time VALUE-BASED RECOVERY NET (the safety net BELOW
+   S-2a). A `:no-entity-type`-degraded concept (canonicalize-drafts minted no
+   canonical URI for it, so it kept its free-form `:uri` and carries NO stamped
+   `:type`) may still carry an entity's keying VALUE in `:attributes`. If that
+   value, under a KNOWN single-field entity keying field (S-1
+   `single-field-keying-index`), names an EXISTING canonical entity URI
+   `<entity-type>/<value>` in the graph, the degraded concept IS that entity →
+   emit an equivalence into the canonical entity URI.
+
+   PURE — no Grain, no LLM. REUSES `recover-via-value` (case/type-tolerant
+   attribute recovery — NOT URI parsing, via `mint-canonical-uri`),
+   `mint-canonical-uri` (the GC-1 `<entity-type>/<value>` scheme), and (for
+   multi-candidate disambiguation only) the S12/`rlm-discovery/nearest-variant`
+   alignment primitive — NO new fuzzy matcher. Deterministic value-identity: the
+   merge fires ONLY on a BYTE match to an EXISTING canonical entity URI; a
+   non-match SURFACES (no fabrication). K2 — an existing `:kind observation` URI
+   is NEVER a merge target.
+
+   `concepts` — the graph's concept set (each {:uri :attributes :type? :kind?}).
+   `keying-field->entity-type` — the S-1 index (may be {} → a total no-op).
+
+   Returns {:equivalences [{:source-uri <degraded> :target-uri <entity>} …]
+            :surfaced      [{:uri <degraded-uri>} …]}."
+  [concepts keying-field->entity-type]
+  (let [concepts (vec (or concepts []))
+        idx (or keying-field->entity-type {})
+        uri->concept (into {} (map (juxt :uri identity)) concepts)
+        uri-set (set (keys uri->concept))
+        observation? (fn [uri] (= "observation" (:kind (get uri->concept uri))))
+        ;; a DEGRADED recovery candidate: a concept with NO stamped canonical
+        ;; `:type` (the `:no-entity-type` signal — canonicalize-drafts stamps
+        ;; `:type` only on known-type drafts). A stamped entity/observation is
+        ;; excluded (it already carries identity).
+        degraded (filterv (fn [c] (and (:uri c) (nil? (:type c)))) concepts)]
+    (if (or (empty? idx) (empty? degraded))
+      {:equivalences [] :surfaced []}
+      (let [decided
+            (mapv
+             (fn [c]
+               (let [cands (->> idx
+                                (keep (fn [[field etype]]
+                                        (let [cand (mint-canonical-uri etype [field] c)]
+                                          (when (and cand
+                                                     (contains? uri-set cand)
+                                                     (not= cand (:uri c))
+                                                     (not (observation? cand)))
+                                            cand))))
+                                (distinct)
+                                (vec))
+                     target (cond
+                              (= 1 (count cands)) (first cands)
+                              ;; MULTIPLE distinct entity candidates — reuse the
+                              ;; existing alignment primitive to pick the nearest;
+                              ;; no clear nearest → surface (no fabrication).
+                              (> (count cands) 1)
+                              (:near-existing-uri
+                               (rlm-discovery/nearest-variant (:uri c) cands))
+                              :else nil)]
+                 (if target
+                   {:equivalence {:source-uri (:uri c) :target-uri target}}
+                   {:surfaced {:uri (:uri c)}})))
+             degraded)]
+        {:equivalences (vec (keep :equivalence decided))
+         :surfaced (vec (keep :surfaced decided))}))))
+
+(defn- resolve-code-node-uri
+  "URI-S1 — resolve the code-node URI for a (linking-key, value), ENTITY-KEY-AWARE.
+   When `(normalize-key-name linking-key)` is a single-field entity keying field in
+   `keying-field->entity-type`, the value IS that entity, so REUSE the GC-1
+   canonical scheme `<entity-type>/<value>` and flag `:reused-entity? true` (the
+   spine will NOT mint a separate junction node for it, and drops the degenerate
+   self-edge when a carrier's own URI already IS that entity URI). Otherwise fall
+   back to the plain `mint-code-node-uri` `<key>/<value>` (CIP/SOC junctions
+   UNCHANGED). Returns `{:uri … :reused-entity? bool :linking-key … :value …}` or
+   nil when no URI can be minted."
+  [keying-field->entity-type linking-key normalized-value]
+  (let [nk (normalize-key-name linking-key)]
+    (if-let [entity-type (get keying-field->entity-type nk)]
+      (when (and (seq entity-type) (seq (str normalized-value)))
+        {:uri (str entity-type "/" normalized-value)
+         :reused-entity? true :linking-key linking-key :value normalized-value})
+      (when-let [uri (mint-code-node-uri linking-key normalized-value)]
+        {:uri uri :reused-entity? false :linking-key linking-key :value normalized-value}))))
+
 (defn linking-key-relationship-drafts
   "GC-11b — DETERMINISTIC cross-source linking-key spine (NO LLM). Given a
    collection of concept-drafts/landed-concepts (each `{:uri … :attributes {…}}`)
@@ -1541,9 +2208,17 @@
    recovery work performed. Deterministic order (sorted) so output is stable. Pure
    — no Grain, no LLM. Domain-agnostic (#12): the key names + predicate are
    runtime/structural; this names NO field."
-  ([concepts linking-keys] (linking-key-relationship-drafts concepts linking-keys default-max-attach-per-code))
+  ([concepts linking-keys]
+   (linking-key-relationship-drafts concepts linking-keys default-max-attach-per-code {}))
   ([concepts linking-keys max-attach-per-code]
-   (let [;; distinct linking-key NAMES that normalize to a real key (drop blanks/dups).
+   (linking-key-relationship-drafts concepts linking-keys max-attach-per-code {}))
+  ([concepts linking-keys max-attach-per-code keying-field->entity-type]
+   (let [;; URI-S1 — the ENTITY-KEY-AWARE correspondence (may be {}). A linking-key
+         ;; whose normalized name is a single-field entity keying field here REUSES
+         ;; the entity's GC-1 canonical URI `<entity-type>/<value>` instead of
+         ;; minting a duplicating `<key>/<value>` junction node.
+         keying-field->entity-type (or keying-field->entity-type {})
+         ;; distinct linking-key NAMES that normalize to a real key (drop blanks/dups).
          keys' (->> (or linking-keys [])
                     (keep (fn [k] (when (seq (str (normalize-key-name k))) k)))
                     (reduce (fn [{:keys [seen out]} k]
@@ -1566,12 +2241,16 @@
                (fn [acc2 lk]
                  (swap! pairs-considered inc)
                  (if-let [v (recover-via-value concept lk)]
-                   (if-let [code-uri (mint-code-node-uri lk v)]
+                   ;; URI-S1 — entity-key-aware URI choice (reuse `<entity-type>/<v>`
+                   ;; for a single-field entity keying field; plain `<key>/<v>` else).
+                   (if-let [{:keys [uri reused-entity?]}
+                            (resolve-code-node-uri keying-field->entity-type lk v)]
                      (-> acc2
-                         (update-in [code-uri :carriers] (fnil conj #{}) curi)
-                         (update code-uri
+                         (update-in [uri :carriers] (fnil conj #{}) curi)
+                         (update uri
                                  (fn [info]
-                                   (merge {:code-uri code-uri :linking-key lk :value v}
+                                   (merge {:code-uri uri :linking-key lk :value v
+                                           :reused-entity? reused-entity?}
                                           info))))
                      acc2)
                    acc2))
@@ -1589,23 +2268,33 @@
          infos (->> (vals code->info)
                     (filter #(>= (count (:carriers %)) 2))
                     (sort-by :code-uri))
-         code-nodes (mapv (fn [{:keys [code-uri linking-key value]}]
-                            {:uri code-uri
-                             ;; a legible, domain-agnostic label: the raw value as
-                             ;; the model spelled the key (the create-concept
-                             ;; contract requires a non-nil :label).
-                             :label value
-                             :description (str "Cross-source identifier (" linking-key
-                                               "): " value)
-                             :scope :reference
-                             :attributes {:linking-key (str linking-key) :value value}})
-                          infos)
+         ;; URI-S1 — a `:reused-entity?` info reuses an EXISTING entity's GC-1
+         ;; canonical URI `<entity-type>/<value>` as the join target; the entity
+         ;; node already exists, so we mint NO code node for it (minting would either
+         ;; re-create a duplicate junction node or fabricate an entity from a foreign
+         ;; key). A NON-entity linking-key still mints its plain code node UNCHANGED.
+         code-nodes (->> infos
+                         (remove :reused-entity?)
+                         (mapv (fn [{:keys [code-uri linking-key value]}]
+                                 {:uri code-uri
+                                  ;; a legible, domain-agnostic label: the raw value as
+                                  ;; the model spelled the key (the create-concept
+                                  ;; contract requires a non-nil :label).
+                                  :label value
+                                  :description (str "Cross-source identifier (" linking-key
+                                                    "): " value)
+                                  :scope :reference
+                                  :attributes {:linking-key (str linking-key) :value value}})))
          edges (atom [])
          truncated (atom [])]
      (doseq [{:keys [code-uri carriers]} infos]
        (let [;; deterministic order so the kept edges under the cap are stable;
              ;; carriers is already a set of DISTINCT carrier URIs.
-             sorted-carriers (sort carriers)
+             ;; URI-S1 — DROP the degenerate self-edge: a carrier whose OWN URI IS the
+             ;; code URI (the reused entity carrying its own key) would be identified-by
+             ;; itself — meaningless. For a plain code node the code URI matches no
+             ;; carrier URI, so this removes nothing (CIP/SOC behavior UNCHANGED).
+             sorted-carriers (remove #(= % code-uri) (sort carriers))
              total (count sorted-carriers)
              capped? (> total max-attach-per-code)
              kept (if capped? (take max-attach-per-code sorted-carriers) sorted-carriers)]

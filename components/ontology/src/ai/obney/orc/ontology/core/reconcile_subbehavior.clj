@@ -74,9 +74,16 @@
   (:require [ai.obney.orc.orc-service.interface :as dsl]
             [ai.obney.orc.ontology.interface :as ontology]
             [ai.obney.orc.ontology.core.discovery-tree :as dt]
+            [ai.obney.orc.ontology.core.identity-resolution :as idres]
+            [ai.obney.orc.ontology.core.rlm-discovery :as rlm-discovery]
+            [ai.obney.orc.ontology.core.deterministic-skeleton :as skeleton]
             [ai.obney.orc.ontology.core.read-models :as rm]
             [ai.obney.orc.ontology.core.dedup-cascade :as dedup]
-            [clojure.set]))
+            [ai.obney.grain.command-processor-v2.interface :as cp]
+            [ai.obney.grain.read-model-processor-v2.interface :as rmp]
+            [ai.obney.grain.time.interface :as time]
+            [clojure.set]
+            [clojure.string]))
 
 ;; =============================================================================
 ;; The reconcile contract — the public OUTPUT (the reconcile REPORT)
@@ -101,7 +108,17 @@
    shapes (the entity-reconcile result, the probe entries, the attribute links)."
   [:map {:closed false}
    [:ontology-id {:optional true} :any]
+   ;; W4 — the reconcile OUTCOME: `:success` on a landed pass,
+   ;; `:failed-unverified-landing` when the landing gate tripped (nothing landed).
+   ;; The delegate seam surfaces it so a failed source does not advance the manifest.
+   [:status {:optional true} :any]
+   ;; W4 — the count of drafts that reached landing UNVERIFIED (only on the
+   ;; gate-failure shape); + the audited override count on an allowed landing.
+   [:unverified {:optional true} :any]
+   [:unverified-landing-allowed {:optional true} :any]
+   [:reason {:optional true} :any]
    [:mint-probe {:optional true} :any]
+   [:probe-coverage {:optional true} :any]
    [:entity-reconcile {:optional true} :any]
    [:attribute-reconcile {:optional true} :any]
    [:landed {:optional true} :any]
@@ -121,34 +138,51 @@
   0.3)
 
 (def default-max-probe
-  "GC-7 — the default ceiling on how many drafts get the FULL P3 `hybrid-search`
+  "GC-7 — an OPT-IN ceiling on how many drafts get the FULL P3 `hybrid-search`
    probe (graph BFS + embedding + ColBERT) in one reconcile call. The probe is one
-   hybrid-search PER draft; on a comprehensive build (tens of thousands of drafts
-   per batch) that is tens of thousands of searches and the build never finishes
-   (root-caused in GC-4). This bounds the search WORK.
+   hybrid-search PER draft.
 
-   Crucially this does NOT weaken identity: the strongest check-before-mint signal
+   W4 — this is NO LONGER the applied DEFAULT. After the embedding-matrix hoist +
+   ColBERT probe opt-out, a probe is milliseconds, so the DEFAULT is now unbounded
+   probe-to-completion (the probe is a GATE: any draft that reaches landing
+   unprobed is UNVERIFIED and fails the source loudly — see `reconcile-drafts!`).
+   This named value stays available as a bound a CALLER can opt into via
+   `:max-probe`; when the caller passes neither `:max-probe` nor `:probe-budget-ms`
+   the probe runs over ALL non-exact candidates (no count cap, no wall clock).
+
+   Crucially a bound never weakens identity: the strongest check-before-mint signal
    — `:exact-uri?` (the draft's URI already resolves in the REAL pre-existing
    graph, a reconcile-not-duplicate) — is a free set lookup and is computed for
    EVERY draft regardless of the cap; AND the deterministic S12 dedup cascade still
    adjudicates identity AFTER landing for all drafts. Only the pre-mint
    embedding/ColBERT SIGNAL is bounded, and the reduction is reported honestly via
-   `:probe-coverage` (never a silent skip — Discipline 5). A caller raises it with
-   `:max-probe`."
+   `:probe-coverage` (`:unprobed` counts the drafts left UNVERIFIED — never a
+   silent skip, Discipline 5)."
   2000)
 
+(def default-probe-signals
+  "The probe's default `hybrid-search` signal set: `#{:graph :embedding}` —
+   :colbert is OPT-IN. Exact MaxSim is O(index) per query by design; inside a
+   ~2000-candidate probe loop that is O(probes × index) (live conviction,
+   2026-07-22 run 12: 361 s CPU inside maxsim before OOM at 13 g). Duplicate
+   detection is served by the exact-URI fast path + embedding + graph;
+   late-interaction probe precision is opt-in via an explicit `:signals`."
+  #{:graph :embedding})
+
 (def default-probe-budget-ms
-  "MS-3 — the default WALL-CLOCK budget (ms) for the check-before-mint probe's
-   hybrid-search loop: 10 minutes. The cap (`default-max-probe`) bounds the probe
-   by COUNT; against a populated graph each hybrid-search was observed at ≥1.5 s,
-   so 2,000 probes can still cost ~50+ min per source — the latency that (before
-   MS-2's timeout sizing) silently killed 4 of 5 sources. The budget bounds the
-   probe by TIME: once exceeded, the REMAINING drafts degrade to the free
-   exact-uri-only treatment and `:probe-coverage` reports
-   `{:budget-exceeded? true :hybrid-probed N ...}` — never a silent stop
-   (Discipline 5). Identity is not weakened: `:exact-uri?` stays computed for
-   every draft, and the deterministic S12 cascade still adjudicates after
-   landing. Overridable per-call with `:probe-budget-ms` (nil disables)."
+  "MS-3 — an OPT-IN WALL-CLOCK budget (ms) for the check-before-mint probe's
+   hybrid-search loop: 10 minutes.
+
+   W4 — this is NO LONGER the applied DEFAULT. A probe is milliseconds after the
+   matrix hoist + ColBERT opt-out, so the DEFAULT probe runs to completion with NO
+   wall clock (a managed clock that aborts honest work is exactly what the user
+   rejected; a truly HUNG probe is a JVM-level concern handled by W6's guards, NOT
+   a per-probe timeout). This named value stays available as a bound a CALLER can
+   opt into via `:probe-budget-ms`. When a bound IS opted into and hit, the
+   REMAINING drafts are NOT silently landed exact-uri-only — they are UNVERIFIED
+   (`:probe-coverage` reports `{:budget-exceeded? true :unprobed N ...}`) and the
+   landing gate FAILS the source loudly (see `reconcile-drafts!`). Identity is
+   never weakened: `:exact-uri?` stays computed for every draft."
   600000)
 
 (defn check-before-mint-probe
@@ -212,32 +246,56 @@
    change. Skipped when the embedding signal is off; a text that embeds to nil
    falls back to per-call behavior.
 
-   MS-3 (3) — WALL-CLOCK BUDGET: `:probe-budget-ms` (default
-   `default-probe-budget-ms`, 10 min; nil disables) bounds the probe loop by
-   TIME. Once exceeded, the remaining drafts degrade to the exact-uri-only
-   treatment and `:probe-coverage` carries `:budget-exceeded? true` — never a
-   silent stop.
+   HOISTED EMBEDDING MATRIX — the concept-embedding event log is folded into an
+   in-memory matrix (`load-embedding-matrix`) AT MOST ONCE per probe pass and
+   passed to every `hybrid-search` via `:embedding-matrix`, so the embedding
+   signal scores in-memory rows instead of re-streaming + decoding the ENTIRE
+   log per candidate (O(probes x store) — the pre-fix CPU/OOM hot spot). Built
+   lazily by the first probe that actually runs (an all-exact-uri or
+   budget-exhausted pass never pays the stream), scoped to the same auto-widened
+   ontology-ids `hybrid-search` resolves, and discarded with the pass — no
+   global cache. Byte-identical probe results.
 
-   GC-7 — the per-draft `hybrid-search` is bounded by `:max-probe` (default
-   `default-max-probe`): at most that many drafts get the full P3 search (the
-   FIRST `cap` drafts that are NOT exact-uri hits — the cap is spent on
-   genuinely-new drafts). The strongest signal — `:exact-uri?` (the draft
-   already resolves in the REAL graph) — is a free set lookup and is computed
-   for EVERY draft regardless of the cap or budget, so the
-   reconcile-not-duplicate seam is never lost; and the deterministic S12 cascade
-   still adjudicates identity after landing for all drafts. Drafts beyond the cap
-   carry `:hybrid-probed? false` (their embedding/ColBERT signal was not run) and the
-   reduction is reported honestly in `:probe-coverage` (no silent skip — Discipline
-   5). `:max-probe` nil/`:all` disables the cap (the original full-probe behavior)."
+   W4 — UNBOUNDED BY DEFAULT: when the caller passes NEITHER `:max-probe` NOR
+   `:probe-budget-ms`, the probe runs over ALL non-exact candidates to completion
+   (no count cap, no wall clock). Probes are milliseconds after the matrix hoist +
+   ColBERT opt-out, so the default never aborts honest work. Both bounds remain
+   ACCEPTED as OPT-IN (a caller can still bound); when a bound IS opted into and
+   hit, the remainder is NOT silently landed exact-uri-only — those drafts are
+   UNVERIFIED (`:probe-coverage :unprobed`) and the landing gate in
+   `reconcile-drafts!` fails the source loudly.
+
+   MS-3 (3) — OPT-IN WALL-CLOCK BUDGET: `:probe-budget-ms` (nil / absent = no
+   wall clock — the W4 default) bounds the probe loop by TIME when a caller opts
+   in. Once exceeded, the remaining drafts are left UNPROBED and `:probe-coverage`
+   carries `:budget-exceeded? true` + a nonzero `:unprobed` — never a silent stop.
+
+   GC-7 — OPT-IN COUNT CAP: `:max-probe` (nil / absent / `:all` = no cap — the W4
+   default) bounds the per-draft `hybrid-search` by COUNT when a caller opts in: at
+   most that many drafts get the full P3 search (the FIRST `cap` drafts that are
+   NOT exact-uri hits — the cap is spent on genuinely-new drafts). The strongest
+   signal — `:exact-uri?` (the draft already resolves in the REAL graph) — is a
+   free set lookup and is computed for EVERY draft regardless of any cap or budget,
+   so the reconcile-not-duplicate seam is never lost; and the deterministic S12
+   cascade still adjudicates identity after landing for all drafts. Drafts beyond
+   the cap carry `:hybrid-probed? false` (their embedding/ColBERT signal was not
+   run) and the reduction is reported honestly in `:probe-coverage :unprobed` (no
+   silent skip — Discipline 5)."
   [ctx {:keys [ontology-id concept-drafts pre-existing-uris signals colbert-index-id
                max-probe probe-budget-ms]
-        :or {max-probe default-max-probe
-             probe-budget-ms default-probe-budget-ms}
         :as _params}]
   (when-not ontology-id
     (throw (ex-info "check-before-mint-probe requires :ontology-id (the granted scope)"
                     {:ontology-id ontology-id})))
-  (let [pre-existing (set (or pre-existing-uris
+  (let [;; PROBE DEFAULT SIGNALS — :colbert is OPT-IN for probes. Exact MaxSim
+        ;; is O(index) PER QUERY by design; inside a ~2000-candidate probe loop
+        ;; that is O(probes × index) (live conviction, run 12: 361 s CPU inside
+        ;; maxsim before OOM). Duplicate detection is served by the exact-URI
+        ;; fast path + the embedding + graph signals; a caller that wants
+        ;; late-interaction probes passes :signals explicitly (which also
+        ;; preserves the hermetic restricted-set use unchanged).
+        signals (or signals default-probe-signals)
+        pre-existing (set (or pre-existing-uris
                               (map :uri (rm/get-concepts ctx {:ontology-id ontology-id}))))
         ;; default the ColBERT index to the ontology's registered index so the P3
         ;; ColBERT signal can fire when the bridge is up (the caller may override).
@@ -285,6 +343,22 @@
                                    (or (ontology/embed-texts-batch
                                         (mapv #(draft-query-text (nth drafts %)) to-probe-idxs))
                                        [])))
+        ;; HOIST — the embedding matrix, built AT MOST ONCE per probe pass (the
+        ;; per-probe `hybrid-search` embedding signal used to re-stream +
+        ;; Fressian-decode the ENTIRE concept-embedding event log PER candidate —
+        ;; O(probes x store); a live run burned 461s CPU inside cosine-similarity
+        ;; before OOMing). A `delay` gives it an EXPLICIT LIFETIME: it is forced
+        ;; by the FIRST probe that actually runs (so an all-exact-uri or
+        ;; budget-exhausted pass never pays the stream), lives only for this
+        ;; probe pass, and is never cached process-globally. Scope = the SAME
+        ;; auto-widened ontology-ids `hybrid-search` will resolve (S03 default-on
+        ;; widening), so the in-memory rows are byte-identical to what each
+        ;; probe's streaming path would have visited. Only when the embedding
+        ;; signal is enabled — a restricted :signals set (e.g. the hermetic
+        ;; #{:graph :lexical} gate) never touches the embedding log.
+        embedding-matrix (when (and embedding-signal? (seq to-probe-idxs))
+                           (delay (ontology/load-embedding-matrix
+                                   ctx (vec (rm/widen-ontology-ids ctx ontology-id)))))
         ;; MS-3 (3) — wall-clock accounting for the probe loop. `budget-exceeded?`
         ;; flips (once, monotonically) the first time a WOULD-BE probe finds the
         ;; budget spent; every later draft degrades to the exact-uri-only
@@ -316,6 +390,11 @@
                                           ;; query vector; absent/nil → hybrid-search
                                           ;; embeds per-call (today's behavior).
                                           query-embedding (assoc :query-embedding query-embedding)
+                                          ;; HOIST — the pass-scoped embedding matrix
+                                          ;; (forced here, at most once): the embedding
+                                          ;; signal scores the in-memory rows instead of
+                                          ;; re-streaming the event log per candidate.
+                                          embedding-matrix (assoc :embedding-matrix @embedding-matrix)
                                           ;; `signals` lets the caller restrict the probe's
                                           ;; signal set (default = all three P3 signals). A
                                           ;; hermetic gate can pass #{:graph :lexical} to stay off
@@ -340,7 +419,14 @@
                :exact-uri? exact?}))
           drafts))
         hybrid-probed (count (filter :hybrid-probed? entries))
-        exact-uri-skipped (count (filter :exact-uri? entries))]
+        exact-uri-skipped (count (filter :exact-uri? entries))
+        ;; W4 — the drafts that reached landing UNVERIFIED: non-exact (the exact-uri
+        ;; fast path is a genuine reconcile-into-existing, not "unverified") AND not
+        ;; hybrid-probed (a cap/budget bound, or a restricted signal set, left them
+        ;; unprobed). 0 on a complete pass. This is the gate signal `reconcile-drafts!`
+        ;; reads — an unverified draft is a LOUD source failure, never a silent land.
+        unprobed (count (filter #(and (not (:exact-uri? %)) (not (:hybrid-probed? %)))
+                                entries))]
     {:probed (count entries)
      :hits (count (filter :match? entries))
      :exact-uri-hits (count (filter :exact-uri? entries))
@@ -355,6 +441,10 @@
                       ;; intentionally skip the probe; they are reconcile-into-
                       ;; existing by definition).
                       :exact-uri-skipped exact-uri-skipped
+                      ;; W4 — non-exact drafts left UNVERIFIED (neither exact-resolved
+                      ;; nor hybrid-probed). 0 on the unbounded default; > 0 only when
+                      ;; an opt-in bound / restricted signal set left work undone.
+                      :unprobed unprobed
                       :max-probe cap
                       ;; MS-3 (3) — the wall-clock dimension, reported honestly:
                       ;; when the budget bit, the remaining drafts degraded to
@@ -492,102 +582,602 @@
      :jw-comparisons @jw-count}))
 
 ;; =============================================================================
-;; The orchestrating reconcile — land drafts, entity-reconcile (DT7), attribute-
-;; reconcile, assemble the report. Reused by the sheet's `:code` apply node AND
-;; the prototype/live verify.
+;; RETIRED (SL-B2 cutover) — `reconcile-drafts!` (the LAND-then-reconcile path:
+;; PROBE -> GATE -> LAND -> RECONCILE) has been REMOVED. Landing preceded
+;; reconcile, so a mid-pass failure stranded physically-landed, un-reconciled
+;; concepts (the ADR-0005 hazard). The production accretion node
+;; (`reconcile-code`) now runs the WINDOWED + RESUMABLE `resolve-then-commit!`
+;; below. `check-before-mint-probe` + `attribute-links` above are RETAINED:
+;; `attribute-links` is reused by `resolve-then-commit!`; the probe primitive +
+;; its config (`default-max-probe`) remain a documented, directly-tested seam
+;; (still consulted by central-evolver MS-2 timeout derivation).
 ;; =============================================================================
 
-(defn reconcile-drafts!
-  "Orchestrate the full reconcile against the CURRENT graph state (NO fork of the
-   reused machinery). Given the per-source draft set + the granted `:ontology-id`:
+;; =============================================================================
+;; SL-B1 (ADR-0005) — RESOLVE-identity-then-COMMIT: the INVERTED accretion path
+;; =============================================================================
+;;
+;; `reconcile-drafts!` (above) is the LAND-then-reconcile path: PROBE → GATE →
+;; LAND → RECONCILE. Landing precedes reconcile, so a crash/failure after LAND but
+;; before RECONCILE strands physically-landed, un-reconciled concepts.
+;;
+;; `resolve-then-commit!` inverts it per ADR-0005: each draft's identity is
+;; RESOLVED IN MEMORY (blocked against the persisted blocking index + the already-
+;; resolved batch drafts) BEFORE any landing event, and only the resolved result
+;; commits. The probe + landing gate collapse into the resolver (identity is
+;; resolved, not merely probed-as-signal, and the resolution runs before landing
+;; so a resolver failure strands NOTHING). Nothing un-reconciled is ever visible.
+;;
+;; VERDICT-INVARIANCE (the load-bearing acceptance gate): resolve-then-commit!
+;; produces BYTE-IDENTICAL final graph state (concepts, relationships,
+;; equivalences) to `reconcile-drafts!` on the same drafts + graph. Reuse (no
+;; fork): the resolver reuses `dedup/prefilter-verdict` + `run-cascade` +
+;; `concept-band-keys` UNCHANGED (the SL-B1 spike proved a draft-vs-landed verdict
+;; is byte-identical to the landed-vs-landed verdict); COMMIT reuses
+;; `compile-discovery-source!`'s union-fold (exact-URI collapse) + the S08
+;; `record-equivalence` command (near-match equivalences) + the V18 integrity pass
+;; UNCHANGED. The empirical target: today's land-then-reconcile keeps a near-match
+;; (different-URI) merge as its own concept PLUS an S08 equivalence (it does NOT
+;; collapse it), while a shared-URI re-mint collapses via the union-fold — so the
+;; resolver drives EQUIVALENCES for genuinely-new drafts and COLLAPSE (via land)
+;; for exact-URI re-mints, reproducing both.
 
-     1. PROBE  — check-before-mint (`check-before-mint-probe`): probe the CURRENT
-        graph for each draft BEFORE landing (evidence-grounded identity).
-     2. LAND   — `compile-discovery-source!` (reused): emit the create-concept /
-        create-relationship commands + the always-on V18 invariant. Events LAND.
-     3. ENTITY — `reconcile-graph!` (reused DT7): read the CURRENT graph for
-        `:ontology-id`, link entities cross-source, S03 + S12 + V18, `:llm-budget`
-        0 (ambiguities → `:requires-review`, never silently merged).
-     4. ATTRS  — `attribute-links` (the EB5 deepening): connect the newly-landed
-        entities' attributes to existing entities' attributes.
+;; =============================================================================
+;; SL-B2 (ADR-0005) — WINDOWED + RESUMABLE resolve-then-commit
+;; =============================================================================
+;;
+;; SL-B1's `resolve-then-commit!` processed a source's WHOLE draft set as ONE
+;; window: resolve everything against the seed index (in-memory) → commit
+;; everything. SL-B2 windows that into BOUNDED chunks that each RESOLVE-then-
+;; COMMIT atomically, and makes the pass RESUMABLE from a durable committed-window
+;; watermark. The two load-bearing invariants (unit-tested; live-verified by the
+;; orchestrator):
+;;
+;;  - CHUNK-INVARIANCE: a windowed run produces final graph state BYTE-IDENTICAL
+;;    to the un-chunked SL-B1 run over the same drafts + seed graph, at ANY window
+;;    size. It holds because (1) the draft batch is resolved in a GLOBAL
+;;    deterministic uri-sorted order, so windows are contiguous slices of the SAME
+;;    order the un-chunked run threads; (2) after each window commits, the
+;;    persisted blocking index folds its `concept-created` events, so the NEXT
+;;    window resolves against an index reflecting the prior committed windows —
+;;    reproducing the un-chunked run's in-memory `batch-resolved` neighborhood for
+;;    a cross-window pair (a window-2 draft merges with a window-1 committed
+;;    concept via the updated index, not a duplicate); (3) exact-URI re-mints are
+;;    judged against the ORIGINAL seed (not the growing committed set), matching
+;;    the un-chunked flag; (4) the committed concept slice carries the FOLDED
+;;    `:broader` (edge-sourced broader folded in BEFORE landing), so a later
+;;    window's T1 disjointness reads the SAME broader the un-chunked
+;;    `batch-resolved` light concept carries.
+;;
+;;  - CRASH-CONSISTENCY: a failure after window K commits resumes at K+1 — window
+;;    K is never double-committed (the watermark skips it) and never half-committed
+;;    (the commit ops are idempotent: `compile-discovery-source!`'s union-fold
+;;    collapses a re-landed URI, `record-equivalence` is a set no-op, so a crash
+;;    BEFORE the watermark re-runs the window harmlessly). The final state is
+;;    byte-identical to a no-failure run.
+;;
+;; RELATIONSHIPS + V18 defer to a TERMINAL commit AFTER all concept windows: a
+;; per-window rel land would V18-mint implied endpoints that pollute a later
+;; window's resolver view (the un-chunked resolver never sees implied endpoints —
+;; it resolves before any land). Deferring keeps each window's land concept-only,
+;; so the cross-window index reflects exactly the committed concept drafts. The
+;; terminal land sees every concept already present, so it mints the SAME implied
+;; endpoints + lands the SAME relationships the un-chunked single land does.
+;;
+;; NO new managed timeout/ceiling: progress is bounded by the windows + the
+;; existing candidate-pair cap (a window's resolution generates at most
+;; window-size × its bucket-neighborhood candidate pairs, kept under the reused
+;; `dedup/default-max-candidate-pairs`); a failure RESUMES from the watermark
+;; rather than retrying from scratch.
+
+(def default-reconcile-window-size
+  "SL-B2 — the DEFAULT bound on how many (uri-sorted) concept drafts one
+   resolve-then-commit WINDOW resolves + commits atomically. Named + documented +
+   runner-overridable via `:window-size`.
+
+   Rationale (the candidate-pair cap is the FLOOR): a window's resolution blocks
+   each of its drafts against the persisted index and generates at most
+   `window-size × bucket-neighborhood` candidate pairs; the reused dedup cap
+   (`dedup/default-max-pairs-per-bucket` = 1000 per bucket,
+   `dedup/default-max-candidate-pairs` = 2,000,000 total) already bounds that
+   enumeration, so a window MUST stay small enough that its generated pairs do not
+   exceed the cap. 2000 drafts/window keeps the generated candidate-pair count
+   comfortably under the total cap on any real graph while making each committed
+   window a meaningful resumable unit. It is a PROGRESS/RESUME granularity — NOT a
+   correctness knob: chunk-invariance holds at ANY size (1 … all)."
+  2000)
+
+(defn- reconcile-run-key
+  "A deterministic content digest identifying a resolve-then-commit RUN — the
+   granted scope (`ontology-id`) + the uri-sorted draft URI vector. A re-entry
+   with the SAME drafts derives the SAME key, so its committed-window watermark is
+   found and already-committed windows are SKIPPED. A DIFFERENT draft set (e.g. a
+   re-extraction) is a DIFFERENT run that starts fresh — the correct behavior."
+  [ontology-id ordered-uris]
+  (let [content (str ontology-id "|" (clojure.string/join "" ordered-uris))
+        md (java.security.MessageDigest/getInstance "SHA-256")
+        bytes (.digest md (.getBytes content "UTF-8"))]
+    (apply str (map #(format "%02x" %) bytes))))
+
+(defn- mark-window-committed!
+  "Emit the durable resume watermark for window `idx` of `run-key` (REUSE the
+   `:ontology/reconcile-window-committed` command). Loud on anomaly.
+
+   Slice I — `concept-count` (drafts landed this window) + `equivalence-count`
+   (equivalences recorded this window) ride on the watermark so \"how big was
+   each window\" is answered FROM THE STORE ALONE. Both nil-safe (the command
+   drops absent keys)."
+  [ctx ontology-id run-key idx window-count concept-count equivalence-count]
+  (let [res (cp/process-command
+             (assoc ctx :command
+                    {:command/name :ontology/reconcile-window-committed
+                     :command/id (random-uuid)
+                     :command/timestamp (time/now)
+                     :ontology-id ontology-id
+                     :run-key run-key
+                     :window-index idx
+                     :window-count window-count
+                     :concept-count concept-count
+                     :equivalence-count equivalence-count}))]
+    (when (:cognitect.anomalies/category res)
+      (throw (ex-info "resolve-then-commit!: window-watermark record anomaly"
+                      {:anomaly res :run-key run-key :window-index idx})))))
+
+(defn- emit-window-progress!
+  "SL-B5 — emit a LIVE stream progress heartbeat for a committed reconcile
+   window so the PW-1 progress watchdog SEES the reconcile's steady progress
+   and does not false-cancel it as a stall. The windowed `resolve-then-commit!`
+   runs as ONE long-lived `:code` node that records its progress as durable
+   `:ontology/reconcile-window-committed` STORE events, NOT stream envelopes —
+   so without this heartbeat the watchdog, which watches the EXECUTION-STREAM,
+   sees 600s of stream silence and kills a progressing reconcile.
+
+   DEGRADE SILENTLY: emits only when the executor threaded a `:tick-id` onto
+   the ctx (the streaming key). No tick-id -> no emit, no throw, byte-identical
+   result. `emit-stream!` is itself a no-op when nobody is subscribed. The
+   reconcile `:code` node's tick is a `link-child!`-ed descendant of the
+   central delegate tick the watchdog subscribes to, so the envelope PROPAGATES
+   to the watcher and resets its stall window."
+  [ctx window-index window-count]
+  (when-let [tick-id (:tick-id ctx)]
+    (dsl/emit-stream! tick-id
+                      (cond-> {:orc.stream/type :progress
+                               :kind :window
+                               :index window-index
+                               :total window-count}
+                        (:sheet-id ctx) (assoc :sheet-id (:sheet-id ctx))
+                        (:node-id ctx) (assoc :node-id (:node-id ctx))))))
+
+(defn equivalence-key
+  "K3 — the emission-idempotency identity of an equivalence: the SORTED URI pair
+   (a `#{source target}` set — order-independent, symmetric, the SAME canonical
+   form the `equivalences*` projection keys by) paired with the `kind`. Two
+   recordings of the same (source,target,kind) — in either endpoint order — derive
+   the SAME key, so a re-derivation is recognised as already-recorded."
+  [source-uri target-uri kind]
+  [#{source-uri target-uri} kind])
+
+(defn seed-recorded-equivalences
+  "K3 — seed the emission-idempotency `recorded?` set ONCE at
+   `resolve-then-commit!` start from the equivalences PROJECTION for the alignment
+   section. Flattens the per-kind sorted-pair sets (`{kind #{#{a b} ...}}`) into a
+   set of `[#{a b} kind]` keys. ONE projection read per RUN — O(1) membership per
+   pair thereafter (NOT a per-pair/per-window re-projection, which would reintroduce
+   the O(n²) the pseo store paid). A resumed run re-seeds from the projection, so it
+   sees the pairs prior committed windows already recorded and never re-emits them."
+  [ctx alignment-oid]
+  (let [by-kind (get (rmp/project ctx :ontology/equivalences) alignment-oid)]
+    (into #{}
+          (for [[kind pairs] by-kind
+                pair pairs]
+            [pair kind]))))
+
+(defn- record-window-equivalences!
+  "Record the S08 equivalences a window's resolution adjudged (REUSE
+   `record-equivalence`). Each genuinely-new draft the resolver merged records an
+   equivalence with the resolver's `:kind` — driven by the resolver's in-memory
+   verdicts, NOT a post-land whole-graph re-block.
+
+   K3 — EMISSION-LEVEL IDEMPOTENCY: `recorded?` is a threaded set of
+   `[sorted-pair kind]` keys (seeded once from the projection, carried across
+   windows). A pair ALREADY in `recorded?` emits NO event (the equivalences
+   projection already dedups on READ; K3 removes the duplicate EVENTS a within-run
+   re-derivation — e.g. a duplicated draft URI that near-matches the same node once
+   per copy — would otherwise emit). A newly-recorded pair is emitted AND added to
+   `recorded?`. Returns `{:recorded <updated-set> :emitted <newly-recorded maps>}`;
+   `:emitted` (the events actually written this window) drives Slice I's per-window
+   `:equivalence-count` so it stays equal to the recorded-event delta.
+
+   Slice I — ROOT-TRACEABLE: each recorded equivalence carries the deciding
+   cascade `:deciding-tier` + a STRUCTURED `:evidence` map (`dedup/verdict->
+   evidence`) so a forensic explains WHY the merge happened FROM THE STORE ALONE
+   (the pseo empty-evidence root cause: this path threaded only `:kind` and NO
+   evidence, so `record-equivalence` stored an empty body). `window-drafts` (this
+   window's drafts) supply best-effort compared labels."
+  [ctx alignment-oid resolution window-drafts recorded?]
+  (let [uri->label (into {} (map (juxt :uri :label)) window-drafts)
+        merge-equivalences
+        (vec (for [dec (:decisions resolution)
+                   m (:merges dec)
+                   :let [verdict (:verdict m)
+                         source-uri (:uri dec)
+                         target-uri (:target-uri m)
+                         kind (or (:kind verdict) :equivalent-class)
+                         ;; the verdict's kind may be nil (non-merge tiers never
+                         ;; reach here); ensure the evidence :kind matches what we
+                         ;; record so the store is self-consistent.
+                         evidence (dedup/verdict->evidence
+                                   (assoc verdict :kind kind)
+                                   {:source-uri source-uri
+                                    :target-uri target-uri
+                                    :source-label (get uri->label source-uri)
+                                    :target-label (get uri->label target-uri)})]]
+               {:source-uri source-uri
+                :target-uri target-uri
+                :kind kind
+                :deciding-tier (:tier verdict)
+                :evidence evidence}))]
+    (reduce
+     (fn [{:keys [recorded emitted] :as acc}
+          {:keys [source-uri target-uri kind deciding-tier evidence] :as equiv}]
+       (let [k (equivalence-key source-uri target-uri kind)]
+         (if (contains? recorded k)
+           ;; K3 — already recorded (this run or a prior committed window): the
+           ;; projection already holds this sorted pair, so emit NO duplicate event.
+           acc
+           (let [res (cp/process-command
+                      (assoc ctx :command
+                             {:command/name :ontology/record-equivalence
+                              :command/id (random-uuid)
+                              :command/timestamp (time/now)
+                              :ontology-id alignment-oid
+                              :source-uri source-uri
+                              :target-uri target-uri
+                              :kind kind
+                              :deciding-tier deciding-tier
+                              :evidence evidence}))]
+             (when (:cognitect.anomalies/category res)
+               (throw (ex-info "resolve-then-commit!: equivalence record anomaly"
+                               {:anomaly res :source-uri source-uri :target-uri target-uri})))
+             {:recorded (conj recorded k)
+              :emitted (conj emitted equiv)}))))
+     {:recorded recorded? :emitted []}
+     merge-equivalences)))
+
+(defn record-recovery-equivalences!
+  "URI-S2b — record the VALUE-BASED RECOVERY equivalences (the
+   `extract/value-recovery-equivalence-drafts` output) via the EXISTING
+   `:ontology/record-equivalence` path — NOT a new merge mechanism. Each pair is a
+   `:same-as` (the degraded concept and the canonical entity are the SAME real
+   individual). K3 emission-idempotency: seed the recorded set ONCE from the
+   equivalences PROJECTION for the alignment section (`seed-recorded-equivalences`
+   + `equivalence-key`, the SAME seam `record-window-equivalences!` uses), so
+   re-runs record each pair at most once. The `:evidence` is a
+   `equivalence-evidence`-schema-aligned STRUCTURED map (known keys only —
+   `:deciding-tier`/`:kind`/`:reason`/`:detail`/`:compared`), so the merge is
+   root-traceable FROM THE STORE ALONE (never a silent skip — a record anomaly
+   throws LOUDLY). Returns {:recorded-count <int> :recorded [{:source-uri
+   :target-uri} …]}."
+  [ctx ontology-id equivalences]
+  (let [alignment-oid (dt/default-alignment-section-id ontology-id)
+        seed (seed-recorded-equivalences ctx alignment-oid)]
+    (reduce
+     (fn [{:keys [recorded recorded-count seen] :as acc}
+          {:keys [source-uri target-uri]}]
+       (let [k (equivalence-key source-uri target-uri :same-as)]
+         (if (or (contains? seen k)
+                 (nil? source-uri) (nil? target-uri)
+                 (= source-uri target-uri))
+           acc
+           (let [res (cp/process-command
+                      (assoc ctx :command
+                             {:command/name :ontology/record-equivalence
+                              :command/id (random-uuid)
+                              :command/timestamp (time/now)
+                              :ontology-id alignment-oid
+                              :source-uri source-uri
+                              :target-uri target-uri
+                              :kind :same-as
+                              :deciding-tier :uri-s2b-value-recovery
+                              :evidence {:deciding-tier :uri-s2b-value-recovery
+                                         :kind :same-as
+                                         :reason :value-identity-recovery
+                                         :detail (str "value-based recovery: degraded "
+                                                      source-uri " byte-matched entity "
+                                                      target-uri)
+                                         :compared {:source-uri source-uri
+                                                    :target-uri target-uri}}}))]
+             (when (:cognitect.anomalies/category res)
+               (throw (ex-info "record-recovery-equivalences!: record anomaly"
+                               {:anomaly res :source-uri source-uri
+                                :target-uri target-uri})))
+             {:recorded (conj recorded {:source-uri source-uri :target-uri target-uri})
+              :recorded-count (inc recorded-count)
+              :seen (conj seen k)}))))
+     {:recorded [] :recorded-count 0 :seen seed}
+     (or equivalences []))))
+
+(defn resolve-then-commit!
+  "SL-B2 — the WINDOWED + RESUMABLE resolve-identity-then-commit accretion path
+   (ADR-0005). Given the per-source draft set + the granted `:ontology-id`:
+
+   The draft batch is broader-folded (`fold-in-batch-broader` — the SL-B1 T1
+   parity fix) and globally uri-SORTED, then partitioned into bounded WINDOWS
+   (`:window-size`, default `default-reconcile-window-size`). Each window, in
+   order, RESOLVES-then-COMMITS atomically:
+
+     1. RESOLVE (in memory, NO events) — read the persisted blocking index (which
+        already reflects the PRIOR committed windows) + the ORIGINAL seed URIs;
+        resolve this window's drafts deterministically
+        (`identity-resolution/resolve-batch`) against the index + the intra-window
+        batch. Each draft merges into an existing concept / an earlier resolved
+        draft, or mints new. Because resolution runs BEFORE this window's landing,
+        a resolver error fails the source with NOTHING half-landed for the window.
+     2. COMMIT the window:
+        (a) LAND this window's FOLDED concept slice (REUSE
+            `compile-discovery-source!`, concept-only — the union-fold collapses
+            exact-URI re-mints; the folded `:broader` keeps a later window's T1
+            reading in parity). The committed `concept-created` events fold into
+            the blocking index, so the NEXT window sees them.
+        (b) EQUIVALENCES from THIS window's resolver merges (REUSE
+            `record-equivalence`), NOT a post-land whole-graph re-block.
+        (c) WATERMARK — emit the durable committed-window marker. On re-entry the
+            `reconcile-watermark` projection folds it so this window is SKIPPED.
+
+   After all concept windows, a TERMINAL commit lands ALL relationships + runs the
+   V18 integrity pass ONCE (deferred so no window's land mints implied endpoints
+   into a later window's resolver view), then records its own watermark.
+
+   RESUME: on entry the committed-window set for this run (`reconcile-run-key`) is
+   read; committed windows (and the terminal commit) are SKIPPED. A failure after
+   window K resumes at K+1 — window K is neither double- nor half-committed (the
+   commit ops are idempotent + the watermark gates re-entry).
 
    Required: `:ontology-id`, `:concept-drafts`.
-   Optional: `:relationship-drafts`, `:source-uri-sets` (the DT7 shared-URI
-   report), `:llm-budget` (DEFAULT 0 — deterministic), `:llm-fn`, `:probe-signals`
-   (restrict the check-before-mint probe's P3 signal set — nil = all three;
-   #{:graph :lexical} keeps a hermetic gate off the embedding model / ColBERT),
-   `:max-probe` (GC-7 probe count cap) and `:probe-budget-ms` (MS-3 wall-clock
-   probe budget) — both passed through to `check-before-mint-probe`; omitted →
-   its named defaults apply.
+   Optional: `:relationship-drafts`, `:source-uri-sets`, `:llm-budget` (DEFAULT 0
+   — deterministic), `:window-size` (runner override of the window bound),
+   `:window-hook` (a `(fn [window-index])` injected seam called AFTER a window's
+   watermark commits — the crash-consistency test throws from it to simulate a
+   post-commit-K failure; production leaves it nil).
 
-   The probe runs over the UNLANDED drafts (so a hit means already-present); the
-   attribute-link pass runs over the LANDED graph (so the new entities' attributes
-   are compared against the existing graph). Returns the public reconcile report."
+   Returns a report with the SAME public shape SL-B1 returned (so the delegate
+   seam + callers are unchanged), PLUS `:resolution` (the AGGREGATE of the windows
+   RESOLVED THIS INVOCATION — the chunk-ready surface; a resumed run reports only
+   its resumed windows, while the GRAPH STATE is complete). `:status` is
+   `:success`; a resolver/commit error throws (loud failure — the manifest does
+   not advance, MS-2 source-outcome preserved)."
   [ctx {:keys [ontology-id concept-drafts relationship-drafts source-uri-sets
-               llm-budget llm-fn probe-signals max-probe probe-budget-ms]
+               llm-budget window-size window-hook]
         :or {llm-budget 0}
         :as _params}]
   (when-not ontology-id
-    (throw (ex-info "reconcile-drafts! requires :ontology-id (the granted scope)"
+    (throw (ex-info "resolve-then-commit! requires :ontology-id (the granted scope)"
                     {:ontology-id ontology-id})))
   (let [concept-drafts (vec (or concept-drafts []))
         relationship-drafts (vec (or relationship-drafts []))
+        alignment-oid (dt/default-alignment-section-id ontology-id)
 
-        ;; The URIs ALREADY in the graph BEFORE this batch lands — read FIRST so a
-        ;; draft that re-mints an EXISTING URI (a cross-source collapse) is NOT
-        ;; mis-counted as a brand-new entity. A draft whose URI is NOT pre-existing
-        ;; is genuinely new; the attribute pass links its attributes against the
-        ;; pre-existing graph (NOT against its sibling new drafts).
-        pre-existing-uris (set (map :uri (rm/get-concepts ctx {:ontology-id ontology-id})))
-        draft-uris (set (keep :uri concept-drafts))
-        new-uris (clojure.set/difference draft-uris pre-existing-uris)
+        ;; The ORIGINAL seed URIs (pre-batch) — read ONCE. Exact-URI re-mints are
+        ;; judged against the ORIGINAL seed (NOT the growing committed set), so the
+        ;; windowed exact-flag matches the un-chunked whole-batch flag.
+        seed-uris (set (map :uri (rm/get-concepts ctx {:ontology-id ontology-id})))
+        disjointness (or (get-in (rmp/project ctx :ontology/axioms)
+                                 [ontology-id :disjointness])
+                         {})
 
-        ;; 1. PROBE the CURRENT graph BEFORE landing (check-before-mint). Pass the
-        ;;    pre-existing URI set we just read so :exact-uri? is grounded in the
-        ;;    REAL graph (not a BFS echo).
-        probe (check-before-mint-probe
-               ctx (cond-> {:ontology-id ontology-id
-                            :concept-drafts concept-drafts
-                            :pre-existing-uris pre-existing-uris
-                            :signals probe-signals}
-                     ;; GC-7 — bound the per-draft hybrid-search at scale (honest
-                     ;; coverage reported in :probe-coverage). nil → the probe's
-                     ;; own default cap applies.
-                     (contains? _params :max-probe) (assoc :max-probe max-probe)
-                     ;; MS-3 (3) — the wall-clock probe budget. Callers that pass
-                     ;; nothing get the probe's own named default.
-                     (contains? _params :probe-budget-ms) (assoc :probe-budget-ms probe-budget-ms)))
+        ;; GLOBAL broader-fold (the SL-B1 T1 parity fix — done ONCE over the whole
+        ;; batch so a cross-window skos:broader edge folds regardless of windowing)
+        ;; then the GLOBAL deterministic uri-sort. Windows are contiguous slices of
+        ;; THIS order (the SAME order `resolve-batch` threads un-chunked).
+        folded (idres/fold-in-batch-broader concept-drafts relationship-drafts)
+        ordered (vec (sort-by :uri folded))
+        wsize (max 1 (if (and (integer? window-size) (pos? window-size))
+                       window-size
+                       default-reconcile-window-size))
+        windows (mapv vec (partition-all wsize ordered))
+        window-count (count windows)
+        run-key (reconcile-run-key ontology-id (mapv :uri ordered))
+        committed (rm/get-committed-windows ctx run-key)
 
-        ;; 2. LAND the drafts (REUSE compile-discovery-source! — no fork). It
-        ;;    validates the drafts, emits the create commands, runs the always-on
-        ;;    V18 invariant, and returns the provenance/integrity report.
-        landed (ontology/compile-discovery-source!
-                ctx ontology-id
-                {:status :emitted-drafts
-                 :emitted-concepts concept-drafts
-                 :emitted-relationships relationship-drafts})
+        ;; K3 — the emission-idempotency seed: the [sorted-pair kind] keys ALREADY
+        ;; recorded for this alignment section, read from the projection ONCE at
+        ;; run start (O(1) membership per pair thereafter, threaded through the
+        ;; window reduce — NEVER a per-pair/per-window re-projection). A resumed run
+        ;; re-seeds here, so it sees prior committed windows' equivalences and never
+        ;; re-emits a committed pair (nor drops a genuinely-new one).
+        seed-recorded (seed-recorded-equivalences ctx alignment-oid)
 
-        ;; 3. ENTITY-reconcile against the CURRENT graph (REUSE reconcile-graph! —
-        ;;    no fork). Reads the now-landed graph (NOT empty), links entities
-        ;;    cross-source, S03 + S12 + V18, ambiguities → :requires-review.
-        entity (dt/reconcile-graph!
-                ctx (cond-> {:ontology-id ontology-id
-                             :source-uri-sets source-uri-sets
-                             :llm-budget llm-budget}
-                      llm-fn (assoc :llm-fn llm-fn)))
+        ;; TP1-S2 — the blocking index, THREADED (mirrors K3's `seed-recorded`).
+        ;; Read from the projection ONCE at run start (reflecting all PRIOR
+        ;; committed windows' concept-created events), then folded forward in the
+        ;; reduce with ONLY each just-committed window's delta — NEVER a per-window
+        ;; re-projection (each of which was a full es/read SCAN of the disk-backed
+        ;; store, the O(total-events) per-window FLOOR). A resumed run re-seeds here
+        ;; from the projection, so it reflects every committed window and stays
+        ;; byte-identical to an un-chunked run (crash-consistency / chunk-invariance).
+        seed-index (rmp/project ctx :ontology/blocking-index)
 
-        ;; 4. ATTRIBUTE-reconcile (the EB5 deepening). Read the LANDED graph and
-        ;;    link the NEW entities' attributes to existing entities' attributes.
+        ;; TP1-S2b — the landed-concepts SECTION VIEW, THREADED (mirrors `seed-index`
+        ;; + K3's `seed-recorded`). Read from the `:ontology/concepts-by-section`
+        ;; projection ONCE at run start (reflecting all PRIOR committed windows'
+        ;; concept-created events), then folded forward in the reduce with ONLY each
+        ;; just-committed window's concept-created delta (reusing the read model's own
+        ;; `concepts-by-section` fold). `compile-discovery-source!`'s occurrence-merge
+        ;; `existing-by-uri` reads THIS threaded view (a point-lookup) instead of
+        ;; re-projecting the growing section map every window — the LAST per-window
+        ;; O(graph) read TP1-S2 left. A resumed run re-seeds here from the projection,
+        ;; so it reflects every committed window and stays byte-identical to an
+        ;; un-chunked run (crash-consistency / chunk-invariance).
+        seed-landed (rmp/project ctx :ontology/concepts-by-section)
+
+        ;; register the alignment section ONCE (idempotent; same command
+        ;; `reconcile-graph!` uses). A self-section is degenerate + rejected by the
+        ;; S03 command — skip it.
+        _ (when (not= alignment-oid ontology-id)
+            (let [reg (cp/process-command
+                       (assoc ctx :command
+                              {:command/name :ontology/register-alignment-section
+                               :command/id (random-uuid)
+                               :command/timestamp (time/now)
+                               :primary-ontology-id ontology-id
+                               :alignment-ontology-id alignment-oid}))]
+              (when (:cognitect.anomalies/category reg)
+                (throw (ex-info "resolve-then-commit!: alignment-section registration anomaly"
+                                {:anomaly reg :primary ontology-id :alignment alignment-oid})))))
+
+        ;; ---- per-window RESOLVE + COMMIT (skip already-committed windows) ----
+        ;; The accumulator threads BOTH the resolutions-committed-this-invocation
+        ;; (`:resolutions`) AND the K3 emission-idempotency `:recorded` set (seeded
+        ;; from the projection, grown as each window records new pairs) across
+        ;; windows, so a pair recorded in one window is not re-emitted in a later one.
+        window-acc
+        (reduce
+         (fn [acc i]
+           (if (contains? committed i)
+             acc                        ;; RESUME — this window is durably committed
+             (let [window (nth windows i)
+                   ;; TP1-S2 — the THREADED blocking index REFLECTS the seed graph +
+                   ;; every prior window committed THIS invocation (their
+                   ;; concept-created deltas folded in below) — the same cross-window
+                   ;; dedup mechanism the per-window reprojection provided, at
+                   ;; O(delta) fold instead of an O(total-events) store scan.
+                   index (:index acc)
+                   ;; TP1-S2b — the THREADED landed-concepts view REFLECTS the seed
+                   ;; graph + every prior window committed THIS invocation. The
+                   ;; landing's occurrence-merge `existing-by-uri` reads it (a
+                   ;; point-lookup) instead of re-projecting the growing section map.
+                   landed (:landed acc)
+                   resolution (idres/resolve-batch index ontology-id window
+                                                   seed-uris disjointness)
+                   ;; (a) LAND the FOLDED concept slice (concept-only — rels defer);
+                   ;; capture the landed concept-created events for the delta-folds.
+                   ;; Thread the landed-concepts view so the cross-window occurrence
+                   ;; union reads it, NOT a per-window `concepts-by-section` re-project.
+                   land-result
+                   (ontology/compile-discovery-source!
+                    ctx ontology-id
+                    {:status :emitted-drafts
+                     :emitted-concepts window
+                     :emitted-relationships []}
+                    {:landed-concepts-view landed})
+                   window-events (:landed-concept-events land-result)
+                   ;; fold ONLY this window's concept-created delta into the threaded
+                   ;; index (reusing the read model's own `blocking-index` fold), so
+                   ;; the NEXT window resolves against an index byte-identical to a
+                   ;; full reprojection.
+                   index' (rm/blocking-index index window-events)
+                   ;; fold the SAME delta into the threaded landed-concepts view
+                   ;; (reusing `concepts-by-section`), so the NEXT window's
+                   ;; occurrence-merge reads a section view byte-identical to a full
+                   ;; reprojection — a duplicate URI landed here STILL unions when it
+                   ;; re-appears in a later window.
+                   landed' (rm/concepts-by-section landed window-events)]
+               ;; (b) EQUIVALENCES from this window's resolver merges (Slice I —
+               ;; carrying the deciding tier + structured evidence; `window`
+               ;; supplies best-effort compared labels). K3 — threads `:recorded`
+               ;; so an already-recorded pair emits NO duplicate event.
+               (let [{:keys [recorded emitted]}
+                     (record-window-equivalences!
+                      ctx alignment-oid resolution window (:recorded acc))]
+                 ;; (c) WATERMARK — the durable resume point (Slice I — carrying
+                 ;; this window's per-window sizing counts: drafts landed +
+                 ;; equivalences EMITTED this window, so the count stays equal to
+                 ;; the recorded-event delta after K3 skips duplicates).
+                 (mark-window-committed! ctx ontology-id run-key i window-count
+                                         (count window) (count emitted))
+                 ;; SL-B5 — heartbeat the PW-1 watchdog RIGHT AFTER the durable
+                 ;; watermark: this window's progress is now committed, so make it
+                 ;; VISIBLE on the execution stream (degrades silently sans tick-id).
+                 (emit-window-progress! ctx i window-count)
+                 ;; injected crash seam (tests only) — fires AFTER the watermark, so
+                 ;; the window IS durably committed when it throws.
+                 (when window-hook (window-hook i))
+                 {:resolutions (conj (:resolutions acc) resolution)
+                  :recorded recorded
+                  :index index'
+                  :landed landed'}))))
+         {:resolutions [] :recorded seed-recorded :index seed-index :landed seed-landed}
+         (range window-count))
+        window-resolutions (:resolutions window-acc)
+
+        ;; ---- TERMINAL commit: relationships + V18 (once; sentinel idx =
+        ;;      window-count). Skipped when already committed (full re-entry). ----
+        v18 (when-not (contains? committed window-count)
+              (ontology/compile-discovery-source!
+               ctx ontology-id
+               {:status :emitted-drafts
+                :emitted-concepts []
+                :emitted-relationships relationship-drafts})
+              (let [r (rlm-discovery/reconcile-current-graph-integrity! ctx ontology-id)]
+                ;; Slice I — the TERMINAL commit lands relationships + V18, no
+                ;; concepts and no equivalences → both per-window counts are 0.
+                (mark-window-committed! ctx ontology-id run-key window-count window-count
+                                        0 0)
+                ;; SL-B5 — terminal-commit heartbeat (relationships + V18 landed).
+                (emit-window-progress! ctx window-count window-count)
+                r))
+
+        ;; ---- REPORT (same public shape SL-B1 returned) ----
+        ;; aggregate the resolutions COMMITTED THIS INVOCATION (a resumed run
+        ;; reports only its resumed windows; the graph state is complete).
+        all-decisions (vec (mapcat :decisions window-resolutions))
+        resolution {:decisions all-decisions
+                    :order (mapv :uri all-decisions)
+                    :mint-count (count (filter #(= :mint-new (:decision %)) all-decisions))
+                    :merge-count (count (filter #(= :merge-into (:decision %)) all-decisions))}
+        ;; drafts landed THIS invocation (a resumed run counts only its windows;
+        ;; a full run counts every draft — matching SL-B1's provenance count).
+        concepts-emitted (count all-decisions)
         concepts (rm/get-concepts ctx {:ontology-id ontology-id})
-        attrs (attribute-links concepts new-uris)]
+        concept-uris (set (map :uri concepts))
+        new-uris (clojure.set/difference concept-uris seed-uris)
+        relationships (filterv #(= ontology-id (:ontology-id %)) (rm/get-relationships ctx))
+        shared (dt/shared-uri-links source-uri-sets concept-uris)
+        integrity (skeleton/referential-integrity-report concepts relationships)
+        attrs (attribute-links concepts new-uris)
+        merge-equivalences (vec (for [dec all-decisions
+                                      m (:merges dec)]
+                                  {:source-uri (:uri dec)
+                                   :target-uri (:target-uri m)
+                                   :kind (or (:kind (:verdict m)) :equivalent-class)}))
+        entity-reconcile {:status :ok
+                          :ontology-id ontology-id
+                          :alignment-ontology-id alignment-oid
+                          :concepts-in-scope (count concepts)
+                          :relationships-in-scope (count relationships)
+                          :shared-uri-links shared
+                          :implied-endpoints-minted (:implied-minted v18)
+                          :merges (count merge-equivalences)
+                          :merge-equivalences merge-equivalences
+                          ;; K1 — T9 pairs KEPT for review (no real judge / budget 0)
+                          ;; are SURFACED here, never silently dropped. Each such
+                          ;; pair landed DISTINCT (it is not a merge → no
+                          ;; equivalence recorded); the operator sees the count +
+                          ;; the (source→target) pairs awaiting a real judge.
+                          :requires-review-count
+                          (reduce + 0 (map #(count (:requires-review %)) all-decisions))
+                          :requires-review
+                          (vec (for [dec all-decisions
+                                     rr (:requires-review dec)]
+                                 {:source-uri (:uri dec)
+                                  :target-uri (:target-uri rr)}))
+                          :ambiguities-surfaced (count (:ambiguities v18))
+                          :ambiguities (mapv #(assoc % :source :v18-referential-integrity)
+                                             (:ambiguities v18))
+                          :referential-integrity integrity}]
     {:ontology-id ontology-id
-     :mint-probe probe
-     :landed (:discovery-provenance landed)
-     :entity-reconcile entity
+     :status :success
+     ;; SL-B2 — the AGGREGATE of the windows resolved this invocation (chunk-ready).
+     :resolution resolution
+     ;; MS-2 reads `[:landed :concepts-emitted]` — the total concept slice landed.
+     :landed {:status :ingested
+              :concepts-emitted concepts-emitted
+              :relationships-emitted (count relationship-drafts)
+              :implied-concepts-minted (:implied-minted v18)}
+     :entity-reconcile entity-reconcile
      :attribute-reconcile attrs
-     ;; surfaced top-level for an easy caller gate (the no-false-green signals)
-     :dangling-edge-count (get-in entity [:referential-integrity :dangling-edge-count])
-     :ambiguities-surfaced (:ambiguities-surfaced entity)}))
+     :dangling-edge-count (:dangling-edge-count integrity)
+     :ambiguities-surfaced (:ambiguities-surfaced entity-reconcile)}))
 
 ;; =============================================================================
 ;; The `:code` node wrappers (so the orchestration slots into the code-node
@@ -598,23 +1188,34 @@
   "The APPLY `:code` `:fn`. The orc-service `:code` executor calls the `:fn` with
    `(assoc context :inputs <reads-map> :execution-context context)` — so the ctx
    (event-store, cache, registries, …) IS the top-level arg map, and the node's
-   `:reads` arrive under `:inputs`. Runs the full `reconcile-drafts!` orchestration
-   (probe → land → entity-reconcile → attribute-reconcile) against that ctx and
-   writes the public `:reconcile-report` (native Clojure — crosses `:delegate`
-   parsed)."
+   `:reads` arrive under `:inputs`.
+
+   SL-B2 CUTOVER — this is the PRODUCTION accretion node. It runs the WINDOWED +
+   RESUMABLE `resolve-then-commit!` (ADR-0005) — resolve identity in memory then
+   commit in bounded, resumable windows — REPLACING the retired land-then-reconcile
+   `reconcile-drafts!` path (which landed BEFORE reconcile, stranding un-reconciled
+   concepts on a mid-pass failure). It writes the public `:reconcile-report`
+   (native Clojure — crosses `:delegate` parsed) with the SAME shape, so the
+   delegate seam + MS-2 source-outcome + manifest-non-advance-on-failure +
+   loud-fail contract are preserved: a `:status :success` on a committed pass, a
+   thrown error (loud) on a resolver/commit failure so the manifest does not
+   advance and the source is retried (RESUMED from its committed-window watermark)
+   next invocation."
   [{:keys [inputs] :as ctx}]
   (let [{:keys [ontology-id concept-drafts relationship-drafts source-uri-sets
-                llm-budget]} inputs]
+                llm-budget window-size]} inputs]
     {reconcile-report-key
-     (reconcile-drafts!
+     (resolve-then-commit!
       ;; ctx is the top-level arg (sans the :inputs/:execution-context envelope
       ;; keys the executor added) — it carries :event-store/:cache/registries.
       (dissoc ctx :inputs :execution-context)
-      {:ontology-id ontology-id
-       :concept-drafts concept-drafts
-       :relationship-drafts relationship-drafts
-       :source-uri-sets source-uri-sets
-       :llm-budget (or llm-budget 0)})}))
+      (cond-> {:ontology-id ontology-id
+               :concept-drafts concept-drafts
+               :relationship-drafts relationship-drafts
+               :source-uri-sets source-uri-sets
+               :llm-budget (or llm-budget 0)}
+        ;; runner-overridable window bound (default `default-reconcile-window-size`).
+        (and (integer? window-size) (pos? window-size)) (assoc :window-size window-size)))}))
 
 (defn reconcile-subbehavior-name
   "Canonical registry name for the Reconcile subbehavior. Like EB3 Model + EB4

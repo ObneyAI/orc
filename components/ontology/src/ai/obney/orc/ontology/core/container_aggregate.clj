@@ -453,6 +453,33 @@
                  (= "long-form" (str s))
                  (= ":long-form" (str s))))))
 
+(defn wide-stats-container?
+  "True iff the container's MT-1 `:shape` tag is `:wide-stats` (one subject key +
+   many numeric measure columns). Same keyword/string tolerance as
+   `long-form-container?` (the child-tick blackboard / C1 map-write fragility can
+   stringify a keyword)."
+  [container]
+  (let [s (:shape container)]
+    (boolean (or (= :wide-stats s)
+                 (= "wide-stats" (str s))
+                 (= ":wide-stats" (str s))))))
+
+(defn wide-stats-key-col
+  "The container's MT-1 `:roles :key` column name (the wide-stats SUBJECT key),
+   tolerant of the roles map / key arriving string-keyed across the child-tick
+   boundary and of a keyword column stringified to \":col\" (strip the leading
+   colon so a dual-keyed row lookup resolves it). Returns nil when the container
+   carries no key role (the guard then cannot run — honest absence, never a
+   guessed column)."
+  [container]
+  (let [roles (or (:roles container) (get container "roles"))
+        raw (when (map? roles) (or (:key roles) (get roles "key")))]
+    (cond
+      (keyword? raw) raw
+      (and (string? raw) (str/starts-with? raw ":")) (subs raw 1)
+      (string? raw) (when (seq raw) raw)
+      :else nil)))
+
 (defn valid-aggregation-spec?
   "True iff `spec` is an executable rollup spec — a MAP carrying a non-blank KEY +
    ELEMENT column (the two the fold ALWAYS needs). MT-6: the `:value-col` is
@@ -680,3 +707,32 @@
    "label/measure (→ A, attribute) or a GENERAL REFERENCEABLE entity many keys would "
    "share (→ C, association) and name the predicate + element-entity-type; then name "
    "the key/element columns and any value column + scale filter, and why."))
+
+(defn wide-stats-author-guidance
+  "The prompt EXTENSION for `:wide-stats`-shaped containers (one subject key +
+   many numeric measure columns) — the PREVENTIVE half of the wide-stats
+   URI-explosion guard. The witnessed failure mode: the author keys concept URIs
+   at ROW/observation grain (folding a measure or breakdown-dimension value into
+   the URI), so every row mints a distinct concept — an 85k-row sheet yielded
+   256k drafts. The rule is grain discipline: ONE entity per key-role value;
+   measures ride as `:attributes`; the URI is a function of the subject
+   identifier ONLY. Domain-agnostic (#12): names no real dataset's columns; the
+   deterministic MT-1 `:shape` tag + `:roles :key` tell the model which
+   container/column this applies to at runtime."
+  []
+  (str
+   "\n\n*** WIDE-STATS TABLES — ONE ENTITY PER KEY VALUE (read carefully) ***\n"
+   "If the container's `:shape` tag is `:wide-stats` (ONE subject key column + "
+   "MANY numeric measure columns; the `:roles` map names the `:key` column), the "
+   "grain is NON-NEGOTIABLE: mint exactly ONE entity per DISTINCT value of the "
+   "key column, and carry the row's numeric measures as `:attributes` ON that "
+   "entity. The entity's `:uri` must be a FUNCTION OF THE KEY COLUMN'S VALUE "
+   "ONLY — NEVER fold a measure value, a period/time value, a breakdown or "
+   "cohort dimension, or any other column's value into the URI. Keying the URI "
+   "on anything beyond the subject identifier mints one concept PER ROW instead "
+   "of per subject — a large sheet then explodes into hundreds of thousands of "
+   "never-merging observation fragments, which a deterministic post-apply guard "
+   "REJECTS (the whole container's extraction fails its sanity gate). If several "
+   "rows repeat the same key value (e.g. one row per period), the transform "
+   "still returns that ONE subject URI for each of them — the downstream union "
+   "collapses them into a single concept, which is correct."))

@@ -196,6 +196,37 @@
   {:query/result (rm/node-learning-statistics ctx)})
 
 ;; =============================================================================
+;; W1b — Container Shape Verdicts Query
+;; =============================================================================
+
+(defquery :ontology list-container-shapes
+  "W1b: list the persisted container-shape verdicts for an ontology-id — the
+   :ontology/container-shape-classified events W1b emits during container
+   selection, read directly from the event log by the [:ontology ontology-id]
+   tag.
+
+   v1 semantics: returns a PLAIN CHRONOLOGICAL list (append order). A source
+   re-classified across runs therefore appears as multiple entries for the same
+   (source, container); callers wanting latest-per-(source,container) dedupe
+   downstream. Each entry is the event body (ontology-id / source-type /
+   source-path / container-name / shape / keep? / roles / bounded-sample? /
+   row-count / header / stats / columns-truncated / recorded-at). Pure read."
+  [{{:keys [ontology-id]} :query
+    :keys [event-store] :as ctx}]
+  (let [events (->> (event-store/read (:event-store ctx)
+                                      {:types #{:ontology/container-shape-classified}
+                                       :tags #{[:ontology ontology-id]}
+                                       :tenant-id (:tenant-id ctx)})
+                    (into []))
+        verdicts (mapv (fn [e]
+                         (select-keys e [:ontology-id :source-type :source-path
+                                         :container-name :shape :keep? :roles
+                                         :bounded-sample? :row-count :header :stats
+                                         :columns-truncated :recorded-at]))
+                       events)]
+    {:query/result verdicts}))
+
+;; =============================================================================
 ;; TTL Export Query
 ;; =============================================================================
 

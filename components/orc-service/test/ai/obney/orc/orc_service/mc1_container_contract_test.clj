@@ -152,9 +152,9 @@
 ;; AC — Contract conformance: each specialist exposes the four operations
 ;; =============================================================================
 
-(deftest contract-declares-four-operations
-  (testing "The contract operation set is the four uniform logical names."
-    (is (= #{:list-containers :sample-rows :stream-all :relations}
+(deftest contract-declares-the-uniform-operations
+  (testing "The contract operation set is the uniform logical names (CQ-2 adds :count-rows)."
+    (is (= #{:list-containers :sample-rows :stream-all :relations :count-rows}
            st/contract-operations))))
 
 (deftest sql-conforms-to-container-contract
@@ -179,7 +179,11 @@
         (is (= [{:from-table "employee" :from-column "dept_id"
                  :to-table "department" :to-column "id"}]
                rels)
-            "relations maps onto the declared FK edge")))))
+            "relations maps onto the declared FK edge"))
+      ;; CQ-2 — count-rows reports the table's TRUE cardinality via the container's :name.
+      (is (fn? (:count-rows c)) "sql exposes the count-rows contract op")
+      (is (= 1 (:row-count ((:count-rows c) {:name "employee"})))
+          "count-rows returns the table's true row count (COUNT(*))"))))
 
 (deftest csv-conforms-to-container-contract
   (testing "csv synthesizes a single container; sample/stream are keyed."
@@ -196,7 +200,11 @@
         (is (= #{"CIP_Code" "CIP_Title" "SOC_Code"} (set (keys (first rows))))))
       ;; csv has no standalone relations tool (crosswalk hints ride on peek-columns)
       (is (nil? (:relations c))
-          "csv exposes no standalone relations op — the contract records that honestly"))))
+          "csv exposes no standalone relations op — the contract records that honestly")
+      ;; CQ-2 — count-rows reports the file's data-row count (2 data rows, header excluded).
+      (is (fn? (:count-rows c)) "csv exposes the count-rows contract op")
+      (is (= 2 (:row-count ((:count-rows c) (first ((:list-containers c))))))
+          "count-rows returns the csv's data-row count (header excluded)"))))
 
 (deftest excel-conforms-to-container-contract-keyed-rows
   (testing "excel exposes list-containers across a dir; rows are KEYED maps (MC-2)."
@@ -223,4 +231,10 @@
         (is (= #{"colA" "colB"} (set (keys (first (:rows result)))))
             "keys are the detected column headers")
         (is (= {"colA" "val1" "colB" "42"} (first (:rows result)))
-            "the single data row is keyed by header; the header row is excluded")))))
+            "the single data row is keyed by header; the header row is excluded"))
+      ;; CQ-2 — count-rows reports the sheet's physical <row> count (header + data = 2),
+      ;; routed via the container's :path + :sheet — the cheap total the bounded shape
+      ;; sampler uses to place a stratified sample across a large sheet.
+      (is (fn? (:count-rows c)) "excel exposes the count-rows contract op")
+      (is (= 2 (:row-count ((:count-rows c) (first ((:list-containers c))))))
+          "count-rows returns the sheet's <row>-element count via :path + :sheet"))))

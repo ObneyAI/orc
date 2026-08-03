@@ -6,6 +6,7 @@
    discriminates the rank order) is the /inspect-orc, not a unit test."
   (:require [clojure.test :refer [deftest testing is]]
             [ai.obney.orc.ontology.core.container-select :as sel]
+            [ai.obney.orc.ontology.core.container-shape :as cs]
             [ai.obney.orc.ontology.core.vocabulary-binding :as vb]))
 
 ;; ---------------------------------------------------------------------------
@@ -60,18 +61,75 @@
 
 (defn- fake-list-fn [_source] fake-containers)
 
-(defn- fake-sample-fn [_source container {:keys [limit]}]
-  ;; honor the over-sample limit exactly as the real contract would: return up to
-  ;; `limit` rows for the container (a table with fewer rows returns all of them).
-  (vec (take (or limit 100) (get fake-samples (:name container)))))
+(defn- paged-windows
+  "Page `all-rows` into `:stream-all`-shaped window maps honoring `:offset`/`:max-windows`
+   /`:window` exactly as the real contract does — each window carries its `:rows` +
+   `:next-offset` + `:exhausted?` (true on the window that reaches the end). When
+   `counter` (an atom) is given, tally `:calls` (paging fetches) and `:rows` emitted, so a
+   test can WITNESS bounded paging (the fold must not drain past the ceiling)."
+  [all-rows {:keys [offset max-windows window]} counter]
+  (when counter (swap! counter update :calls (fnil inc 0)))
+  (let [all-rows (vec all-rows)
+        total (count all-rows)
+        offset (or offset 0)
+        window (or window 100)
+        max-windows (or max-windows 1000000)]
+    (loop [o offset, wins [], nwin 0]
+      (if (or (>= nwin max-windows) (>= o total))
+        wins
+        (let [end (min total (+ o window))
+              rows (subvec all-rows o end)]
+          (when counter (swap! counter update :rows (fnil + 0) (count rows)))
+          (recur end
+                 (conj wins {:rows rows :next-offset end :exhausted? (>= end total)})
+                 (inc nwin)))))))
+
+(defn- make-stream-fn
+  "A fake `:stream-fn` over a single full row vector (optionally counting via `counter`)."
+  ([all-rows] (make-stream-fn all-rows nil))
+  ([all-rows counter]
+   (fn [_source _container opts] (paged-windows all-rows opts counter))))
+
+(defn- fake-stream-fn
+  "A fake `:stream-fn` over the 4-container `fake-samples` fixture — pages each
+   container's full rows as `:stream-all` windows (the exact-stats fold folds them ALL)."
+  [_source container opts]
+  (paged-windows (get fake-samples (:name container)) opts nil))
+
+(defn- count-fn-of
+  "A fake `:count-fn` reporting a container's TRUE row-count (what the real `:count-rows`
+   contract op gives cheaply). Injected so the bounded sampler can place its stratified
+   windows and report an honest cardinality without a live source."
+  [rows] (fn [_source _container] (count rows)))
+
+(defn- csv-sql-windows
+  "Page `all-rows` into CSV/SQL-shaped windows — `{:rows … :offset … :capped?}` with
+   NO `:next-offset` and NO `:exhausted?` (the EXCEL-only keys). This is the real shape
+   the csv (`{:rows :offset :capped?}`) and sql (`{:table :rows :row-count :offset}`)
+   `stream-all` return; the fold must cover every row exactly once via the single call +
+   `:max-windows`, WITHOUT relying on the excel-only cursor keys. Iterates internally up
+   to `:max-windows` and short-lists on exhaustion, exactly like the real contract."
+  [all-rows {:keys [offset max-windows window]}]
+  (let [all-rows (vec all-rows)
+        total (count all-rows)
+        offset (or offset 0)
+        window (or window 100)
+        max-windows (or max-windows 1000000)]
+    (loop [o offset, wins [], nwin 0]
+      (if (or (>= nwin max-windows) (>= o total))
+        wins
+        (let [end (min total (+ o window))]
+          (recur end
+                 (conj wins {:rows (subvec all-rows o end) :offset o :capped? (< end total)})
+                 (inc nwin)))))))
 
 (deftest classify-source-containers-tags-each-shape-via-injected-sampler-test
-  (testing "classify-source-containers over-samples each container via the injected
-            sampler, builds the header from the row keys, and carries MT-1's
+  (testing "classify-source-containers folds each container's FULL rows via the injected
+            stream, builds the header from the row keys, and carries MT-1's
             :shape/:keep?/:roles verdict — meaningful shapes kept, noise dropped"
     (let [out (sel/classify-source-containers
                {:type :excel :path "/does/not/matter"}
-               {:list-fn fake-list-fn :sample-fn fake-sample-fn :sample-limit 64})
+               {:list-fn fake-list-fn :stream-fn fake-stream-fn})
           by-name (into {} (map (juxt :name identity) out))]
       (is (= 4 (count out)) "every container in the source is classified")
       ;; entity — a unique non-numeric key → :entity, KEPT, key role identified
@@ -99,6 +157,272 @@
       ;; medium-specific addressing + MT-3's shape tag).
       (is (= {:name "ent"} (:container (by-name "ent")))
           "the original container map is carried on :container"))))
+
+;; ===========================================================================
+;; W1a — EXACT-STATS container shape classification. The sample path reads only the
+;; FIRST 64 rows: on a SORTED sheet the sort key's first 64 values are all distinct
+;; (64/64 = 1.0 ≥ the 0.9 key threshold), so the classifier mis-declares an ENTITY
+;; keyed on a column that actually REPEATS across the full sheet → one node per row
+;; (the 85k-row earnings-sheet graph explosion). Folding the WHOLE container sees the
+;; key repeat and the entity-key detection correctly fails.
+;; ===========================================================================
+
+(def ^:private sorted-synthetic-rows
+  ;; ~1000 rows. The "sort-key" column is DISTINCT in the first 64 rows (mod 200 of
+  ;; 0..63 = 0..63, all distinct → a 64-row sample reads 64/64 = 1.0 ≥ the 0.9 key
+  ;; threshold → the classifier declares an :entity keyed on it) but REPEATS across the
+  ;; full sheet (200 distinct values / 1000 rows = 0.2 distinct-ratio, well below 0.9).
+  ;; Three numeric measure columns (< the 5 wide-stats threshold) keep the 64-row window
+  ;; verdict at :entity (the exact Context defect) — once the repeating key is correctly
+  ;; rejected by the full fold, the numeric measures make it :long-form.
+  (vec (for [i (range 1000)]
+         {"sort-key" (str "K-" (mod i 200))       ; non-numeric repeating key
+          "m0" (str (* 1.0 i))  "m1" (str (* 2.0 i))  "m2" (str (* 3.0 i))})))
+
+(deftest exact-container-stats-folds-full-container-distinct-ratio-test
+  (testing "W1a Cycle 2: exact-container-stats folds the FULL container's stream — the
+            sort-key's exact distinct-ratio is the true distinct/total (0.2), NOT the
+            1.0 a 64-row window reads; the container is below the ceiling so the fold is
+            fully exact (:bounded-sample? false), row-count is every row"
+    (let [out (sel/exact-container-stats
+               {:type :excel} {:name "sorted"}
+               {:stream-fn (make-stream-fn sorted-synthetic-rows) :window 100})
+          key-stat (first (filter #(= "sort-key" (:col %)) (:stats out)))]
+      (is (= 1000 (:row-count out)) "every row was folded")
+      (is (false? (:bounded-sample? out)) "below the ceiling → fully exact, not bounded")
+      (is (== (/ 200.0 1000) (:distinct-ratio key-stat))
+          "the exact distinct-ratio is the true distinct/total (0.2) — the repeating key
+           is SEEN repeating, not the 1.0 a 64-row window would read")
+      ;; a numeric measure column reads a full numeric-frac (matching column-stats' notion).
+      (is (== 1.0 (:numeric-frac (first (filter #(= "m0" (:col %)) (:stats out)))))
+          "a numeric measure column reads numeric-frac 1.0"))))
+
+(deftest classify-source-containers-sorted-sheet-is-not-entity-test
+  (testing "W1a Cycle 3 (LOAD-BEARING): a SORTED container whose sort key repeats across
+            the full sheet classifies NON-:entity (the 64-row window would have said
+            :entity). The whole-container fold rejects the repeating key → long-form/
+            wide-stats; :bounded-sample? is false (below ceiling → fully exact)"
+    ;; witness the BUG the fix repairs: a 64-row window over this exact data says :entity.
+    (let [window-64 (cs/classify-container-shape
+                     {:header ["sort-key" "m0" "m1" "m2"]
+                      :sample (vec (take 64 sorted-synthetic-rows)) :row-count 64})]
+      (is (= :entity (:shape window-64))
+          "SANITY: the OLD 64-row-window path mis-declares :entity on this sorted sheet"))
+    ;; the FIX: classify-source-containers folds the whole container → NOT :entity.
+    (let [out (sel/classify-source-containers
+               {:type :excel :path "/x"}
+               {:list-fn (constantly [{:name "sorted"}])
+                :stream-fn (fn [_s _c opts] (paged-windows sorted-synthetic-rows opts nil))})
+          v (first out)]
+      (is (= 1 (count out)))
+      (is (not= :entity (:shape v))
+          "the whole-container fold rejects the repeating key — NOT the mis-verdict :entity")
+      (is (contains? #{:long-form :wide-stats} (:shape v))
+          "a repeating key + numeric measures → long-form/wide-stats")
+      (is (false? (:bounded-sample? v)) "the 1000-row container is below the ceiling → exact")
+      (is (some? (:stats v)) "the exact per-column stats are carried forward"))))
+
+(deftest exact-container-stats-bounded-by-ceiling-does-not-drain-test
+  (testing "CQ-2 (was W1a Cycle 4): a container LARGER than the budget (`:ceiling` alias
+            for `:max-rows`) reads only a BOUNDED stratified sample (witnessed by the fake's
+            paging counter — the stream is not drained), flags :bounded-sample? true, and
+            reports the TRUE row-count"
+    (let [big (vec (for [i (range 100000)]
+                     {"k" (str "K-" (mod i 500)) "m0" (str i)}))
+          counter (atom {})
+          out (sel/exact-container-stats
+               {:type :excel} {:name "big"}
+               {:stream-fn (make-stream-fn big counter) :count-fn (count-fn-of big)
+                :ceiling 1000 :window 100})]
+      (is (true? (:bounded-sample? out)) "a container beyond the budget is a BOUNDED sample")
+      (is (= 100000 (:row-count out)) "the reported row-count is the container's TRUE total")
+      (is (<= (:rows @counter) (* sel/default-sample-windows 100))
+          "only the bounded stratified sample is read — never the whole container")
+      (is (< (:rows @counter) 100000)
+          "the stream is NOT drained — far fewer than the 100k rows are read")
+      (is (<= (:calls @counter) sel/default-sample-windows)
+          "one read per stratified window — a bounded number of reads, never a full walk")
+      ;; the bounded-sample distinct-ratio is over the sampled rows, never the full sheet.
+      (is (<= (:distinct-ratio (first (filter #(= "k" (:col %)) (:stats out)))) 1.0)))))
+
+(deftest exact-container-stats-retains-no-row-payload-test
+  (testing "W1a Cycle 5: the exact-stats fold reduces the single call's windows into
+            per-column summaries — the returned map is stats/metadata ONLY, never a
+            retained row payload (the bounded-heap memory proxy)"
+    (let [rows (vec (for [i (range 500)] {"a" (str i) "b" (str (mod i 3))}))
+          out (sel/exact-container-stats
+               {:type :excel} {:name "x"}
+               {:stream-fn (make-stream-fn rows) :window 50})]
+      (is (= #{:stats :header :row-count :bounded-sample?} (set (keys out)))
+          "the result carries stats + metadata ONLY — no accumulated rows")
+      (is (not (contains? out :rows)) "no row payload is retained in the fold result")
+      (is (= 500 (:row-count out)) "all rows folded")
+      (is (every? map? (:stats out)) "the stats are per-column summaries, not rows"))))
+
+(deftest exact-container-stats-covers-csv-sql-windows-without-cursor-keys-test
+  (testing "CQ-2 cross-format REGRESSION: the bounded stratified sampler over CSV/SQL-shaped
+            windows (`{:rows … :offset … :capped?}` — NO :next-offset, NO :exhausted?). Each
+            stratified window steps by :offset ONLY (never the excel-only :next-offset/
+            :exhausted? cursor keys), so no csv/sql window is re-read or spun and a unique
+            column is never double-counted. ipeds is SQL and crosswalk/wages are CSV."
+    (let [n 6000                                   ; > the default budget → a bounded sample
+          rows (vec (for [i (range n)]
+                      {"key" (str "K-" (mod i 250))   ; 250 distinct → a repeating key
+                       "m0"  (str i)}))               ; unique numeric per row
+          out (sel/exact-container-stats
+               {:type :csv} {:name "csv-container"}
+               {:stream-fn (fn [_s _c opts] (csv-sql-windows rows opts))
+                :count-fn (count-fn-of rows) :window 100})
+          by-col (into {} (map (juxt :col identity)) (:stats out))]
+      (is (true? (:bounded-sample? out)) "6000 > the budget → a bounded sample")
+      (is (= n (:row-count out)) "the reported row-count is the TRUE total (cardinality kept)")
+      ;; the repeating key is SEEN repeating in the bounded sample (250 distinct << rows).
+      (is (< (:distinct-ratio (by-col "key")) cs/unique-key-threshold)
+          "the repeating key's distinct-ratio is well below the key threshold — SEEN repeating")
+      ;; a unique numeric column reads distinct-ratio 1.0 ONLY if no row was double-counted
+      ;; across the offset-stepped stratified windows (a double-count would inflate the
+      ;; sampled-row denominator while distinct kept pace → ratio < 1.0).
+      (is (== 1.0 (:distinct-ratio (by-col "m0")))
+          "unique column distinct-ratio 1.0 proves no csv/sql window was folded twice")
+      (is (== 1.0 (:numeric-frac (by-col "m0"))) "the numeric column reads full numeric-frac"))))
+
+;; ===========================================================================
+;; CQ-2 — BOUNDED, STARVATION-PROOF profiling sample. The W1a fix folded the WHOLE
+;; container (up to a 200,000-row ceiling) — for a 72k-row pseo sheet that reads every
+;; row via Excel POI (~2 min, the O(n²) window re-skip), silently. CQ-2 reads the cheap
+;; TRUE row-count first (`:count-fn`), then: a container that FITS the budget is folded
+;; EXACTLY (a contiguous prefix, byte-identical to the old fold); a LARGER container is
+;; sampled by EVENLY-SPREAD stratified windows across [0,total) — so a key unique in one
+;; region (a sorted head) but repeating elsewhere contributes only its proportional share
+;; and is SEEN repeating (starvation-proof). `:row-count` stays the TRUE total (the honest
+;; cardinality the reference signal reads). The prototype proved the bounded verdict
+;; (shape + key-cols) is IDENTICAL to all-rows on the real pseo / O*NET / IPEDS sources at
+;; a small fraction of the cost.
+;; ===========================================================================
+
+(defn- shape+keys
+  "The load-bearing SHAPE VERDICT of a bounded-stats output: the container :shape plus the
+   detected entity KEY-COLS (non-numeric near-unique columns). This is the parity contract
+   — the sample only has to resolve these, not the exact ratio."
+  [stats-out]
+  (let [v (cs/classify-from-stats {:stats (:stats stats-out) :row-count (:row-count stats-out)})]
+    [(:shape v)
+     (vec (map :col (filter #(and (>= (:distinct-ratio %) cs/unique-key-threshold)
+                                  (< (:numeric-frac %) cs/numeric-threshold))
+                            (:stats v))))]))
+
+(def ^:private R sel/default-profile-max-rows)      ; the bounded-prefix budget (general)
+
+(defn- big-rows
+  "A LARGE (>> the bounded prefix) synthetic container from per-column generators."
+  [n gens]
+  (let [header (vec (keys gens))]
+    (mapv (fn [i] (into {} (map (fn [h] [h ((gens h) i)]) header))) (range n))))
+
+;; --- Cycle 3 (drives the BOUND): a container far larger than the budget SAMPLES a bounded
+;;     number of rows (a counted-read seam proves it does NOT drain the whole container),
+;;     flags :bounded-sample?, and reports the TRUE row-count. --------------------------
+(deftest cq2-bounded-sampler-does-not-drain-large-container-test
+  (testing "CQ-2 Cycle 3: profiling a container MUCH larger than the budget READS only a
+            bounded stratified sample (never the whole container — a counted-read seam
+            proves it), flags :bounded-sample? true, and reports the TRUE row-count"
+    (let [n 40000
+          rows (big-rows n {"k" #(str "K-" (mod % 500)) "m0" #(str %)})
+          counter (atom {})
+          out (sel/exact-container-stats
+               {:type :excel} {:name "big"}
+               {:stream-fn (make-stream-fn rows counter) :count-fn (count-fn-of rows)
+                :window 100})]
+      (is (true? (:bounded-sample? out)) "a container beyond the budget is a BOUNDED sample")
+      (is (= n (:row-count out)) "the reported row-count is the container's TRUE total")
+      ;; the counted-read seam: the stream is NOT drained — only the stratified sample is read.
+      (is (<= (:rows @counter) (* sel/default-sample-windows 100))
+          "only the bounded stratified sample is read — the stream is not drained")
+      (is (< (:rows @counter) n)
+          "far fewer rows are read than the container holds")
+      (is (<= (:calls @counter) sel/default-sample-windows)
+          "one read per stratified window — a bounded number of reads, never a full walk"))))
+
+;; --- Cycle 1 (LOAD-BEARING starvation-proofing): a key UNIQUE across the whole budget-
+;;     sized head but DENSELY REPEATING in the tail. A bounded CONTIGUOUS prefix would read
+;;     only the unique head (ratio 1.0) and mis-declare an entity key (the graph explosion).
+;;     The evenly-spread sample sees the repeating tail so the repeat is SEEN. ------------
+(deftest cq2-bounded-sampler-catches-late-repeating-key-test
+  (testing "CQ-2 Cycle 1: a key that is UNIQUE across the entire budget-sized head but
+            repeats in the tail is caught by the evenly-spread stratified sample — distinct-
+            ratio well below the key threshold, so it is NOT detected as an entity key
+            (starvation-proof, the graph-explosion guard)"
+    (let [n 40000
+          ;; unique across a head far larger than the budget; then a dense repeat (mod 40).
+          rows (big-rows n {"key" #(if (< % (* 3 R)) (str "U-" %) (str "R-" (mod % 40)))
+                            "attr" #(str "a-" (mod % 7))})
+          out (sel/exact-container-stats
+               {:type :excel} {:name "sorted-late"}
+               {:stream-fn (make-stream-fn rows) :count-fn (count-fn-of rows) :window 100})
+          key-stat (first (filter #(= "key" (:col %)) (:stats out)))]
+      (is (true? (:bounded-sample? out)) "a large container is a bounded sample")
+      (is (< (:distinct-ratio key-stat) cs/unique-key-threshold)
+          "the spread sample SEES the tail repeat → distinct-ratio below the key threshold")
+      (is (empty? (second (shape+keys out)))
+          "no entity key is detected — the late-repeating key is NOT mis-declared a key")
+      (is (not= :entity (first (shape+keys out)))
+          "the container is NOT mis-classified as an entity (no per-row node explosion)"))))
+
+;; --- Cycle 2 (guard): a genuinely UNIQUE key across the WHOLE file is still DETECTED
+;;     under sampling — the spread must not falsely dilute a real key. -------------------
+(deftest cq2-bounded-sampler-detects-genuine-unique-key-test
+  (testing "CQ-2 Cycle 2: a key that is genuinely unique across the whole container is
+            still DETECTED as an entity key under the bounded stratified sample (every
+            sampled window contributes unique values, keeping distinct-ratio at 1.0)"
+    (let [n 40000
+          rows (big-rows n {"id" #(str "OCC-" %) "title" #(str "t-" (mod % 800))})
+          out (sel/exact-container-stats
+               {:type :excel} {:name "entity"}
+               {:stream-fn (make-stream-fn rows) :count-fn (count-fn-of rows) :window 100})]
+      (is (true? (:bounded-sample? out)) "a large container is a bounded sample")
+      (is (>= (:distinct-ratio (first (filter #(= "id" (:col %)) (:stats out))))
+              cs/unique-key-threshold)
+          "the genuine unique key stays at/above the key threshold under sampling")
+      (is (= :entity (first (shape+keys out))) "a genuine entity is still classified :entity")
+      (is (contains? (set (second (shape+keys out))) "id") "the unique key is detected"))))
+
+;; --- Cycle 4 (SHAPE-VERDICT byte-parity): for each fixture shape, the BOUNDED verdict
+;;     (shape + key-cols) equals the ALL-ROWS verdict (max-rows raised above the row count
+;;     folds the whole container). --------------------------------------------------------
+(deftest cq2-bounded-verdict-matches-all-rows-verdict-test
+  (testing "CQ-2 Cycle 4: the bounded sampler's SHAPE VERDICT (shape + key-cols) is
+            byte-identical to the all-rows verdict on a set of fixture shapes — unique key,
+            densely-repeating key, numeric measure, low-cardinality vocabulary"
+    (let [n 30000
+          fixtures
+          {:unique-key   (big-rows n {"id" #(str "E-" %) "name" #(str "n-" (mod % 300))})
+           :repeating    (big-rows n {"gk" #(str "G-" (mod % 25))       ; repeating key
+                                      "elem" #(str "el-" (mod % 900))    ; varying element
+                                      "val" #(str (* 1.5 %))})           ; numeric value
+           :numeric-meas (big-rows n {"id" #(str "W-" %)                 ; unique key
+                                      "m0" #(str (* 1.0 %)) "m1" #(str (* 2.0 %))
+                                      "m2" #(str (* 3.0 %)) "m3" #(str (* 4.0 %))
+                                      "m4" #(str (* 5.0 %)) "m5" #(str (* 6.0 %))})
+           :low-card     (big-rows n {"cat" #(str "C-" (mod % 6))        ; low-card vocab
+                                      "sub" #(str "s-" (mod % 3))})}]
+      (doseq [[label rows] fixtures]
+        (let [all-rows (sel/exact-container-stats
+                        {:type :excel} {:name (name label)}
+                        {:stream-fn (make-stream-fn rows) :count-fn (count-fn-of rows)
+                         :window 100 :max-rows (+ n 1000)})
+              bounded  (sel/exact-container-stats
+                        {:type :excel} {:name (name label)}
+                        {:stream-fn (make-stream-fn rows) :count-fn (count-fn-of rows)
+                         :window 100})]
+          (is (false? (:bounded-sample? all-rows))
+              (str label ": the max-rows override folds the whole container (not bounded)"))
+          (is (true? (:bounded-sample? bounded))
+              (str label ": the default sample is bounded on this large container"))
+          (is (= n (:row-count all-rows) (:row-count bounded))
+              (str label ": both report the TRUE row-count (bounded preserves cardinality)"))
+          (is (= (shape+keys all-rows) (shape+keys bounded))
+              (str label ": bounded verdict must equal all-rows verdict — got bounded="
+                   (pr-str (shape+keys bounded)) " all-rows=" (pr-str (shape+keys all-rows)))))))))
 
 ;; ---------------------------------------------------------------------------
 ;; REGRESSION (live-caught) — the real uniform `:sample-rows` returns a WRAPPER map
@@ -457,3 +781,167 @@
                                      {:goal "g" :cqs five-cqs :cap 3 :rank-fn nil})]
       (is (= ["c0" "c1" "c2"] (mapv :name (:selected out)))
           "a nil ranker keeps survivors in list order, take-cap"))))
+
+;; ===========================================================================
+;; SL-A3 — ROLE-AWARE budget + subordinate RIDE-ALONG. The `cap` budget applies
+;; to ENTITY/VOCABULARY containers; a :subordinate rides along with a selected
+;; parent (this source OR the accreted graph) WITHOUT consuming an entity slot; a
+;; relevant-but-parentless subordinate is SURFACED as :orphan-subordinate; a
+;; goal-irrelevant subordinate is still dropped; and the no-signal path is
+;; byte-identical. Runtime names only, no domain literals; roles come from an
+;; injected reference-signal, cross-source resolution from an injected
+;; parent-in-graph? capability (both faked here — no live graph, no LLM).
+;; ===========================================================================
+
+(defn- role-candidate
+  "A kept (`:keep? true`) survivor named by its runtime id — SL-A3 selection reads
+   its ROLE from the injected reference-signal, not from the candidate itself."
+  [name]
+  {:name name :container {:name name :path "/wb" :sheet name}
+   :shape :entity :keep? true :roles {:key "k"} :header [] :row-count 100})
+
+(defn- name-order-rank-fn
+  "A rank-fn pinning the RELEVANCE order to `names` (a flat name vector → each
+   :serves-cqs []). Isolates the role-aware budget from the ranker."
+  [names]
+  (fn [_goal _survivors] (vec names)))
+
+;; --- Cycle 1: CROWDING-OUT — the load-bearing invariant. cap=2, TWO subordinate
+;; detail containers rank ABOVE a genuine entity container. Today's take-cap picks
+;; the two subordinates and DROPS the entity (#26). Role-aware: the entity is
+;; SELECTED (its slot is protected) and the subordinates RIDE ALONG. ---
+(deftest select-containers-subordinate-crowding-out-protects-the-entity-test
+  (testing "cap=2 with two subordinate containers ranked above one entity container:
+            the entity is NOT crowded out (protected entity budget) and the two
+            subordinates ride along without consuming its slot"
+    (let [candidates (mapv role-candidate ["sub1" "sub2" "ent"])
+          ref-signal {"sub1" {:role :subordinate :parents ["ent"]}
+                      "sub2" {:role :subordinate :parents ["ent"]}
+                      "ent"  {:role :referenced :parents []}}
+          ;; today's take-cap (NO reference-signal) proves the crowding-out bug.
+          today (sel/select-containers candidates
+                                       {:goal "g" :cap 2
+                                        :rank-fn (name-order-rank-fn ["sub1" "sub2" "ent"])})
+          out (sel/select-containers candidates
+                                     {:goal "g" :cap 2 :reference-signal ref-signal
+                                      :rank-fn (name-order-rank-fn ["sub1" "sub2" "ent"])})
+          names (set (map :name (:selected out)))]
+      ;; RED baseline — without role-awareness the entity is crowded out at cap 2.
+      (is (not (contains? (set (map :name (:selected today))) "ent"))
+          "today's blind take-cap DROPS the entity (the crowding-out bug)")
+      ;; GREEN — role-aware protects the entity and rides the subordinates along.
+      (is (contains? names "ent") "the entity container is SELECTED, never crowded out")
+      (is (= #{"sub1" "sub2" "ent"} names) "both subordinates ride along with the entity")
+      (is (= 3 (count (:selected out))) "selected exceeds cap — subs did NOT consume entity slots")
+      (is (nil? (get-in out [:report :orphan-subordinate]))
+          "no orphan — both subordinates found their selected parent"))))
+
+;; --- Cycle 2: RIDE-ALONG same-source — a subordinate whose parent entity is
+;; selected in THIS source rides along, not counted against the cap. ---
+(deftest select-containers-subordinate-rides-along-same-source-parent-test
+  (testing "cap=1: a subordinate ranked first + its parent entity — the entity fills
+            the (single) entity slot and the subordinate RIDES ALONG, so selected = 2"
+    (let [candidates (mapv role-candidate ["sub" "ent"])
+          ref-signal {"sub" {:role :subordinate :parents ["ent"]}
+                      "ent" {:role :referenced :parents []}}
+          out (sel/select-containers candidates
+                                     {:goal "g" :cap 1 :reference-signal ref-signal
+                                      :rank-fn (name-order-rank-fn ["sub" "ent"])})
+          names (set (map :name (:selected out)))]
+      (is (= #{"ent" "sub"} names) "the entity is selected and the subordinate rides along")
+      (is (= 2 (count (:selected out))) "selected = 2 with cap 1 — the ride-along is not counted")
+      (is (nil? (get-in out [:report :orphan-subordinate])) "parent selected here → no orphan"))))
+
+;; --- Cycle 3: RIDE-ALONG cross-source — a subordinate whose parent is NOT in this
+;; source but IS an existing entity in the (faked) graph rides along via the
+;; injected parent-in-graph? capability. ---
+(deftest select-containers-subordinate-rides-along-cross-source-parent-test
+  (testing "a lone subordinate whose parent is absent from this source but present in
+            the accreted graph (parent-in-graph? true) RIDES ALONG — cross-source"
+    (let [candidates [(role-candidate "sub")]
+          ref-signal {"sub" {:role :subordinate :parents ["ExternalEntity"]}}
+          ;; the cross-source seam, faked: the parent resolves in the accreted graph.
+          in-graph? #{"ExternalEntity"}
+          out (sel/select-containers candidates
+                                     {:goal "g" :cap 5 :reference-signal ref-signal
+                                      :parent-in-graph? in-graph?
+                                      :rank-fn (name-order-rank-fn ["sub"])})]
+      (is (= ["sub"] (mapv :name (:selected out))) "the subordinate rides along on a graph-resolved parent")
+      (is (nil? (get-in out [:report :orphan-subordinate])) "a graph-resolved parent is NOT an orphan")
+      ;; and with NO graph resolver the SAME subordinate becomes an orphan (contrast).
+      (let [orphaned (sel/select-containers candidates
+                                            {:goal "g" :cap 5 :reference-signal ref-signal
+                                             :parent-in-graph? nil
+                                             :rank-fn (name-order-rank-fn ["sub"])})]
+        (is (empty? (:selected orphaned)) "without the graph resolver the parent is unmet")
+        (is (seq (get-in orphaned [:report :orphan-subordinate])) "→ surfaced as orphan, not ridden along")))))
+
+;; --- Cycle 4: ORPHAN — a relevant subordinate whose parent is neither selected here
+;; nor known in the graph is SURFACED (:orphan-subordinate), never silently dropped. ---
+(deftest select-containers-orphan-subordinate-is-surfaced-not-dropped-test
+  (testing "a relevant subordinate with no selected same-source parent and no
+            graph-resolved parent is SURFACED in :orphan-subordinate with its unmet
+            parent — never silently dropped, never miscounted as over-cap"
+    (let [candidates [(role-candidate "sub")]
+          ref-signal {"sub" {:role :subordinate :parents ["MissingParent"]}}
+          out (sel/select-containers candidates
+                                     {:goal "g" :cap 5 :reference-signal ref-signal
+                                      :parent-in-graph? (constantly false)
+                                      :rank-fn (name-order-rank-fn ["sub"])})
+          orphans (get-in out [:report :orphan-subordinate])]
+      (is (empty? (:selected out)) "the orphan subordinate is NOT selected")
+      (is (= 1 (count orphans)) "exactly one orphan is surfaced")
+      (is (= "sub" (:name (first orphans))) "the orphan carries the container name")
+      (is (= ["MissingParent"] (:unmet-parents (first orphans))) "and its unmet parent")
+      (is (= :orphan-subordinate (:reason (first orphans))) "with an explicit reason")
+      (is (not (some #{"sub"} (map :name (get-in out [:report :over-cap-dropped]))))
+          "an orphan is NOT double-counted as an over-cap drop — it has its own key"))))
+
+;; --- Cycle 5: RELEVANCE preserved — ride-along changes budget ACCOUNTING, it does
+;; not force-select every subordinate of a selected parent. A high-rank subordinate
+;; rides along; a low-rank one serving no CQ is dropped for IRRELEVANCE even though
+;; its parent is selected. ---
+(deftest select-containers-ride-along-is-not-force-select-all-test
+  (testing "with the SAME selected parent, a high-rank subordinate rides along but a
+            low-rank subordinate outside the relevance window is DROPPED (surfaced as
+            over-cap), never force-selected"
+    (let [candidates (mapv role-candidate ["sub-hi" "ent" "sub-lo"])
+          ref-signal {"sub-hi" {:role :subordinate :parents ["ent"]}
+                      "sub-lo" {:role :subordinate :parents ["ent"]}
+                      "ent"    {:role :referenced :parents []}}
+          out (sel/select-containers candidates
+                                     {:goal "g" :cap 1 :coverage-slack 0
+                                      :reference-signal ref-signal
+                                      :rank-fn (name-order-rank-fn ["sub-hi" "ent" "sub-lo"])})
+          names (set (map :name (:selected out)))]
+      (is (contains? names "ent") "the entity is selected (protected budget)")
+      (is (contains? names "sub-hi") "the high-rank subordinate rides along")
+      (is (not (contains? names "sub-lo"))
+          "the low-rank subordinate is DROPPED for irrelevance despite its parent being selected")
+      (is (some #{"sub-lo"} (map :name (get-in out [:report :over-cap-dropped])))
+          "the dropped subordinate is SURFACED as over-cap, not silently swallowed")
+      (is (nil? (get-in out [:report :orphan-subordinate]))
+          "sub-lo is irrelevant, NOT an orphan (its parent was available)"))))
+
+;; --- Cycle 6: no-signal path is BYTE-IDENTICAL to today's select-containers. ---
+(deftest select-containers-no-reference-signal-is-byte-identical-test
+  (testing "with no reference-signal (or an explicit nil), selection is EXACTLY the
+            historical take-cap+coverage behavior, and the report carries NO
+            :orphan-subordinate key"
+    (let [cov-spec [["c0" [0]] ["c1" [1]] ["c2" [2]] ["c3" [0]]
+                    ["c4" [1]] ["c5" [2 4]] ["c6" [3]] ["c7" [0]]]
+          opts {:goal "g" :cqs five-cqs :cap 6 :coverage-slack 8
+                :rank-fn (coverage-rank-fn cov-spec)}
+          absent (sel/select-containers eight-survivors opts)
+          explicit-nil (sel/select-containers eight-survivors (assoc opts :reference-signal nil))]
+      ;; identical whether the key is absent or explicitly nil.
+      (is (= absent explicit-nil) "reference-signal absent == explicit nil (additive)")
+      ;; the historical promotion outcome is unchanged (pins byte-identity to today).
+      (is (some #{"c6"} (map :name (:selected absent))) "the starved-CQ container is still promoted")
+      (is (= [{:name "c6" :for-cqs [3]}] (get-in absent [:report :promoted]))
+          "the promotion diagnostics are unchanged")
+      (is (true? (get-in absent [:report :cq-coverage :complete?])) "coverage still complete")
+      (is (= 7 (count (:selected absent))) "base 6 + one promotion — exactly today's count")
+      ;; NO new report key leaks into the no-signal path.
+      (is (not (contains? (:report absent) :orphan-subordinate))
+          "the no-signal report has NO :orphan-subordinate key"))))

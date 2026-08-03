@@ -106,9 +106,16 @@
 
    [:progress
     (envelope :progress
-              [:kind [:enum :sequence :map-each]]
+              ;; :sequence / :map-each are projected from durable progress
+              ;; events; :window is an ephemeral heartbeat a long-lived :code
+              ;; node emits per committed unit (SL-B5 — the windowed reconcile
+              ;; makes durable progress via STORE events, so it emits this so
+              ;; the PW-1 progress watchdog SEES the progress and does not
+              ;; false-cancel it). :total is optional for :window (the unit
+              ;; count is a hint, not always known up front).
+              [:kind [:enum :sequence :map-each :window]]
               [:index :int]
-              [:total :int])]
+              [:total {:optional true} :int])]
 
    ;; --- RLM (repl-researcher) live visibility ---------------------------
    [:rlm-iteration-started

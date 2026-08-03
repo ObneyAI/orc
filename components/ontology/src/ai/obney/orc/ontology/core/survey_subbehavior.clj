@@ -81,25 +81,88 @@
   (conj (vec dt/profile-contract-keys) embed-field-signal-key))
 
 (def profile-contract-schema
-  "C1 — the STRUCTURED Malli `[:map …]` schema for the Survey profile contract.
-   This is the load-bearing C1 fix: declared as the `:profile` write's blackboard
-   schema (on BOTH the Survey sheet and the central tree), it makes the contract
-   cross the `:delegate` seam as a PARSED MAP rather than a JSON string.
+  "C1 + SURVEY-MAP(A) — the STRUCTURED, DESCRIBED Malli `[:map …]` schema for the
+   Survey profile contract. This is the load-bearing C1 fix: declared as the
+   `:profile` write's blackboard schema (on BOTH the Survey sheet and the central
+   tree), it makes the contract cross the `:delegate` seam as a PARSED MAP rather
+   than a JSON string.
 
-   Every entry is `{:optional true}` + a permissive value schema: the DT2 live
-   verify documented that profile field VALUES are model-variable (a field may
-   come back as a vector of strings, a vector of maps, or a prose string). The
-   contract freezes the KEY SET + the structured-map SHAPE (what C1 needs), NOT
-   the per-field value-shape — a consumer reads each field tolerantly (the DT3/DT5
-   carry-forward). `{:closed false}` tolerates extra keys the model may add."
-  [:map {:closed false}
-   [:entity-candidates {:optional true} :any]
-   [:identifying-keys {:optional true} :any]
-   [:scope-fields {:optional true} :any]
-   [:linking-keys {:optional true} :any]
-   [:grain-signals {:optional true} :any]
-   [:sample {:optional true} :any]
-   [embed-field-signal-key {:optional true} :any]])
+   SURVEY-MAP(A): each entry now carries a REAL COLLECTION type (`[:vector …]` /
+   `[:map-of …]`) plus a rich `:description` = the key's MEANING + how-to-build +
+   a worked EXAMPLE, and the outer map carries a `:description`. This follows the
+   reference pattern (bryc `understand_student` / obney-ops
+   `transcript_correction`: schema descriptions ONLY, NO JSON-in-prompt). Two
+   payoffs: (1) `executor/malli-schema->description` surfaces the build guidance
+   through the structured contract (not only the advisory prompt), and (2) the
+   real collection types let the PF-1 String→collection salvage trigger if a
+   profile field ever arrives as JSON/EDN text.
+
+   Every entry stays `{:optional true}` and the value schemas stay PERMISSIVE at
+   the leaf (`:string` / `:any`): the DT2 live verify documented that profile
+   field VALUES are model-variable. The contract freezes the KEY SET + the
+   structured-map SHAPE + the per-key COLLECTION type (what C1 + the salvage
+   need), NOT the exact leaf value-shape — a consumer reads each field tolerantly.
+   `{:closed false}` tolerates extra keys the model may add."
+  [:map {:closed false
+         :description
+         (str "The frozen Survey PROFILE CONTRACT: a real Clojure MAP characterizing "
+              "what THIS source is ABOUT — its candidate entities, how rows are "
+              "identified, what could scope it, which keys link to other sources, "
+              "grain signals, a small real sample, and which fields are worth "
+              "embedding. Build every value from the rows you actually sampled; each "
+              "value is real Clojure data (vectors, maps, strings), NEVER a JSON/EDN "
+              "string.")}
+   [:entity-candidates {:optional true}
+    [:vector {:description
+              (str "The real-world ENTITY TYPES this source is about — one short "
+                   "type-description string per candidate. Build from the columns + "
+                   "sampled values by asking 'what thing does each row describe?'. "
+                   "Example: [\"occupation\" \"task performed in an occupation\"].")}
+     :string]]
+   [:identifying-keys {:optional true}
+    [:map-of {:description
+              (str "Which field(s) IDENTIFY each entity candidate — a map from an "
+                   "entity-candidate string to the field name(s) that key it. Build "
+                   "by matching each candidate to the id/code column(s) that make a "
+                   "row unique. Example: {\"occupation\" [\"onet-soc-code\"] "
+                   "\"task\" [\"task-id\"]}.")}
+     :string :any]]
+   [:scope-fields {:optional true}
+    [:vector {:description
+              (str "Field names whose values COULD SCOPE / partition the source (a "
+                   "region, year, category, version) — one field name per entry. "
+                   "Build from columns that slice the population rather than identify "
+                   "a row. Example: [\"data-release-year\" \"state\"].")}
+     :string]]
+   [:linking-keys {:optional true}
+    [:vector {:description
+              (str "Code/key field names that likely LINK this source to OTHER "
+                   "sources (foreign keys, shared codes) — one field name per entry. "
+                   "Build from id/code columns that also appear in or reference other "
+                   "datasets. Example: [\"onet-soc-code\" \"employer-id\"].")}
+     :string]]
+   [:grain-signals {:optional true}
+    [:vector {:description
+              (str "Notes on where ROWS are FINER-GRAINED than the entities — one "
+                   "note string per signal. Build by spotting when many rows describe "
+                   "one entity (a join/bridge table, a per-year row). Example: "
+                   "[\"multiple rows per occupation — one per associated task\"].")}
+     :string]]
+   [:sample {:optional true}
+    [:vector {:description
+              (str "A few REPRESENTATIVE ROW MAPS read verbatim from the source — "
+                   "each entry a real map of column-name -> value (NOT a string). "
+                   "Build by copying 2-3 rows you sampled. Example: "
+                   "[{\"onet-soc-code\" \"15-1252.00\" \"title\" \"Software Developers\"}].")}
+     [:map-of :string :any]]]
+   [embed-field-signal-key {:optional true}
+    [:vector {:description
+              (str "Field name(s) whose VALUES are FREE-TEXT worth embedding for "
+                   "semantic retrieval (a name/title/label/description column), NOT "
+                   "pure codes/ids/numbers — one field name per entry; empty [] if "
+                   "the source is all codes/ids. Judge by the sampled VALUE, not the "
+                   "column name. Example: [\"title\" \"task-description\"].")}
+     :string]]])
 
 ;; =============================================================================
 ;; The Survey prompt — re-housed DT2 Profile body + the embed-field instruction
@@ -267,7 +330,14 @@
           :max-iterations 20
           ;; TERMINAL mode (explicit opt-out of the recursive default) + V06
           ;; granted source-access tools for this medium.
+          ;; SURVEY-MAP(B): :allow-emit-tree? false STRUCTURALLY blocks emit-tree!
+          ;; for this profiling node. Gemini (marker parsing) can disobey the
+          ;; advisory anti-emit-tree prompt and emit a Phase-2 tree whose leaf
+          ;; then runs map ops on a stringified profile (String→Associative). With
+          ;; the opt-out, a Phase-1 emit-tree! is a HARD re-prompt iteration error,
+          ;; never a dispatch — the profile is built by direct tool calls + final!.
           :rlm {:recursive? false
+                :allow-emit-tree? false
                 :granted-source {:format type :path path}})))))
 
 (defn register-survey-subbehavior!

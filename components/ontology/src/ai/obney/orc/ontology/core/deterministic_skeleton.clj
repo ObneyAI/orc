@@ -438,13 +438,15 @@
                       ctx ontology-id
                       (fn [acc c]
                         (if (= ontology-id (:ontology-id c))
-                          (conj acc (cond-> (select-keys c [:uri :label :description :type])
+                          ;; K2 — carry :kind onto the whole-graph reconcile light
+                          ;; concept (byte-parity with draft-light / blocking-index).
+                          (conj acc (cond-> (select-keys c [:uri :label :description :type :kind])
                                       (seq (:broader c))
                                       (assoc :broader (vec (:broader c)))))
                           acc))
                       []
                       {:project-fn #(select-keys % [:uri :ontology-id :label
-                                                    :description :type :broader])})
+                                                    :description :type :kind :broader])})
             ;; (1) LSH/MinHash blocking — sub-quadratic candidate generation.
             pairs (candidate-pairs concepts)
             ;; MT-7e — HONEST blocking-truncation signal rides on the pair

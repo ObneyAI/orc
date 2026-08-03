@@ -53,6 +53,7 @@
             [ai.obney.grain.time.interface :as time]
             [ai.obney.orc.ontology.core.seeds :as seeds]
             [ai.obney.orc.ontology.core.read-models :as rm]
+            [ai.obney.orc.ontology.core.vocabulary-binding :as vb]
             [ai.obney.orc.ontology.core.dedup-cascade :as dedup]
             [ai.obney.orc.ontology.core.container-aggregate :as cagg]
             [clojure.string :as str]))
@@ -1221,6 +1222,25 @@
                         per-call ceiling). Default: the format default.
      :max-windows       Safety bound on the number of windows streamed. Default
                         very high (covers any realistic source).
+     :count-distinct-col OPTIONAL. A column NAME (string) OR a VECTOR of column
+                        NAMES whose distinct per-row VALUES are accumulated during
+                        the existing stream (no second pass). When present, the
+                        result carries `:distinct-key-count <int>`:
+                          - a STRING → the count of distinct non-nil values of that
+                            ONE column across ALL streamed rows.
+                          - a VECTOR (the COMPOSITE grain-tuple, W2b) → the count of
+                            distinct TUPLES `[(get row c1) (get row c2) …]` across
+                            all streamed rows (a row with ALL-nil tuple values is
+                            skipped, mirroring the string path's non-nil guard).
+                        The count is a property of the DATA, not the transform
+                        (accumulated over ok + errored rows). Used by the URI-
+                        explosion guards: on a `:wide-stats` container the entity
+                        URIs must be a function of the single KEY role (string
+                        form); on an OBSERVATION container they must be a function
+                        of the declared COMPOSITE grain-tuple (vector form, W2b).
+                        The caller compares distinct draft URIs against this count.
+                        Absent → behavior byte-identical (NO new result key). The
+                        STRING form is byte-identical to before.
      :linking-keys      OPTIONAL. The model-spec's discovered cross-source
                         linking-key COLUMN NAMES (a vector of strings). When
                         present, AFTER the transform produces each row's drafts the
@@ -1255,7 +1275,8 @@
    The returned :concept-drafts / :relationship-drafts are the SAME draft shapes
    `compile-discovery-source!` ingests — so the caller flows them through the
    existing compile + V18 referential integrity unchanged."
-  [{:keys [descriptor transform-source selector window max-windows linking-keys]}]
+  [{:keys [descriptor transform-source selector window max-windows linking-keys
+           count-distinct-col]}]
   (let [;; MT-3 — REUSE the shared descriptor→lazy-row-seq resolution (no fork). The
         ;; per-row fold below is the ONLY thing that differs from the aggregating fold.
         {:keys [selector windows dual-key] resolved-rows :rows}
@@ -1288,18 +1309,41 @@
            rows-errored 0
            errors []
            concept-drafts (transient [])
-           relationship-drafts (transient [])]
+           relationship-drafts (transient [])
+           ;; the OPTIONAL distinct-key accumulator (wide-stats guard) — nil when
+           ;; the option is absent so the common path pays nothing.
+           key-vals (when count-distinct-col (transient #{}))]
       (if (empty? rs)
-        {:selector selector
-         :rows-streamed rows-streamed
-         :rows-ok rows-ok
-         :rows-errored rows-errored
-         :windows (count windows)
-         :errors-sample (vec errors)
-         :concept-drafts (persistent! concept-drafts)
-         :relationship-drafts (persistent! relationship-drafts)}
+        (cond-> {:selector selector
+                 :rows-streamed rows-streamed
+                 :rows-ok rows-ok
+                 :rows-errored rows-errored
+                 :windows (count windows)
+                 :errors-sample (vec errors)
+                 :concept-drafts (persistent! concept-drafts)
+                 :relationship-drafts (persistent! relationship-drafts)}
+          ;; only when the option was passed — absent → NO new result key
+          ;; (backward compatible, byte-identical shape).
+          count-distinct-col
+          (assoc :distinct-key-count (count (persistent! key-vals))))
         (let [row (first rs)
-              outcome (apply-row row)]
+              outcome (apply-row row)
+              ;; accumulate the tracked column's value on EVERY streamed row
+              ;; (ok + errored — the distinct-key count is a property of the
+              ;; DATA, not the transform). The row is dual-keyed so the column
+              ;; name resolves whether the source is string- or keyword-keyed.
+              ;; W2b — a VECTOR `count-distinct-col` accumulates the COMPOSITE
+              ;; grain-TUPLE (the declared observation grain); a STRING keeps the
+              ;; single-column behavior byte-identical. A fully-absent tuple is
+              ;; skipped, mirroring the string path's `(some? v)` non-nil guard.
+              key-vals (if key-vals
+                         (if (vector? count-distinct-col)
+                           (let [dk (dual-key row)
+                                 tuple (mapv #(get dk %) count-distinct-col)]
+                             (if (some some? tuple) (conj! key-vals tuple) key-vals))
+                           (let [v (get (dual-key row) count-distinct-col)]
+                             (if (some? v) (conj! key-vals v) key-vals)))
+                         key-vals)]
           (if-let [r (:ok outcome)]
             (recur (next rs) (inc rows-streamed) (inc rows-ok) rows-errored errors
                    ;; GC-11a — DETERMINISTICALLY carry the discovered linking-key
@@ -1311,12 +1355,13 @@
                            (carry-linking-values (dual-key row)
                                                  (or (:concept-drafts r) [])
                                                  linking-keys))
-                   (reduce conj! relationship-drafts (or (:relationship-drafts r) [])))
+                   (reduce conj! relationship-drafts (or (:relationship-drafts r) []))
+                   key-vals)
             (recur (next rs) (inc rows-streamed) rows-ok (inc rows-errored)
                    (if (< (count errors) max-error-sample)
                      (conj errors {:row row :error (:error outcome)})
                      errors)
-                   concept-drafts relationship-drafts)))))))
+                   concept-drafts relationship-drafts key-vals)))))))
 
 (def ^:private aggregate-chunk-windows
   "MT-5 — how many `stream-all` windows the aggregating fold PAGES per chunk. Each
@@ -1421,10 +1466,13 @@
 ;; source. This keeps S17's parse-stage interface clean (no new
 ;; type to teach it).
 ;;
-;; The adversarial design point: if the discovery output is
-;; malformed (missing :concept-drafts, drafts missing :uri / :label),
-;; this fn raises a clear anomaly; it does NOT silently drop
-;; entries.
+;; The adversarial design point: malformed drafts (missing :uri /
+;; :label; missing :source-uri / :target-uri / :predicate) are
+;; EXCLUDED from landing but COUNTED and SAMPLED in the provenance
+;; (:malformed-concepts-skipped / :malformed-relationships-skipped /
+;; :malformed-samples) — NOT silently dropped, and NOT a throw that
+;; aborts the whole source (one bad draft among 256k must not zero
+;; the landing).
 
 (defn- normalize-concept-draft
   "Accept the well-defined field synonyms the discovery model reaches for as
@@ -1458,10 +1506,51 @@
       (and (map? r) (not (:predicate r)) pred-syn)
       (assoc :predicate (if (keyword? pred-syn) (name pred-syn) (str pred-syn))))))
 
+;; ---------------------------------------------------------------------------
+;; SL-B3 — type/URI WELL-FORMEDNESS at the universal landing gate.
+;; A concept's URI TYPE-PREFIX becomes its permanent identity keying-scheme
+;; (`dedup-cascade/uri-type-prefix`). A degenerate prefix (a single-letter code-
+;; column type a mis-authored transform used verbatim) forms its OWN scheme and
+;; entrenches as irreversible fragmentation. The shared structural predicate
+;; (`vb/well-formed-type?`) gates it here — the ONE gate downstream of EVERY
+;; extraction path, including the single-container path that bypasses binding.
+;; ---------------------------------------------------------------------------
+
+(defn- uri-type-prefix
+  "The URI's TYPE-PREFIX — the segment before the FIRST canonical/scheme delimiter
+   (`/`, `:`, `#`). A canonical URI `<normalized-type>/<keys>` yields its normalized
+   entity-type; a free-form `program:010000` yields `program`; a bare `H` (no
+   delimiter) yields the whole string. This is exactly the segment
+   `dedup-cascade/uri-type-prefix` keys the identity scheme on, so guarding it
+   guards the fragmentation vector. Returns nil for a nil/blank URI. Pure + total."
+  [uri]
+  (when (some? uri)
+    (let [s (str/trim (str uri))]
+      (when (seq s)
+        (let [idx (transduce (comp (map (fn [d] (.indexOf s (str d))))
+                                   (remove neg?))
+                             min Long/MAX_VALUE
+                             ["/" ":" "#"])]
+          (if (= idx Long/MAX_VALUE) s (subs s 0 (long idx))))))))
+
+(defn- well-formed-concept-uri?
+  "SL-B3 landing-gate well-formedness of a concept draft's URI: its TYPE-PREFIX
+   passes the shared `vb/well-formed-type?` structural predicate (min length ≥ 2).
+   The origin container's headers are NOT reachable per-draft at this source-level
+   gate (drafts arrive aggregated across containers with no origin-container
+   attribution), so the relational bare-header check (well-formed-type? check 2)
+   runs UPSTREAM at `vocabulary-binding/admit-proposal` (where the container's
+   sampled keys ARE present); here the min-length check catches the single-letter
+   code-column artifacts (`H/…`, or a bare `H`) that leak past binding via the
+   single-container bypass path. Pure + total — a nil/blank prefix is NOT well-
+   formed."
+  [uri]
+  (vb/well-formed-type? (uri-type-prefix uri)))
+
 (defn- validate-concept-draft! [c0]
   (let [c (normalize-concept-draft c0)]
-    (when-not (and (map? c) (:uri c) (:label c))
-      (throw (ex-info "compile-discovery-source!: malformed concept-draft (missing :uri or :label)"
+    (when-not (and (map? c) (:uri c) (:label c) (well-formed-concept-uri? (:uri c)))
+      (throw (ex-info "compile-discovery-source!: malformed concept-draft (missing :uri or :label, or a degenerate URI type-prefix)"
                       {:draft c0
                        :reason :missing-required-field})))
     c))
@@ -1473,6 +1562,79 @@
                       {:draft r0
                        :reason :missing-required-field})))
     r))
+
+;; ---------------------------------------------------------------------------
+;; Non-throwing partition variants — LOUD ACCOUNTING instead of whole-source
+;; abort. The throw-on-first validators above aborted an ENTIRE source landing
+;; on ONE malformed draft (witnessed live: a 256,410-draft extraction landed
+;; ZERO concepts). `compile-discovery-source!` now PARTITIONS: valid drafts
+;; (normalized) proceed exactly as before; malformed drafts are EXCLUDED from
+;; landing, COUNTED, and SAMPLED into the provenance — never silently dropped.
+;; The bang validators are kept for callers that want throw semantics.
+
+(def ^:private malformed-sample-cap 3)
+(def ^:private malformed-sample-max-chars 500)
+
+;; SL-B3 — the SYSTEMIC loud-fail thresholds. Below the sample floor, or at/below
+;; the majority fraction, a source proceeds with per-draft quarantine + loud
+;; accounting; above BOTH, the authored transform is systematically deriving
+;; degenerate types (a broken transform) and the source fails LOUDLY rather than
+;; landing a degraded graph. General statistical thresholds — NOT tuned per-source
+;; constants.
+(def ^:private systemic-malformed-fraction
+  "The malformed-typed FRACTION of a source's concept drafts above which the source
+   fails LOUDLY. A MAJORITY (> 0.5) malformed means the transform is broken, not
+   that a handful of artifacts rode along with good work. A general majority
+   threshold in the SAME FAMILY as the shape classifier's ratios (container-shape/
+   `numeric-threshold` 0.9, container-select/`default-reference-overlap-threshold`
+   0.9) — a structural proportion, not a per-corpus constant."
+  0.5)
+
+(def ^:private systemic-min-sample
+  "The minimum concept-draft count before the systemic-fraction judgment applies. A
+   fraction over a handful of drafts is not a statistically-meaningful signal of a
+   systematically-broken transform, so below this the source proceeds with per-draft
+   quarantine + loud accounting only (never a loud abort on small-sample noise). A
+   general small-sample floor, not source-specific."
+  50)
+
+(defn- malformed-draft-sample
+  "pr-str the RAW offending draft, truncated to ~500 chars so a pathological
+   draft can't bloat the provenance map."
+  [d]
+  (let [s (pr-str d)]
+    (if (> (count s) malformed-sample-max-chars)
+      (str (subs s 0 malformed-sample-max-chars) "…")
+      s)))
+
+(defn- partition-concept-drafts
+  "Normalize each draft; split into {:valid [<normalized>…] :malformed [<raw>…]}.
+   Validity criterion is IDENTICAL to `validate-concept-draft!`: a map with a
+   non-nil `:uri` + `:label` AND (SL-B3) a well-formed URI type-prefix
+   (`well-formed-concept-uri?` — the shared structural predicate that rejects a
+   single-letter / degenerate keying-scheme prefix). A malformed draft routes into
+   the EXISTING `:malformed-concepts-skipped` quarantine (counted + sampled), never
+   silently dropped, never silently repaired."
+  [drafts]
+  (reduce (fn [acc c0]
+            (let [c (normalize-concept-draft c0)]
+              (if (and (map? c) (:uri c) (:label c) (well-formed-concept-uri? (:uri c)))
+                (update acc :valid conj c)
+                (update acc :malformed conj c0))))
+          {:valid [] :malformed []}
+          drafts))
+
+(defn- partition-relationship-drafts
+  "Normalize each draft; split into {:valid [<normalized>…] :malformed [<raw>…]}.
+   Validity criterion is IDENTICAL to `validate-relationship-draft!`."
+  [drafts]
+  (reduce (fn [acc r0]
+            (let [r (normalize-relationship-draft r0)]
+              (if (and (map? r) (:source-uri r) (:target-uri r) (:predicate r))
+                (update acc :valid conj r)
+                (update acc :malformed conj r0))))
+          {:valid [] :malformed []}
+          drafts))
 
 (def ^:private valid-concept-scopes
   "The ontology-scope enum (interface/schemas). A discovery session is
@@ -1558,7 +1720,13 @@
              :scope (coerce-scope (:scope draft))
              :broader (vec (or (:broader draft) []))
              :indicators (vec (or (:indicators draft) []))}
-      attributes (assoc :attributes attributes))))
+      attributes  (assoc :attributes attributes)
+      ;; K2 — forward the DECLARED `:kind` + canonical `:type`
+      ;; (`canonicalize-drafts` stamped them) so the landed concept + the blocking
+      ;; index self-describe and the cross-kind KEEP-guard sees them on a
+      ;; cross-source candidate. Additive — omitted when the draft carries none.
+      (:kind draft) (assoc :kind (:kind draft))
+      (:type draft) (assoc :type (:type draft)))))
 
 (defn- normalize-evidence
   "Coerce a draft's :evidence into the S06 relationship-evidence schema shape —
@@ -1650,7 +1818,7 @@
    distinct URIs (`entity:beta` vs `entity:gamma`) stay well below it."
   0.92)
 
-(defn- nearest-variant
+(defn nearest-variant
   "Given a dangling URI and the set of known concept URIs, return the most
    structurally-similar known URI together with its similarity score WHEN
    that score is at/above the near-variant threshold; nil otherwise. Reuses
@@ -1716,7 +1884,18 @@
    Emits implied-concept events BEFORE the caller emits the relationship
    events, so the relationship endpoints resolve at append time."
   [ctx ontology-id concept-drafts relationship-drafts]
-  (let [draft-uris (set (map :uri concept-drafts))
+  ;; TP1-S2 — FLOOR delta-scope: with NO relationship drafts, `endpoints` below is
+  ;; empty and the loop returns the empty-integrity map without minting anything —
+  ;; so the whole-graph (UNSCOPED, all-ontologies) `get-concepts {}` read is pure
+  ;; waste. Reconcile lands concepts-ONLY per window (rels deferred to the terminal
+  ;; commit), so this fired every window on the disk-backed projection. Short-circuit
+  ;; to the byte-identical empty-integrity result BEFORE the O(graph) read.
+  (if (empty? relationship-drafts)
+    {:implied-minted 0
+     :ambiguities []
+     :unresolved []
+     :every-edge-endpoint-resolves? true}
+    (let [draft-uris (set (map :uri concept-drafts))
         existing-uris (set (map :uri
                                 (filter #(= ontology-id (:ontology-id %))
                                         (rm/get-concepts ctx {}))))
@@ -1763,7 +1942,7 @@
                          (conj known uri)
                          (inc implied-minted)
                          (cond-> ambiguities ambiguity (conj ambiguity))
-                         unresolved))))))))))
+                         unresolved)))))))))))
 
 (defn reconcile-current-graph-integrity!
   "DT7 reuse seam — run the V18 referential-integrity invariant over the
@@ -2065,10 +2244,25 @@
        label from a measurement container.
      - `:attributes` is the UNION across the group (see `union-attributes-in-group`).
        A same-key / different-value CONFLICT is surfaced (never silently
-       overwritten): the merged draft's `:attributes` is stamped
-       `:requires-review? true` plus an `:attribute-conflicts` map
-       `{<key> [<all distinct values>] …}`, and the conflict is also collected in
-       the returned `:conflicts` vector for provenance.
+       overwritten). How a conflict is treated depends on whether the group is an
+       OBSERVATION (W2c / ADR-0003), read from the transient `:grain/observation?`
+       + `:grain/fields` markers `canonicalize-drafts` STAMPED on the drafts (the
+       model-spec is not available here — the classifier rides as data on the
+       draft):
+       - ENTITY group (no `:grain/observation?`): today's behavior EXACTLY — the
+         merged `:attributes` is stamped `:requires-review? true` plus an
+         `:attribute-conflicts` map `{<key> [<all distinct values>] …}`, and the
+         conflict is collected in the returned `:conflicts` vector.
+       - OBSERVATION group: a conflict whose key is NOT a grain field (a non-grain
+         qualifier dimension the coarse grain deliberately aggregates over) is
+         EXPECTED, not a defect — it is FOLDED into a MULTI-VALUED qualifier
+         attribute (`attrs[key] = [<kept> <alternatives…>]`, order-stable) with NO
+         `:requires-review?` and NOT added to `:conflicts`. A grain-field key
+         cannot conflict within a URI by construction; were one to somehow differ,
+         it stays a GENUINE conflict (review-stamped) — never silently folded.
+
+   The transient `:grain/observation?` / `:grain/fields` markers are STRIPPED from
+   the merged draft — they are routing data, never concept fields.
 
    Drafts WITHOUT a `:uri` (should not happen post-validation) are passed through
    untouched, each as its own group, so the fn stays total.
@@ -2076,9 +2270,12 @@
    Output order preserves each URI's FIRST appearance.
 
    Returns:
-     {:drafts        [<one collapsed draft per URI>]
-      :conflicts     [{:uri u :key k :kept v :alternatives [v …]} …]
-      :groups-merged <int — # of URI groups that collapsed MORE THAN ONE draft>}"
+     {:drafts            [<one collapsed draft per URI>]
+      :conflicts         [{:uri u :key k :kept v :alternatives [v …]} …]
+      :groups-merged     <int — # of URI groups that collapsed MORE THAN ONE draft>
+      :qualifiers-folded <int — # of OBSERVATION groups that folded ≥1 non-grain
+                          qualifier (the deferred case-b signal, surfaced honestly —
+                          never a silent fold)>}"
   [concept-drafts]
   (let [drafts (vec concept-drafts)
         ;; first-appearance order of URIs (nil-uri drafts get a unique sentinel
@@ -2090,32 +2287,59 @@
                       [] keyed)
         groups (reduce (fn [m [k d]] (update m k (fnil conj []) d)) {} keyed)]
     (reduce
-     (fn [{:keys [drafts conflicts groups-merged]} uri-key]
+     (fn [{:keys [drafts conflicts groups-merged qualifiers-folded]} uri-key]
        (let [group (get groups uri-key)
              defining (entity-defining-draft group)
              {:keys [attributes] group-conflicts :conflicts}
              (union-attributes-in-group group defining)
-             ;; on conflict, stamp the merged attributes so the node reads as
-             ;; needing review (observable through the projection) — never a
-             ;; silent overwrite.
-             attrs* (cond-> attributes
-                      (seq group-conflicts)
+             ;; W2c — observation-aware routing. The markers stamped at
+             ;; canonicalize (they share a URI, so any group draft carries the
+             ;; same type's markers) tell an observation from a plain entity here.
+             observation? (boolean (:grain/observation? defining))
+             grain-fields (or (:grain/fields defining) #{})
+             ;; For an observation, split each conflict: a NON-grain qualifier
+             ;; dimension FOLDS to a multi-valued attribute; a grain-field key
+             ;; (impossible-by-construction, defensive) stays a GENUINE conflict.
+             ;; For an entity, ALL conflicts are genuine (today's behavior).
+             {folded true genuine false}
+             (if observation?
+               (group-by (fn [c]
+                           (not (contains? grain-fields (vb/normalize-name (:key c)))))
+                         group-conflicts)
+               {false group-conflicts})
+             folded (vec folded)
+             genuine (vec genuine)
+             ;; fold non-grain qualifiers into DISTINCT-VALUE VECTORS (kept +
+             ;; alternatives, order-stable) — the ADR-0003 qualifier attribute.
+             attrs-folded (reduce (fn [m c]
+                                    (assoc m (:key c) (into [(:kept c)] (:alternatives c))))
+                                  attributes folded)
+             ;; genuine conflicts still stamp review (entity collisions unchanged;
+             ;; an impossible grain-field observation conflict surfaced loudly) —
+             ;; never a silent overwrite.
+             attrs* (cond-> attrs-folded
+                      (seq genuine)
                       (assoc :requires-review? true
                              :attribute-conflicts
                              (into {} (map (juxt :key
                                                  (fn [c] (into [(:kept c)]
                                                                (:alternatives c)))))
-                                   group-conflicts)))
-             merged (cond-> (assoc defining
-                                   :label (:label defining)
-                                   :description (:description defining))
+                                   genuine)))
+             ;; STRIP the transient routing markers — they must NOT land as fields.
+             defining* (dissoc defining :grain/observation? :grain/fields)
+             merged (cond-> (assoc defining*
+                                   :label (:label defining*)
+                                   :description (:description defining*))
                       (seq attrs*) (assoc :attributes attrs*)
                       (empty? attrs*) (dissoc :attributes))]
          {:drafts (conj drafts merged)
+          ;; only GENUINE conflicts feed the review-provenance vector; folded
+          ;; qualifiers are surfaced via :qualifiers-folded instead.
           :conflicts (into conflicts
-                           (map #(assoc % :uri (:uri defining)) group-conflicts))
-          :groups-merged (cond-> groups-merged (> (count group) 1) inc)}))
-     {:drafts [] :conflicts [] :groups-merged 0}
+                           (map #(assoc % :uri (:uri defining)) genuine))
+          :groups-merged (cond-> groups-merged (> (count group) 1) inc)
+          :qualifiers-folded (cond-> qualifiers-folded (seq folded) inc)}))
+     {:drafts [] :conflicts [] :groups-merged 0 :qualifiers-folded 0}
      order)))
 
 (defn- concept->participant-draft
@@ -2125,7 +2349,10 @@
    only fields (`:id` `:created-at` `:narrower` `:related` `:ontology-id`) the union /
    create-concept path does not use. Pure."
   [c]
-  (cond-> (select-keys c [:uri :label :description :scope :broader :indicators])
+  ;; K2 — carry the landed concept's `:kind` + `:type` so a cross-batch
+  ;; occurrence-merge (the existing node is the entity-defining base) does NOT drop
+  ;; them from the re-emitted create-concept. `select-keys` omits absent keys.
+  (cond-> (select-keys c [:uri :label :description :scope :broader :indicators :kind :type])
     (seq (:attributes c)) (assoc :attributes (:attributes c))))
 
 (defn union-drafts-with-existing
@@ -2141,7 +2368,8 @@
    ADDED; a same-key/different-value conflict is surfaced by the union, never a silent
    overwrite). A URI with NO existing concept unions only its incoming drafts (the
    intra-batch case — behavior-preserving). REUSES `union-concept-drafts-by-uri` (no
-   fork). Returns the SAME `{:drafts :conflicts :groups-merged}` shape. Pure + total."
+   fork). Returns the SAME `{:drafts :conflicts :groups-merged :qualifiers-folded}`
+   shape (W2c's observation-qualifier fold flows through unchanged). Pure + total."
   [incoming-drafts existing-by-uri]
   (let [incoming (vec incoming-drafts)
         touched (distinct (keep :uri incoming))
@@ -2165,9 +2393,14 @@
    hand S17 a stub it already knows how to handle. The S17 namespace
    stays unchanged.
 
-   Adversarial: a malformed draft raises an anomaly with the offending
-   draft attached. The S17 pipeline driver sees this as a parse-stage
-   failure with the root cause visible — NOT a silent drop.
+   Adversarial: a MALFORMED draft (missing :uri/:label; missing
+   :source-uri/:target-uri/:predicate after normalization) is EXCLUDED
+   from landing, COUNTED, and SAMPLED (up to 3 raw drafts, pr-str
+   ~500-char truncated) in the provenance — never a silent drop, and
+   never a throw that aborts the ENTIRE source (witnessed live: one bad
+   draft among 256,410 landed ZERO concepts under the old
+   throw-on-first semantics). A source whose EVERY draft is malformed
+   still completes, with zero landings and loud counts.
 
    Returns:
      {:type :inline-concepts :concepts []
@@ -2175,6 +2408,9 @@
                              :concepts-emitted <int>
                              :relationships-emitted <int>
                              :relationships-skipped-existing <int>
+                             :malformed-concepts-skipped <int>
+                             :malformed-relationships-skipped <int>
+                             :malformed-samples <vec, only when non-zero>
                              :axioms-emitted <int>
                              :rlm-trace <vec>}}
 
@@ -2187,12 +2423,41 @@
    closed). An unknown axiom-type / characteristic, a malformed draft,
    or an S07 command rejection all fail LOUDLY — no silent drop, no
    fabricated axiom."
-  [ctx ontology-id discovery-output]
+  ([ctx ontology-id discovery-output]
+   (compile-discovery-source! ctx ontology-id discovery-output nil))
+  ([ctx ontology-id discovery-output
+    {:keys [landed-concepts-view] :as _opts}]
   (when-not (= :emitted-drafts (:status discovery-output))
     (throw (ex-info "compile-discovery-source!: discovery output must have :status :emitted-drafts"
                     {:status (:status discovery-output)
                      :discovery-output discovery-output})))
-  (let [validated (mapv validate-concept-draft! (:emitted-concepts discovery-output))
+  (let [{validated :valid malformed-concepts :malformed}
+        (partition-concept-drafts (:emitted-concepts discovery-output))
+        ;; SL-B3 — SYSTEMIC malformed-type guard. A handful of malformed drafts
+        ;; among good work is quarantined per-draft (below); but when a MAJORITY of a
+        ;; statistically-meaningful sample is malformed, the authored transform is
+        ;; systematically deriving degenerate types — landing the remainder would
+        ;; silently commit a degraded graph. Fail the source LOUDLY instead (the same
+        ;; loud-throw posture the axiom/anomaly paths use), carrying the counts +
+        ;; samples so the failure is never silent.
+        total-concept-drafts (+ (count validated) (count malformed-concepts))
+        malformed-fraction (if (pos? total-concept-drafts)
+                             (/ (double (count malformed-concepts)) total-concept-drafts)
+                             0.0)
+        _ (when (and (>= total-concept-drafts systemic-min-sample)
+                     (> malformed-fraction systemic-malformed-fraction))
+            (throw (ex-info (str "compile-discovery-source!: SYSTEMIC malformed-type fraction ("
+                                 (count malformed-concepts) "/" total-concept-drafts
+                                 ") exceeds the majority threshold — the authored transform is "
+                                 "deriving degenerate URI type-prefixes for a majority of drafts; "
+                                 "failing the source loudly rather than landing a degraded graph")
+                            {:reason :systemic-malformed-fraction
+                             :malformed-concepts-skipped (count malformed-concepts)
+                             :total-concept-drafts total-concept-drafts
+                             :malformed-fraction malformed-fraction
+                             :threshold systemic-malformed-fraction
+                             :malformed-samples (into [] (map malformed-draft-sample)
+                                                      (take malformed-sample-cap malformed-concepts))})))
         ;; MT-4 / MT-4b — occurrence-merge. Collapse same-URI drafts (the SAME entity
         ;; arriving from different containers of one source — INTRA-batch) AND fold in
         ;; the EXISTING landed concept for any URI already in the graph (a LATER source
@@ -2204,14 +2469,34 @@
         ;; value conflicts are surfaced (never a silent overwrite). The projection read
         ;; is empty on a fresh ontology (→ pure intra-batch, behavior-preserving).
         touched-uris (set (keep :uri validated))
-        existing-by-uri (into {} (comp (filter #(and (= ontology-id (:ontology-id %))
-                                                     (contains? touched-uris (:uri %))))
-                                       (map (juxt :uri identity)))
-                              (rm/get-concepts ctx {:ontology-id ontology-id}))
+        ;; TP1-S2 — occurrence-merge FLOOR delta-scope. The touched-URI set above
+        ;; IS the delta; point-look it up (O(touched)) instead of materializing ALL
+        ;; ontology concepts (`mapcat vals`) and filtering to the ~touched handful
+        ;; (O(graph), re-paid from the disk-backed projection EVERY reconcile
+        ;; window). Byte-identical result — same section-keyed concept maps — only
+        ;; the read cost changes.
+        ;;
+        ;; TP1-S2b — when the reconcile window reduce threads a `:landed-concepts-view`
+        ;; (a section map byte-identical to the `:ontology/concepts-by-section`
+        ;; projection, seeded once + folded forward per window), point-look it up
+        ;; DIRECTLY — NO `rmp/project`. That eliminates the LAST per-window O(graph)
+        ;; read: `get-concepts-by-uris` otherwise re-projects the growing section map
+        ;; every window (O(n^2) over a run). With no view supplied (non-reconcile
+        ;; callers), the projection-reading path is unchanged.
+        existing-by-uri (if landed-concepts-view
+                          (rm/concepts-by-uris-from-section
+                           landed-concepts-view ontology-id touched-uris)
+                          (rm/get-concepts-by-uris ctx ontology-id touched-uris))
         {concepts :drafts occurrence-conflicts :conflicts
-         occurrence-groups-merged :groups-merged}
+         occurrence-groups-merged :groups-merged
+         qualifiers-folded :qualifiers-folded}
         (union-drafts-with-existing validated existing-by-uri)
-        validated-relationships (mapv validate-relationship-draft! (:emitted-relationships discovery-output))
+        {validated-relationships :valid malformed-relationships :malformed}
+        (partition-relationship-drafts (:emitted-relationships discovery-output))
+        malformed-samples (into []
+                                (map malformed-draft-sample)
+                                (take malformed-sample-cap
+                                      (concat malformed-concepts malformed-relationships)))
         ;; MS-4 — landing-site store hygiene (the projection is ALSO
         ;; identity-keyed, so a duplicate would merge there regardless; this
         ;; keeps the retry from writing duplicate events into the store at
@@ -2220,27 +2505,57 @@
         ;; identity triples already landed for THIS ontology; a draft whose
         ;; identical triple already exists is SKIPPED and the skip is
         ;; SURFACED in the provenance (:relationships-skipped-existing).
-        pre-existing-triples (into #{}
-                                   (comp (filter #(= ontology-id (:ontology-id %)))
-                                         (map rm/relationship-identity))
-                                   (rm/get-relationships ctx))
+        ;;
+        ;; TP1-S2 — FLOOR delta-scope: only materialize the whole-graph
+        ;; relationships when there ARE relationship drafts to check against.
+        ;; Reconcile windows land concepts-ONLY (rels deferred to the terminal
+        ;; commit), so `validated-relationships` is EMPTY every window and this
+        ;; O(rels) read was pure waste re-paid from the disk-backed projection.
+        ;; With no drafts the group-by below is over `[]`, so an empty
+        ;; pre-existing-triples set is byte-identical (relationships → [],
+        ;; skipped → nil → count 0).
+        pre-existing-triples (if (seq validated-relationships)
+                               (into #{}
+                                     (comp (filter #(= ontology-id (:ontology-id %)))
+                                           (map rm/relationship-identity))
+                                     (rm/get-relationships ctx))
+                               #{})
         {relationships false skipped-relationships true}
         (group-by #(contains? pre-existing-triples
                               (rm/relationship-identity (assoc % :ontology-id ontology-id)))
                   validated-relationships)
         relationships (vec relationships)
+        ;; TP1-S2 — build the concept-created COMMANDS once so the emit below can
+        ;; CAPTURE the resulting events (S2/S2b return them as
+        ;; :landed-concept-events; see the emit doseq for the capture).
+        concept-commands (mapv #(concept-draft->command ontology-id %) concepts)
         axioms (:emitted-axioms discovery-output)
-        rlm-trace (:rlm-trace discovery-output)]
+        rlm-trace (:rlm-trace discovery-output)
 
-    ;; Emit concept events first so relationship endpoints resolve
-    ;; against existing concepts. Order matters when downstream
-    ;; consumers care about temporal ordering of events.
-    (doseq [c concepts]
-      (let [result (cp/process-command
-                     (assoc ctx :command (concept-draft->command ontology-id c)))]
-        (when (:cognitect.anomalies/category result)
-          (throw (ex-info "compile-discovery-source!: concept emission anomaly"
-                          {:draft c :anomaly result})))))
+        ;; Emit concept events first so relationship endpoints resolve
+        ;; against existing concepts. Order matters when downstream
+        ;; consumers care about temporal ordering of events.
+        ;;
+        ;; TP1-S2 / TP1-S2b — CAPTURE the ACTUAL emitted concept-created events (the
+        ;; flat event bodies the command handler produced — carrying the generated
+        ;; :concept-id + :created-at + coerced :scope, exactly what the read models
+        ;; fold). The reconcile window reduce folds these into BOTH a THREADED
+        ;; blocking index (`blocking-index*`) AND a THREADED concepts-by-section view
+        ;; (`concepts-by-section*`), so each threaded view is BYTE-IDENTICAL to a full
+        ;; reprojection — replacing the per-window O(graph) re-projection each read
+        ;; used to pay. Capturing the real events (vs reconstructing a light shape
+        ;; from the command) is what makes the concepts-by-section fold byte-parity
+        ;; hold: :id/:created-at/:scope are handler-generated and cannot be
+        ;; reconstructed from the command alone.
+        landed-concept-events
+        (into []
+              (mapcat (fn [cmd]
+                        (let [result (cp/process-command (assoc ctx :command cmd))]
+                          (when (:cognitect.anomalies/category result)
+                            (throw (ex-info "compile-discovery-source!: concept emission anomaly"
+                                            {:command cmd :anomaly result})))
+                          (:command-result/events result))))
+              concept-commands)]
 
     ;; V18 — enforce referential integrity as an ALWAYS-ON structural
     ;; invariant (not behind the optional shape-gated validate-stage that
@@ -2272,29 +2587,51 @@
 
       {:type :inline-concepts
        :concepts []
-       :discovery-provenance {:status :ingested
-                            :concepts-emitted (count concepts)
-                            ;; MT-4 — within-source occurrence-merge summary
-                            ;; (observable: how many same-URI groups collapsed +
-                            ;; how many same-key/different-value conflicts were
-                            ;; surfaced, never silently overwritten).
-                            :occurrence-groups-merged occurrence-groups-merged
-                            :occurrence-conflicts (count occurrence-conflicts)
-                            :occurrence-conflict-details occurrence-conflicts
-                            :relationships-emitted (count relationships)
-                            ;; MS-4 — the skipped-identical-triple count (the
-                            ;; retry-idempotency skip above), surfaced honestly.
-                            :relationships-skipped-existing (count skipped-relationships)
-                            :axioms-emitted (count (or axioms []))
-                            ;; V18 — referential-integrity report (always on).
-                            :implied-concepts-minted (:implied-minted integrity)
-                            :ambiguities-flagged (count (:ambiguities integrity))
-                            :ambiguities (:ambiguities integrity)
-                            :unresolved-endpoints (count (:unresolved integrity))
-                            :unresolved-endpoint-uris (:unresolved integrity)
-                            :every-edge-endpoint-resolves?
-                            (:every-edge-endpoint-resolves? integrity)
-                            :rlm-trace rlm-trace}})))
+       ;; TP1-S2 — the concept-created event bodies this landing emitted, in emit
+       ;; order, so a caller (the reconcile window reduce) can fold ONLY this
+       ;; window's delta into a threaded blocking index rather than re-projecting.
+       :landed-concept-events landed-concept-events
+       :discovery-provenance
+       (cond->
+        {:status :ingested
+         :concepts-emitted (count concepts)
+         ;; MT-4 — within-source occurrence-merge summary
+         ;; (observable: how many same-URI groups collapsed +
+         ;; how many same-key/different-value conflicts were
+         ;; surfaced, never silently overwritten).
+         :occurrence-groups-merged occurrence-groups-merged
+         :occurrence-conflicts (count occurrence-conflicts)
+         :occurrence-conflict-details occurrence-conflicts
+         ;; W2c — # of OBSERVATION groups that folded ≥1 non-grain dimension into
+         ;; a multi-valued qualifier attribute (ADR-0003) instead of a
+         ;; review-flagged conflict. Surfaced honestly — the deferred case-b
+         ;; (measure-vs-dimension) signal for W4/human, never a silent fold.
+         :qualifiers-folded (or qualifiers-folded 0)
+         :relationships-emitted (count relationships)
+         ;; MS-4 — the skipped-identical-triple count (the
+         ;; retry-idempotency skip above), surfaced honestly.
+         :relationships-skipped-existing (count skipped-relationships)
+         :axioms-emitted (count (or axioms []))
+         ;; Malformed-draft LOUD ACCOUNTING — drafts failing the
+         ;; validity criterion (missing :uri/:label; missing
+         ;; :source-uri/:target-uri/:predicate after normalization)
+         ;; are EXCLUDED from landing, COUNTED here, and SAMPLED
+         ;; below — never a throw that aborts the whole source,
+         ;; never a silent drop.
+         :malformed-concepts-skipped (count malformed-concepts)
+         :malformed-relationships-skipped (count malformed-relationships)
+         ;; V18 — referential-integrity report (always on).
+         :implied-concepts-minted (:implied-minted integrity)
+         :ambiguities-flagged (count (:ambiguities integrity))
+         :ambiguities (:ambiguities integrity)
+         :unresolved-endpoints (count (:unresolved integrity))
+         :unresolved-endpoint-uris (:unresolved integrity)
+         :every-edge-endpoint-resolves?
+         (:every-edge-endpoint-resolves? integrity)
+         :rlm-trace rlm-trace}
+         ;; up-to-3 raw offending drafts (pr-str, ~500-char truncated),
+         ;; present ONLY when something was actually skipped.
+         (seq malformed-samples) (assoc :malformed-samples malformed-samples))}))))
 
 ;; =============================================================================
 ;; Public convenience: discover-and-build!

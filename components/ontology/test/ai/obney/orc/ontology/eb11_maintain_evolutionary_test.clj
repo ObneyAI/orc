@@ -36,14 +36,14 @@
 
 (defn- land!
   "Land concept drafts (with attributes) against the CURRENT graph via the real
-   EB5 reconcile orchestration — the maintain landing path. Hermetic probe signals
-   (no embedding model / ColBERT bridge)."
+   EB5 reconcile orchestration — the maintain landing path. SL-B2 cutover: this is
+   the WINDOWED resolve-then-commit! (the production accretion path); the retired
+   land-then-reconcile `reconcile-drafts!` was repointed here."
   [ctx oid concept-drafts relationship-drafts]
-  (reconcile/reconcile-drafts!
+  (reconcile/resolve-then-commit!
    ctx {:ontology-id oid
         :concept-drafts concept-drafts
         :relationship-drafts relationship-drafts
-        :probe-signals #{:graph :lexical}
         :llm-budget 0}))
 
 (defn- count-concepts [ctx oid]

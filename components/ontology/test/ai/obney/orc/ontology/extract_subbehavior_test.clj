@@ -152,7 +152,10 @@
 (deftest per-container-unit-is-code-llm-code-three-node-pipeline-test
   (testing "the per-container UNIT body is :code (sample) → :llm (author) → :code (apply)"
     (h/with-async-test-context [ctx]
-      (let [sid (extract/register-extract-subbehavior! ctx {})
+      ;; :resilient? false — pins the FLAT unit's three-node shape (the
+      ;; resilient default wraps author→apply in the EB9 fallback, so a bare
+      ;; registration now has primary+robust author/apply pairs).
+      (let [sid (extract/register-extract-subbehavior! ctx {:resilient? false})
             unit-id (extract/extract-per-container-sheet-id-for)
             nodes (vals (rm/get-nodes-by-id ctx unit-id))
             leaves (filter #(= :leaf (:type %)) nodes)
@@ -221,7 +224,11 @@
             :selector :container :max-windows] writes the draft set (GC-9 added
             :max-windows so the orchestrator's forwarded per-container window cap binds)"
     (h/with-async-test-context [ctx]
-      (let [_ (extract/register-extract-subbehavior! ctx {})
+      ;; :resilient? false — this test pins the FLAT unit's node contracts by
+      ;; name. A bare registration now builds the RESILIENT (gated) unit: the
+      ;; old default-flat was an accident (explicit nil defeated the def's
+      ;; :or {resilient? true}) that this test had pinned.
+      (let [_ (extract/register-extract-subbehavior! ctx {:resilient? false})
             unit-id (extract/extract-per-container-sheet-id-for)
             nodes (vals (rm/get-nodes-by-id ctx unit-id))
             sample (first (filter #(= "sample-rows" (:name %)) nodes))
@@ -1097,13 +1104,13 @@
             rel-drafts (:relationship-drafts out)]
         (is (>= (count rel-drafts) 2)
             "≥2 cross-container edges authored (ca→cb and cb→cc) for the multi-hop chain")
-        ;; LAND via the SAME EB5 reconcile the orchestrator output flows through.
-        (recon/reconcile-drafts!
+        ;; LAND via the SAME EB5 reconcile the orchestrator output flows through
+        ;; (SL-B2 cutover: the WINDOWED resolve-then-commit! production path).
+        (recon/resolve-then-commit!
          ctx {:ontology-id oid
               :concept-drafts concept-drafts
               :relationship-drafts rel-drafts
-              :source-uri-sets []
-              :probe-signals #{:graph :lexical}})
+              :source-uri-sets []})
         ;; DISCIPLINE 7 — read the EDGES back from the projection (not a return).
         (let [edges (filter #(= oid (:ontology-id %)) (orm/get-relationships ctx))
               by-pair (set (map (juxt :source-uri :target-uri) edges))]
@@ -1202,13 +1209,13 @@
           (is (pos? (count rel-drafts))
               "cross-container edges are AUTHORED from real relations (the shared key
                actually joins entities across the two tables — not 0)")
-          ;; LAND via EB5 reconcile + read the projection back (#7).
-          (recon/reconcile-drafts!
+          ;; LAND via EB5 reconcile + read the projection back (#7)
+          ;; (SL-B2 cutover: the WINDOWED resolve-then-commit! production path).
+          (recon/resolve-then-commit!
            ctx {:ontology-id oid
                 :concept-drafts concept-drafts
                 :relationship-drafts rel-drafts
-                :source-uri-sets []
-                :probe-signals #{:graph :lexical}})
+                :source-uri-sets []})
           (let [edges (filter #(= oid (:ontology-id %)) (orm/get-relationships ctx))]
             (println "[MC-6] live IPEDS within-source edges LANDED:" (count edges))
             (is (pos? (count edges))

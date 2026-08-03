@@ -11,8 +11,9 @@
        emits events through commands + the source stub is shaped for
        S17 ingest.
      - HITL status filtering (`require-hitl-reviewed-patterns?`).
-     - Adversarial: malformed drafts surface clear anomalies; nothing
-       silently drops.
+     - Adversarial: malformed drafts are excluded but COUNTED + SAMPLED
+       in the provenance (loud accounting, no whole-source abort);
+       nothing silently drops.
 
    Discipline: tests go through the public interface
    (`ontology/run-discovery!`, `ontology/compile-discovery-source!`,
@@ -366,9 +367,11 @@
         (let [r (first relationships)]
           (is (= "binds" (:predicate r))))))))
 
-(deftest compile-discovery-source-rejects-malformed-concept-draft
-  (testing "Adversarial: a concept-draft missing :uri or :label
-            raises ex-info — NO silent skip (Disciplines #5)."
+(deftest compile-discovery-source-accounts-malformed-concept-draft
+  (testing "Adversarial: a concept-draft missing :uri or :label is EXCLUDED
+            from landing but COUNTED + SAMPLED in the provenance — NO silent
+            skip, and NO whole-source abort (one bad draft among 256k must
+            not zero the landing) (Disciplines #5)."
     (with-ctx [ctx]
       (let [oid (random-uuid)
             bad {:status :emitted-drafts
@@ -376,15 +379,18 @@
                  :emitted-relationships []
                  :emitted-axioms []
                  :rlm-trace []
-                 :patterns-offered 5}]
-        (is (thrown-with-msg?
-              clojure.lang.ExceptionInfo
-              #"malformed concept-draft"
-              (ontology/compile-discovery-source! ctx oid bad)))))))
+                 :patterns-offered 5}
+            stub (ontology/compile-discovery-source! ctx oid bad)
+            prov (:discovery-provenance stub)]
+        (is (= 0 (:concepts-emitted prov)) "the malformed draft did NOT land")
+        (is (= 1 (:malformed-concepts-skipped prov)) "counted, not silent")
+        (is (= 1 (count (:malformed-samples prov))) "raw draft sampled")
+        (is (re-find #"missing uri" (first (:malformed-samples prov))))))))
 
-(deftest compile-discovery-source-rejects-malformed-relationship-draft
-  (testing "Adversarial: a relationship-draft missing required fields
-            raises ex-info."
+(deftest compile-discovery-source-accounts-malformed-relationship-draft
+  (testing "Adversarial: a relationship-draft missing required fields is
+            EXCLUDED from landing but COUNTED + SAMPLED — no silent skip,
+            no whole-source abort."
     (with-ctx [ctx]
       (let [oid (random-uuid)
             bad {:status :emitted-drafts
@@ -394,11 +400,12 @@
                                           :predicate "y"}]
                  :emitted-axioms []
                  :rlm-trace []
-                 :patterns-offered 5}]
-        (is (thrown-with-msg?
-              clojure.lang.ExceptionInfo
-              #"malformed relationship-draft"
-              (ontology/compile-discovery-source! ctx oid bad)))))))
+                 :patterns-offered 5}
+            stub (ontology/compile-discovery-source! ctx oid bad)
+            prov (:discovery-provenance stub)]
+        (is (= 0 (:relationships-emitted prov)) "the malformed draft did NOT land")
+        (is (= 1 (:malformed-relationships-skipped prov)) "counted, not silent")
+        (is (= 1 (count (:malformed-samples prov))) "raw draft sampled")))))
 
 (deftest compile-discovery-source-rejects-non-emitted-status
   (testing "Adversarial: a discovery-output whose :status is

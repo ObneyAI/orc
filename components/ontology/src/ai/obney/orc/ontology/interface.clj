@@ -1548,6 +1548,24 @@
                                             :limit limit
                                             :min-similarity min-similarity))
 
+(defn load-embedding-matrix
+  "Fold the concept-embedding event log ONCE for `ontology-ids` into a compact
+   in-memory matrix ({:uris :vecs :norms :seen} — one float[] row per streamed
+   embedding + precomputed norms) for repeated similarity scoring.
+
+   Pass the result as `:embedding-matrix` to `hybrid-search` (or
+   `semantic-search-concepts`) when issuing MANY queries against the SAME
+   ontology scope (e.g. the reconcile check-before-mint probe loop): each query
+   then scores the in-memory rows instead of re-streaming + decoding the entire
+   event log per call (O(queries x store) -> O(store)). Results are
+   byte-identical to the streaming path.
+
+   EXPLICIT LIFETIME: hold the matrix only for the loop that built it — no
+   process-global caching, no TTLs. `ontology-ids` must cover the (auto-widened)
+   scope the queries will use (see `widen-ontology-ids`)."
+  [ctx ontology-ids]
+  (retrieval/load-embedding-matrix ctx ontology-ids))
+
 ;; =============================================================================
 ;; Hybrid Search (Graph + Embeddings via RRF) (Phase 4)
 ;; =============================================================================
@@ -1586,6 +1604,11 @@
                            IS the ColBERT-signal's scope)
        :weights          - {:graph N :embedding N :colbert N} for RRF
        :signals          - Set of signals to enable (default all three)
+       :embedding-matrix - optional pre-loaded `load-embedding-matrix` result
+                           covering the (auto-widened) scope; the embedding
+                           signal scores its in-memory rows instead of
+                           re-streaming the event log (byte-identical results;
+                           build once per multi-query loop)
        :per-source-cap   - S01: max candidates each signal contributes to
                            the fused pool BEFORE RRF runs. Default is
                            (* 2 limit) — preserves the pre-S01 implicit

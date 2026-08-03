@@ -433,48 +433,30 @@
     :attributes {:region "north" :tier "gold"}}
    {:uri "entity:gamma" :label "Gamma" :description "gamma" :attributes {:region "north"}}])
 
-(deftest reconcile-against-prepopulated-graph-merges-not-duplicates-test
-  (testing "reconcile reads the CURRENT graph (not empty): a re-minted URI
-            collapses to ONE node (reconcile-not-duplicate), the cross-source link
-            is reported, 0 dangling — asserted by reading the projection back (#7)"
-    (with-ctx [ctx]
-      (let [oid (random-uuid)
-            _ (land! ctx oid src-a-concepts
-                     [{:source-uri "entity:alpha" :target-uri "entity:beta" :predicate "relates-to"}])
-            before (count (rm/get-concepts ctx {:ontology-id oid}))
-            report (recon/reconcile-drafts!
-                    ctx {:ontology-id oid
-                         :concept-drafts src-b-concepts
-                         :relationship-drafts
-                         [{:source-uri "entity:gamma" :target-uri "entity:alpha" :predicate "relates-to"}]
-                         :source-uri-sets
-                         [{:source :a :uris #{"entity:alpha" "entity:beta"}}
-                          {:source :b :uris #{"entity:alpha" "entity:gamma"}}]
-                         ;; HERMETIC: deterministic probe signals only (the full
-                         ;; P3 embedding+ColBERT probe is the integration lane).
-                         :probe-signals #{:graph :lexical}})
-            after (count (rm/get-concepts ctx {:ontology-id oid}))
-            alpha-nodes (count (filter #(= "entity:alpha" (:uri %))
-                                       (rm/get-concepts ctx {:ontology-id oid})))]
-        ;; reconcile-not-duplicate: re-mint of alpha collapsed; only gamma grew.
-        (is (= (inc before) after)
-            "re-mint of entity:alpha collapsed; only the new entity:gamma grew the graph (projection read-back, #7)")
-        (is (= 1 alpha-nodes)
-            "the pre-existing alpha and the new mint are ONE node (not duplicated)")
-        ;; entity-level cross-source link (reused reconcile-graph!).
-        (is (= ["entity:alpha"]
-               (get-in report [:entity-reconcile :shared-uri-links :shared-uris]))
-            "the re-minted URI links the new source to the pre-existing graph")
-        ;; 0 dangling (V18 reused).
-        (is (= 0 (:dangling-edge-count report))
-            "0 dangling edges after reconcile (V18)")
-        ;; attribute-level link (the EB5 deepening): gamma :region ↔ alpha :region.
-        (let [attr-links (get-in report [:attribute-reconcile :links])]
-          (is (some #(and (= "entity:gamma" (:new-uri %))
-                          (= :region (:new-attr-key %))
-                          (= :same-value (:kind %)))
-                    attr-links)
-              "the NEW entity:gamma's :region attribute links to an existing :region attribute (same-value)"))))))
+;; ---------------------------------------------------------------------------
+;; RETIRED (SL-B2 cutover) — the following tests pinned the now-deleted
+;; land-then-reconcile `reconcile-drafts!` INTERNALS (its PROBE→GATE→LAND→RECONCILE
+;; shape + the W4 landing gate + the MS-3 probe-budget passthrough + the old report
+;; shape). `reconcile-drafts!` retired with the production cutover to the WINDOWED
+;; `resolve-then-commit!`; these tests retire with it. The properties they covered
+;; are now proven against the LIVE production path in `resolve_then_commit_test`:
+;;   - reconcile-not-duplicate (shared-URI collapse) + near-match equivalence:
+;;     `commit-parity-shared-uri-collapses-near-match-equivalence-test` +
+;;     `chunk-invariance-*` (byte-identical concepts/equivalences).
+;;   - the loud-fail-on-error / nothing-un-reconciled-visible contract:
+;;     `nothing-unreconciled-visible-*` + `loud-failure-commit-error-throws-test`.
+;;   - requires-a-granted-scope: `resolve-then-commit-requires-ontology-id-test`.
+;; RETIRED here (each called `reconcile-drafts!`):
+;;   reconcile-against-prepopulated-graph-merges-not-duplicates-test,
+;;   ms3-reconcile-drafts-passes-probe-budget-through-test,
+;;   w4-gate-fails-source-and-lands-nothing-when-unverified-test,
+;;   w4-allow-unverified-landing-override-lands-and-audits-test,
+;;   w4-fully-probed-batch-lands-normally-status-success-test, and the
+;;   reconcile-drafts! half of reconcile-requires-ontology-id-test.
+;; The `check-before-mint-probe` DIRECT tests below are RETAINED — that probe
+;; primitive is kept (still a documented seam + consulted by central-evolver's
+;; MS-2 timeout derivation).
+;; ---------------------------------------------------------------------------
 
 (deftest check-before-mint-probe-fires-pre-mint-and-is-honest-test
   (testing "the check-before-mint probe (a) fires over the UNLANDED drafts BEFORE
@@ -709,28 +691,193 @@
         (is (true? (get-in generous [:probe-coverage :full-coverage?]))
             "generous budget → full coverage (exact-uri drafts never need the probe)")))))
 
-(deftest ms3-reconcile-drafts-passes-probe-budget-through-test
-  (testing "MS-3 (3) — reconcile-drafts! passes :probe-budget-ms through to the
-            probe (callers that pass nothing get the named default)"
+;; (ms3-reconcile-drafts-passes-probe-budget-through-test RETIRED — see the SL-B2
+;;  retirement note above. The probe-budget passthrough it pinned was a
+;;  reconcile-drafts! GATE concern; the windowed path resolves identity rather than
+;;  probe-gating. The probe primitive's own budget behavior is covered by
+;;  ms3-probe-budget-degrades-to-exact-uri-only-honestly-test below.)
+
+;; ---------------------------------------------------------------------------
+;; W4 — the LANDING GATE: the check-before-mint probe is a GATE, not a signal.
+;;   (a) DEFAULT = unbounded probe-to-completion (probes are milliseconds after the
+;;       matrix-hoist + ColBERT opt-out) — no fixed 2000 cap, no 10-min wall clock
+;;       as DEFAULTS; :max-probe / :probe-budget-ms stay accepted as OPT-IN bounds.
+;;   (b) :probe-coverage carries :unprobed = non-exact drafts that reached landing
+;;       NEITHER exact-resolved NOR hybrid-probed (0 on a complete pass).
+;;   (c) reconcile-drafts! INSERTS a landing gate between PROBE and LAND: any
+;;       unverified draft is a LOUD source failure (non-:success reconcile status,
+;;       NOTHING landed), never a silent degrade-and-land. An override
+;;       (:allow-unverified-landing true) lands but is AUDITED, never silent.
+;; ---------------------------------------------------------------------------
+
+(deftest w4-probe-unbounded-by-default-probes-all-non-exact-test
+  (testing "W4 (a) — with NO :max-probe and NO :probe-budget-ms, the probe runs
+            over ALL non-exact drafts to completion (the unbounded default): every
+            non-exact draft is hybrid-probed and :unprobed is 0"
     (with-ctx [ctx]
       (let [oid (random-uuid)
+            ;; pre-populate so 2 drafts are exact-uri (skip the probe by definition)
             _ (land! ctx oid src-a-concepts [])
-            report (with-redefs [ontology/hybrid-search (fn [_ _] {:results []})]
-                     (recon/reconcile-drafts!
-                      ctx {:ontology-id oid
-                           :concept-drafts src-b-concepts
-                           :probe-signals #{:graph :lexical}
-                           :probe-budget-ms 0}))
-            cov (get-in report [:mint-probe :probe-coverage])]
-        (is (true? (:budget-exceeded? cov))
-            "the 0-ms budget reached the probe through reconcile-drafts!")
-        (is (= 0 (:hybrid-probed cov)) "no hybrid probes ran under the 0-ms budget")))))
+            drafts (vec (concat
+                         ;; 2 exact-uri drafts (entity:alpha/beta are pre-existing)
+                         [{:uri "entity:alpha" :label "Alpha re-mint" :description "x"}
+                          {:uri "entity:beta" :label "Beta re-mint" :description "y"}]
+                         ;; 5 genuinely-new (non-exact) drafts
+                         (for [i (range 5)]
+                           {:uri (str "w4:new:" i) :label (str "New " i) :description "n"})))
+            probe (recon/check-before-mint-probe
+                   ctx {:ontology-id oid :concept-drafts drafts
+                        ;; hermetic deterministic signals (no embed/ColBERT); NO
+                        ;; :max-probe, NO :probe-budget-ms → the unbounded default.
+                        :signals #{:graph :lexical}})
+            cov (:probe-coverage probe)]
+        (is (= 5 (:hybrid-probed cov))
+            "ALL 5 non-exact drafts were probed (unbounded default — no cap, no wall clock)")
+        (is (= 2 (:exact-uri-skipped cov))
+            "the 2 exact-uri drafts skipped the probe (reconcile-into-existing)")
+        (is (= 0 (:unprobed cov))
+            ":unprobed is 0 on a complete pass — no draft reached landing unverified")
+        ;; the unbounded default is DIRECTLY observable: no cap, no wall clock are
+        ;; applied when the caller passes neither (the 2000 / 10-min DEFAULTS are gone).
+        (is (nil? (:max-probe cov))
+            "no :max-probe → the reported cap is nil (the 2000 default is no longer applied)")
+        (is (nil? (:probe-budget-ms cov))
+            "no :probe-budget-ms → the reported budget is nil (the 10-min default is no longer applied)")
+        (is (false? (:budget-exceeded? cov))
+            "no opt-in budget was hit (the default never aborts honest work)")
+        (is (true? (:full-coverage? cov))
+            "every draft that needed a probe got one")))))
 
-(deftest reconcile-requires-ontology-id-test
-  (testing "reconcile fails loudly without a granted scope (no silent empty-graph
-            default — Discipline #5)"
+(deftest w4-opt-in-max-probe-leaves-remainder-unprobed-not-silently-landed-test
+  (testing "W4 (a/b) — an OPT-IN :max-probe smaller than the non-exact count leaves
+            the remainder UNPROBED (:unprobed > 0) — the drafts are UNVERIFIED, NOT
+            silently degraded to an exact-uri-only landing"
+    (with-ctx [ctx]
+      (let [oid (random-uuid)
+            drafts (vec (for [i (range 5)]
+                          {:uri (str "w4:cap:" i) :label (str "C" i) :description "c"}))
+            probe (recon/check-before-mint-probe
+                   ctx {:ontology-id oid :concept-drafts drafts
+                        :signals #{:graph :lexical}
+                        :max-probe 2})
+            cov (:probe-coverage probe)]
+        (is (= 2 (:hybrid-probed cov)) "exactly the opt-in :max-probe drafts were probed")
+        (is (= 3 (:unprobed cov))
+            "the 3 remaining non-exact drafts are :unprobed (UNVERIFIED, not exact-only-landed)")
+        (is (false? (:full-coverage? cov)) "coverage is honestly reported as reduced")))))
+
+;; (w4-gate-fails-source-and-lands-nothing-when-unverified-test,
+;;  w4-allow-unverified-landing-override-lands-and-audits-test, and
+;;  w4-fully-probed-batch-lands-normally-status-success-test RETIRED — see the
+;;  SL-B2 note above. They pinned the reconcile-drafts! W4 LANDING GATE, a concept
+;;  that does not exist in the windowed resolve-then-commit! (identity is RESOLVED,
+;;  not probed-then-gated). The probe primitive's own unprobed/coverage accounting
+;;  is still covered by the check-before-mint-probe DIRECT tests retained above
+;;  — w4-probe-unbounded-by-default-probes-all-non-exact-test and
+;;  w4-opt-in-max-probe-leaves-remainder-unprobed-not-silently-landed-test.)
+
+(deftest check-before-mint-probe-requires-ontology-id-test
+  (testing "the retained probe primitive fails loudly without a granted scope (no
+            silent empty-graph default — Discipline #5). (The reconcile-drafts! half
+            of the old test retired with reconcile-drafts!; resolve-then-commit!'s
+            own scope-guard is covered by resolve-then-commit-requires-ontology-id-test.)"
     (with-ctx [ctx]
       (is (thrown? clojure.lang.ExceptionInfo
-                   (recon/reconcile-drafts! ctx {:ontology-id nil :concept-drafts []})))
-      (is (thrown? clojure.lang.ExceptionInfo
                    (recon/check-before-mint-probe ctx {:ontology-id nil :concept-drafts []}))))))
+
+;; =============================================================================
+;; K2 — cross-`:kind` block over the REAL resolve-then-commit! path (Slice I+K1)
+;;
+;; The pseo incident shape: an institution ENTITY and its outcome OBSERVATION
+;; share a key (here: byte-equal labels + agreeing descriptions) so WITHOUT the
+;; guard they T6-MERGE and record an owl:equivalentClass — a category error. With
+;; the K2 guard they land DISTINCT and record ZERO equivalence between them.
+;; Assertions read DECODED events from the store (never a byte-regex).
+;; =============================================================================
+
+(defn- equivalence-events [ctx oid]
+  (let [align (dt/default-alignment-section-id oid)]
+    (->> (into [] (es/read (:event-store ctx)
+                           {:tags #{[:ontology align]} :tenant-id (:tenant-id ctx)}))
+         (filterv #(= :ontology/equivalence-recorded (:event/type %))))))
+
+;; The fixtures ISOLATE the cross-kind guard: BOTH carry the SAME :type name
+;; ("outcome") — a genuine CROSS-SOURCE type-name collision where one source
+;; declares "Outcome" an entity and another declares it an observation — so T5
+;; type-blocking does NOT fire (types are equal). The URIs use a legacy colon
+;; scheme (no "/") so the T-identity keying-guard (shared canonical type-prefix)
+;; does NOT fire either. Byte-EQUAL labels + agreeing descriptions → WITHOUT the
+;; cross-kind guard the pair T6-MERGES (the category error). ONLY the cross-kind
+;; guard keeps them distinct — which the guard-disabled adversarial run proves.
+(def ^:private k2-entity-draft
+  {:uri "src-a:harvard" :label "Harvard Outcomes"
+   :description "graduate outcomes at Harvard" :kind "entity" :type "outcome"})
+(def ^:private k2-observation-draft
+  {:uri "src-b:harvard" :label "Harvard Outcomes"
+   :description "graduate outcomes at Harvard" :kind "observation" :type "outcome"})
+
+(deftest k2-reconcile-entity-and-observation-land-distinct-zero-equivalence-test
+  (testing "cycle 4: resolve-then-commit! over an entity draft + an observation
+            draft sharing a key (the pseo shape) records ZERO equivalence between
+            them and lands BOTH distinct — the cross-kind guard keeps them, NOT a
+            T6 merge (which would fire on the equal labels without the guard)."
+    (with-ctx [ctx]
+      (let [oid (random-uuid)]
+        (recon/resolve-then-commit!
+         ctx {:ontology-id oid
+              :concept-drafts [k2-entity-draft k2-observation-draft]
+              :relationship-drafts []
+              :source-uri-sets []})
+        (let [concepts (filter #(= oid (:ontology-id %)) (rm/get-concepts ctx {}))
+              uris (set (map :uri concepts))
+              equivs (equivalence-events ctx oid)
+              pair #{(:uri k2-entity-draft) (:uri k2-observation-draft)}
+              cross-kind-equivs
+              (filter (fn [e] (= pair #{(:source-uri e) (:target-uri e)})) equivs)]
+          ;; BOTH landed as distinct concepts.
+          (is (contains? uris (:uri k2-entity-draft)) "the entity landed")
+          (is (contains? uris (:uri k2-observation-draft)) "the observation landed")
+          ;; the load-bearing assertion: ZERO entity<->observation equivalence.
+          (is (empty? cross-kind-equivs)
+              "NO owl:equivalentClass recorded between the entity and the observation")
+          ;; the landed concepts self-describe their :kind (persistence chain).
+          (is (= "entity"
+                 (:kind (first (filter #(= (:uri k2-entity-draft) (:uri %)) concepts))))
+              "the landed entity concept persists :kind \"entity\"")
+          (is (= "observation"
+                 (:kind (first (filter #(= (:uri k2-observation-draft) (:uri %)) concepts))))
+              "the landed observation concept persists :kind \"observation\""))))))
+
+(deftest k2-reconcile-cross-source-existing-entity-vs-new-observation-test
+  (testing "cycle 5 (CROSS-SOURCE): an entity landed in a PRIOR invocation (its
+            :kind carried through the concept-created event -> projection ->
+            blocking index) vs a NEW observation draft sharing the key -> the
+            cross-kind guard fires off the INDEX candidate's :kind; ZERO
+            equivalence; the observation lands distinct."
+    (with-ctx [ctx]
+      (let [oid (random-uuid)]
+        ;; invocation 1: land the ENTITY only (populates the blocking index).
+        (recon/resolve-then-commit!
+         ctx {:ontology-id oid :concept-drafts [k2-entity-draft]
+              :relationship-drafts [] :source-uri-sets []})
+        ;; sanity: the landed entity's blocking-index light concept carries :kind
+        ;; (the cross-source persistence chain the guard depends on).
+        (let [idx (rmp/project ctx :ontology/blocking-index)
+              light (get-in idx [oid :by-uri (:uri k2-entity-draft)])]
+          (is (= "entity" (:kind light))
+              "the landed entity's blocking-index light concept carries :kind"))
+        ;; invocation 2: the NEW observation arrives; compared vs the indexed entity.
+        (recon/resolve-then-commit!
+         ctx {:ontology-id oid :concept-drafts [k2-observation-draft]
+              :relationship-drafts [] :source-uri-sets []})
+        (let [concepts (filter #(= oid (:ontology-id %)) (rm/get-concepts ctx {}))
+              uris (set (map :uri concepts))
+              equivs (equivalence-events ctx oid)
+              pair #{(:uri k2-entity-draft) (:uri k2-observation-draft)}
+              cross-kind-equivs
+              (filter (fn [e] (= pair #{(:source-uri e) (:target-uri e)})) equivs)]
+          (is (contains? uris (:uri k2-observation-draft))
+              "the cross-source observation landed distinct (not merged away)")
+          (is (contains? uris (:uri k2-entity-draft)) "the prior entity survives")
+          (is (empty? cross-kind-equivs)
+              "NO cross-source entity<->observation equivalence recorded"))))))

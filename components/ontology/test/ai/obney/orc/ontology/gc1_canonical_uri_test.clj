@@ -176,12 +176,19 @@
 ;; =============================================================================
 
 (deftest cycle5-missing-or-unknown-entity-type-degrades-honestly
-  (testing "a draft with NO :entity-type, an UNKNOWN :entity-type, or UNRECOVERABLE
-            keying values keeps its original :uri, is surfaced in :degraded, and is
-            never fabricated; a well-formed sibling still canonicalizes"
-    (let [drafts [;; (a) no :entity-type at all
+  (testing "a draft with NO :entity-type or UNRECOVERABLE keying values keeps its
+            original :uri and lands (a real concept that merely can't mint a
+            canonical URI); a draft with an UNKNOWN :entity-type (freelanced /
+            field-value / stripped name — not in the vocabulary) is EXCLUDED from
+            landing (SL-B3 — its type-prefix would entrench fragmentation); ALL are
+            surfaced in :degraded; a well-formed sibling still canonicalizes"
+    (let [drafts [;; (a) no :entity-type at all, carrying only a NON-keying attribute
+                  ;; (URI-S2a: a no-type draft is stamped ONLY when it carries a
+                  ;; single-field entity keying attribute — this one does not, so it
+                  ;; still degrades honestly. The stamped case is covered in
+                  ;; uri_s2a_no_entity_type_stamp_test.)
                   {:uri "orphan:no-type" :label "No type"
-                   :attributes {"ALPHA_K" "5"}}
+                   :attributes {"SOME_OTHER_FIELD" "5"}}
                   ;; (b) :entity-type not in the model-spec
                   {:uri "orphan:unknown-type" :label "Unknown type"
                    :entity-type "Gamma Thing"
@@ -198,13 +205,16 @@
           by-label (into {} (map (juxt :label identity)) (:concept-drafts result))
           degraded-uris (set (map :uri (:degraded result)))
           degraded-reasons (into {} (map (juxt :uri :reason)) (:degraded result))]
-      ;; the three degraded drafts keep their ORIGINAL URIs
+      ;; the two LANDING degrades (no-type, unrecoverable-value) keep their
+      ;; ORIGINAL URIs — a real concept that merely can't mint a canonical URI
       (is (= "orphan:no-type" (:uri (by-label "No type")))
-          "a draft with no :entity-type keeps its original :uri")
-      (is (= "orphan:unknown-type" (:uri (by-label "Unknown type")))
-          "a draft with an unknown :entity-type keeps its original :uri")
+          "a draft with no :entity-type keeps its original :uri and lands")
       (is (= "orphan:no-value" (:uri (by-label "No keying value")))
-          "a draft with unrecoverable keying values keeps its original :uri")
+          "a draft with unrecoverable keying values keeps its original :uri and lands")
+      ;; SL-B3 — the UNKNOWN-entity-type draft is EXCLUDED from landing (a
+      ;; freelanced type-prefix would entrench fragmentation), NOT in :concept-drafts
+      (is (nil? (by-label "Unknown type"))
+          "a draft with an unknown (freelanced) :entity-type is EXCLUDED from landing")
       ;; all three are SURFACED in :degraded with an honest reason
       (is (= #{"orphan:no-type" "orphan:unknown-type" "orphan:no-value"}
              degraded-uris)
@@ -223,3 +233,49 @@
           "the well-formed sibling still mints its canonical URI")
       (is (not (contains? degraded-uris "alpha-thing:5"))
           "the well-formed sibling is NOT in :degraded"))))
+
+;; =============================================================================
+;; SL-B3 — a FREELANCED entity-type (a field VALUE used as a type, or a
+;; char-stripped name) is NOT in the declared vocabulary. Its URI type-prefix
+;; would form its OWN permanent keying-scheme and entrench as irreversible
+;; fragmentation, so such a draft is EXCLUDED from landing (per the extraction
+;; contract: "a draft whose entity-type is not in the vocabulary is EXCLUDED at
+;; apply time") — never landed with its fabricated field-value URI, ALWAYS
+;; surfaced in :degraded. Reproduces the pseo field-of-study bug where a
+;; model-authored transform derived :entity-type from a field VALUE with a
+;; char-0 off-by-one ("Research" → "esearch") and the fragment slipped the
+;; min-length landing gate (len 7 ≥ 2) into thousands of one-off type nodes.
+;; =============================================================================
+
+(deftest sl-b3-freelanced-field-value-type-is-excluded-not-landed
+  (testing "a draft whose :entity-type is a freelanced field VALUE / char-stripped
+            name (NOT in the vocabulary) is EXCLUDED from :concept-drafts (never
+            landed with its fabricated field-value URI) and surfaced in :degraded;
+            a well-formed sibling of a REAL vocabulary type still lands"
+    (let [drafts [;; the bug shape: a transform derived :entity-type from a
+                  ;; field-of-study VALUE with a char-0 drop ("Research" → "esearch")
+                  ;; and keyed the :uri on that same bad value. "esearch" is NOT a
+                  ;; declared vocabulary :type.
+                  {:uri "esearch/22/00" :label "Research field of study"
+                   :entity-type "esearch"
+                   :attributes {"FIELD" "Research"}}
+                  ;; a well-formed sibling of the REAL vocabulary type
+                  {:uri "alpha-thing:7" :label "Alpha 7"
+                   :entity-type "Alpha Thing"
+                   :attributes {"ALPHA_K" "7"}}]
+          result (extract/canonicalize-drafts single-key-spec drafts [])
+          landed-uris (set (map :uri (:concept-drafts result)))
+          landed-prefixes (set (map #(first (clojure.string/split (str (:uri %)) #"[:/]"))
+                                    (:concept-drafts result)))
+          degraded-reasons (into {} (map (juxt :uri :reason)) (:degraded result))]
+      ;; the freelanced-type draft does NOT land — no fabricated field-value URI
+      (is (not (contains? landed-uris "esearch/22/00"))
+          "the freelanced field-value-typed draft is EXCLUDED from :concept-drafts")
+      (is (not (contains? landed-prefixes "esearch"))
+          "no concept lands under the char-stripped `esearch` type-prefix")
+      ;; but it is SURFACED (never a silent drop)
+      (is (= :unknown-entity-type (degraded-reasons "esearch/22/00"))
+          "the excluded draft is surfaced in :degraded with :unknown-entity-type")
+      ;; the well-formed sibling of a REAL vocabulary type still canonicalizes + lands
+      (is (contains? landed-uris "alphathing/7")
+          "the well-formed sibling of a real vocabulary type still lands"))))

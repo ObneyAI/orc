@@ -239,6 +239,20 @@
          :raw-response raw-response
          :trace-id trace-id))
 
+(defn log-edn-salvage!
+  "PF-1 — log a collection-schema write whose raw-String value (DSCloj's
+   lenient JSON-parse fallback) was salvaged by the executor's safe EDN
+   parse. Visible so a model that keeps answering complex fields with
+   EDN/Clojure literals instead of JSON is diagnosable from the trace."
+  [{:keys [node-id node-name model salvaged-paths trace-id]}]
+  (u/log ::edn-salvaged-collection-write
+         :level :info
+         :node-id node-id
+         :node-name node-name
+         :model model
+         :salvaged-paths salvaged-paths
+         :trace-id trace-id))
+
 ;; =============================================================================
 ;; Logging Helpers - Composite Nodes
 ;; =============================================================================

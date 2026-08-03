@@ -51,6 +51,58 @@
         (str/replace #"[^a-z0-9]" ""))))
 
 ;; ---------------------------------------------------------------------------
+;; SL-B3 — STRUCTURAL type/URI well-formedness (the shared, domain-agnostic
+;; predicate). A concept's entity-type becomes its canonical URI TYPE-PREFIX
+;; (`mint-canonical-uri`), and a degenerate type (a single-letter code column
+;; used verbatim; a bare column-header / split-token fragment) forms its OWN
+;; permanent keying scheme (`dedup-cascade/uri-type-prefix`) and entrenches as
+;; irreversible fragmentation. This predicate is the ONE structural gate every
+;; type-admitting path shares: the vocabulary builder (`canonical-types`), the
+;; proposal admitter (`admit-proposal`), and the universal landing gate
+;; (`rlm-discovery/partition-concept-drafts`). Purely structural / relational —
+;; NO banned words, NO source names, NO tuned per-corpus constant.
+;; ---------------------------------------------------------------------------
+
+(def min-normalized-type-length
+  "The minimum char count of a well-formed entity-type's NORMALIZED form. A
+   single normalized char (`H`, `C`, `F` — a one-character code column a mis-
+   authored transform used verbatim as the type) is rejected: it would become a
+   permanent single-char URI keying-scheme prefix that never merges with the
+   real entity it was split from and mutually blocks under the identity KEEP-
+   guard. A GENERAL structural floor — the shortest a normalized name can be and
+   still be a plausible entity-type name, not a per-source/per-domain constant."
+  2)
+
+(defn well-formed-type?
+  "STRUCTURAL well-formedness of an entity-type NAME (or a URI type-prefix), on
+   its `normalize-name` form. Domain-agnostic — NO banned words, NO source
+   names, NO tuned per-corpus constant. Two relational checks:
+
+     1. MIN LENGTH — the normalized type is at least `min-normalized-type-length`
+        chars (rejects single-letter code-column types).
+
+     2. NOT A BARE COLUMN HEADER — when `headers` (a collection of the origin
+        container's real column names) is supplied non-empty, the normalized type
+        does not EQUAL the normalized form of any header (rejects a column name
+        used verbatim as a type — the split-token / column-fragment shape).
+
+   Check 2 is deliberately EQUALITY, not a substring/affix test: a legitimate
+   entity type is COMMONLY a stem of a header (an `Occupation` type alongside an
+   `Occupation Title` column), so a substring/prefix/affix test would false-
+   positive real types (the cycle-6 regression). Equality isolates the exact
+   bare-header-as-type signature with no false positives. `headers` absent/empty
+   → check 1 only. A nil / blank / non-normalizable type → NOT well-formed. Pure
+   + total."
+  ([type] (well-formed-type? type nil))
+  ([type headers]
+   (let [n (normalize-name type)]
+     (boolean
+      (and (some? n)
+           (>= (count n) min-normalized-type-length)
+           (let [hs (into #{} (keep normalize-name) headers)]
+             (not (contains? hs n))))))))
+
+;; ---------------------------------------------------------------------------
 ;; The vocabulary (from the model-spec)
 ;; ---------------------------------------------------------------------------
 
@@ -153,12 +205,57 @@
    Tolerates the string-form `:entity-types` (C1 — `coerce-entity-types`) and
    `:aliases` when present (the model-spec schema is `{:closed false}`; absent →
    matching is on `:type` only). An entry with no usable (non-blank) `:type` is
-   dropped honestly — it cannot bind anything. Pure + total."
+   dropped honestly — it cannot bind anything.
+
+   SL-B3 — the filter is STRENGTHENED from a bare non-blank check to the shared
+   `well-formed-type?` predicate: a single-letter (`H`) entry is dropped so a
+   malformed type can NEVER ENTER the vocabulary (universality — the bind path
+   resolves only against a clean vocabulary, so a draft can never resolve to a
+   degenerate canonical type). Pure + total."
   [model-spec]
   (->> (coerce-entity-types (:entity-types model-spec))
        (filter (fn [{:keys [type]}]
-                 (seq (normalize-name type))))
+                 (well-formed-type? type)))
        (vec)))
+
+;; ---------------------------------------------------------------------------
+;; W2a (ADR-0003) — the DECLARED observation-grain marker readers.
+;;
+;; The Model marks an entity-type `:kind "observation"` when its measures are
+;; qualified by MORE THAN ONE subject dimension; its `:uri-keying-fields` ARE the
+;; DELIBERATE, COARSE grain-tuple. These readers let W2b (the conformance gate)
+;; and W2c (qualifier attributes / labels) tell an observation from a plain entity
+;; TOLERANTLY across the C1 stringify boundary — the SAME keyword / string /
+;; ":stringified" tolerance `container-aggregate/wide-stats-container?` uses (the
+;; child-tick blackboard / C1 map-write fragility can stringify a keyword).
+;; ---------------------------------------------------------------------------
+
+(defn observation-type?
+  "True iff an entity-type entry declares `:kind` observation. Tolerates the
+   marker arriving as the keyword `:observation`, the plain string
+   `\"observation\"`, or the C1-stringified `\":observation\"` (a keyword
+   stringified across the `:delegate` / map-write boundary). ANY other value —
+   `\"entity\"`, an absent `:kind`, an unrecognized string — reads as an ENTITY
+   (behavior-preserving: every existing spec carries no `:kind` and stays an
+   entity). Pure + total, never throws."
+  [entity-type-entry]
+  (let [k (:kind entity-type-entry)]
+    (boolean (or (= :observation k)
+                 (= "observation" (str k))
+                 (= ":observation" (str k))))))
+
+(defn observation-types
+  "The SET of canonical `:type` NAMES in the model-spec marked `:kind`
+   observation (via `observation-type?`), read through `canonical-types` so the
+   C1 string-form `:entity-types` + entry-key keywordize are handled on every
+   parse path. Empty when the spec declares no observation (or no usable
+   `:entity-types`). This is the shape W2b/W2c index observations by. Pure +
+   total."
+  [model-spec]
+  (->> (canonical-types model-spec)
+       (filter observation-type?)
+       (map :type)
+       (set)))
 
 (defn empty-vocabulary?
   "True when the model-spec carries NO usable entity-type vocabulary post-
@@ -194,6 +291,197 @@
                           (some #(= target (normalize-name %)) aliases))
                   type)))
             vocab))))
+
+;; ---------------------------------------------------------------------------
+;; BUG-B — SINGULAR/PLURAL TYPE-NAME CANONICALIZATION (deterministic, general,
+;; NO pluralization library).
+;;
+;; ROOT (store-proven, wages greenfield): the SAME observation type is named
+;; `Occupation Statistic` by most Model passes but `Occupation Statistics` by a
+;; few CQ-loop focal re-extract passes — ALWAYS with the identical
+;; `:uri-keying-fields`. Each pass mints under its own spelling → two URI
+;; schemes → pure-duplication fragmentation that reconcile is designed NOT to
+;; collapse (it keeps near-matches as two-concepts-plus-equivalence). So the two
+;; spellings must become ONE canonical type at MINT time.
+;;
+;; The discriminator (both required): SAME KEYING (the robust structural signal —
+;; the same normalized keying-FIELD SET when both entries expose fields, else the
+;; same keying ARITY) AND a near-INFLECTION NAME (the singular/plural stem
+;; relationship — the guard that keeps two genuinely-DIFFERENT types sharing a
+;; key field by coincidence from being merged). `strip-trailing-s` alone is NOT
+;; the fix (it would false-merge `analysis`/`analyses`); the same-keying match is
+;; the load-bearing signal, the inflection-name a tight tie-break. Pure + total.
+;; ---------------------------------------------------------------------------
+
+(defn- singularize
+  "Map a NORMALIZED name (`normalize-name` form — lower-case alnum) to a coarse
+   STEM by removing ONE trailing plural inflection: `…ies`→`…y` (categories→
+   category), a sibilant `…es`→`…` (boxes→box, after s/x/z), else a trailing
+   non-`ss` `…s`→`…` (wages→wage, statistics→statistic). Used ONLY for
+   near-inflection COMPARISON (never to rename a type — the rename target is
+   always an existing spelling verbatim), so an imperfect stem (analysis→analysi)
+   is harmless: it simply fails to collide with an unrelated stem. Deterministic,
+   no dictionary. Pure + total."
+  [n]
+  (let [c (count n)]
+    (cond
+      (and (> c 4) (str/ends-with? n "ies")) (str (subs n 0 (- c 3)) "y")
+      (and (> c 3) (str/ends-with? n "es")
+           (contains? #{\s \x \z} (nth n (- c 3))))
+      (subs n 0 (- c 2))
+      (and (> c 2) (str/ends-with? n "s") (not (str/ends-with? n "ss")))
+      (subs n 0 (dec c))
+      :else n)))
+
+(defn near-inflection?
+  "TRUE iff two NORMALIZED names are the SAME stem differing ONLY by a trailing
+   plural inflection (singular/plural variants) — `occupationstatistic` ≡
+   `occupationstatistics`, `wage` ≡ `wages`, `category` ≡ `categories`. An EXACT
+   match is NOT an inflection variant (nothing to canonicalize → false). Names
+   that differ by a whole word/stem are NOT near — `occupation` is NOT a near-
+   inflection of `occupationstatistics` (a stem-PREFIX coincidence, not an
+   inflection). Deterministic (via `singularize`), no fuzzy measure, no
+   dictionary. Pure + total."
+  [a b]
+  (boolean
+   (and (seq a) (seq b) (not= a b)
+        (= (singularize a) (singularize b)))))
+
+(defn- keying-field-set
+  "The NORMALIZED keying-FIELD SET of an entity-type entry, or nil when the entry
+   exposes no `:uri-keying-fields` collection (e.g. a graph-context existing type
+   that carries only URI samples). Pure + total."
+  [entry]
+  (let [fs (:uri-keying-fields entry)]
+    (when (sequential? fs)
+      (let [s (into #{} (keep normalize-name) fs)]
+        (when (seq s) s)))))
+
+(defn- keying-arity
+  "The keying ARITY (number of key components) of an entity-type entry: the count
+   of its `:uri-keying-fields` when present, else the number of `/`-separated key
+   segments AFTER the type-prefix of a `:uri-keying-sample` URI (a graph-context
+   existing type carries samples, not field names). nil when neither is
+   available. Pure + total."
+  [entry]
+  (let [fs (:uri-keying-fields entry)]
+    (cond
+      (and (sequential? fs) (seq fs)) (count fs)
+      :else
+      (when-let [sample (first (:uri-keying-sample entry))]
+        (let [s (str sample) i (str/index-of s "/")]
+          (when i (count (str/split (subs s (inc i)) #"/"))))))))
+
+(defn same-keying?
+  "TRUE iff two entity-type entries have the SAME keying. Robust path: when BOTH
+   expose a `:uri-keying-fields` collection, their NORMALIZED keying-field SETS
+   are equal (field-name equality — order-independent). Fallback: when at least
+   one entry exposes only a URI-sample (a graph-context existing type has no
+   field names), compare keying ARITY. The field-set match is the strong signal;
+   arity is the best available structural signal cross-pass. Pure + total."
+  [a b]
+  (let [fa (keying-field-set a) fb (keying-field-set b)]
+    (if (and fa fb)
+      (= fa fb)
+      (let [aa (keying-arity a) ab (keying-arity b)]
+        (boolean (and aa ab (= aa ab)))))))
+
+(defn- add-alias
+  "Fold `variant` (an as-emitted type spelling) into an entity-type entry's
+   `:aliases` (deduped, normalized-compare), skipping when it equals the entry's
+   own `:type`. So `resolve-entity-type` snaps a draft typed with the variant to
+   this entry's canonical `:type`. Pure + total."
+  [entry variant]
+  (if (and variant (not= (normalize-name variant) (normalize-name (:type entry))))
+    (update entry :aliases
+            (fn [al]
+              (let [al (if (sequential? al) (vec al) [])]
+                (if (some #(= (normalize-name %) (normalize-name variant)) al)
+                  al
+                  (conj al variant)))))
+    entry))
+
+(defn canonicalize-entity-types
+  "BUG-B — canonicalize a set of NEWLY-declared entity-type entries against an
+   EXISTING vocabulary (and against each other), collapsing singular/plural (and
+   other inflection) synonyms to ONE canonical type so both mint the SAME URI
+   scheme (exact-collapse at GC-1 mint time).
+
+   `existing-vocab` — a collection of already-canonical types the new set must
+   defer to (each `{:type … (:uri-keying-fields | :uri-keying-sample)}`). At the
+   pipeline seam this is the graph-context's landed entity types (the ground
+   truth of what URI schemes already exist), so a focal re-extract's `Occupation
+   Statistics` snaps to the greenfield-landed `occupationstatistic`.
+
+   For each new entry, in declaration order:
+     1. If an EXISTING type is a near-inflection (`near-inflection?`) of it AND
+        shares its keying (`same-keying?`) → SNAP: rewrite `:type` to the
+        existing spelling, fold the new spelling into `:aliases`. (Existing/
+        landed wins — deterministic + collapse-consistent with prior passes.)
+     2. Else if an EARLIER kept new entry is a near-inflection + same-keying →
+        FOLD into it (first-wins), the later spelling becomes its alias; the
+        later entry is DROPPED (handles two synonyms declared in ONE spec).
+     3. Else keep the entry unchanged.
+
+   `existing-vocab` nil/empty still self-dedups (rule 2). A blank-typed entry is
+   passed through untouched (nothing to canonicalize). Deterministic, general,
+   NO source/type names, NO pluralization library. Pure + total."
+  [new-entity-types existing-vocab]
+  (let [existing (vec (or existing-vocab []))]
+    (:kept
+     (reduce
+      (fn [{:keys [kept] :as acc} entry]
+        (let [nt (normalize-name (:type entry))]
+          (cond
+            (empty? (str nt))
+            (update acc :kept conj entry)
+
+            :else
+            (if-let [E (some (fn [e]
+                               (when (and (near-inflection? nt (normalize-name (:type e)))
+                                          (same-keying? entry e))
+                                 e))
+                             existing)]
+              (update acc :kept conj
+                      (-> entry (assoc :type (:type E)) (add-alias (:type entry))))
+              (if-let [idx (first (keep-indexed
+                                   (fn [i e]
+                                     (when (and (near-inflection?
+                                                 nt (normalize-name (:type e)))
+                                                (same-keying? entry e))
+                                       i))
+                                   kept))]
+                (update-in acc [:kept idx] add-alias (:type entry))
+                (update acc :kept conj entry))))))
+      {:kept []}
+      (vec (or new-entity-types []))))))
+
+(defn canonicalize-model-spec
+  "BUG-B pipeline seam — canonicalize a MODEL-SPEC's `:entity-types` against a
+   graph-context SNAPSHOT (the landed graph's existing types, threaded into every
+   Model→Extract pass). Delegates to `canonicalize-entity-types` with the graph-
+   context's `:entity-types` (each `{:type <scheme> :uri-keying-sample [<uri>…]}`)
+   as the existing vocabulary, so a focal re-extract's singular/plural variant of
+   an already-landed type snaps to the landed spelling BEFORE the Extract step
+   binds + mints (→ GC-1 exact-collapse across passes).
+
+   A nil / empty graph-context (the greenfield FIRST-source path, no landed types
+   yet) is a behavior-preserving no-op: `canonicalize-entity-types` still self-
+   dedups the spec's own entity-types but rewrites nothing against an empty
+   existing set. All other model-spec keys are preserved untouched. Tolerates a
+   nil `:entity-types` (returns the spec unchanged). Pure + total."
+  [model-spec graph-context]
+  (if (map? model-spec)
+    (let [existing (:entity-types graph-context)
+          ets (:entity-types model-spec)]
+      ;; only rewrite a REAL vector-of-maps :entity-types; a nil or C1 string-form
+      ;; passes through untouched (the Extract boundary's normalize-model-spec is
+      ;; the coercion seam — canonicalizing a string would wipe it).
+      (if (sequential? ets)
+        (assoc model-spec :entity-types
+               (canonicalize-entity-types ets existing))
+        model-spec))
+    model-spec))
 
 ;; ---------------------------------------------------------------------------
 ;; Binding — snap the matching drafts, EXCLUDE + surface the freelanced ones
@@ -309,7 +597,9 @@
      {:outcome :rejected :admitted? false :proposed <type|nil> :reason <kw>
       [:missing-fields [<field> …]]}
        — reasons: `:unparseable-proposal` (garbage write), `:blank-type`,
-         `:no-keying-fields`, `:keying-field-not-in-sample` (with the fields
+         `:malformed-type` (SL-B3 — a structurally degenerate type: single-letter,
+         or a bare sampled column-header used verbatim), `:no-keying-fields`,
+         `:keying-field-not-in-sample` (with the fields
          that resolved against NO sampled column). A rejected proposal's
          drafts stay excluded as vocabulary freelancing (the honest 7a path).
 
@@ -328,10 +618,29 @@
        :reason :unparseable-proposal}
 
       :else
-      (let [{:keys [type uri-keying-fields description]} parsed]
+      (let [{:keys [type uri-keying-fields description]} parsed
+            ;; the container's REAL column-header names, normalized — both the
+            ;; SL-B3 bare-header well-formedness check (below) and the keying-field
+            ;; validation resolve against this one set (no fork).
+            sample-keys (into #{}
+                              (comp (filter map?)
+                                    (mapcat keys)
+                                    (keep normalize-name)
+                                    (filter seq))
+                              (or sample-rows []))]
         (cond
           (empty? (str (normalize-name type)))
           {:outcome :rejected :admitted? false :proposed type :reason :blank-type}
+
+          ;; SL-B3 — a STRUCTURALLY malformed proposed type is rejected before it
+          ;; can be admitted as new vocabulary (the second bind-BYPASS leak the
+          ;; dossier names): a single-letter type, or a type that is a bare column
+          ;; header used verbatim (relational — against the container's REAL sampled
+          ;; keys, not a list). Shares the ONE `well-formed-type?` predicate the
+          ;; landing gate + `canonical-types` use — a malformed type cannot enter the
+          ;; vocabulary by ANY path.
+          (not (well-formed-type? type sample-keys))
+          {:outcome :rejected :admitted? false :proposed type :reason :malformed-type}
 
           ;; name collision — the proposal IS the existing type (snap, no new type;
           ;; drafts typed with this name already resolve via bind-draft-types).
@@ -343,13 +652,7 @@
           {:outcome :rejected :admitted? false :proposed type :reason :no-keying-fields}
 
           :else
-          (let [sample-keys (into #{}
-                                  (comp (filter map?)
-                                        (mapcat keys)
-                                        (keep normalize-name)
-                                        (filter seq))
-                                  (or sample-rows []))
-                missing (vec (remove (fn [f]
+          (let [missing (vec (remove (fn [f]
                                        (let [nf (normalize-name f)]
                                          (and (seq nf) (contains? sample-keys nf))))
                                      uri-keying-fields))]

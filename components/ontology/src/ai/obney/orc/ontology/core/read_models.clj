@@ -11,6 +11,7 @@
    2. tree-profiles - Per-tree strengths, weaknesses, problem mappings
    3. node-experiences - Aggregated patterns by node type"
   (:require [ai.obney.grain.read-model-processor-v2.interface :as rmp :refer [defreadmodel]]
+            [ai.obney.orc.ontology.core.dedup-cascade :as dedup]
             [clojure.set :as set]))
 
 ;; =============================================================================
@@ -100,7 +101,13 @@
            (seq (:see-also event))    (assoc :see-also (vec (:see-also event)))
            (:is-defined-by event)     (assoc :is-defined-by (:is-defined-by event))
            (:model-guidance event)    (assoc :model-guidance (:model-guidance event))
-           (seq (:attributes event))  (assoc :attributes (:attributes event)))))
+           (seq (:attributes event))  (assoc :attributes (:attributes event))
+           ;; K2 — the DECLARED kind + canonical type self-describe the concept so
+           ;; the cross-kind KEEP-guard + T5 type-blocking read them off the landed
+           ;; light concept (cross-source candidates). Additive/optional — a legacy
+           ;; concept-created event has neither, so the concept omits them.
+           (:kind event)              (assoc :kind (:kind event))
+           (:type event)              (assoc :type (:type event)))))
 
 (defmethod concepts* :ontology/concept-updated
   [state event]
@@ -1035,6 +1042,53 @@
        {:partner partner
         :kind kind
         :ontology-id id}))))
+
+;; =============================================================================
+;; SL-B2 (ADR-0005) — RESOLVE-then-COMMIT window watermark projection
+;; =============================================================================
+;;
+;; The durable resume watermark for the WINDOWED resolve-then-commit accretion
+;; path. Each `:ontology/reconcile-window-committed` event marks ONE window (of a
+;; run identified by `:run-key`) as fully committed. The projection folds the SET
+;; of committed window indices per run-key, so a re-entry with the SAME drafts
+;; (→ same run-key) SKIPS the already-committed windows and resumes at the next —
+;; never double-committing a window. Idempotent (a re-emitted index is a set
+;; no-op).
+;;
+;; State shape: {<run-key> {:committed #{window-index …}
+;;                          :window-count <int>
+;;                          :ontology-id <uuid>}}
+
+(defmulti reconcile-watermark*
+  "Apply an event to the reconcile-watermark read-model state."
+  (fn [_state event] (:event/type event)))
+
+(defmethod reconcile-watermark* :default [state _] state)
+
+(defmethod reconcile-watermark* :ontology/reconcile-window-committed
+  [state event]
+  (let [{:keys [run-key window-index window-count ontology-id]} event]
+    (-> state
+        (update-in [run-key :committed] (fnil conj #{}) window-index)
+        (assoc-in [run-key :window-count] window-count)
+        (assoc-in [run-key :ontology-id] ontology-id))))
+
+(defn reconcile-watermark
+  "Build the reconcile-watermark state from a seq of events."
+  [initial-state events]
+  (reduce reconcile-watermark* initial-state events))
+
+(defreadmodel :ontology reconcile-watermark
+  {:events #{:ontology/reconcile-window-committed}, :version 1}
+  [state event] (reconcile-watermark* state event))
+
+(defn get-committed-windows
+  "The SET of window indices already durably committed for `run-key` (empty when
+   the run has never committed a window). Reads the `reconcile-watermark`
+   projection — the resume watermark `resolve-then-commit!` consults on entry to
+   SKIP committed windows."
+  [ctx run-key]
+  (get-in (rmp/project ctx :ontology/reconcile-watermark) [run-key :committed] #{}))
 
 ;; =============================================================================
 ;; S14 — Ontology Specs (ORSD) Projection
@@ -2008,6 +2062,41 @@
      :else
      (get (rmp/project ctx :ontology/concepts) uri))))
 
+(defn concepts-by-uris-from-section
+  "TP1-S2b — the PURE core of `get-concepts-by-uris`: point-lookup `{uri concept}`
+   for a SET of URIs against an ALREADY-MATERIALIZED section map
+   (`{ontology-id {uri concept}}`) — the `:ontology/concepts-by-section` PROJECTION
+   OR the THREADED per-window landed-concepts view `resolve-then-commit!` folds
+   forward. No projection read, so a caller inside the reconcile window reduce reads
+   the threaded view at O(|uris|) instead of re-projecting the growing section map
+   every window (the O(n^2) per-window FLOOR TP1-S2 left). Because the threaded view
+   is byte-identical to the projection at every window, the result is byte-identical
+   to `get-concepts-by-uris` — only the read cost changes."
+  [by-section ontology-id uris]
+  (let [section (get by-section ontology-id)]
+    (persistent!
+     (reduce (fn [m u]
+               (if-let [c (get section u)]
+                 (assoc! m u c)
+                 m))
+             (transient {})
+             uris))))
+
+(defn get-concepts-by-uris
+  "TP1-S2 (occurrence-merge FLOOR delta-scope) — point-lookup the concepts for a
+   SET of URIs within one ontology, via a SINGLE section-map read + O(|uris|)
+   point lookups — NOT a whole-graph `mapcat vals` materialization + filter.
+
+   Returns `{uri concept}` for exactly the URIs in `uris` that exist in ontology
+   `ontology-id`. The returned concepts are the SAME section-keyed maps
+   `get-concepts {:ontology-id ontology-id}` returns (S02 collision-safe
+   `:ontology/concepts-by-section` projection is consulted), so the result is
+   byte-identical to filtering the whole-graph read to `uris` — only the COST
+   changes: O(touched) point lookups instead of O(graph) materialization."
+  [ctx ontology-id uris]
+  (concepts-by-uris-from-section
+   (rmp/project ctx :ontology/concepts-by-section) ontology-id uris))
+
 (defn get-tree-profile
   "Get profile for a specific tree."
   [ctx tree-id]
@@ -2785,3 +2874,202 @@
          :last-evaluation-ts last-ts
          :layer-counts       layer-counts
          :judge-share        (ratio judge-c)}))))
+
+;; =============================================================================
+;; W5-S1 — the persisted BLOCKING INDEX (delta keystone)
+;; =============================================================================
+;;
+;; The accretion hot path `reconcile-graph!` re-blocks the WHOLE in-scope graph
+;; per source: `(dedup/lsh-candidate-pairs (current-graph-concepts …))` re-signs
+;; + re-bands + re-buckets EVERY concept in memory, per source — O(graph) per
+;; source. The bucketing is a PURE FUNCTION of each concept's `:label`, so it is
+;; event-foldable. This read model persists that bucketing so a new concept's
+;; candidate neighborhood becomes a bucket LOOKUP (O(bucket)) instead of a
+;; whole-graph re-block.
+;;
+;; LOAD-BEARING INVARIANT: the persisted index MUST reproduce
+;; `lsh-candidate-pairs`' bucket membership BYTE-FOR-BYTE, so the candidate-pair
+;; SET and every downstream dedup VERDICT are identical to today. To guarantee
+;; that, the reducer CALLS the promoted `dedup/concept-band-keys` primitive (the
+;; SAME banding `lsh-candidate-pairs` computes per concept) and the accessor
+;; CALLS the promoted `dedup/candidate-pairs-from-buckets` enumeration — neither
+;; reimplements the mechanism (a reimplementation would silently drift).
+;;
+;; W5-S1 adds the read model + accessors + promotes the private fns with NO
+;; behavior change — `reconcile-graph!` still calls `lsh-candidate-pairs` until
+;; W5-S2 swaps it to this index.
+;;
+;; State (keyed by ontology-id, plus a top-level ::id->loc reverse index; the
+;; ontology-ids are UUIDs so they never collide with the ::id->loc keyword key):
+;;   {<ontology-id>
+;;     {:buckets  {<band-key> #{uri …}}   ;; == lsh-candidate-pairs' `buckets`
+;;      :by-uri   {uri <light-concept>}   ;; == its `by-uri` side map
+;;      :bands-of {uri #{<band-key> …}}}  ;; NEW reverse index (O(bucket) lookup + retraction)
+;;    ::id->loc {<concept-id> [<ontology-id> uri]}} ;; concept-updated carries only :concept-id
+
+(defn- blocking-index-coerce-light
+  "Coerce a folded concept to the LIGHT-concept shape — BYTE-IDENTICAL to
+   `current-graph-concepts` (discovery_tree.clj) and to `lsh-candidate-pairs`'
+   own `select-keys` side map. `:type` is intentionally NOT synthesized from
+   `:scope` (the concepts projection stores `:scope`, NOT `:type`) — it is dropped
+   exactly as today. K2: `:type` + `:kind` ARE now stored on the concept (from the
+   declared entity-type) and carried through so the cross-kind KEEP-guard reads them
+   off the landed candidate; `select-keys` OMITS an absent `:type`/`:kind` so a
+   legacy concept's light shape is byte-identical to before. `:broader` is
+   vectorized ONLY when present."
+  [c]
+  (cond-> (select-keys c [:uri :label :description :type :kind])
+    (seq (:broader c)) (assoc :broader (vec (:broader c)))))
+
+(defn- blocking-index-retract
+  "Remove `uri` from an ontology's buckets/bands-of/by-uri. Reads the URI's OLD
+   band-keys from `:bands-of`, `disj`s the URI from each of those buckets
+   (dropping a bucket that empties), and clears the URI's `:bands-of` + `:by-uri`
+   entries. The retraction half of concept-updated / re-mint (Risk R4) — without
+   it a label change would strand the URI in stale buckets (phantom pairs)."
+  [ont-state uri]
+  (if-let [old-bands (get-in ont-state [:bands-of uri])]
+    (-> (reduce (fn [st bk]
+                  (let [remaining (disj (get-in st [:buckets bk]) uri)]
+                    (if (empty? remaining)
+                      (update st :buckets dissoc bk)
+                      (assoc-in st [:buckets bk] remaining))))
+                ont-state old-bands)
+        (update :bands-of dissoc uri)
+        (update :by-uri dissoc uri))
+    ont-state))
+
+(defn- blocking-index-add
+  "Add `uri`'s light concept to an ontology's index. Computes band keys by
+   CALLING `dedup/concept-band-keys` (the promoted primitive — no reimplement),
+   conj's the URI into each band-key bucket, and stores the band-key set +
+   light concept. A concept whose label yields NO band keys (missing /
+   feature-less label) is EXCLUDED entirely — from buckets AND from `:by-uri` —
+   matching `lsh-candidate-pairs`' `(filter :label)` + feature guard."
+  [ont-state uri light]
+  (let [bands (dedup/concept-band-keys light)]
+    (if (empty? bands)
+      ont-state
+      (-> (reduce (fn [st bk] (update-in st [:buckets bk] (fnil conj #{}) uri))
+                  ont-state bands)
+          (assoc-in [:bands-of uri] bands)
+          (assoc-in [:by-uri uri] light)))))
+
+(defn- blocking-index-upsert
+  "Retract-then-readd `uri` under `ontology-id` with `light`, updating the
+   `::id->loc` reverse index when a concept-id is known. Retract-then-add is
+   uniform: on a first create the retract is a no-op; on a re-mint / label change
+   it clears the stale membership before recomputing (Risk R4)."
+  [state ontology-id uri concept-id light]
+  (let [state (cond-> state
+                concept-id (assoc-in [::id->loc concept-id] [ontology-id uri]))]
+    (update state ontology-id
+            (fn [os]
+              (-> (or os {:buckets {} :by-uri {} :bands-of {}})
+                  (blocking-index-retract uri)
+                  (blocking-index-add uri light))))))
+
+(defmulti blocking-index*
+  "Apply an event to the blocking-index read model. See the section header for
+   the state shape."
+  (fn [_state event] (:event/type event)))
+
+(defmethod blocking-index* :ontology/concept-created
+  [state event]
+  (blocking-index-upsert
+   state (:ontology-id event) (:uri event) (:concept-id event)
+   (blocking-index-coerce-light
+    ;; K2 — thread the DECLARED :kind + canonical :type into the light concept
+    ;; (only when present, so an absent key is OMITTED — no phantom nil) so a
+    ;; cross-source candidate in the index is kind-aware.
+    (cond-> {:uri (:uri event)
+             :label (:label event)
+             :description (:description event)
+             :broader (set (or (:broader event) []))}
+      (:kind event) (assoc :kind (:kind event))
+      (:type event) (assoc :type (:type event))))))
+
+(defmethod blocking-index* :evolutionary/concepts-extracted
+  [state event]
+  (let [ontology-id (:ontology-id event)]
+    (reduce (fn [st concept]
+              (blocking-index-upsert
+               st ontology-id (:uri concept) nil
+               (blocking-index-coerce-light
+                {:uri (:uri concept)
+                 :label (:label concept)
+                 :description (or (:definition concept) "")
+                 :broader #{}})))
+            state
+            (:concepts event))))
+
+(defmethod blocking-index* :ontology/concept-updated
+  [state event]
+  (if-let [[ontology-id uri] (get-in state [::id->loc (:concept-id event)])]
+    (blocking-index-upsert
+     state ontology-id uri (:concept-id event)
+     ;; Merge the update's :changes over the stored light concept (mirroring the
+     ;; section projection's `(merge concept changes)`), then re-coerce — the
+     ;; label may have changed, so the upsert recomputes bands (retract-then-add).
+     (blocking-index-coerce-light
+      (merge {:uri uri} (get-in state [ontology-id :by-uri uri]) (:changes event))))
+    state))
+
+(defmethod blocking-index* :default [state _] state)
+
+(defn blocking-index
+  "Build the blocking-index state from a seq of events."
+  [initial-state events]
+  (reduce blocking-index* initial-state events))
+
+(defreadmodel :ontology blocking-index
+  {:events #{:ontology/concept-created
+             :ontology/concept-updated
+             :evolutionary/concepts-extracted}
+   :version 1}
+  [state event] (blocking-index* state event))
+
+;; -----------------------------------------------------------------------------
+;; Accessors
+;; -----------------------------------------------------------------------------
+
+(defn candidate-neighborhood
+  "The O(bucket) candidate neighborhood of `uri` in `ontology-id`'s blocking
+   index — the shape W5-S2 consumes to avoid re-blocking the whole graph.
+
+   Returns `[self-light-concept #{bucket-mate-light-concepts}]`: the union of
+   bucket occupants across the URI's `:bands-of` band-keys, resolved to their
+   light concepts via `:by-uri`, minus self. Returns `[nil #{}]` when the URI is
+   absent (feature-less / never indexed)."
+  [index ontology-id uri]
+  (let [{:keys [buckets by-uri bands-of]} (get index ontology-id)
+        mates (into #{}
+                    (comp (mapcat #(get buckets %))
+                          (remove #(= uri %))
+                          (keep by-uri))
+                    (get bands-of uri))]
+    [(get by-uri uri) mates]))
+
+(defn index->all-candidate-pairs
+  "Every candidate pair the blocking index implies for `ontology-id` — the
+   whole-graph equivalence-proof accessor. Reproduces `lsh-candidate-pairs`
+   BYTE-FOR-BYTE by CALLING `dedup/candidate-pairs-from-buckets` (the SAME bounded
+   enumeration `lsh-candidate-pairs` uses) over the stored buckets.
+
+   Bucket members are stored as SETS; they are re-ordered here to the graph's
+   signed order — the `(keys :by-uri)` iteration order, which equals
+   `current-graph-concepts`' order (both are maps over the same URI key set) —
+   before enumeration, so the order-dependent per-bucket / total caps truncate
+   IDENTICALLY to `lsh-candidate-pairs` (Risk R2). `opts` (`:max-pairs-per-bucket`
+   / `:max-candidate-pairs`) pass through so a cap-parity test can force the
+   bound on both paths with the same values."
+  ([index ontology-id] (index->all-candidate-pairs index ontology-id {}))
+  ([index ontology-id opts]
+   (let [{:keys [buckets by-uri]} (get index ontology-id)
+         ordinal (zipmap (keys by-uri) (range))
+         ordered-buckets (persistent!
+                          (reduce-kv (fn [m band-key uris]
+                                       (assoc! m band-key (vec (sort-by ordinal uris))))
+                                     (transient {})
+                                     buckets))]
+     (dedup/candidate-pairs-from-buckets ordered-buckets by-uri opts))))
