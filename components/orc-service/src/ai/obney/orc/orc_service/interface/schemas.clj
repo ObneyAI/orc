@@ -214,15 +214,31 @@
     [:parent-trace-instance-id {:optional true} :uuid]  ;; Links to parent's trace-instance-id
     [:node-name :string]
     [:node-type node-type]
+    ;; The other axis. :node-type says what KIND of node it is (:leaf,
+    ;; :map-each, :repl-researcher …); :executor says how a LEAF runs
+    ;; (:ai, :code, :tool). Both are needed to answer "was this an LLM call?" —
+    ;; a leaf is :leaf either way. Absent on non-leaf nodes.
+    [:executor {:optional true} executor-type]
     [:parent-id {:optional true} :uuid]           ;; Parent node ID (for reference only)
     [:path [:vector :string]]                     ;; Path from root e.g. ["root" "fallback-1" "task-a"]
     [:child-index {:optional true} :int]          ;; Which child of parent (0-indexed)
+    ;; Execution context (map-each correlation). A node-id is NOT unique within
+    ;; a tick — map-each runs the same child node once per item — so
+    ;; (node-id, exec-context) is what identifies ONE execution. Consumers
+    ;; rehydrating per-node values must key on the pair; see
+    ;; value-log/execution-key. Empty map for nodes outside a map-each.
+    [:exec-context {:optional true} :map]
     [:status [:enum :success :failure :running :skipped :partial :timeout]]
     [:started-at :any]
     [:completed-at {:optional true} :any]
     [:duration-ms {:optional true} :int]
-    [:inputs {:optional true} :map]               ;; Blackboard values read
-    [:outputs {:optional true} :map]              ;; Blackboard values written
+    ;; Shape, not values — the values are durable in this tick's
+    ;; :sheet/execution-value-written events. Fetch them with the
+    ;; :sheet/node-trace-detail query, which rehydrates on demand.
+    [:read-keys {:optional true} [:vector :keyword]]     ;; keys read
+    [:write-keys {:optional true} [:vector :keyword]]    ;; keys written
+    [:input-profile {:optional true} [:map-of :keyword :map]]
+    [:output-profile {:optional true} [:map-of :keyword :map]]
     [:error {:optional true} :string]]
 
    ::execution-trace
@@ -234,13 +250,11 @@
     [:completed-at :any]
     [:duration-ms :int]
     [:status [:enum :success :failure :timeout :partial]]
-    ;; RB-2b: no longer stored on the event (they were full copies of the
-    ;; tick blackboard). Detail queries reconstruct them on demand from the
-    ;; durable [:tick trace-id] events; older events still carry them.
-    ;; NOTE: :input-snapshot is (and always was) the ACCUMULATED tick
-    ;; blackboard at completion (non-nil values), not the seed.
-    [:input-snapshot {:optional true} :map]
-    [:output-snapshot {:optional true} :map]
+    ;; key -> size-profile, not key -> value. :input-snapshot profiles the
+    ;; keys the tick was given and did not write; :output-snapshot profiles
+    ;; the keys it wrote.
+    [:input-snapshot [:map-of :keyword :map]]
+    [:output-snapshot [:map-of :keyword :map]]
     [:node-traces [:vector ::node-trace]]
     [:error {:optional true} :string]]
 
@@ -537,7 +551,13 @@
     ;; backward-compatible — present only on :blocked completions.
     [:block-payload {:optional true} :any]
     [:duration-ms {:optional true} :int]
+    ;; Execution context + the values this node READ. The read values are
+    ;; reduced to :read-keys + :input-profile before reaching the event.
     [:inputs {:optional true} [:map-of :keyword :any]]
+    ;; {read-key -> :event/id of the write it resolved to}. Carried through
+    ;; onto the event so rehydration is exact rather than last-write-wins —
+    ;; see the :sheet/node-execution-completed event schema.
+    [:read-sources {:optional true} [:map-of :keyword :uuid]]
     ;; Verbatim raw LLM response text, present only on parse-failure
     ;; completions (the model answered but no value could be extracted
     ;; for declared writes). Persisted so (node-output <node-id>) can
@@ -687,10 +707,9 @@
     [:completed-at :any]
     [:duration-ms :int]
     [:status :keyword]
-    ;; RB-2b: the assembler no longer sends these (redundant full copies of
-    ;; the tick blackboard); optional for back-compat with older callers.
-    [:input-snapshot {:optional true} :map]
-    [:output-snapshot {:optional true} :map]
+    ;; key -> size-profile, not key -> value. See ::execution-trace.
+    [:input-snapshot [:map-of :keyword :map]]
+    [:output-snapshot [:map-of :keyword :map]]
     [:node-traces [:vector :any]]
     [:error {:optional true} :string]]
 
@@ -997,10 +1016,29 @@
     [:node-id :uuid]
     ;; WS-2a: :blocked — see :sheet/complete-node-execution.
     [:status [:enum :success :failure :running :tree-generated :partial :timeout :blocked]]
+    ;; Shape, not values — the values are durable in this node's
+    ;; :sheet/execution-value-written events, which carry :node-id and
+    ;; :exec-context so they attribute to this exact node EXECUTION.
+    ;; Resolve them with core/value-log.
+    [:write-keys {:optional true} [:vector :keyword]]
+    [:write-profile {:optional true} [:map-of :keyword :map]]
+    [:read-keys {:optional true} [:vector :keyword]]
+    [:input-profile {:optional true} [:map-of :keyword :map]]
+    ;; {read-key -> :event/id of the write this node READ}. A key can be
+    ;; written several times in one tick, so resolving by key name alone
+    ;; yields the last write — possibly one made after this node finished.
+    ;; Absent for keys seeded into the tick rather than written during it,
+    ;; and inside a map-each iteration (see read-sources).
+    [:read-sources {:optional true} [:map-of :keyword :uuid]]
+    ;; Values inline ONLY when no write events were emitted for this
+    ;; completion (non-tick-scoped execution) — then this event is their
+    ;; only home. See complete-node-execution's externalize-writes?.
     [:writes {:optional true} [:map-of :keyword :any]]
     ;; WS-2a: OPAQUE block payload, present only on :blocked completions.
     [:block-payload {:optional true} :any]
     [:duration-ms {:optional true} :int]
+    ;; Retains ONLY namespaced execution-context keys (map-each correlation).
+    ;; Read VALUES live in :read-keys / :input-profile / :read-sources above.
     [:inputs {:optional true} [:map-of :keyword :any]]
     ;; Verbatim raw LLM response text, present only on parse-failure
     ;; completions. Source for the (node-output <node-id>) drill-down
@@ -1093,7 +1131,11 @@
     ;; WS-2a: :blocked — a leaf raised the orc block signal; the tree tick
     ;; completes :blocked so the parent deref returns immediately.
     [:root-status [:enum :success :failure :running :tree-generated :partial :timeout :blocked]]
-    [:outputs {:optional true} :map]
+    ;; The NAMES of the keys this tick wrote, not their values — those are
+    ;; durable in the tick's :sheet/execution-value-written events.
+    ;; runtime/execute's :outputs is rehydrated in deliver-execution-result;
+    ;; the live stream resolves them in streaming/normalize-durable.
+    [:output-keys {:optional true} [:vector :keyword]]
     ;; WS-2a: OPAQUE block payload, present only when :root-status is :blocked.
     [:block-payload {:optional true} :any]
     [:error {:optional true} :string]]
@@ -1103,7 +1145,27 @@
     [:tick-id :uuid]
     [:sheet-id :uuid]
     [:key :keyword]
-    [:value :any]]
+    [:value :any]
+    ;; Attribution: which node execution produced this write. This is the
+    ;; canonical record of every blackboard value, so consumers that used to
+    ;; read values off :sheet/node-execution-completed :writes resolve them
+    ;; here instead — but only if they can tell WHICH node wrote them.
+    ;;
+    ;; :exec-context carries the map-each correlation keys, so the pair
+    ;; (:node-id, :exec-context) identifies one ITERATION, not just one node.
+    ;; Without it, N iterations of the same child node-id would be
+    ;; indistinguishable and each would resolve to whichever wrote last.
+    ;; Same key shape as node-execution-completed :inputs, so the existing
+    ;; trace-execution-key correlation applies unchanged.
+    [:node-id {:optional true} :uuid]
+    [:exec-context {:optional true} :map]
+    ;; Direction. True when the write PROVIDES a value to the execution it
+    ;; names rather than being that execution's output — map-each item writes,
+    ;; which the parent emits before starting each child. A child commonly
+    ;; reads and writes the same item key, so attribution alone is ambiguous
+    ;; without it. See value-log/writes-by-execution vs
+    ;; value-log/input-seeds-by-iteration.
+    [:input-seed? {:optional true} :boolean]]
 
    :sheet/tick-cancelled
    [:map
@@ -1176,11 +1238,9 @@
     [:completed-at :any]
     [:duration-ms :int]
     [:status [:enum :success :failure :timeout :partial]]
-    ;; RB-2b: new events carry NO snapshots (they were full copies of the
-    ;; tick blackboard — ~28 MB/event on ontology builds). Optional so older
-    ;; events that still carry them remain valid.
-    [:input-snapshot {:optional true} :map]
-    [:output-snapshot {:optional true} :map]
+    ;; key -> size-profile, not key -> value. See ::execution-trace.
+    [:input-snapshot [:map-of :keyword :map]]
+    [:output-snapshot [:map-of :keyword :map]]
     [:node-traces [:vector :any]]                 ;; Vector of ::node-trace
     [:error {:optional true} :string]]
 

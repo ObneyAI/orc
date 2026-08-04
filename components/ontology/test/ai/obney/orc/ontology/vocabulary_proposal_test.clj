@@ -449,7 +449,18 @@
                                 {:status :success})
                   dsl/get-tick-blackboard
                   (fn [_ tick-id]
-                    (get container->bb (get @tick->container tick-id)))]
+                    (get container->bb (get @tick->container tick-id)))
+                  ;; Storage-amplification: the real tick blackboard is metadata
+                  ;; only; per-container values are resolved from the value log.
+                  ;; The stubbed child bb carries {k {:value v}}, so resolve the
+                  ;; requested keys straight off it — the injection seam moved
+                  ;; from get-tick-blackboard to value-log-resolve-values.
+                  dsl/value-log-resolve-values
+                  (fn [_es _tenant _tick metadata-bb ks]
+                    (reduce (fn [m k]
+                              (let [v (:value (get metadata-bb k))]
+                                (if (some? v) (assoc m k v) m)))
+                            {} ks))]
       (extract/orchestrate-extract-containers
        {:inputs {:source {:type :sql :path "/tmp/x.db"}
                  :model-spec model-spec}

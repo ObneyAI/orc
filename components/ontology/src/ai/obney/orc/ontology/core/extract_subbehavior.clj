@@ -2427,10 +2427,15 @@
                                 :parent-tick-id (:tick-id context))
                  ;; discipline 7 — read the per-container drafts back off the CHILD
                  ;; tick blackboard (the projection), not the bare execute return.
+                 ;; The projection is metadata-only (storage-amplification design);
+                 ;; resolve the child's written values from the value log.
                  bb (dsl/get-tick-blackboard child-ctx child-tick-id)
-                 concept-drafts (vec (get-in bb [:concept-drafts :value]))
-                 relationship-drafts (vec (get-in bb [:relationship-drafts :value]))
-                 report (get-in bb [:extraction-report :value])]
+                 resolved (dsl/value-log-resolve-values
+                           (:event-store child-ctx) (:tenant-id child-ctx) child-tick-id bb
+                           [:concept-drafts :relationship-drafts :extraction-report :diagnosis])
+                 concept-drafts (vec (get resolved :concept-drafts))
+                 relationship-drafts (vec (get resolved :relationship-drafts))
+                 report (get resolved :extraction-report)]
              {:container (:name container)
               :status (:status r)
               :concept-drafts concept-drafts
@@ -2443,7 +2448,7 @@
               ;; APPLY seam surfaced it on the per-container report); nil when
               ;; the author made no proposal. The reconciliation below reads it.
               :entity-type-proposal (:entity-type-proposal report)
-              :diagnosis (get-in bb [:diagnosis :value])}))
+              :diagnosis (get resolved :diagnosis)}))
          containers)
         ;; GC-13 — render any HONEST failure marker into that container's :failure
         ;; result. A child tick that THREW (`::error`) keeps its slot (order-

@@ -642,9 +642,15 @@
                  ;; The existing honest abort path (cascades to child ticks;
                  ;; deliver-cancellation unblocks the waiting deref).
                  :cancel! (fn [] (dsl/cancel! ctx tick-id))})
+        ;; Discipline 7: read the delegate's :writes back off the PARENT tick
+        ;; blackboard from the projection. Under the storage-amplification
+        ;; design that projection holds METADATA only (no :value) — the values
+        ;; are canonical in the tick's :sheet/execution-value-written log — so
+        ;; resolve them through value-log for the declared :writes keys.
         parent-bb (dsl/get-tick-blackboard ctx tick-id)
-        outputs (reduce (fn [acc k]
-                          (assoc acc k (get-in parent-bb [k :value])))
+        resolved (dsl/value-log-resolve-values
+                  (:event-store ctx) (:tenant-id ctx) tick-id parent-bb (vec writes))
+        outputs (reduce (fn [acc k] (assoc acc k (get resolved k)))
                         {} writes)]
     {:status (:status result)
      :tick-id tick-id
@@ -1707,15 +1713,20 @@
                                 {"failing-cq" failing-cq
                                  "graph-health" graph-health}
                                 :timeout-ms 120000 :tick-id tick-id)
+        ;; Discipline 7: read :route/:reasoning back off the tick blackboard
+        ;; projection. That projection is metadata-only (storage-amplification
+        ;; design) — resolve the node's written values from the value log.
         parent-bb (dsl/get-tick-blackboard ctx tick-id)
-        route (get-in parent-bb [:route :value])
+        resolved (dsl/value-log-resolve-values
+                  (:event-store ctx) (:tenant-id ctx) tick-id parent-bb [:route :reasoning])
+        route (get resolved :route)
         route-kw (cond
                    (keyword? route) route
                    (string? route) (keyword (str/replace route #"^:" ""))
                    :else :terminate)]
     {:status (:status result)
      :route (if (contains? routable-subbehaviors route-kw) route-kw :terminate)
-     :reasoning (get-in parent-bb [:reasoning :value])
+     :reasoning (get resolved :reasoning)
      :tick-id tick-id}))
 
 ;; =============================================================================

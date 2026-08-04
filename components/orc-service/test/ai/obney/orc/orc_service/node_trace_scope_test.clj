@@ -79,8 +79,12 @@
                (set (map (juxt :tick-id :node-id) trace)))))
       (testing "the cross-tick completions read is cursor-bounded (:after the
                 tick's started event) — never an unbounded tenant scan"
-        (let [completions-q (first (filter #(and (= #{:sheet/node-execution-completed}
-                                                    (:types %))
+        ;; Storage-amp: the read now also pulls :sheet/execution-value-written
+        ;; (values rehydrate from the write log), so it is a dual-type read —
+        ;; but STILL cursor-bounded. Match the completions-bearing read and
+        ;; assert the :after cursor is intact (the load-bearing guarantee).
+        (let [completions-q (first (filter #(and (contains? (set (:types %))
+                                                            :sheet/node-execution-completed)
                                                  (nil? (:tags %)))
                                            @queries))]
           (is (some? completions-q) "the cross-tick completions read exists")

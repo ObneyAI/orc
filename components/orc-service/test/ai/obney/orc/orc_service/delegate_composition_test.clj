@@ -22,7 +22,25 @@
             [ai.obney.orc.orc-service.core.dsl :as dsl]
             [ai.obney.orc.orc-service.core.runtime :as runtime]
             [ai.obney.orc.orc-service.core.read-models :as rm]
+            [ai.obney.orc.orc-service.core.value-log :as value-log]
             [ai.obney.orc.orc-service.core.streaming :as streaming]))
+
+;; ---------------------------------------------------------------------------
+;; Projection read-back of a tick's blackboard VALUE.
+;;
+;; Under the storage-amplification design the cached tick blackboard holds
+;; METADATA only (key, schema, version, size profile, :source-event-id) — never
+;; :value. A key's value is canonical in the :sheet/execution-value-written log
+;; and resolved on demand via core.value-log (same round-trip proven in
+;; async_execution_test / tick_context_equivalence_test). So a projection
+;; read-back of a delegated write is: project the metadata blackboard, then
+;; resolve its value from the write log — NOT read a (now-absent) inline :value.
+;; ---------------------------------------------------------------------------
+(defn- tick-blackboard-value [ctx tick-id k]
+  (let [metadata-bb (rm/get-tick-blackboard ctx tick-id)]
+    (get (value-log/resolve-values
+          (:event-store ctx) (:tenant-id ctx) tick-id metadata-bb [k])
+         k)))
 
 (use-fixtures :each
   (fn [f]
@@ -124,9 +142,9 @@
             result (runtime/execute ctx central-id {"input-contract" sample-contract}
                                     :timeout-ms 15000 :tick-id tick-id)
             ;; DISCIPLINE 7: do not trust :outputs — read the parent tick
-            ;; blackboard back from the projection.
-            parent-bb (rm/get-tick-blackboard ctx tick-id)
-            echoed (get-in parent-bb [:echoed-contract :value])]
+            ;; blackboard back from the projection (metadata) + the canonical
+            ;; write log (value).
+            echoed (tick-blackboard-value ctx tick-id :echoed-contract)]
         (is (= :success (:status result)))
         (is (map? echoed)
             "the delegated :writes landed on the PARENT tick blackboard (projection read-back)")
@@ -162,8 +180,7 @@
                                {"input-contract" sample-contract
                                 "secret" "do-not-leak"}
                                :timeout-ms 15000 :tick-id tick-id)
-            parent-bb (rm/get-tick-blackboard ctx tick-id)
-            echoed (get-in parent-bb [:echoed-contract :value])]
+            echoed (tick-blackboard-value ctx tick-id :echoed-contract)]
         ;; :secret was NOT in :reads, so the subbehavior never saw it: the echoed
         ;; contract carries the input-contract keys + provenance, but not :secret.
         (is (map? echoed))

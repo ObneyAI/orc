@@ -113,7 +113,12 @@
    ;; is only a retrievable candidate once its consolidation total >= the gate.
    [:bundle-threshold       {:optional true}
                             [:and number? [:>= 0.0] [:<= 1.0]]]
-   [:retrieval-gate         {:optional true} [:and int? [:>= 0]]]])
+   [:retrieval-gate         {:optional true} [:and int? [:>= 0]]]
+   ;; RR-2: optional reranker :model override, threaded unchanged in shape
+   ;; through search-descriptions/apply-rerank down to reranker/rerank!.
+   ;; Absent/nil is a no-op — the reranker resolves its own evidence-tested
+   ;; default (ADR 0020 decision 5). No breaking change to existing callers.
+   [:model                  {:optional true} [:maybe :string]]])
 
 ;; =============================================================================
 ;; Walk-down configuration
@@ -215,6 +220,32 @@
   ((requiring-resolve 'ai.obney.orc.ontology.core.reranker/rerank!)
    ctx opts))
 
+;; =============================================================================
+;; Rerank-fallback detection (R01 + RR-1)
+;; =============================================================================
+
+(def rerank-fallback-sources
+  "Every :rerank-source value that means THE RERANKER DID NOT RANK — the
+   result set is raw ColBERT ordering with nil :fitness-score/:reasoning.
+
+     :colbert-fallback — genuine rerank failure (threw / nil / empty)
+     :timeout-fallback — RR-1 (ADR 0020): the call timed out and so did its
+                         one retry. Transient infra, not epistemic
+                         uncertainty about the corpus — but from the
+                         classifier's seat the epistemic state is identical
+                         (we do NOT know the fit), so the ACTION is
+                         identical: EL-3 / ADR 0015 detect-and-defer.
+
+   Membership, not equality: a new fallback flavour must be added HERE, or
+   it silently skips the defer and re-creates the 8/8 fallback-mint
+   conflation (a nil fitness reads as 0.0 → below threshold → fresh mint)."
+  #{:colbert-fallback :timeout-fallback})
+
+(defn- rerank-fallback?*
+  "True when a candidate's :rerank-source says the reranker did not rank."
+  [candidate]
+  (contains? rerank-fallback-sources (:rerank-source candidate)))
+
 (defn- get-tree-class-children
   "Return the children of `parent-target-id` as {:target-id :description}
    maps. Reads the concepts read-model for narrower URIs and pulls each
@@ -235,8 +266,11 @@
 (defn- pick-best-child
   "Re-rank a candidate list of children against the caller's intent.
    Returns {:target-id :fitness-score :reasoning} for the best child
-   that meets the auto-classify threshold, or nil if no child does."
-  [ctx intent children threshold]
+   that meets the auto-classify threshold, or nil if no child does.
+
+   RR-2: `model` is an OPTIONAL reranker :model override, threaded
+   straight through to `rerank!`'s own :model opt — nil is a no-op."
+  [ctx intent children threshold model]
   (when (seq children)
     (let [candidates (mapv (fn [c]
                              {:content (or (-> c :description :summary) "")
@@ -249,7 +283,8 @@
                            children)
           reranked (rerank! ctx {:query intent
                                  :intent intent
-                                 :candidates candidates})
+                                 :candidates candidates
+                                 :model model})
           top-1 (first reranked)]
       (when (and top-1 (>= (or (:fitness-score top-1) 0.0) threshold))
         ;; The :document-id is the child's stringified target-id.
@@ -285,8 +320,12 @@
        - If we never walked (depth = 0): return current as-is — we only
          LOOKED at children, never committed to descending.
      - A child passes: recurse on it at depth+1, carrying current's
-       target-id forward as the new parent for the child."
-  [ctx intent current depth auto-threshold parent-id]
+       target-id forward as the new parent for the child.
+
+   RR-2: `model` is an OPTIONAL reranker :model override, threaded
+   unchanged through every `pick-best-child` call and the recursion —
+   nil is a no-op (each rerank! resolves its own default)."
+  [ctx intent current depth auto-threshold parent-id model]
   (cond
     (>= depth max-walk-depth)
     (do (u/log ::walk-down-depth-cap-hit
@@ -312,7 +351,7 @@
          :was-fresh-mint? false}
 
         :else
-        (let [best (pick-best-child ctx intent children auto-threshold)]
+        (let [best (pick-best-child ctx intent children auto-threshold model)]
           (cond
             (nil? best)
             ;; Children exist but none passed threshold.
@@ -332,7 +371,7 @@
 
             :else
             (recur ctx intent best (inc depth) auto-threshold
-                   (:target-id current))))))))
+                   (:target-id current) model)))))))
 
 ;; =============================================================================
 ;; EL-1b (ADR 0015) — convergence-capture helpers (pure)
@@ -516,7 +555,7 @@
                      :opts opts})))
   (let [{:keys [task-signature parent-summary threshold
                 walk-down? specificity-threshold
-                bundle-threshold retrieval-gate]
+                bundle-threshold retrieval-gate model]
          :or {walk-down? default-walk-down?
               specificity-threshold default-specificity-threshold
               bundle-threshold default-bundle-threshold
@@ -538,7 +577,8 @@
                          {:query signature
                           :granularity #{:tree-fingerprint :tree-class}
                           :rerank-with-intent classifier-intent
-                          :k 5})
+                          :k 5
+                          :model model})
         ;; CV-1 (ADR 0017) — the retrieval gate governs SURFACING, not accrual.
         ;; EL-1b originally filtered a :tree-class whose consolidation total was
         ;; in (0, gate) OUT OF CANDIDACY. That was the bootstrap DEADLOCK: a
@@ -554,7 +594,7 @@
         ;;     noise-suppression role for surfaced references only.
         ;; The fallback flag is read from the RAW top-1 so reranker-fallback
         ;; uncertainty is detected regardless of the gate.
-        rerank-fallback?-raw (= :colbert-fallback (:rerank-source (first raw-candidates)))
+        rerank-fallback?-raw (rerank-fallback?* (first raw-candidates))
         candidates raw-candidates
         surfaced-candidates (gate-candidates ctx raw-candidates retrieval-gate)
         top-1 (first candidates)
@@ -563,7 +603,10 @@
         ;; R01: detect reranker fallback by top-1's :rerank-source. When
         ;; apply-rerank fell back to pure ColBERT (reranker threw, returned
         ;; nil, or returned empty), every result entry carries
-        ;; :rerank-source :colbert-fallback. Surface that on the result
+        ;; :rerank-source :colbert-fallback — or, per RR-1, :timeout-fallback
+        ;; when the fallback was reached via an exhausted timeout. Both are
+        ;; members of rerank-fallback-sources and defer identically.
+        ;; Surface that on the result
         ;; so downstream consumers (event body, dashboard, operator
         ;; alerts) can distinguish a legitimate low-confidence match
         ;; from a silent reranker failure that looks identical.
@@ -571,7 +614,7 @@
         ;; on the RAW (pre-gate) top-1 — gating must never turn an :uncertain
         ;; fallback into a confident :novel by removing the fallback candidate.
         rerank-fallback? (or rerank-fallback?-raw
-                             (= :colbert-fallback (:rerank-source top-1)))]
+                             (rerank-fallback?* top-1))]
     (cond
       ;; EL-3 (ADR 0015): the reranker FELL BACK to raw ColBERT — we do NOT
       ;; KNOW the fit. De-conflate uncertainty from novelty: this is NOT a
@@ -664,7 +707,8 @@
                                              :reasoning (:reasoning top-1)}
                                             0
                                             threshold
-                                            nil)]
+                                            nil
+                                            model)]
             (-> walk-result
                 (assoc :top-candidates (vec surfaced-candidates))
                 (assoc :outcome :matched)
@@ -674,14 +718,24 @@
 ;; R05b — classify-behaviors: behavioral subtree retrieval API
 ;; =============================================================================
 
-(def ^:private default-classify-behaviors-top-n 3)
+(def default-classify-behaviors-top-n
+  "The established top-N surfacing convention for behavioral classification.
+
+   NOT private: RR-3 (ADR 0020 #4) reuses this exact number as K for the
+   reranker's structural candidate-richness cap (how many CHILDREN keep full
+   richness in the prompt) rather than inventing a second magic number that
+   could drift away from this one."
+  3)
 
 (def ^:private classify-behaviors-opts-schema
   [:map
    [:task-signature      :string]
    [:threshold           [:and number? [:>= 0.0] [:<= 1.0]]]
    [:structural-context  {:optional true} [:maybe :uuid]]
-   [:top-n               {:optional true} :int]])
+   [:top-n               {:optional true} :int]
+   ;; RR-2: optional reranker :model override, threaded unchanged in shape
+   ;; through search-descriptions/apply-rerank down to reranker/rerank!.
+   [:model               {:optional true} [:maybe :string]]])
 
 (defn classify-behaviors
   "R05b: pure behavioral classification. Given a task signature +
@@ -722,26 +776,29 @@
                           :confidence <0.0-1.0>
                           :was-fresh-mint? <bool>
                           :reasoning <string>
-                          :rerank-source <:reranker | :colbert-fallback>}
+                          :rerank-source <:reranker | :colbert-fallback
+                                          | :timeout-fallback>}
                          ...]
       :rerank-fallback? <bool>}
 
    When NO candidate passes :threshold, :behaviors carries exactly one
    fresh-mint marker with :was-fresh-mint? true + a fresh UUID +
-   reasoning string. Per R01: :rerank-fallback? is derived from top-1's
-   :rerank-source (true when :colbert-fallback)."
+   reasoning string. Per R01 (+ RR-1): :rerank-fallback? is derived from
+   top-1's :rerank-source — true for any member of
+   `rerank-fallback-sources` (:colbert-fallback OR :timeout-fallback)."
   [ctx opts]
   (when-let [err (m/explain classify-behaviors-opts-schema opts)]
     (throw (ex-info "Invalid classify-behaviors opts"
                     {:explain err
                      :opts opts})))
-  (let [{:keys [task-signature threshold top-n structural-context]
+  (let [{:keys [task-signature threshold top-n structural-context model]
          :or {top-n default-classify-behaviors-top-n}} opts
         candidates (search-descriptions ctx
                      {:query task-signature
                       :granularity :behavioral-subtree
                       :rerank-with-intent behavioral-classifier-intent
-                      :k (* 2 top-n)})
+                      :k (* 2 top-n)
+                      :model model})
         ;; R05b + R07: when :structural-context is provided, surface
         ;; behaviors that compose into the shell ALONGSIDE the top
         ;; overall candidates — the composes-into graph is a
@@ -781,7 +838,7 @@
                    candidates)
         top-1 (first filtered)
         rerank-fallback? (and (some? top-1)
-                              (= :colbert-fallback (:rerank-source top-1)))
+                              (rerank-fallback?* top-1))
         above-threshold (filter #(let [s (or (:fitness-score %) 0.0)]
                                    (>= s threshold))
                                 filtered)

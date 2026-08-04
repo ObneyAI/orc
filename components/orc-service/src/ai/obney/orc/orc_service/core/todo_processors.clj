@@ -13,6 +13,8 @@
             [ai.obney.orc.orc-service.core.runtime :as runtime]
             [ai.obney.orc.orc-service.core.streaming :as streaming]
             [ai.obney.orc.orc-service.core.tracing :as tracing]
+            [ai.obney.orc.orc-service.core.profile :as profile]
+            [ai.obney.orc.orc-service.core.value-log :as value-log]
             [ai.obney.grain.event-store-v3.interface :as es :refer [->event]]
             [ai.obney.grain.command-processor-v2.interface :as cp]
             [ai.obney.grain.todo-processor-v2.interface :refer [defprocessor]]
@@ -125,10 +127,13 @@
 
 (defn- check-llm-budget
   "Check if LLM budget exceeded. Returns nil if no budget set (unlimited).
-   Only checks if :llm-call-budget was explicitly set in tick options."
-  [context tick-id]
-  (let [tick-ctx (rm/get-tick-execution-context context tick-id)
-        budget (get-in tick-ctx [:options :llm-call-budget])]
+   Only checks if :llm-call-budget was explicitly set in tick options.
+
+   Takes the ALREADY-PROJECTED tick execution context rather than projecting
+   its own. Every projection of :sheet/tick-execution-contexts decodes the
+   tick's cached blob, and callers here already hold it."
+  [tick-ctx tick-id]
+  (let [budget (get-in tick-ctx [:options :llm-call-budget])]
     ;; CRITICAL: Only check if budget was explicitly set (not nil)
     ;; nil means unlimited - no cap enforced
     (when budget
@@ -146,9 +151,33 @@
   (rm/get-tick-nodes-by-id ctx tick-id))
 
 (defn- resolve-blackboard
-  "Get blackboard for a tick from tick-scoped execution context."
+  "Get blackboard METADATA for a tick from tick-scoped execution context.
+   Entries carry key, schema, version, size profile and (for written keys) a
+   :source-event-id — but NO :value. Use hydrate-values when values are
+   needed."
   [ctx _sheet-id tick-id]
   (rm/get-tick-blackboard ctx tick-id))
+
+(defn- hydrate-values
+  "Fill in :value on a metadata blackboard for `ks` (nil = every key),
+   resolving each from the canonical write log.
+
+   Ask for the keys you actually need. A node's declared :reads is almost
+   always the right set — the exceptions are repl-researcher (whose sandbox
+   can read any key by name at runtime) and result delivery (which owes the
+   caller the whole blackboard).
+
+   nil ks means EVERY key, so narrowing call sites must pass (or (:reads node)
+   []) rather than (:reads node) — a node that declares no reads would
+   otherwise silently hydrate the whole blackboard."
+  [{:keys [event-store tenant-id]} tick-id metadata-bb ks]
+  (value-log/hydrate-blackboard event-store tenant-id tick-id metadata-bb ks))
+
+(defn- resolve-blackboard-values
+  "Project a tick's blackboard metadata and hydrate `ks` in one step, for
+   handlers that do not already hold the projected context."
+  [ctx sheet-id tick-id ks]
+  (hydrate-values ctx tick-id (resolve-blackboard ctx sheet-id tick-id) ks))
 
 (defn- resolve-instruction-overrides
   "Get GEPA instruction overrides for a tick, if any."
@@ -577,6 +606,22 @@
           (when (<= (count candidate) 50)
             candidate))))))
 
+(defn- rerank-source-caution
+  "Per-candidate annotation naming WHY the reranker's score is missing.
+
+   RR-1 (ADR 0020): the reranker's fallback is now stamped with WHICH
+   failure it was — :colbert-fallback (it could not rank) vs
+   :timeout-fallback (it ran out of budget, twice). Both mean the same
+   thing for the reader — the score below is raw ColBERT similarity, not a
+   grounded fitness — so both are cautioned; naming the reason keeps the
+   distinction the signal now carries visible to the model and to anyone
+   auditing the rendered prompt. Returns nil for a successful rerank."
+  [rerank-source]
+  (case rerank-source
+    :colbert-fallback " [reranker fell back to ColBERT — treat with caution]"
+    :timeout-fallback " [reranker timed out (retry included) and fell back to ColBERT — treat with caution]"
+    nil))
+
 (defn- format-structural-candidate
   "Render one structural candidate with its full seed body.
    `idx` is the 1-based position in the top-N list (used to label
@@ -599,8 +644,7 @@
                        rank-label)]
     (str "#### " header-label " (confidence: "
          (format "%.2f" (double (or fitness-score 0.0))) ")"
-         (when (= :colbert-fallback rerank-source)
-           " [reranker fell back to ColBERT — treat with caution]")
+         (rerank-source-caution rerank-source)
          "\n"
          "Why this fits: " (or reasoning "(no reasoning recorded)") "\n\n"
          "Pattern guidance (seed `:summary`):\n"
@@ -719,8 +763,7 @@
                            (str (inc idx) ". Behavioral suggestion"))]
         (str header-label " (confidence: "
              (format "%.2f" (double (or confidence 0.0))) ")"
-             (when (= :colbert-fallback rerank-source)
-               " [reranker fell back to ColBERT — treat with caution]")
+             (rerank-source-caution rerank-source)
              "\n"
              "   Why this fits: " (or reasoning "(no reasoning recorded)") "\n\n"
              "   Guidance (seed `:summary`):\n"
@@ -890,16 +933,34 @@
       node)))
 
 (defn- make-bb-write-event
-  "Create a tick-scoped blackboard write event (isolated per execution)."
-  [_event-store sheet-id tick-id key value _blackboard]
-  (->event
-   {:type :sheet/execution-value-written
-    :tags #{[:sheet sheet-id]
-            [:tick tick-id]}
-    :body {:tick-id tick-id
-           :sheet-id sheet-id
-           :key key
-           :value value}}))
+  "Create a tick-scoped blackboard write event (isolated per execution).
+
+   `attribution` is an optional {:node-id _ :exec-context _} naming the node
+   EXECUTION this write belongs to. It matters most for map-each item writes:
+   the parent emits them before starting each child, and all iterations share
+   one blackboard key, so without attribution a consumer cannot tell which
+   iteration a given item write was for — and the blackboard slot itself only
+   ever holds the most recent one. With it, each item write is addressable by
+   the same [node-id exec-context] identity every other write uses."
+  ([sheet-id tick-id key value]
+   (make-bb-write-event sheet-id tick-id key value nil))
+  ([sheet-id tick-id key value attribution]
+   (->event
+    {:type :sheet/execution-value-written
+     :tags #{[:sheet sheet-id]
+             [:tick tick-id]}
+     :body (cond-> {:tick-id tick-id
+                    :sheet-id sheet-id
+                    :key key
+                    :value value}
+             (:node-id attribution) (assoc :node-id (:node-id attribution))
+             (seq (:exec-context attribution))
+             (assoc :exec-context (:exec-context attribution))
+             ;; Direction matters. A map-each child often reads AND writes the
+             ;; same item key, so "attributed to execution E" is ambiguous
+             ;; without it: is this the value E was given, or the value E
+             ;; produced? :input-seed? marks the former.
+             (:input-seed? attribution) (assoc :input-seed? true))})))
 
 ;; =============================================================================
 ;; Tick Execution Processor
@@ -916,25 +977,20 @@
         nodes-by-id (:nodes-by-id tick-ctx)
         root-node (when root-id (get nodes-by-id root-id))]
     (when root-node
-      (let [blackboard (:blackboard tick-ctx)
-            inputs (if (= :leaf (:type root-node))
-                     (reduce (fn [acc k]
-                               (if-let [entry (get blackboard k)]
-                                 (assoc acc k (:value entry))
-                                 acc))
-                             {}
-                             (:reads root-node))
-                     {})]
-        {:result/events
-         [(->event
-           {:type :sheet/node-execution-started
-            :tags #{[:sheet sheet-id]
-                    [:node root-id]
-                    [:tick tick-id]}
-            :body {:sheet-id sheet-id
-                   :tick-id tick-id
-                   :node-id root-id
-                   :inputs inputs}})]}))))
+      ;; :inputs carries only what cannot be resolved from the tick
+      ;; blackboard — execution context and map-each item overrides. The
+      ;; root's declared reads are already in the blackboard and
+      ;; execute-leaf-node resolves them there.
+      {:result/events
+       [(->event
+         {:type :sheet/node-execution-started
+          :tags #{[:sheet sheet-id]
+                  [:node root-id]
+                  [:tick tick-id]}
+          :body {:sheet-id sheet-id
+                 :tick-id tick-id
+                 :node-id root-id
+                 :inputs {}}})]})))
 
 ;; =============================================================================
 ;; Node Execution Processor
@@ -953,44 +1009,13 @@
 ;; Input Profile Computation (deep module — pure function, testable in isolation)
 ;; =============================================================================
 
-(defn- profile-value
-  "Profile a single value's shape. Returns a map of size/density indicators.
-   Pure function — no side effects, deterministic."
-  [v]
-  (cond
-    (string? v)
-    {:type :string
-     :length (count v)
-     :word-count (count (clojure.string/split v #"\s+"))
-     :line-count (count (clojure.string/split-lines v))}
+(def profile-value
+  "See core.profile — extracted so the command side can profile too."
+  profile/profile-value)
 
-    (sequential? v)
-    {:type :vector
-     :length (count v)}
+(def profile-values profile/profile-values)
 
-    (map? v)
-    {:type :map
-     :length (count v)}
-
-    :else
-    {:type :other
-     :length (count (str v))}))
-
-(defn compute-input-profile
-  "Given a node's :reads list and a blackboard, build an input-profile map
-   keyed by read key. Each value is a map of size/density indicators
-   (see profile-value).
-
-   Pure function — testable in isolation."
-  [reads blackboard]
-  (reduce
-    (fn [acc k]
-      (let [v (get-in blackboard [k :value])]
-        (if (nil? v)
-          acc
-          (assoc acc k (profile-value v)))))
-    {}
-    (or reads [])))
+(def compute-input-profile profile/compute-input-profile)
 
 ;; Per-read-value cap for trace :inputs capture. A grounding judge needs enough
 ;; of each read value to verify the answer was built from it — not megabytes.
@@ -1007,6 +1032,37 @@
     (str (subs v 0 max-trace-input-chars)
          "\n…[truncated " (- (count v) max-trace-input-chars) " chars]")
     v))
+
+(defn read-sources
+  "For each of a node's declared :reads, the id of the write event that
+   produced the value the node is about to see: {read-key event-id}.
+
+   Returns {} when `exec-context` is non-empty — i.e. inside a map-each
+   iteration. The blackboard holds ONE :source-event-id per key, and
+   concurrent iterations sharing the item key clobber it, so any id captured
+   here would name an arbitrary iteration's write. The iteration's own
+   exec-context is the reliable identity and travels on both the completion
+   and the item write; recording a plausible-but-wrong id alongside it is
+   worse than recording nothing, because a consumer would trust it.
+
+   Recorded on the completion event so a consumer can rehydrate the node's
+   inputs EXACTLY. Resolving a read by key name alone yields the last write
+   to that key in the tick, which — when a key is written more than once —
+   can be a value produced after this node had already finished.
+
+   Keys with no entry are ones seeded into the tick rather than written
+   during it (they have no write event); consumers fall back to the tick's
+   seeded inputs for those. Pure function — testable in isolation."
+  ([reads blackboard] (read-sources reads blackboard nil))
+  ([reads blackboard exec-context]
+   (if (seq exec-context)
+     {}
+     (reduce (fn [acc k]
+               (if-let [src (get-in blackboard [k :source-event-id])]
+                 (assoc acc k src)
+                 acc))
+             {}
+             (or reads [])))))
 
 (defn extract-read-inputs
   "Build the {read-key -> value} map a node actually read from the blackboard,
@@ -1044,8 +1100,13 @@
         tick-id (:tick-id event)
         node-id (:node-id event)
         event-inputs (:inputs event)
-        nodes-by-id (resolve-nodes-by-id context sheet-id tick-id)
-        overrides (resolve-instruction-overrides context tick-id)
+        ;; ONE projection for the whole handler. Every
+        ;; :sheet/tick-execution-contexts projection decodes the tick's cached
+        ;; blob, and this fn used to take five of them (nodes-by-id, overrides,
+        ;; blackboard, tool-context, budget) for a single leaf.
+        tick-ctx (rm/get-tick-execution-context context tick-id)
+        nodes-by-id (:nodes-by-id tick-ctx)
+        overrides (:instruction-overrides tick-ctx)
         node (-> (get nodes-by-id node-id)
                  (apply-instruction-override overrides)
                  ;; R-Inject: leaves don't carry :r05-classifier (only the
@@ -1054,7 +1115,14 @@
                  ;; gives the pipeline a single context-prepend contract.
                  (apply-r05-classifier-context context))]
     (when (= :leaf (:type node))
-      (let [raw-blackboard (resolve-blackboard context sheet-id tick-id)
+      ;; Hydrate only what this leaf declared it reads. gather-inputs,
+      ;; extract-read-inputs and compute-input-profile all restrict themselves
+      ;; to (:reads node); read-sources needs only :source-event-id, which is
+      ;; metadata. Order matters: hydrate FIRST, then overlay event-inputs —
+      ;; a map-each item value arrives on the started event and must win over
+      ;; whatever the shared item key resolves to.
+      (let [raw-blackboard (hydrate-values context tick-id (:blackboard tick-ctx)
+                                           (or (:reads node) []))
             ;; Merge event inputs into blackboard (e.g., map-each item values)
             blackboard (reduce (fn [bb [k v]]
                                  (if (and (keyword? k) (not (= (namespace k) (namespace ::_))))
@@ -1069,7 +1137,7 @@
             ;; unchanged context (no behavior change for non-coding leaves).
             ;; Works at any depth: composites resolve leaves through the same
             ;; per-tick context.
-            tool-context (:tool-context (rm/get-tick-execution-context context tick-id))
+            tool-context (:tool-context tick-ctx)
             ;; SL-B5: thread the streaming correlation keys onto the context
             ;; handed to execute-leaf -> execute-code. A long-lived :code node
             ;; (the windowed reconcile) that makes durable progress via STORE
@@ -1106,7 +1174,7 @@
                              (assoc :map-each {:parent (::map-each-parent exec-context)
                                                :index (::map-each-index exec-context)}))))]
         ;; Check budget before execution (only if budget set and this is an LLM call)
-        (if-let [exceeded (and is-llm-call? (check-llm-budget context tick-id))]
+        (if-let [exceeded (and is-llm-call? (check-llm-budget tick-ctx tick-id))]
           ;; Budget exceeded - fail immediately
           (cp/process-command
             (assoc context :command
@@ -1184,6 +1252,11 @@
                                 :sheet-id sheet-id
                                 :tick-id tick-id
                                 :node-id node-id
+                                ;; C-2a-2: the per-node-type rolling-metrics
+                                ;; aggregator is (if-let [nt (:node-type event)] ...),
+                                ;; so omitting this silently drops the execution
+                                ;; from the metric rather than failing.
+                                :node-type (:type node)
                                 :status status
                                 :writes (normalize-output-keys (or outputs {}))}
                          duration-ms (assoc :duration-ms duration-ms)
@@ -1197,7 +1270,23 @@
                          ;; <node-id>) can retrieve the full text for diagnosis.
                          (and (= :failure status) raw-response)
                          (assoc :raw-response raw-response)
-                         (seq exec-context) (assoc :inputs exec-context)
+                         ;; The only place a leaf's reads are observed —
+                         ;; node-execution-started does not inline them. Omitting
+                         ;; this leaves the trace with no :read-keys and grounding
+                         ;; judges scoring against {}. complete-node-execution
+                         ;; reduces these to :read-keys + :input-profile before
+                         ;; they reach the event, so it costs no storage.
+                         :always
+                         (as-> cmd
+                               (let [reads (extract-read-inputs (:reads node) blackboard)]
+                                 (cond-> cmd
+                                   (or (seq exec-context) (seq reads))
+                                   (assoc :inputs (merge exec-context reads))
+                                   ;; Which write each read resolved to, so
+                                   ;; rehydration is an exact lookup rather than
+                                   ;; a last-write-wins guess on the key name.
+                                   (seq reads)
+                                   (assoc :read-sources (read-sources (:reads node) blackboard exec-context)))))
                          (seq usage) (assoc :usage usage))))
               ;; ALSO emit the RLM-specific learning-signal event when an LLM
               ;; call has usage. Carries a precomputed structured node-path
@@ -1243,6 +1332,7 @@
                           :sheet-id sheet-id
                           :tick-id tick-id
                           :node-id node-id
+                          :node-type (:type node)
                           :status :blocked
                           :writes {}
                           :block-payload (block/block-payload t)}))
@@ -1270,24 +1360,32 @@
         tick-id (:tick-id event)
         node-id (:node-id event)
         event-inputs (:inputs event)
-        nodes-by-id (resolve-nodes-by-id context sheet-id tick-id)
-        overrides (resolve-instruction-overrides context tick-id)
-        node (-> (get nodes-by-id node-id)
-                 (apply-instruction-override overrides)
-                 (maybe-auto-classify-and-set-context
-                   (assoc context :sheet-id sheet-id :tick-id tick-id))
-                 ;; R-Inject: replaces the legacy apply-ontology-context
-                 ;; call. The wedge stashes R05's full classifier payload
-                 ;; on :context; this helper prepends a principle-shaped
-                 ;; "Suggested patterns from corpus" block to :instruction
-                 ;; so the model designs trees informed by real corpus
-                 ;; examples (with reasoning + seed :summary guidance).
-                 ;; Pass sheet-id explicitly so the helper can write a
-                 ;; sidecar trace file the bench runner picks up.
-                 (apply-r05-classifier-context
-                   (assoc context :sheet-id sheet-id :tick-id tick-id)))]
-    (when (= :repl-researcher (:type node))
-      (let [raw-blackboard (resolve-blackboard context sheet-id tick-id)
+        ;; ONE projection for the whole handler — see execute-leaf-node.
+        tick-ctx (rm/get-tick-execution-context context tick-id)
+        nodes-by-id (:nodes-by-id tick-ctx)
+        overrides (:instruction-overrides tick-ctx)
+        ;; RR-1 (ADR 0020): the node as it comes off the tick snapshot. The
+        ;; auto-classify wedge + R-Inject used to run HERE, synchronously, on
+        ;; the dispatch thread — contradicting this function's own docstring
+        ;; and letting one slow classify->rerank call (measured live at 302s)
+        ;; hold the thread the todo-processor delivers other node executions
+        ;; on. They now run INSIDE the future below, still ahead of Phase-1
+        ;; prompt assembly. Verified safe: nothing between here and the future
+        ;; reads the wedge's output — the two consumers of `base-node` out
+        ;; here are (:type …) and (:reads …), neither of which the wedge or
+        ;; R-Inject touch (they set :context and prepend to :instruction),
+        ;; and the only other reader of a node's :context,
+        ;; apply-ontology-context, is the legacy path R-Inject replaced (it
+        ;; has no call sites left anywhere in the workspace).
+        base-node (-> (get nodes-by-id node-id)
+                      (apply-instruction-override overrides))]
+    (when (= :repl-researcher (:type base-node))
+      ;; The ONLY site that hydrates everything, and it has to: the RLM
+      ;; sandbox's get-input takes an arbitrary key chosen at runtime by
+      ;; model-authored code, and build-available-variables-section previews
+      ;; every [k v] in the blackboard. There is no declared read set to
+      ;; narrow to. One bulk resolve, on the heaviest node type in the system.
+      (let [raw-blackboard (hydrate-values context tick-id (:blackboard tick-ctx) nil)
             blackboard (reduce (fn [bb [k v]]
                                  (if (and (keyword? k) (not (= (namespace k) (namespace ::_))))
                                    (assoc-in bb [k :value] v)
@@ -1304,7 +1402,7 @@
             ;; answers as hallucinations. We carry these into the completion
             ;; event; assemble-execution-trace prefers them over the (empty)
             ;; started inputs.
-            read-inputs (extract-read-inputs (:reads node) blackboard)]
+            read-inputs (extract-read-inputs (:reads base-node) blackboard)]
         (future
           (try
             ;; C-Loop-3: thread sheet-id / tick-id / cache through to
@@ -1314,7 +1412,26 @@
             ;; descriptions read-model. Without these, mint-behavior!
             ;; throws "requires a command context" and the agent's
             ;; mint call is lost.
-            (let [;; CE-5b FIX B (ADR 0018): read the OPAQUE :tool-context that
+            (let [;; RR-1 (ADR 0020): auto-classify + R-Inject, moved OFF the
+                  ;; dispatch thread into this future — still ahead of Phase-1
+                  ;; prompt assembly, which is the only thing that consumes
+                  ;; them. A slow classify->rerank now costs THIS turn's
+                  ;; latency and nothing else.
+                  wedge-ctx (assoc context :sheet-id sheet-id :tick-id tick-id)
+                  node (-> base-node
+                           (maybe-auto-classify-and-set-context wedge-ctx)
+                           ;; R-Inject: replaces the legacy
+                           ;; apply-ontology-context call. The wedge stashes
+                           ;; R05's full classifier payload on :context; this
+                           ;; helper prepends a principle-shaped "Suggested
+                           ;; patterns from corpus" block to :instruction so
+                           ;; the model designs trees informed by real corpus
+                           ;; examples (with reasoning + seed :summary
+                           ;; guidance). sheet-id rides on wedge-ctx so the
+                           ;; helper can write the sidecar trace file the
+                           ;; bench runner picks up.
+                           (apply-r05-classifier-context wedge-ctx))
+                  ;; CE-5b FIX B (ADR 0018): read the OPAQUE :tool-context that
                   ;; FIX A stored on THIS tick's execution-context read model
                   ;; (the same tick this repl-researcher node runs in) and
                   ;; thread it into the context handed to
@@ -1322,7 +1439,10 @@
                   ;; child tick re-threads it to the emitted leaf. Mirrors
                   ;; execute-leaf-node's read (rm/get-tick-execution-context).
                   ;; Absent -> enriched-context unchanged (backward-compatible).
-                  tool-context (:tool-context (rm/get-tick-execution-context context tick-id))
+                  ;; Taken from the handler's single projection: :tool-context
+                  ;; is written once, on tree-tick-started, so it cannot change
+                  ;; between dispatch and this future running.
+                  tool-context (:tool-context tick-ctx)
                   enriched-context (cond-> (assoc context
                                                   :sheet-id sheet-id
                                                   :tick-id tick-id
@@ -1426,6 +1546,11 @@
                          ;; map-each correlation intact.
                          (or (seq read-inputs) (seq exec-context))
                          (assoc :inputs (merge read-inputs exec-context))
+                         ;; Which write each read resolved to, so a consumer
+                         ;; rehydrates what this node saw rather than the last
+                         ;; write to that key.
+                         (seq read-inputs)
+                         (assoc :read-sources (read-sources (:reads base-node) blackboard exec-context))
                          ;; WS-2a: a Phase-2 leaf blocked -> the RLM loop
                          ;; short-circuited with :status :blocked + the opaque
                          ;; payload. Carry the payload onto the repl-researcher
@@ -1472,7 +1597,10 @@
         nodes-by-id (resolve-nodes-by-id context sheet-id tick-id)
         node (get nodes-by-id node-id)]
     (when (= :delegate (:type node))
-      (let [raw-blackboard (resolve-blackboard context sheet-id tick-id)
+      ;; A delegate forwards exactly its declared :reads to the target sheet,
+      ;; and extract-read-inputs captures the same set for the trace.
+      (let [raw-blackboard (resolve-blackboard-values context sheet-id tick-id
+                                                      (or (:reads node) []))
             ;; Merge event inputs into blackboard (ORC pattern)
             blackboard (reduce (fn [bb [k v]]
                                  (if (and (keyword? k)
@@ -1549,7 +1677,7 @@
                                 :sheet-id sheet-id
                                 :tick-id tick-id
                                 :node-id node-id
-                                :node-type :delegate
+                                :node-type (:type node)
                                 :status status
                                 :writes (normalize-output-keys outputs)
                                 :duration-ms duration-ms}
@@ -1558,6 +1686,9 @@
                          ;; context; exec-context keys win to keep correlation.
                          (or (seq read-inputs) (seq exec-context))
                          (assoc :inputs (merge read-inputs exec-context))
+                         ;; Exact read provenance — see the leaf path.
+                         (seq read-inputs)
+                         (assoc :read-sources (read-sources read-keys blackboard exec-context))
                          (:error result) (assoc :error (:error result))))))
 
             ;; W6: catch Throwable (not just Exception) so an Error (OOM / stack
@@ -1636,8 +1767,10 @@
     (cond
       ;; Static condition - immediate evaluation
       (= :condition node-type)
-      (let [blackboard (resolve-blackboard context sheet-id tick-id)
-            check (:check node)
+      ;; A static check reads exactly one key — see evaluate-condition-check.
+      (let [check (:check node)
+            blackboard (resolve-blackboard-values context sheet-id tick-id
+                                                  (if-let [k (:key check)] [k] []))
             on-fail (get check :on-fail :failure)
             passed? (if check
                       (evaluate-condition-check check blackboard)
@@ -1659,7 +1792,9 @@
 
       ;; LLM condition - async execution via future
       (= :llm-condition node-type)
-      (let [blackboard (resolve-blackboard context sheet-id tick-id)
+      ;; execute-llm-condition assembles its prompt from (:reads node) only.
+      (let [blackboard (resolve-blackboard-values context sheet-id tick-id
+                                                  (or (:reads node) []))
             provider (:dscloj-provider context)]
         (future
           (try
@@ -1682,6 +1817,7 @@
                                :sheet-id sheet-id
                                :tick-id tick-id
                                :node-id node-id
+                               :node-type (:type node)
                                :status final-status
                                :writes {}}
                         duration-ms (assoc :duration-ms duration-ms)
@@ -1740,28 +1876,12 @@
                       (seq exec-context) (assoc :inputs exec-context))})]}
           ;; Start first child
           (let [first-child-id (first children-ids)
-                first-child (get nodes-by-id first-child-id)
-                raw-blackboard (resolve-blackboard context sheet-id tick-id)
-                ;; Merge event inputs into blackboard (e.g., map-each item values)
-                ;; This ensures items passed from map-each are available to children
-                blackboard (reduce (fn [bb [k v]]
-                                     (if (and (keyword? k)
-                                              (not (= (namespace k) (namespace ::_))))
-                                       (assoc-in bb [k :value] v)
-                                       bb))
-                                   raw-blackboard
-                                   event-inputs)
-                bb-inputs (if (= :leaf (:type first-child))
-                            (reduce (fn [acc k]
-                                      (if-let [entry (get blackboard k)]
-                                        (assoc acc k (:value entry))
-                                        acc))
-                                    {}
-                                    (:reads first-child))
-                            {})
-                ;; Merge execution context with blackboard inputs AND event-inputs
-                ;; Pass event-inputs to children so they can also access map-each items
-                inputs (merge exec-context event-inputs bb-inputs)]
+                ;; Declared reads are not inlined; the child resolves them
+                ;; from the tick blackboard. event-inputs IS forwarded — it
+                ;; carries the map-each item override, which lives on a shared
+                ;; blackboard key and cannot be safely re-resolved under
+                ;; concurrency.
+                inputs (merge exec-context event-inputs)]
             {:result/events
              [(->event
                {:type :sheet/node-execution-started
@@ -1804,31 +1924,21 @@
                              :node-id node-id
                              :status :success}
                       (seq exec-context) (assoc :inputs exec-context))})]}
-          ;; Start ALL children concurrently
-          (let [blackboard (resolve-blackboard context sheet-id tick-id)]
-            {:result/events
-             (vec
-              (for [child-id children-ids]
-                (let [child (get nodes-by-id child-id)
-                      bb-inputs (if (= :leaf (:type child))
-                                  (reduce (fn [acc k]
-                                            (if-let [entry (get blackboard k)]
-                                              (assoc acc k (:value entry))
-                                              acc))
-                                          {}
-                                          (:reads child))
-                                  {})
-                      ;; Merge execution context with blackboard inputs
-                      inputs (merge exec-context bb-inputs)]
-                  (->event
-                   {:type :sheet/node-execution-started
-                    :tags #{[:sheet sheet-id]
-                            [:node child-id]
-                            [:tick tick-id]}
-                    :body {:sheet-id sheet-id
-                           :tick-id tick-id
-                           :node-id child-id
-                           :inputs inputs}}))))}))))))
+          ;; Start ALL children concurrently. Declared reads are not inlined
+          ;; (see execute-tree-tick); with N children that would store N copies
+          ;; of every value they share.
+          {:result/events
+           (vec
+            (for [child-id children-ids]
+              (->event
+               {:type :sheet/node-execution-started
+                :tags #{[:sheet sheet-id]
+                        [:node child-id]
+                        [:tick tick-id]}
+                :body {:sheet-id sheet-id
+                       :tick-id tick-id
+                       :node-id child-id
+                       :inputs exec-context}})))})))))
 
 ;; =============================================================================
 ;; Child Completion Handler
@@ -1915,7 +2025,10 @@
         tick-id (:tick-id event)
         child-id (:node-id event)
         child-status (:status event)
-        child-writes (:writes event)  ;; Capture writes from completed child
+        ;; Resolved from the write log: the completion event carries only
+        ;; :write-keys. Needed to keep a map-each iteration's sequence chained
+        ;; to its own values — see the :inputs note in the :sequence branch.
+        child-writes (value-log/resolve-writes event-store (:tenant-id context) tick-id event)
         event-inputs (:inputs event)
         exec-context (extract-execution-context event-inputs)
         nodes-by-id (resolve-nodes-by-id context sheet-id tick-id)
@@ -1925,14 +2038,7 @@
       (let [parent (get nodes-by-id parent-id)
             siblings (:children-ids parent)
             child-index (.indexOf (vec siblings) child-id)
-            next-child-id (get (vec siblings) (inc child-index))
-            blackboard (resolve-blackboard context sheet-id tick-id)
-            ;; Merge child's writes into blackboard - handles race condition where
-            ;; read model hasn't yet processed the execution-value-written events
-            blackboard-with-writes (reduce (fn [bb [k v]]
-                                             (assoc-in bb [k :value] v))
-                                           blackboard
-                                           child-writes)]
+            next-child-id (get (vec siblings) (inc child-index))]
         (case (:type parent)
           :sequence
           (cond
@@ -1943,21 +2049,22 @@
             (#{:success :tree-generated :partial} child-status)
             (if next-child-id
               ;; Continue to next child
-              (let [next-child (get nodes-by-id next-child-id)
-                    next-index (inc child-index)
+              (let [next-index (inc child-index)
                     total-children (count siblings)
-                    bb-inputs (if (= :leaf (:type next-child))
-                                (reduce (fn [acc k]
-                                          (if-let [entry (get blackboard-with-writes k)]
-                                            (assoc acc k (:value entry))
-                                            acc))
-                                        {}
-                                        (:reads next-child))
-                                {})
-                    ;; Merge execution context with blackboard inputs AND child writes
-                    ;; Child writes are needed for non-leaf nodes (map-each, etc.) that
-                    ;; read from the blackboard - ensures they see the previous child's outputs
-                    inputs (merge exec-context bb-inputs child-writes)]
+                    ;; Declared reads are not inlined — the next child resolves
+                    ;; them from the tick blackboard, which is
+                    ;; read-your-own-write.
+                    ;;
+                    ;; The completing child's writes ARE inlined inside a
+                    ;; map-each iteration. Concurrent iterations share one
+                    ;; blackboard slot per key, so by the time the next step in
+                    ;; this iteration runs another iteration may have
+                    ;; overwritten it; read-your-own-write does not help when
+                    ;; the value belongs to a different iteration. Bounded to
+                    ;; one node's outputs, and only inside map-each.
+                    inputs (if (seq exec-context)
+                             (merge exec-context child-writes)
+                             exec-context)]
                 {:result/events
                  [;; Emit sequence progress event
                   (->event
@@ -2003,8 +2110,13 @@
                                   :sheet-id sheet-id
                                   :tick-id tick-id
                                   :node-id parent-id
+                                  :node-type (:type parent)
                                   :status final-status
-                                  :writes (or (:writes event) {})}  ;; Propagate writes, default to empty map
+                                  ;; Propagate the child's writes so the parent's
+                                  ;; completion reports them. Resolved from the
+                                  ;; write log; the event carries only keys now.
+                                  :writes (value-log/resolve-writes
+                                            event-store (:tenant-id context) tick-id event)}
                            (seq exec-context) (assoc :inputs exec-context))))
                 nil))
 
@@ -2100,17 +2212,10 @@
             (:failure :timeout)
             (if next-child-id
               ;; Continue to next child
-              (let [next-child (get nodes-by-id next-child-id)
-                    bb-inputs (if (= :leaf (:type next-child))
-                                (reduce (fn [acc k]
-                                          (if-let [entry (get blackboard k)]
-                                            (assoc acc k (:value entry))
-                                            acc))
-                                        {}
-                                        (:reads next-child))
-                                {})
-                    ;; Merge execution context with blackboard inputs
-                    inputs (merge exec-context bb-inputs)]
+              ;; Declared reads not inlined (see the :sequence branch). A
+              ;; fallback retries siblings against the same inputs, so inlining
+              ;; would store one copy per attempt.
+              (let [inputs exec-context]
                 {:result/events
                  [(->event
                    {:type :sheet/node-execution-started
@@ -2284,7 +2389,10 @@
             max-concurrency (or (:max-concurrency node) 1)
             children-ids (:children-ids node)
             child-id (first children-ids) ;; map-each has exactly one child subtree
-            blackboard (resolve-blackboard context sheet-id tick-id)
+            ;; Only the source key needs a value here — it IS the iteration
+            ;; list. Everything else this handler uses is node config.
+            blackboard (resolve-blackboard-values context sheet-id tick-id
+                                                  [source-key])
             ;; Check event inputs first (may contain writes from previous sequence child),
             ;; then fall back to blackboard. This handles race condition where read model
             ;; hasn't yet processed the execution-value-written events.
@@ -2302,13 +2410,14 @@
               :body {:sheet-id sheet-id
                      :tick-id tick-id
                      :node-id node-id
+                     :node-type :map-each
                      :status :failure
                      :error (str "Source key '" source-key "' is not a list")}})]}
 
           (empty? source-list)
           ;; Empty list - succeed with empty results
           {:result/events
-           [(make-bb-write-event event-store sheet-id tick-id output-key [] blackboard)
+           [(make-bb-write-event sheet-id tick-id output-key [])
             (->event
              {:type :sheet/node-execution-completed
               :tags #{[:sheet sheet-id]
@@ -2317,12 +2426,13 @@
               :body {:sheet-id sheet-id
                      :tick-id tick-id
                      :node-id node-id
+                     :node-type :map-each
                      :status :success}})]}
 
           (not child-id)
           ;; No child subtree - succeed with original list
           {:result/events
-           [(make-bb-write-event event-store sheet-id tick-id output-key (vec source-list) blackboard)
+           [(make-bb-write-event sheet-id tick-id output-key (vec source-list))
             (->event
              {:type :sheet/node-execution-completed
               :tags #{[:sheet sheet-id]
@@ -2331,6 +2441,7 @@
               :body {:sheet-id sheet-id
                      :tick-id tick-id
                      :node-id node-id
+                     :node-type :map-each
                      :status :success}})]}
 
           :else
@@ -2376,7 +2487,14 @@
                        child (get nodes-by-id child-id)]
                    ;; Emit blackboard write for item BEFORE starting child
                    ;; This ensures all children in a sequence can read the item
-                   [(make-bb-write-event event-store sheet-id tick-id item-key item blackboard)
+                   ;; Attributed to the ITERATION that will read it, so a
+                   ;; consumer can tell iteration i's item from iteration j's.
+                   ;; The shared blackboard slot cannot — it holds one value.
+                   [(make-bb-write-event sheet-id tick-id item-key item
+                                         {:node-id child-id
+                                          :input-seed? true
+                                          :exec-context {::map-each-index idx
+                                                         ::map-each-parent node-id}})
                     (->event
                      {:type :sheet/node-execution-started
                       :tags #{[:sheet sheet-id]
@@ -2401,7 +2519,16 @@
         completing-node-id (:node-id event)
         child-status (:status event)
         inputs (:inputs event)
-        writes (:writes event)
+        ;; One read of the tick's events, reused for every resolution below.
+        ;; This used to be a resolve-writes call that read the tick and threw
+        ;; the events away, so holding them costs nothing extra.
+        tick-events (value-log/read-tick-events event-store (:tenant-id context) tick-id)
+        ;; This iteration's writes, resolved from the canonical write log by
+        ;; (node-id, exec-context). Attribution matters here more than
+        ;; anywhere else: with max-concurrency > 1 several iterations of the
+        ;; same child node-id race on the SAME item key, so resolving by key
+        ;; alone would give every iteration whichever value landed last.
+        writes (value-log/writes-for tick-events event)
         ;; Check if this is a map-each child
         map-each-parent-id (get inputs ::map-each-parent)
         item-index (get inputs ::map-each-index)]
@@ -2417,20 +2544,47 @@
                 item (nth items item-index)
                 ;; When child is a composite (sequence/fallback), writes may be empty.
                 ;; In that case, read all non-special keys from the blackboard.
-                effective-writes (if (seq writes)
-                                   writes
-                                   ;; Composite child - read from blackboard
-                                   (let [blackboard (resolve-blackboard context sheet-id tick-id)
-                                         source-key (:source-key state)]
-                                     (reduce-kv
-                                      (fn [acc k v]
-                                        (if (and (keyword? k)
-                                                 (not (#{item-key source-key output-key} k))
-                                                 (not (= (namespace k) (namespace ::_))))
-                                          (assoc acc k (:value v))
-                                          acc))
-                                      {}
-                                      blackboard)))
+                effective-writes
+                (let [source-key (:source-key state)
+                      special? #{item-key source-key output-key}]
+                  (or
+                   (not-empty writes)
+                   ;; Composite child: the direct child produced no attributed
+                   ;; writes because the real writers are its DESCENDANTS.
+                   ;; Every node inside one iteration shares that iteration's
+                   ;; exec-context — execute-composite-node forwards :inputs to
+                   ;; its children and complete-node-execution stamps the
+                   ;; namespaced subset onto each write — so keying on the
+                   ;; iteration finds them at any depth.
+                   ;;
+                   ;; This also FIXES a concurrency bug: the previous fallback
+                   ;; swept the shared blackboard, so with max-concurrency > 1
+                   ;; every iteration saw whatever the others had just written.
+                   (not-empty
+                    (reduce-kv (fn [acc k v] (if (special? k) acc (assoc acc k v)))
+                               {}
+                               (get (value-log/writes-by-iteration tick-events)
+                                    {::map-each-index item-index
+                                     ::map-each-parent map-each-parent-id}
+                                    {})))
+                   ;; Conservative fallback, for an iteration that genuinely
+                   ;; wrote nothing anywhere: reproduce the old whole-blackboard
+                   ;; sweep, built from the events already in hand rather than
+                   ;; from the read model.
+                   (let [latest (merge (value-log/seeded-values
+                                        (value-log/tick-started-event
+                                         event-store (:tenant-id context) tick-id))
+                                       (value-log/latest-values tick-events))]
+                     (reduce-kv
+                      (fn [acc k v]
+                        (if (and (keyword? k)
+                                 (not (special? k))
+                                 (not (= (namespace k) (namespace ::_))))
+                          (assoc acc k v)
+                          acc))
+                      {}
+                      latest))
+                   {}))
                 ;; Create result from writes
                 computed-result (if (= :success child-status)
                                   (let [updated-item (get effective-writes item-key item)
@@ -2493,8 +2647,7 @@
                                                    :in-flight in-flight-after-start)))))))))
                 act @action
                 total-items (count items)
-                nodes-by-id (resolve-nodes-by-id context sheet-id tick-id)
-                blackboard (resolve-blackboard context sheet-id tick-id)]
+                nodes-by-id (resolve-nodes-by-id context sheet-id tick-id)]
             (case (:type act)
               :complete
               ;; D-008: classify the map-each outcome using the pure deep module.
@@ -2515,6 +2668,7 @@
                     completion-body (cond-> {:sheet-id sheet-id
                                              :tick-id tick-id
                                              :node-id map-each-parent-id
+                                             :node-type :map-each
                                              :status status}
                                       summary (assoc :partial-summary summary))]
                 {:result/events
@@ -2523,7 +2677,7 @@
                     :tags #{[:sheet sheet-id] [:node map-each-parent-id] [:tick tick-id]}
                     :body {:sheet-id sheet-id :tick-id tick-id :node-id map-each-parent-id
                            :item-index (:completed-count act) :total-items total-items}})
-                  (make-bb-write-event event-store sheet-id tick-id output-key into-value blackboard)
+                  (make-bb-write-event sheet-id tick-id output-key into-value)
                   (->event
                    {:type :sheet/node-execution-completed
                     :tags #{[:sheet sheet-id] [:node map-each-parent-id] [:tick tick-id]}
@@ -2539,7 +2693,13 @@
                     :body {:sheet-id sheet-id :tick-id tick-id :node-id map-each-parent-id
                            :item-index (:completed-count act) :total-items total-items}})
                   ;; Write item to blackboard so children in sequence can read it
-                  (make-bb-write-event event-store sheet-id tick-id item-key next-item blackboard)
+                  ;; Attributed to the iteration that will read it — see the
+                  ;; batch-dispatch site above.
+                  (make-bb-write-event sheet-id tick-id item-key next-item
+                                       {:node-id child-id
+                                        :input-seed? true
+                                        :exec-context {::map-each-index (:next-index act)
+                                                       ::map-each-parent map-each-parent-id}})
                   (->event
                    {:type :sheet/node-execution-started
                     :tags #{[:sheet sheet-id] [:node child-id] [:tick tick-id]}
@@ -2573,6 +2733,26 @@
 
 ;; Maximum iterations to prevent infinite loops
 (def ^:dynamic *max-tick-iterations* 10)
+
+(defn- tick-written-keys
+  "The set of blackboard keys this tick actually wrote, read from its
+   :sheet/execution-value-written events — the canonical record of every
+   write.
+
+   Returns nil when the set cannot be determined (no event store, or the
+   read threw). Callers MUST treat nil as \"include every key\" so that a
+   read failure degrades to the previous whole-blackboard behavior rather
+   than silently dropping a caller's outputs."
+  [event-store tenant-id tick-id]
+  (try
+    (when event-store
+      (into #{}
+            (map :key)
+            (es/read event-store
+                     (cond-> {:types #{:sheet/execution-value-written}
+                              :tags #{[:tick tick-id]}}
+                       tenant-id (assoc :tenant-id tenant-id)))))
+    (catch Exception _ nil)))
 
 (defn complete-tree-tick
   "When the root node completes, complete the tree tick.
@@ -2642,13 +2822,22 @@
                                      (>= current-iteration max-ticks))
                              :failure
                              status)
-              ;; For tick-scoped executions, gather outputs from isolated blackboard
-              outputs (when tick-ctx
-                        (let [bb (:blackboard (rm/get-tick-execution-context context tick-id))]
-                          (reduce-kv (fn [acc k entry]
-                                       (assoc acc k (:value entry)))
-                                     {}
-                                     bb)))]
+              ;; Only the keys this tick WROTE, not the whole blackboard. A
+              ;; tick is seeded with its caller's working set, so echoing every
+              ;; seeded key back out re-stores values the tick never touched.
+              ;; Callers still see the full blackboard —
+              ;; deliver-execution-result rehydrates it from the
+              ;; tick-execution-context read model.
+              output-keys (when tick-ctx
+                            (let [bb (:blackboard tick-ctx)
+                                  written (tick-written-keys event-store
+                                                             (:tenant-id context)
+                                                             tick-id)]
+                              (vec (for [[k _] bb
+                                         ;; nil written-set => could not be
+                                         ;; determined => name every key.
+                                         :when (or (nil? written) (contains? written k))]
+                                     k))))]
           {:result/events
            [(->event
              {:type :sheet/tree-tick-completed
@@ -2658,7 +2847,7 @@
                              :tick-id tick-id
                              :iteration current-iteration
                              :root-status final-status}
-                      outputs (assoc :outputs outputs)
+                      output-keys (assoc :output-keys output-keys)
                       ;; WS-2a: carry the opaque payload when the tree blocked.
                       (= :blocked final-status) (assoc :block-payload block-payload)
                       error (assoc :error error))})]})))))
@@ -2699,38 +2888,47 @@
             started-event (first (filter #(= :sheet/tree-tick-started (:event/type %))
                                          tick-events))
             start-ts (some-> started-event :event/timestamp)
-            ;; Query completions across tick-ids (parent + any child sheets
-            ;; spawned during Phase 2) — but CURSOR-BOUNDED to this tick's
-            ;; lifetime via :after = the tree-tick-started event id (event
-            ;; ids are UUIDv7, so id order is time order and the store skips
-            ;; earlier events without decoding them). Without the cursor
-            ;; this read decodes EVERY completion the tenant ever recorded,
-            ;; on EVERY tick delivery, BEFORE the completion promise is
-            ;; delivered — on a multi-source accretion store that is
-            ;; minutes-to-hours of CPU and the waiting deref burns its whole
-            ;; budget (the 2026-07 pseo survey-hang root cause). The
-            ;; timestamp filter below stays as the semantic guard.
-            all-completions (into [] (es/read event-store
-                                      (cond-> {:types #{:sheet/node-execution-completed}}
-                                        tenant-id (assoc :tenant-id tenant-id)
-                                        started-event (assoc :after (:event/id started-event)))))]
-        (->> all-completions
-             (filter (fn [ev]
-                       (let [ts (:event/timestamp ev)]
-                         (or (nil? start-ts)
-                             (.isAfter ^java.time.OffsetDateTime ts start-ts)
-                             (.isEqual ^java.time.OffsetDateTime ts start-ts)))))
+            ;; Query completions + the write events they reference across
+            ;; tick-ids (parent + any child sheets spawned during Phase 2).
+            ;; The completion carries only :write-keys, so the values come
+            ;; from the canonical write log (:sheet/execution-value-written).
+            ;; CURSOR-BOUNDED to this tick's lifetime via :after = the
+            ;; tree-tick-started event id (event ids are UUIDv7, so id order
+            ;; is time order and the store skips earlier events without
+            ;; decoding them). Without the cursor this read decodes EVERY
+            ;; completion the tenant ever recorded, on EVERY tick delivery,
+            ;; BEFORE the completion promise is delivered — on a multi-source
+            ;; accretion store that is minutes-to-hours of CPU and the waiting
+            ;; deref burns its whole budget (the 2026-07 pseo survey-hang root
+            ;; cause). The timestamp filter below stays as the semantic guard.
+            all-events (into [] (es/read event-store
+                                  (cond-> {:types #{:sheet/node-execution-completed
+                                                    :sheet/execution-value-written}}
+                                    tenant-id (assoc :tenant-id tenant-id)
+                                    started-event (assoc :after (:event/id started-event)))))
+            in-window? (fn [ev]
+                         (let [ts (:event/timestamp ev)]
+                           (or (nil? start-ts)
+                               (.isAfter ^java.time.OffsetDateTime ts start-ts)
+                               (.isEqual ^java.time.OffsetDateTime ts start-ts))))
+            in-window-events (filterv in-window? all-events)]
+        (->> all-events
+             (filter #(= :sheet/node-execution-completed (:event/type %)))
+             (filter in-window?)
              (sort-by :event/timestamp)
              (mapv (fn [ev]
-                     (cond-> {:node-id (:node-id ev)
-                              :sheet-id (:sheet-id ev)
-                              :tick-id (:tick-id ev)
-                              :status (:status ev)
-                              :timestamp (:event/timestamp ev)}
-                       (:inputs ev) (assoc :inputs (:inputs ev))
-                       (:writes ev) (assoc :writes (:writes ev))
-                       (:usage ev) (assoc :usage (:usage ev))
-                       (:duration-ms ev) (assoc :duration-ms (:duration-ms ev))))))))
+                     (let [writes (value-log/writes-for in-window-events ev)]
+                       (cond-> {:node-id (:node-id ev)
+                                :sheet-id (:sheet-id ev)
+                                :tick-id (:tick-id ev)
+                                :status (:status ev)
+                                :timestamp (:event/timestamp ev)}
+                         (:inputs ev) (assoc :inputs (:inputs ev))
+                         ;; Keyed by (node-id, exec-context) so map-each
+                         ;; iterations stay distinct.
+                         (seq writes) (assoc :writes writes)
+                         (:usage ev) (assoc :usage (:usage ev))
+                         (:duration-ms ev) (assoc :duration-ms (:duration-ms ev)))))))))
     (catch Exception _ [])))
 
 (defn- aggregate-tick-by-node
@@ -2808,10 +3006,29 @@
    re-tick signals, not final results. The final delivery happens when
    the tree completes with :success/:failure, or when max iterations
    is hit (complete-tree-tick converts :running to :failure)."
-  [{:keys [event event-store tenant-id]}]
+  [{:keys [event event-store tenant-id] :as context}]
   (let [tick-id (:tick-id event)
         root-status (:root-status event)
-        outputs (:outputs event)
+        ;; complete-tree-tick stores only the keys this tick wrote, so the
+        ;; full blackboard is rehydrated here from the tick-execution-context
+        ;; read model. Falls back to the event's own :outputs for legacy ticks
+        ;; dispatched without an execution snapshot.
+        ;; The caller is owed the tick's END STATE, so this resolves straight
+        ;; from the log rather than through the read model. Delivery is the one
+        ;; place that must not depend on how far the projection has caught up:
+        ;; a node's writes are appended atomically with its completion, so the
+        ;; log is complete by the time we see tree-tick-completed, while the
+        ;; cache can still be catching up under concurrent projections — which
+        ;; would silently drop a key from the caller's :outputs.
+        ;;
+        ;; The cached key set is still unioned in, so a declared-but-unwritten
+        ;; key is reported as nil rather than going missing, as before.
+        ;;
+        ;; MUST run before forget-tick! below, which drops the memoized seeds.
+        outputs (or (when-let [bb (rm/get-tick-blackboard context tick-id)]
+                      (merge (zipmap (keys bb) (repeat nil))
+                             (value-log/final-values event-store tenant-id tick-id)))
+                    (:outputs event))
         error (:error event)
         ;; WS-2a: the opaque block payload, present on a :blocked tree tick.
         block-payload (:block-payload event)]
@@ -2832,6 +3049,8 @@
         ;; Clean up budget and usage tracking for this tick
         (clear-llm-count! tick-id)
         (clear-tick-usage! tick-id)
+        ;; Safe here and not before: `outputs` above was already resolved.
+        (value-log/forget-tick! tick-id)
         (runtime/deliver-completion! tick-id
           (cond-> {:status (case root-status
                              :success :success
@@ -2877,7 +3096,10 @@
        :error "tick cancelled"
        :cancelled? true
        :outputs {}
-       :trace-id tick-id}))
+       :trace-id tick-id})
+    ;; A cancelled tick never reaches deliver-execution-result, so its seed
+    ;; memo would otherwise be retained for the life of the process.
+    (value-log/forget-tick! tick-id))
   nil)
 
 ;; =============================================================================
@@ -2942,28 +3164,88 @@
             started-event (first (filter #(= :sheet/tree-tick-started (:event/type %)) tick-events))
             started-at (when started-event (:event/timestamp started-event))
             completed-at (:event/timestamp event)
-            ;; RB-2b: the trace-level :input-snapshot/:output-snapshot are NOT
-            ;; inlined here anymore — each was a full copy of the tick
-            ;; blackboard (~28 MB/event on ontology builds), redundant with
-            ;; durable events. The detail queries reconstruct them on demand:
-            ;; :output-snapshot from the tick's final :sheet/tree-tick-completed
-            ;; :outputs, :input-snapshot via tracing/blackboard-snapshot over
-            ;; the same tick-execution-context blackboard read here.
-            ;; Correlate node-execution-started and completed events into
-            ;; light-metadata node traces. RB-2a: full :inputs/:outputs are NOT
-            ;; inlined here — they stay only in the granular [:tick tick-id]
-            ;; events and are fetched on demand by node-trace-detail.
+            ;; Which keys the tick touched and how big each value was — not
+            ;; the values. :output-snapshot profiles the keys this tick wrote;
+            ;; :input-snapshot profiles the keys it was given and did not
+            ;; write. Values rehydrate via the node-trace-detail query.
+            written-keys (or (tick-written-keys event-store (:tenant-id context) tick-id)
+                             #{})
+            ;; From the projection already bound above. This handler runs on
+            ;; tree-tick-completed, and complete-node-execution appends a
+            ;; node's writes and its completion event in ONE command result,
+            ;; so every write in the tick is visible before we get here.
+            final-bb (or (:blackboard tick-ctx) {})
+            ;; The cached blackboard already carries a :profile per key — it is
+            ;; recorded exactly when there was a value to describe. So trace
+            ;; assembly needs no values at all: it reads the shapes straight
+            ;; off the metadata instead of resolving values only to measure
+            ;; and discard them.
+            snapshot-profile (fn [key-pred]
+                               (reduce-kv (fn [acc k entry]
+                                            (if (and (key-pred k) (some? (:profile entry)))
+                                              (assoc acc k (:profile entry))
+                                              acc))
+                                          {} final-bb))
+            input-snapshot (snapshot-profile #(not (contains? written-keys %)))
+            output-snapshot (snapshot-profile #(contains? written-keys %))
+            ;; Correlate node-execution-started and completed events
             started-events (filter #(= :sheet/node-execution-started (:event/type %)) tick-events)
             completed-events (filter #(= :sheet/node-execution-completed (:event/type %)) tick-events)
-            ;; RB-2a: node traces are light metadata only (no :inputs/:outputs)
-            ;; — those stay in the granular [:tick tick-id] events and are
-            ;; fetched on demand. The honest-grounding preference main's cj
-            ;; workstream applied here at assembly ("prefer the completed
-            ;; event's inputs when they carry real reads" — control-node
-            ;; started events drop a non-leaf child's reads; see
-            ;; extract-read-inputs) now lives in the on-demand path:
-            ;; tracing/node-trace-io.
-            node-traces (build-node-traces nodes-by-id started-events completed-events)
+            ;; Build completed map by node plus execution context. Map-each runs
+            ;; the same child node-id once per item, so keying only by node-id
+            ;; collapses all child completions into whichever event was seen last.
+            completed-by-execution (reduce (fn [acc e]
+                                             (assoc acc (trace-execution-key e) e))
+                                           {}
+                                           completed-events)
+            ;; Build node traces
+            node-traces (vec
+                          (for [started started-events
+                                :let [node-id (:node-id started)
+                                      node (get nodes-by-id node-id)
+                                      completed (get completed-by-execution
+                                                     (trace-execution-key started))]
+                                :when node]
+                            (cond-> {:node-id node-id
+                                     :node-name (:name node)
+                                     :node-type (:type node)
+                                     ;; :node-type and :executor are separate
+                                     ;; axes and consumers need both — a leaf is
+                                     ;; :leaf whether it calls an LLM or runs
+                                     ;; Clojure, and only :executor says which.
+                                     :executor (:executor node)
+                                     :parent-id (:parent-id node)
+                                     ;; A node-id is not unique within a tick —
+                                     ;; map-each runs the same child once per
+                                     ;; item — so this is what makes each entry
+                                     ;; addressable. Same shape
+                                     ;; value-log/execution-key reads off
+                                     ;; lifecycle events.
+                                     :exec-context (trace-execution-context (:inputs started))
+                                     :status (or (:status completed) :unknown)
+                                     :started-at (str (:event/timestamp started))
+                                     :completed-at (when completed (str (:event/timestamp completed)))}
+                              (:duration-ms completed) (assoc :duration-ms (:duration-ms completed))
+                              (:error completed) (assoc :error (:error completed))
+                              ;; Shape, not values — every value here is
+                              ;; already durable in
+                              ;; :sheet/execution-value-written. The
+                              ;; :sheet/node-trace-detail query rehydrates them
+                              ;; on demand; the profiles keep the trace useful
+                              ;; on its own for dashboards and for deciding
+                              ;; what to drill into.
+                              (seq (:write-keys completed))
+                              (assoc :write-keys (:write-keys completed)
+                                     :output-profile (:write-profile completed))
+
+                              ;; Read shape comes straight off the completion
+                              ;; event, which captures reads resolved at
+                              ;; execution time. Control nodes start a non-leaf
+                              ;; child with only the map-each context, so the
+                              ;; started event has no reads to fall back to.
+                              (seq (:read-keys completed))
+                              (assoc :read-keys (:read-keys completed)
+                                     :input-profile (:input-profile completed)))))
             ;; Calculate duration
             duration-ms (if (and started-at completed-at)
                           (- (.toEpochMilli (java.time.Instant/parse (str completed-at)))
@@ -2994,6 +3276,13 @@
                               :completed-at (str (or completed-at (time/now)))
                               :duration-ms duration-ms
                               :status final-status
+                              ;; Storage-amp: the trace-level snapshots are
+                              ;; key -> size-profile (not values). Region-5
+                              ;; assembly computed them from the tick's cached
+                              ;; per-key profiles; the schema requires them, so
+                              ;; pass them (always a map, possibly empty).
+                              :input-snapshot input-snapshot
+                              :output-snapshot output-snapshot
                               :node-traces node-traces}
                        version-number (assoc :version-number version-number)
                        (:error event) (assoc :error (:error event)))))

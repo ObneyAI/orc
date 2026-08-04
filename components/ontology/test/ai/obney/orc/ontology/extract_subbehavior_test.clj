@@ -56,6 +56,20 @@
   (:import [java.io File]
            [java.sql DriverManager]))
 
+;; Storage-amplification test seam: the real per-container child tick blackboard
+;; is METADATA only, with values resolved from the value log via
+;; dsl/value-log-resolve-values. These tests inject per-container child results
+;; by stubbing dsl/get-tick-blackboard to return a value-carrying stub bb
+;; {k {:value v}}; this stub mirrors value-log resolution by reading those
+;; values straight off the stub bb it is handed, so orchestrate-extract-containers
+;; sees the injected drafts exactly as it would resolve real writes.
+(defn- stub-resolve-writes
+  [_es _tenant _tick bb ks]
+  (reduce (fn [m k]
+            (let [v (:value (get bb k))]
+              (if (some? v) (assoc m k v) m)))
+          {} ks))
+
 ;; A real-shaped EB3 model-spec (the CSV CIP/SOC crosswalk shape the live verify
 ;; used; grain-strategy as a keyword — the DT3 value-shape tolerance covers both).
 (def sample-model-spec
@@ -487,7 +501,8 @@
             TOTAL vs the PROCESSED count honestly (no silent truncation)"
     (let [many (mapv #(hash-map :name (str "c" %)) (range 10))
           tick->c (atom {})]
-      (with-redefs [extract/list-source-containers (fn [_] many)
+      (with-redefs [dsl/value-log-resolve-values stub-resolve-writes
+                    extract/list-source-containers (fn [_] many)
                     extract/extract-per-container-sheet-id-for (fn [] (random-uuid))
                     dsl/execute (fn [_ _ inputs & {:keys [tick-id]}]
                                   (swap! tick->c assoc tick-id (:name (get inputs "container")))
@@ -527,7 +542,8 @@
                     {:name "c4" :path "/wb" :sheet "c4" :shape :long-form :roles {:key "k"}}]
           driven (atom [])
           tick->c (atom {})]
-      (with-redefs [extract/list-source-containers (fn [_] raw)
+      (with-redefs [dsl/value-log-resolve-values stub-resolve-writes
+                    extract/list-source-containers (fn [_] raw)
                     extract/extract-per-container-sheet-id-for (fn [] (random-uuid))
                     dsl/execute (fn [_ _ inputs & {:keys [tick-id]}]
                                   (let [c (get inputs "container")]
@@ -569,7 +585,8 @@
     (let [raw (mapv #(hash-map :name (str "c" %)) (range 10))
           driven (atom [])
           tick->c (atom {})]
-      (with-redefs [extract/list-source-containers (fn [_] raw)
+      (with-redefs [dsl/value-log-resolve-values stub-resolve-writes
+                    extract/list-source-containers (fn [_] raw)
                     extract/extract-per-container-sheet-id-for (fn [] (random-uuid))
                     dsl/execute (fn [_ _ inputs & {:keys [tick-id]}]
                                   (let [c (get inputs "container")]
@@ -607,7 +624,8 @@
             BEFORE being forwarded to the per-container child tick — so the AUTHOR
             grounds in real entity types, not the string's characters"
     (let [captured (atom :unset)]
-      (with-redefs [extract/list-source-containers (fn [_] [{:name "sheet1"}])
+      (with-redefs [dsl/value-log-resolve-values stub-resolve-writes
+                    extract/list-source-containers (fn [_] [{:name "sheet1"}])
                     extract/extract-per-container-sheet-id-for (fn [] (random-uuid))
                     dsl/execute (fn [_ _ inputs & _]
                                   (reset! captured (get inputs "model-spec"))
@@ -657,7 +675,8 @@
                       :diagnosis {:value {:root-cause "mis-grounded field access"
                                           :recoverable? false}}}}
           tick->container (atom {})]
-      (with-redefs [extract/list-source-containers
+      (with-redefs [dsl/value-log-resolve-values stub-resolve-writes
+                    extract/list-source-containers
                     (fn [_source] [{:name "c-one"} {:name "c-two"} {:name "c-three"}])
                     extract/extract-per-container-sheet-id-for
                     (fn [] (random-uuid))
@@ -965,7 +984,8 @@
                 :relationship-drafts {:value []}
                 :extraction-report {:value {:rows-streamed 10 :rows-errored 0}}}}
           tick->c (atom {})]
-      (with-redefs [extract/list-source-containers
+      (with-redefs [dsl/value-log-resolve-values stub-resolve-writes
+                    extract/list-source-containers
                     (fn [_] [{:name "a"} {:name "b"}])
                     extract/extract-per-container-sheet-id-for (fn [] (random-uuid))
                     ;; the source's relations: a links to b via "link".
@@ -1020,7 +1040,8 @@
                 :relationship-drafts {:value []}
                 :extraction-report {:value {:rows-streamed 1 :rows-errored 0}}}}
           tick->c (atom {})]
-      (with-redefs [extract/list-source-containers
+      (with-redefs [dsl/value-log-resolve-values stub-resolve-writes
+                    extract/list-source-containers
                     (fn [_] [{:name "a"} {:name "b"}])
                     extract/extract-per-container-sheet-id-for (fn [] (random-uuid))
                     extract/source-relations-fn
@@ -1453,7 +1474,8 @@
                      :relationship-drafts {:value []}
                      :extraction-report {:value {:rows-streamed 50 :rows-errored 0}}}}
           tick->container (atom {})]
-      (with-redefs [extract/list-source-containers
+      (with-redefs [dsl/value-log-resolve-values stub-resolve-writes
+                    extract/list-source-containers
                     (fn [_source] [{:name "c-ok-1"} {:name "c-boom"} {:name "c-ok-2"}])
                     extract/extract-per-container-sheet-id-for
                     (fn [] (random-uuid))

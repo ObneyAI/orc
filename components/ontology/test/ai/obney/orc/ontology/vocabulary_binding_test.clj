@@ -18,6 +18,18 @@
             [ai.obney.orc.ontology.core.extract-subbehavior :as extract]
             [ai.obney.orc.orc-service.interface :as dsl]))
 
+;; Storage-amplification test seam: the real per-container child tick blackboard
+;; is metadata only, with values resolved from the value log. These tests inject
+;; child results by stubbing dsl/get-tick-blackboard to a value-carrying stub bb
+;; {k {:value v}}; this mirrors value-log resolution by reading those values off
+;; the stub bb it is handed.
+(defn- stub-resolve-writes
+  [_es _tenant _tick bb ks]
+  (reduce (fn [m k]
+            (let [v (:value (get bb k))]
+              (if (some? v) (assoc m k v) m)))
+          {} ks))
+
 ;; ---------------------------------------------------------------------------
 ;; The vocab fixture — generic names only (#12: domain-agnostic; the vocabulary
 ;; is the runtime model-spec's, never baked).
@@ -512,7 +524,8 @@
   (testing "an EMPTY :entity-types → loud ex-info, ZERO child ticks driven —
             extraction never proceeds container-by-container against no vocabulary"
     (let [driven (atom 0)]
-      (with-redefs [extract/list-source-containers (fn [_] [{:name "c1"} {:name "c2"}])
+      (with-redefs [dsl/value-log-resolve-values stub-resolve-writes
+                    extract/list-source-containers (fn [_] [{:name "c1"} {:name "c2"}])
                     extract/extract-per-container-sheet-id-for (fn [] (random-uuid))
                     dsl/execute (fn [& _] (swap! driven inc) {:status :success})
                     dsl/get-tick-blackboard (fn [_ _] {})]
@@ -532,7 +545,8 @@
   (testing "an UNPARSEABLE string :entity-types (the C1 fragility that today
             coerces to [] and silently proceeds) also hard-stops"
     (let [driven (atom 0)]
-      (with-redefs [extract/list-source-containers (fn [_] [{:name "c1"}])
+      (with-redefs [dsl/value-log-resolve-values stub-resolve-writes
+                    extract/list-source-containers (fn [_] [{:name "c1"}])
                     extract/extract-per-container-sheet-id-for (fn [] (random-uuid))
                     dsl/execute (fn [& _] (swap! driven inc) {:status :success})
                     dsl/get-tick-blackboard (fn [_ _] {})]
@@ -549,7 +563,8 @@
   (testing "a non-empty discovered vocabulary → the orchestrator behaves exactly
             as before (drives the containers, accumulates, reports honestly)"
     (let [tick->c (atom {})]
-      (with-redefs [extract/list-source-containers (fn [_] [{:name "c1"}])
+      (with-redefs [dsl/value-log-resolve-values stub-resolve-writes
+                    extract/list-source-containers (fn [_] [{:name "c1"}])
                     extract/extract-per-container-sheet-id-for (fn [] (random-uuid))
                     dsl/execute (fn [_ _ _ & {:keys [tick-id]}]
                                   (swap! tick->c assoc tick-id "c1")

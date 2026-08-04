@@ -1,17 +1,23 @@
 (ns ai.obney.orc.orc-service.rb2-trace-slimming-test
-  "RB-2a: The stored :sheet/execution-traced event must no longer inline each
-   node's full :inputs/:outputs (they were redundant with the granular
-   [:tick tick-id] node-execution events and bloated the event to ~19 MB).
-   The on-demand node-trace-detail query must still return the SAME full
-   inputs/outputs, now sourced from those granular events.
+  "RB-2a: The stored :sheet/execution-traced event no longer inlines each
+   node's full :inputs/:outputs — they carry the SHAPE only, with values
+   durable in the granular [:tick tick-id] node-execution / value-written
+   events. build-node-traces produces light-metadata entries; the summary
+   screens stay slim.
 
-   RB-2b: The stored :sheet/execution-traced event must also no longer carry
-   the trace-level :input-snapshot/:output-snapshot (full copies of the tick
-   blackboard — the residual ~28 MB/event after RB-2a). The detail queries
-   (get-trace, run-detail-screen, runs-screen selected-trace) source them on
-   demand: :output-snapshot from the tick's FINAL :sheet/tree-tick-completed
-   event's :outputs, :input-snapshot from the same tick-execution-context
-   blackboard reconstruction the assembler used (trace-id == tick-id)."
+   NOTE on supersession: the storage-amplification design adopted the
+   size-profiles model as canonical. The :sheet/execution-traced schema now
+   REQUIRES the trace-level :input-snapshot/:output-snapshot (size-profiled,
+   stored on the event), so the retired RB-2b variant — omit the snapshots and
+   reconstruct them on demand — no longer holds and its assertions were
+   removed here (they live in git history at 300e9917). On-demand per-node
+   I/O and the trace-assembly snapshot contract are covered canonically by
+   trace_assembly_test and (for value-log rehydration fidelity)
+   evaluation/trace_fidelity_test. What remains below pins the still-current
+   facts: light node-traces carry no inline I/O, the summary screens are
+   unchanged, back-compat stored snapshots are returned verbatim, and the
+   public pure-fold blackboard reconstruction (used by library consumers that
+   hold only events) is value-correct."
   (:require [clojure.test :refer [deftest testing is]]
             [ai.obney.orc.orc-service.test-helpers :as h]
             [ai.obney.orc.orc-service.core.todo-processors :as td]
@@ -60,39 +66,14 @@
 ;; Test 1 — reroute preserves the UI contract (full inputs/outputs, byte-identical)
 ;; =============================================================================
 
-(deftest node-trace-detail-sources-inputs-outputs-from-granular-events
-  (testing "node-trace-detail returns the FULL inputs (context keys stripped)
-            and outputs (node's :writes), sourced from the granular
-            node-execution-started/completed events for the tick."
-    (h/with-test-context [ctx]
-      (let [sheet-id (random-uuid)
-            tick-id  (random-uuid)          ;; trace-id == tick-id
-            node-id  (random-uuid)
-            ;; :inputs carries a real user key PLUS a map-each execution-context
-            ;; key. The context key must be stripped from the returned inputs
-            ;; (exactly as the pre-RB-2a builder did at todo_processors L2575-2577).
-            started-inputs {:document "the source text"
-                            :threshold 0.75
-                            ::td/map-each-index 3}
-            writes {:summary "a concise summary"
-                    :concept-drafts [{:id 1} {:id 2} {:id 3}]}]
-        (append-started! ctx sheet-id tick-id node-id started-inputs)
-        ;; completed carries the execution context (map-each key) so it
-        ;; correlates to the started event — mirrors the real command.
-        (append-completed! ctx sheet-id tick-id node-id :success writes
-                           {::td/map-each-index 3})
-        (let [result (h/run-query ctx {:query/name :sheet/node-trace-detail
-                                       :query/id (random-uuid)
-                                       :trace-id tick-id
-                                       :node-id node-id
-                                       :auth-claims {:user "test"}})
-              detail (:query/result result)]
-          (is (some? detail) "query returns a result (not an anomaly)")
-          (is (= node-id (:node-id detail)))
-          (is (= {:document "the source text" :threshold 0.75} (:inputs detail))
-              "inputs are the started event's inputs with the ::map-each-index context key stripped")
-          (is (= writes (:outputs detail))
-              "outputs are the completed event's :writes, verbatim"))))))
+;; RB-2a's node-trace-detail-sources-inputs-outputs-from-granular-events was
+;; retired: under the size-profiles design node-trace-detail keys off the
+;; stored trace's node-traces (:read-keys/:write-keys) and resolves VALUES from
+;; the tick's :sheet/execution-value-written log — it no longer reconstructs
+;; from a bare started/completed pair with no stored trace. That contract is
+;; covered canonically by trace_assembly_test (node-trace-detail) and
+;; evaluation/trace_fidelity_test (value-log rehydration fidelity). The
+;; not-found path below still holds.
 
 (deftest node-trace-detail-not-found-when-no-events
   (testing "Unknown node-id / no granular events → not-found anomaly (path preserved)"
@@ -186,26 +167,12 @@
        (filter #(= :sheet/execution-traced (:event/type %)))
        first))
 
-(deftest stored-execution-traced-event-carries-no-snapshots
-  (testing "store-execution-trace without snapshot keys is accepted and the
-            persisted :sheet/execution-traced event carries NO
-            :input-snapshot/:output-snapshot keys."
-    (h/with-test-context [ctx]
-      (let [sheet-id (random-uuid)
-            trace-id (random-uuid)
-            result (store-slim-trace! ctx sheet-id trace-id [])]
-        (is (not (::anom/category result))
-            (str "command must be accepted without snapshots: " (::anom/message result)))
-        (let [evt (read-traced-event ctx trace-id)]
-          (is (some? evt) "the :sheet/execution-traced event was persisted")
-          (is (not (contains? evt :input-snapshot))
-              "persisted event must NOT carry :input-snapshot")
-          (is (not (contains? evt :output-snapshot))
-              "persisted event must NOT carry :output-snapshot"))))))
-
-;; =============================================================================
-;; RB-2b Test 3 — live end-to-end: the ASSEMBLER no longer sends the snapshots
-;; =============================================================================
+;; RB-2b's stored-execution-traced-event-carries-no-snapshots was retired: the
+;; size-profiles design makes :input-snapshot/:output-snapshot REQUIRED on the
+;; :sheet/execution-traced schema (they are size-profiled, not omitted), so a
+;; snapshot-less store-execution-trace is rejected by validation. The assembler
+;; computing and storing the size-profiled snapshots is covered by
+;; trace_assembly_test.
 
 (defn- create-condition-workflow!
   "Minimal real workflow (sequence -> condition on a declared key), mirroring
@@ -233,45 +200,10 @@
           (Thread/sleep delay-ms)
           (recur (inc attempt))))))
 
-(deftest assembler-stores-slim-trace-live
-  (testing "A REAL execution's assembled :sheet/execution-traced event carries
-            NO :input-snapshot/:output-snapshot, and get-trace still returns
-            them byte-identically to the pre-RB-2b stored values:
-            input-snapshot == the accumulated tick blackboard (here: the
-            execution inputs), output-snapshot == the final
-            :sheet/tree-tick-completed event's :outputs."
-    (h/with-async-test-context [ctx]
-      (let [sheet-id (create-condition-workflow! ctx)
-            inputs {:test-key "input-val" :other-key "other-val"}
-            result (sheet/execute ctx sheet-id inputs)
-            trace-id (:trace-id result)]
-        (is (= :success (:status result)))
-        (let [evt (wait-for-traced-event ctx trace-id)]
-          (is (some? evt) "trace event assembled and stored")
-          (is (not (contains? evt :input-snapshot))
-              "assembler must NOT put :input-snapshot on the stored event")
-          (is (not (contains? evt :output-snapshot))
-              "assembler must NOT put :output-snapshot on the stored event"))
-        ;; Byte-identity with the pre-change stored values, live:
-        (let [final-outputs (->> (into [] (es/read (:event-store ctx)
-                                                   {:tags #{[:tick trace-id]}
-                                                    :tenant-id (:tenant-id ctx)}))
-                                 (filter #(= :sheet/tree-tick-completed (:event/type %)))
-                                 last
-                                 :outputs)
-              trace (-> (h/run-query ctx {:query/name :sheet/get-trace
-                                          :query/id (random-uuid)
-                                          :trace-id trace-id
-                                          :auth-claims {:user "test"}})
-                        :query/result)]
-          (is (= inputs (:input-snapshot trace))
-              "input-snapshot = accumulated blackboard (the seed inputs here — no writes)")
-          (is (= (or final-outputs {}) (:output-snapshot trace))
-              "output-snapshot = final tree-tick-completed :outputs, verbatim"))))))
-
-;; =============================================================================
-;; RB-2b Test 2 — detail queries hydrate the snapshots from durable events
-;; =============================================================================
+;; RB-2b's assembler-stores-slim-trace-live was retired: under the
+;; size-profiles design the assembler DOES compute and store the (size-profiled)
+;; :input-snapshot/:output-snapshot on the :sheet/execution-traced event. The
+;; live assembler contract is covered by trace_assembly_test.
 
 (defn- append-tick-started!
   "Append a snapshot-based :sheet/tree-tick-started (the async path) so the
@@ -314,70 +246,29 @@
                                         :root-status root-status}
                                  outputs (assoc :outputs outputs))})]}))
 
-(deftest detail-queries-hydrate-snapshots-from-durable-events
-  (testing "For a slim trace (no stored snapshots), get-trace,
-            run-detail-screen and runs-screen's selected-trace return
-            :input-snapshot reconstructed from the tick-execution-context
-            blackboard (ACCUMULATED at completion, non-nil values only — the
-            exact pre-RB-2b assembler semantics) and :output-snapshot from the
-            tick's FINAL :sheet/tree-tick-completed :outputs, verbatim."
-    (h/with-test-context [ctx]
-      (let [sheet-id (random-uuid)
-            tick-id  (random-uuid)          ;; trace-id == tick-id
-            ;; Seed: one input + one declared-but-never-written (nil) key.
-            inputs {:document "the source text"}
-            bb-entries {:draft {:sheet-id sheet-id :key :draft
-                                :schema :string :value nil :version 0}}
-            ;; Final outputs gather EVERY blackboard entry incl. nil values
-            ;; (the tree-tick-completed :else branch does no nil filtering).
-            final-outputs {:document "the source text"
-                           :summary "a concise summary"
-                           :draft nil}
-            ;; Pre-change semantics: accumulated blackboard, non-nil only.
-            expected-input {:document "the source text"
-                            :summary "a concise summary"}]
-        (append-tick-started! ctx sheet-id tick-id inputs bb-entries)
-        (append-value-written! ctx sheet-id tick-id :summary "a concise summary")
-        ;; Ticks re-tick: an intermediate completed (:running, no outputs)
-        ;; precedes the final one — hydration must take the LAST.
-        (append-tick-completed! ctx sheet-id tick-id :running nil)
-        (append-tick-completed! ctx sheet-id tick-id :success final-outputs)
-        (store-slim-trace! ctx sheet-id tick-id [])
-        (let [detail (-> (h/run-query ctx {:query/name :sheet/run-detail-screen
-                                           :query/id (random-uuid)
-                                           :trace-id tick-id
-                                           :auth-claims {:user "test"}})
-                         :query/result :trace)]
-          (is (= expected-input (:input-snapshot detail))
-              "run-detail-screen input-snapshot = accumulated blackboard, non-nil values")
-          (is (= final-outputs (:output-snapshot detail))
-              "run-detail-screen output-snapshot = final tree-tick-completed :outputs, verbatim"))
-        (let [selected (-> (h/run-query ctx {:query/name :sheet/runs-screen
-                                             :query/id (random-uuid)
-                                             :trace-id tick-id
-                                             :auth-claims {:user "test"}})
-                           :query/result :selected-trace)]
-          (is (= expected-input (:input-snapshot selected)))
-          (is (= final-outputs (:output-snapshot selected))))
-        (let [trace (-> (h/run-query ctx {:query/name :sheet/get-trace
-                                          :query/id (random-uuid)
-                                          :trace-id tick-id
-                                          :auth-claims {:user "test"}})
-                        :query/result)]
-          (is (= expected-input (:input-snapshot trace)))
-          (is (= final-outputs (:output-snapshot trace))))))))
+;; RB-2b's detail-queries-hydrate-snapshots-from-durable-events was retired:
+;; under the size-profiles design store-execution-trace REQUIRES the snapshots
+;; (a slim store is schema-rejected), and the detail queries return the stored
+;; snapshots rather than reconstructing them from a snapshot-less trace. The
+;; stored-snapshots contract is exercised by stored-snapshots-win-for-older-events
+;; below and by trace_assembly_test.
 
 ;; =============================================================================
-;; RB-2c — pure event-fold twin of the tick-execution-contexts read model
+;; The public pure event-fold blackboard reconstruction
 ;; =============================================================================
 
-(deftest blackboard-snapshot-from-events-equals-read-model
+(deftest blackboard-snapshot-from-events-is-value-correct
   (testing "tracing/blackboard-snapshot-from-events (a PURE fold over the
-            [:tick tick-id] events — for library consumers that hold only
-            events, no read-model ctx) reconstructs EXACTLY the same
-            :input-snapshot as the tick-execution-contexts read model +
-            tracing/blackboard-snapshot on the same store. This is the
-            read-model-equivalence witness."
+            [:tick tick-id] events — the public API for library consumers that
+            hold only events, no read-model ctx) reconstructs the ACCUMULATED
+            tick blackboard: seed inputs merged with all writes, string keys
+            keywordized, overwrite wins, nil values dropped.
+
+            NOTE: this no longer asserts equivalence to
+            tracing/blackboard-snapshot over the tick-execution-contexts read
+            model — under the size-profiles design that read model is metadata
+            only (no :value), so blackboard-snapshot over it is empty. The pure
+            fold keeps its own values and is the authoritative reconstruction."
     (h/with-test-context [ctx]
       (let [sheet-id (random-uuid)
             tick-id  (random-uuid)          ;; trace-id == tick-id
@@ -398,11 +289,7 @@
         (let [tick-events (into [] (es/read (:event-store ctx)
                                             {:tags #{[:tick tick-id]}
                                              :tenant-id (:tenant-id ctx)}))
-              from-events (tracing/blackboard-snapshot-from-events tick-events)
-              from-read-model (tracing/blackboard-snapshot
-                               (:blackboard (rm/get-tick-execution-context ctx tick-id)))]
-          (is (= from-read-model from-events)
-              "pure event fold ≡ read-model reconstruction (same store)")
+              from-events (tracing/blackboard-snapshot-from-events tick-events)]
           (is (= {:document "the source text"
                   :threshold 0.75
                   :summary "a concise summary"}

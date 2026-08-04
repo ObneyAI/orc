@@ -1,17 +1,18 @@
 (ns ai.obney.orc.evaluation.trace-extraction-test
-  "RB-2c: get-traces-raw is a PUBLIC library API that reads the raw
-   :sheet/execution-traced events. RB-2b stopped storing the trace-level
-   :input-snapshot/:output-snapshot on those events (each was a full copy of
-   the tick blackboard), so get-traces-raw must now hydrate them on demand
-   from the tick's durable events (trace-id == tick-id):
+  "get-traces-raw is a PUBLIC library API that reads the raw
+   :sheet/execution-traced events.
 
-   - :output-snapshot ← the tick's FINAL :sheet/tree-tick-completed :outputs
-   - :input-snapshot  ← the accumulated tick blackboard (non-nil values),
-     the pure event fold that mirrors the tick-execution-contexts read model
+   Under the storage-amplification design the trace-level
+   :input-snapshot/:output-snapshot are size-profiled but STORED on the
+   :sheet/execution-traced event (the schema requires them), so get-traces-raw
+   surfaces them straight off the event — it does not reconstruct them. These
+   tests pin that surface: the stored snapshots come back verbatim, and
+   :limit/:started-at ordering is preserved. Per-node I/O value fidelity (the
+   value-log rehydration path) is covered canonically by trace-fidelity-test.
 
-   Contract: STORED WINS — a trace event that still carries the keys
-   (pre-RB-2b events) is returned verbatim; hydration happens AFTER
-   limit/sort so only returned traces pay the event read."
+   (The retired RB-2b slim-trace variant — no snapshots on the event, hydrate
+   on demand — is superseded by the size-profiles design and lives in git
+   history at 300e9917.)"
   (:require [clojure.test :refer [deftest testing is]]
             [ai.obney.orc.evaluation.core.trace-extraction :as tx]
             ;; grain's event store rejects appends for event types with no
@@ -79,20 +80,6 @@
            {:sheet-id sheet-id :tick-id tick-id :root-status :success
             :outputs final-outputs}))
 
-(defn- append-slim-trace!
-  "The RB-2b assembler's stored event: NO :input-snapshot/:output-snapshot.
-   Body/tags mirror the store-execution-trace command (commands.clj ~L1220)."
-  [ctx sheet-id trace-id started-at]
-  (append! ctx :sheet/execution-traced
-           #{[:sheet sheet-id] [:trace trace-id]}
-           {:trace-id trace-id
-            :sheet-id sheet-id
-            :started-at started-at
-            :completed-at started-at
-            :duration-ms 500
-            :status :success
-            :node-traces []}))
-
 (defn- append-stored-trace!
   "A pre-RB-2b event that still CARRIES the snapshots."
   [ctx sheet-id trace-id started-at input-snapshot output-snapshot]
@@ -112,67 +99,42 @@
 ;; Tests
 ;; =============================================================================
 
-(deftest get-traces-raw-hydrates-slim-traces
-  (testing "A slim trace (RB-2b events, no stored snapshots) comes back with
-            :input-snapshot = accumulated tick blackboard (non-nil values)
-            and :output-snapshot = the FINAL tree-tick-completed :outputs."
-    (with-ctx [ctx]
-      (let [sheet-id (random-uuid)
-            tick-id  (random-uuid)          ;; trace-id == tick-id
-            inputs {:document "the source text"}
-            ;; final outputs gather every entry incl. nil (no nil filtering)
-            final-outputs {:document "the source text"
-                           :summary "a concise summary"
-                           :draft nil}]
-        (append-tick-events! ctx sheet-id tick-id inputs final-outputs)
-        (append-slim-trace! ctx sheet-id tick-id "2026-07-09T10:00:00Z")
-        (let [traces (tx/get-traces-raw ctx {:sheet-id sheet-id})]
-          (is (= 1 (count traces)))
-          (let [trace (first traces)]
-            (is (= {:document "the source text"
-                    :summary "a concise summary"}
-                   (:input-snapshot trace))
-                "input-snapshot hydrated: accumulated blackboard, non-nil values only")
-            (is (= final-outputs (:output-snapshot trace))
-                "output-snapshot hydrated from the final tree-tick-completed, verbatim")))))))
-
-(deftest get-traces-raw-stored-snapshots-win
-  (testing "A trace event that still carries the snapshots (pre-RB-2b) is
-            returned VERBATIM — hydration must not clobber stored values,
-            even when tick events exist that would reconstruct differently."
+(deftest get-traces-raw-surfaces-stored-snapshots
+  (testing "get-traces-raw returns the trace-level :input-snapshot/:output-snapshot
+            straight off the stored :sheet/execution-traced event, verbatim."
     (with-ctx [ctx]
       (let [sheet-id (random-uuid)
             tick-id  (random-uuid)
-            stored-input {:stored "input"}
-            stored-output {:stored "output"}]
-        ;; tick events exist and would hydrate to something ELSE
+            ;; Snapshots are key -> size-profile maps (schema requires
+            ;; [:map-of :keyword :map]).
+            stored-input {:stored {:type :string :chars 5}}
+            stored-output {:stored {:type :string :chars 6}}]
+        ;; tick events exist alongside the trace event — they must not perturb
+        ;; the snapshots, which come from the trace event itself.
         (append-tick-events! ctx sheet-id tick-id
-                             {:document "would-be-hydrated"}
-                             {:would-be "hydrated"})
+                             {:document "unrelated"}
+                             {:unrelated "output"})
         (append-stored-trace! ctx sheet-id tick-id "2026-07-09T10:00:00Z"
                               stored-input stored-output)
         (let [trace (first (tx/get-traces-raw ctx {:sheet-id sheet-id}))]
-          (is (= stored-input (:input-snapshot trace)) "stored input-snapshot wins")
-          (is (= stored-output (:output-snapshot trace)) "stored output-snapshot wins"))))))
+          (is (= stored-input (:input-snapshot trace)) "stored input-snapshot surfaced")
+          (is (= stored-output (:output-snapshot trace)) "stored output-snapshot surfaced"))))))
 
 (deftest get-traces-raw-limit-and-sort-preserved
   (testing ":limit still returns the NEWEST traces by :started-at (descending),
-            and the returned (post-limit) traces are hydrated."
+            each carrying its stored snapshots."
     (with-ctx [ctx]
       (let [sheet-id (random-uuid)
             old-tick (random-uuid)
             new-tick (random-uuid)]
-        (append-tick-events! ctx sheet-id old-tick
-                             {:document "old"} {:document "old"})
-        (append-tick-events! ctx sheet-id new-tick
-                             {:document "new"} {:document "new"})
-        (append-slim-trace! ctx sheet-id old-tick "2026-07-08T10:00:00Z")
-        (append-slim-trace! ctx sheet-id new-tick "2026-07-09T10:00:00Z")
+        (append-stored-trace! ctx sheet-id old-tick "2026-07-08T10:00:00Z"
+                              {:document {:tag :old}} {:document {:tag :old}})
+        (append-stored-trace! ctx sheet-id new-tick "2026-07-09T10:00:00Z"
+                              {:document {:tag :new}} {:document {:tag :new}})
         (let [traces (tx/get-traces-raw ctx {:sheet-id sheet-id :limit 1})]
           (is (= 1 (count traces)) "limit respected")
           (let [trace (first traces)]
             (is (= new-tick (:trace-id trace)) "newest trace returned (sort preserved)")
-            (is (= {:document "new" :summary "a concise summary"}
-                   (:input-snapshot trace))
-                "the returned trace is hydrated")
-            (is (= {:document "new"} (:output-snapshot trace)))))))))
+            (is (= {:document {:tag :new}} (:input-snapshot trace))
+                "the returned trace carries its stored input-snapshot")
+            (is (= {:document {:tag :new}} (:output-snapshot trace)))))))))

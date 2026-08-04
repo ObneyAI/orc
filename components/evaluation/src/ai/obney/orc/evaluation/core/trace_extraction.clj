@@ -8,7 +8,7 @@
    - get-llm-traces: Query traces for specific LLM nodes
    - extract-trace-data: Transform raw trace into evaluation format"
   (:require [ai.obney.grain.event-store-v3.interface :as event-store]
-            [ai.obney.orc.orc-service.interface.tracing :as tracing]))
+            [ai.obney.orc.orc-service.interface :as orc]))
 
 ;; =============================================================================
 ;; Event Types (from orc-service)
@@ -68,12 +68,36 @@
 ;; Trace Extraction
 ;; =============================================================================
 
+(def ^:private llm-node-types
+  "Node TYPES that call an LLM by definition, whatever their executor."
+  #{:llm-condition :repl-researcher})
+
 (defn- is-llm-node?
-  "Check if a node trace represents an LLM execution"
-  [node-trace]
-  ;; LLM nodes have executor :llm or :llm-condition or :repl-researcher
-  (contains? #{:llm :llm-condition :repl-researcher "llm" "llm-condition" "repl-researcher"}
-             (:executor node-trace)))
+  "Does this node trace represent an LLM call?
+
+   Two independent axes decide it, and conflating them is why this returned
+   false for every node in the log:
+
+     :node-type — what kind of node (:leaf, :map-each, :repl-researcher …).
+                  :llm-condition and :repl-researcher call an LLM by
+                  definition.
+     :executor  — how a LEAF runs (:ai, :code, :tool). A leaf is :leaf
+                  whether it calls a model or runs Clojure; only :executor
+                  distinguishes them.
+
+   The previous version tested `:executor` against node-TYPE values
+   (:llm, :llm-condition, :repl-researcher). :llm is not a member of either
+   enum, and the executor enum is :ai/:code/:tool — so the set could never
+   match, and `llm-only?` emptied every result.
+
+   `node-metadata` is the entry from build-nodes-map, used as a fallback for
+   traces written before :executor was carried on the node trace."
+  ([node-trace] (is-llm-node? node-trace nil))
+  ([node-trace node-metadata]
+   (let [executor (or (:executor node-trace) (:executor node-metadata))
+         node-type (or (:node-type node-trace) (:type node-metadata))]
+     (boolean (or (= :ai executor)
+                  (contains? llm-node-types node-type))))))
 
 (defn- extract-node-trace-data
   "Transform a raw node trace into evaluation format.
@@ -89,18 +113,116 @@
       :model string - the model used
       :duration-ms int
       :status keyword}"
-  [sheet-trace node-trace node-metadata]
+  [sheet-trace node-trace node-metadata io]
   {:trace-id (:trace-id sheet-trace)
    :sheet-id (:sheet-id sheet-trace)
    :node-id (:node-id node-trace)
    :node-name (or (:node-name node-trace) (:name node-metadata) "unknown")
-   :inputs (or (:inputs node-trace) {})
-   :outputs (or (:outputs node-trace) {})
+   ;; Values are rehydrated from the tick's events (see tick-node-io): the
+   ;; trace stores only the shape of each node's I/O. Judges need the real
+   ;; values for grounding, so an empty map here would silently degrade
+   ;; every grounding score rather than fail loudly.
+   :inputs (or (:inputs io) {})
+   :outputs (or (:outputs io) {})
    :instruction (or (:instruction node-trace) (:instruction node-metadata) "")
    :model (or (:model node-trace) (:model node-metadata))
    :duration-ms (:duration-ms node-trace)
    :status (:status node-trace)
    :executed-at (:started-at sheet-trace)})
+
+(defn tick-node-io
+  "Rehydrate per-node input/output VALUES for one trace.
+
+   :sheet/execution-traced records only the shape of each node's I/O
+   (:read-keys, :write-keys, size profiles); the values live in the tick's
+   :sheet/execution-value-written events. A trace-id IS the tick-id (see
+   assemble-execution-trace), so one tagged read gets everything.
+
+   Returns {[node-id exec-context] {:inputs {..} :outputs {..}}} — keyed by
+   EXECUTION, not by node-id. Two rules drive that:
+
+   - A node-id is not unique within a tick: map-each runs the same child once
+     per item, so filing under a bare node-id makes N iterations overwrite
+     each other.
+   - A key is not unique within a tick either, so reads resolve through
+     :read-sources — the write the node actually saw — rather than by key
+     name, which yields the last write even if it landed after the node
+     finished."
+  [{:keys [event-store tenant-id]} trace-id node-traces]
+  (try
+    (let [events (into [] (event-store/read
+                           event-store
+                           (cond-> {:tags #{[:tick trace-id]}}
+                             tenant-id (assoc :tenant-id tenant-id))))
+          writes (filter #(= :sheet/execution-value-written (:event/type %)) events)
+          ;; Exact resolution: write event id -> value.
+          by-event-id (reduce (fn [acc e] (assoc acc (:event/id e) (:value e))) {} writes)
+          ;; Values seeded into the tick have no write event; they arrive on
+          ;; tree-tick-started :inputs. Fallback source for reads of keys the
+          ;; tick was given rather than produced.
+          ;; Keys are normalized here as well as at the emission site: a node
+          ;; declares its :reads as simple keywords, so a seeded key stored as
+          ;; the string "student-analysis" would never match :student-analysis
+          ;; and the read would be dropped. Normalizing on both sides keeps
+          ;; events written before that fix resolvable.
+          seeded (reduce-kv (fn [acc k v] (assoc acc (if (string? k) (keyword k) k) v))
+                            {}
+                            (or (some #(when (= :sheet/tree-tick-started (:event/type %))
+                                         (:inputs %))
+                                      events)
+                                {}))
+          ;; Last-write-wins, used ONLY as a final fallback for events that
+          ;; predate :read-sources.
+          latest (orc/value-log-latest-values events)
+          completions (filter #(= :sheet/node-execution-completed (:event/type %)) events)
+          ;; Keyed by execution, so map-each iterations stay distinct.
+          by-execution (reduce (fn [acc c] (assoc acc (orc/value-log-execution-key c) c))
+                               {}
+                               completions)
+          ;; Values seeded FOR a specific node execution (map-each items).
+          ;; Kept separate from that execution's own outputs — a child that
+          ;; reads and writes the same key would otherwise resolve its input
+          ;; to its own result.
+          input-seeds (orc/value-log-input-seeds-by-iteration events)
+          resolve-reads
+          (fn [c]
+            (let [ek (orc/value-log-execution-key c)
+                  ;; The ITERATION this execution belongs to, if any. Shared by
+                  ;; every node inside it regardless of node-id — which is why
+                  ;; the item lookup keys on this and not on the node.
+                  iter (orc/value-log-exec-context (:inputs c))
+                  sources (:read-sources c)
+                  ;; Ordered candidates, most specific first. Each step is a
+                  ;; FALLTHROUGH, not a terminal branch: a miss moves on rather
+                  ;; than dropping the key. Treating any of these as terminal
+                  ;; silently loses reads — which is how 172 of them vanished.
+                  resolve-one
+                  (fn [k]
+                    (or ;; 1. A value seeded FOR this execution — exact for
+                        ;;    map-each items, where every iteration shares the
+                        ;;    key and the blackboard slot holds only the last.
+                        (get-in input-seeds [iter k])
+                        ;; 2. The specific write this node recorded reading.
+                        (some->> (get sources k) (get by-event-id))
+                        ;; 3. Seeded into the tick (no write event exists).
+                        (get seeded k)
+                        ;; 4. Last write to the key. Ambiguous when a key is
+                        ;;    written more than once, but better than nothing
+                        ;;    and the only option for events predating (2).
+                        (get latest k)))]
+              (into {}
+                    (for [k (:read-keys c)
+                          :let [v (resolve-one k)]
+                          :when (some? v)]
+                      [k v]))))]
+      (into {}
+            (for [nt node-traces
+                  :let [k [(:node-id nt) (or (:exec-context nt) {})]
+                        c (get by-execution k)]
+                  :when c]
+              [k {:inputs (resolve-reads c)
+                  :outputs (orc/value-log-writes-for events c)}])))
+    (catch Exception _ {})))
 
 (defn- filter-node-traces
   "Filter node traces from a sheet trace based on criteria.
@@ -108,11 +230,14 @@
    Options:
      :node-id - Filter to specific node ID
      :node-name - Filter by node name (substring match)
-     :executor - Filter by executor type (e.g., :llm)
-     :llm-only? - Only include LLM nodes"
-  [node-traces {:keys [node-id node-name executor llm-only?]}]
+     :executor - Filter by executor type (:ai, :code, :tool)
+     :llm-only? - Only include LLM nodes
+     :nodes-map - Optional {node-id -> node metadata}, used to resolve
+                  :executor for traces that predate it being carried on the
+                  node trace itself"
+  [node-traces {:keys [node-id node-name executor llm-only? nodes-map]}]
   (cond->> node-traces
-    llm-only? (filter is-llm-node?)
+    llm-only? (filter #(is-llm-node? % (get nodes-map (:node-id %))))
     node-id (filter #(= node-id (:node-id %)))
     node-name (filter #(and (:node-name %)
                             (.contains (str (:node-name %)) node-name)))
@@ -121,35 +246,6 @@
 ;; =============================================================================
 ;; Public API
 ;; =============================================================================
-
-(defn- hydrate-trace-snapshots
-  "RB-2c: the trace-level :input-snapshot/:output-snapshot are no longer
-   stored on the :sheet/execution-traced event (each was a full copy of the
-   tick blackboard). Source them on demand from the tick's durable events
-   (trace-id == tick-id) via orc-service's pure helpers:
-
-   - :output-snapshot ← the tick's FINAL :sheet/tree-tick-completed :outputs
-   - :input-snapshot  ← the accumulated tick blackboard at completion
-     (non-nil values), the pure event fold mirroring the
-     tick-execution-contexts read model
-
-   Traces from older events that still carry stored snapshots are returned
-   verbatim — stored values win."
-  [{:keys [event-store tenant-id]} trace]
-  (let [need-input? (not (contains? trace :input-snapshot))
-        need-output? (not (contains? trace :output-snapshot))]
-    (if-not (or need-input? need-output?)
-      trace
-      (let [tick-events (into [] (event-store/read
-                                  event-store
-                                  {:tags #{[:tick (:trace-id trace)]}
-                                   :tenant-id tenant-id}))]
-        (cond-> trace
-          need-input?
-          (assoc :input-snapshot (tracing/blackboard-snapshot-from-events tick-events))
-
-          need-output?
-          (assoc :output-snapshot (tracing/final-tick-outputs tick-events)))))))
 
 (defn get-traces-raw
   "Get raw sheet execution traces.
@@ -162,40 +258,28 @@
        :limit - Maximum number of traces to return
 
    Returns:
-     Vector of raw trace maps from :sheet/execution-traced events.
-     :input-snapshot/:output-snapshot are the stored values when the event
-     carries them (pre-RB-2b events), otherwise hydrated on demand from the
-     tick's durable events (hydration runs AFTER limit/sort, so only the
-     returned traces pay the extra event read)."
+     Vector of raw trace maps from :sheet/execution-traced events"
   [{:keys [event-store tenant-id] :as ctx} {:keys [sheet-id since limit]}]
   (let [query (cond-> {:types trace-events :tenant-id tenant-id}
                 sheet-id (assoc :tags #{[:sheet sheet-id]})
                 since (assoc :after since))
         events (event-store/read event-store query)
         traces (mapv (fn [event]
-                       (cond-> {:trace-id (:trace-id event)
-                                :sheet-id (:sheet-id event)
-                                :version-number (:version-number event)
-                                :started-at (:started-at event)
-                                :completed-at (:completed-at event)
-                                :duration-ms (:duration-ms event)
-                                :status (:status event)
-                                :node-traces (:node-traces event)
-                                :error (:error event)}
-                         ;; stored-wins: only copy the snapshot keys when the
-                         ;; event actually carries them, so hydration can
-                         ;; detect absence via contains?.
-                         (contains? event :input-snapshot)
-                         (assoc :input-snapshot (:input-snapshot event))
-
-                         (contains? event :output-snapshot)
-                         (assoc :output-snapshot (:output-snapshot event))))
-                     events)
-        limited (if limit
-                  (vec (take limit (sort-by :started-at #(compare %2 %1) traces)))
-                  traces)]
-    ;; hydrate AFTER limit/sort — only returned traces pay the event read
-    (mapv #(hydrate-trace-snapshots ctx %) limited)))
+                       {:trace-id (:trace-id event)
+                        :sheet-id (:sheet-id event)
+                        :version-number (:version-number event)
+                        :started-at (:started-at event)
+                        :completed-at (:completed-at event)
+                        :duration-ms (:duration-ms event)
+                        :status (:status event)
+                        :input-snapshot (:input-snapshot event)
+                        :output-snapshot (:output-snapshot event)
+                        :node-traces (:node-traces event)
+                        :error (:error event)})
+                     events)]
+    (if limit
+      (vec (take limit (sort-by :started-at #(compare %2 %1) traces)))
+      traces)))
 
 (defn get-llm-traces
   "Extract LLM node traces for evaluation.
@@ -242,18 +326,30 @@
                                               :tenant-id tenant-id}))
         nodes-map (build-nodes-map node-events-data)
 
+        ;; Rehydrate I/O values once per trace, not once per node.
+        io-by-trace (into {}
+                          (for [st raw-traces]
+                            [(:trace-id st)
+                             (tick-node-io ctx (:trace-id st) (:node-traces st))]))
+
         ;; Extract and filter node traces
         results (for [sheet-trace raw-traces
                       node-trace (:node-traces sheet-trace)
                       :let [filtered (filter-node-traces [node-trace]
                                                          {:node-id node-id
                                                           :node-name node-name
-                                                          :llm-only? true})]
+                                                          :llm-only? true
+                                                          :nodes-map nodes-map})]
                       :when (seq filtered)]
                   (extract-node-trace-data
                    sheet-trace
                    (first filtered)
-                   (get nodes-map (:node-id node-trace))))]
+                   (get nodes-map (:node-id node-trace))
+                   ;; Keyed by EXECUTION — a bare node-id would hand every
+                   ;; map-each iteration the LAST iteration's I/O.
+                   (get-in io-by-trace [(:trace-id sheet-trace)
+                                        [(:node-id node-trace)
+                                         (or (:exec-context node-trace) {})]])))]
     (if limit
       (vec (take limit results))
       (vec results))))

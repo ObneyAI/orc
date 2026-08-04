@@ -119,7 +119,14 @@
         reached-inputs (when (empty? direct-inputs)
                          (find-started-inputs ctx sheet-id tick-id node-id))]
     {:inputs (or (not-empty direct-inputs) reached-inputs {})
-     :outputs (or (:writes event) {})
+     ;; The completion event carries only :write-keys — values live in the
+     ;; tick's :sheet/execution-value-written events. Resolve them by
+     ;; (node-id, exec-context) so judges score against what THIS node
+     ;; execution actually produced. An empty map here would silently
+     ;; degrade every grounding score rather than fail loudly.
+     :outputs (orc/value-log-writes-for
+               (orc/value-log-read-tick-events (:event-store ctx) (:tenant-id ctx) tick-id)
+               event)
      :instruction (or (:instruction node) "")}))
 
 ;; =============================================================================
