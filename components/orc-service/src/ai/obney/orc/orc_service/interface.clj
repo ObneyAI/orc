@@ -103,6 +103,12 @@
 ;; Resolve the VALUES behind a metadata blackboard (get-tick-blackboard returns
 ;; metadata only): fill/return values for the given keys from the write log.
 (def value-log-resolve-values value-log/resolve-values)
+;; Resolve a single {:tick-id :event-id} write reference to its value, following
+;; cross-tick :sheet/execution-value-referenced chains. This is the canonical
+;; way to rehydrate a read from the source ref a node recorded on its
+;; completion event (:read-sources) — it spans nested ticks, unlike a bare
+;; per-tick event-id index.
+(def value-log-resolve-source value-log/resolve-source)
 
 ;; =============================================================================
 ;; Synchronous Execution

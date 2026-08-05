@@ -437,34 +437,13 @@
 ;; Blackboard Projection
 ;; =============================================================================
 
-;; The blackboard read model is PARTITIONED by :sheet-id, and the
-;; read-model-processor-v2 partition cache requires the ENTITY-ID to be GLOBALLY
-;; UNIQUE across partitions: it maintains one `eid → partition` lookup and treats
-;; a re-seen eid as a cross-partition MOVE (read_model_processor_v2/core
-;; `process-events-partitioned` / `find-entity-via-index`). A blackboard KEY
-;; (e.g. :goal, :profile, :model-spec) is NOT unique across sheets — every sheet
-;; declares its own — so keying entities by the bare `:key` made the cache route
-;; a second sheet's `:goal` as a "move" out of the first sheet's partition,
-;; leaving the second sheet's partition EMPTY. That corrupted any sub-sheet that
-;; shared blackboard key names with a sheet projected earlier in the same process
-;; — exactly what `:delegate` does (parent + sub share key names by the
-;; reads/writes name-mapping). The symptom: a delegated `:llm` node's structured
-;; `[:map …]` write lost its schema (the snapshot blackboard came back empty, so
-;; the executor saw :schema :any), could not flatten, and returned the map as a
-;; JSON STRING across `:delegate` (the EB3 C1 failure).
-;;
-;; The fix: make the entity-id GLOBALLY UNIQUE by composing it with the sheet-id
-;; (`blackboard-entity-id`). The reducer keys its per-partition state by that SAME
-;; composite so the cache's move-detection (`(get new-state eid)`) stays
-;; consistent. `get-blackboard-by-key` reads ONE partition (a single sheet) and
-;; RE-KEYS the result back to `{key → entry}` so every existing consumer (and the
-;; `[:map-of :keyword ::blackboard-entry]` interface schema) is unchanged.
-
-(defn blackboard-entity-id
-  "Globally-unique entity-id for the partitioned :sheet/blackboard read model:
-   `[sheet-id key]`. Bare `:key` collides across sheets (see the comment above)."
-  [event]
-  [(:sheet-id event) (:key event)])
+(defn- blackboard-entity-id
+  "Blackboard key names are local to a sheet. Grain's partitioned projection
+   engine requires entity ids to be globally unique across all partitions, so
+   include the sheet id instead of letting a same-named key look like an entity
+   moving from one sheet partition to another."
+  [event-or-entry]
+  [(:sheet-id event-or-entry) (:key event-or-entry)])
 
 (defmulti blackboard*
   "Apply event to blackboard read model. State is keyed by the GLOBALLY-UNIQUE
@@ -513,6 +492,11 @@
 ;; Judges Projection
 ;; =============================================================================
 
+(defn- judge-entity-id
+  "Judge names, like blackboard keys, are local to their host sheet."
+  [event-or-entry]
+  [(:sheet-id event-or-entry) (:judge-name event-or-entry)])
+
 (defmulti judges*
   "Apply event to judges read model"
   (fn [_state event] (:event/type event)))
@@ -529,7 +513,7 @@
   (let [jc (:judge-config event)
         jc+eval (cond-> jc
                   (:sheet-id jc) (assoc :eval-sheet-id (:sheet-id jc)))]
-    (assoc state (:judge-name event)
+    (assoc state (judge-entity-id event)
            (merge jc+eval
                   {:sheet-id (:sheet-id event)
                    :judge-name (:judge-name event)
@@ -543,9 +527,9 @@
   (reduce judges* (or initial-state {}) events))
 
 (defreadmodel :sheet judges
-  {:events judge-events :version 2
+  {:events judge-events :version 3
    :partition-fn :sheet-id
-   :entity-id-fn :judge-name}
+   :entity-id-fn judge-entity-id}
   [state event] (judges* state event))
 
 ;; =============================================================================
@@ -730,13 +714,16 @@
    partition and RE-KEYS it back to `{key → entry}` — the contract every consumer
    (and the `[:map-of :keyword ::blackboard-entry]` interface schema) expects."
   [ctx sheet-id]
-  (into {} (map (fn [[_eid entry]] [(:key entry) entry]))
-        (rmp/project ctx :sheet/blackboard {:partition-key sheet-id})))
+  (into {}
+        (map (juxt :key identity))
+        (vals (rmp/project ctx :sheet/blackboard {:partition-key sheet-id}))))
 
 (defn get-judges
   "Get all judges declared for a sheet as a map keyed by judge name"
   [ctx sheet-id]
-  (rmp/project ctx :sheet/judges {:partition-key sheet-id}))
+  (into {}
+        (map (juxt :judge-name identity))
+        (vals (rmp/project ctx :sheet/judges {:partition-key sheet-id}))))
 
 (defn get-judge
   "Get a single judge by name"
@@ -947,8 +934,8 @@
 ;;
 ;; The blackboard here holds SHAPE, NOT VALUES. Each key records its schema,
 ;; version, a size :profile, and — when a write produced the current value —
-;; the :source-event-id of that write. Values are resolved on demand from
-;; :sheet/execution-value-written via core.value-log; :source-event-id makes
+;; the canonical :source of that write. Values are resolved on demand from
+;; the value log; :source makes
 ;; that an exact pointer fetch rather than a last-write-wins search.
 ;;
 ;; Why: this read model is projected with a {:tags #{[:tick ...]}} SCOPE, which
@@ -962,13 +949,14 @@
 ;; entry that grew 8.35x when the payload grew 10x. Metadata-only brings that
 ;; to 27 KB of traffic, a 2.4 KB entry, and 1.00x scaling.
 ;;
-;; For ticks without execution-snapshot (legacy UI ticks), no context is stored
+;; For snapshot-less UI ticks, no execution context is stored
 ;; and processors fall back to reading live sheet state.
 
 (def tick-execution-context-events
   "Events that affect tick-scoped execution contexts"
   #{:sheet/tree-tick-started
-    :sheet/execution-value-written})
+    :sheet/execution-value-written
+    :sheet/execution-value-referenced})
 
 (defn- metadata-entry
   "A blackboard entry reduced to shape: no :value, plus a size :profile when
@@ -985,7 +973,7 @@
                               :root-node-id uuid
                               :blackboard {key {:key k :schema s :version n
                                                 :profile {...}
-                                                :source-event-id uuid}}
+                                                :source {:tick-id uuid :event-id uuid}}}
                               :version-number int?
                               :options {...}}}
 
@@ -996,35 +984,20 @@
   [state event]
   (if-let [snapshot (:execution-snapshot event)]
     ;; Snapshot-based tick: store full execution context
-    (let [;; The snapshot carries the sheet's stored values; keep only their
-          ;; shape. The values themselves stay resolvable from this event,
-          ;; which value-log/seeded-values reads.
+    (let [;; The snapshot carries structure and declared blackboard metadata.
+          ;; Every value is resolved through :seed-sources.
           bb-entries (reduce-kv (fn [acc k entry]
-                                  (assoc acc k (metadata-entry entry (:value entry))))
+                                  (assoc acc k (dissoc entry :value)))
                                 {}
                                 (or (:blackboard-entries snapshot) {}))
-          inputs (or (:inputs event) {})
-          ;; Merge inputs into blackboard entries
-          ;; Note: inputs may have string keys from runtime/execute, but blackboard uses keyword keys
-          ;; If bb-entries is empty (cache miss), create entries from inputs directly
-          blackboard (reduce (fn [bb [key-name value]]
-                               (let [kw-key (if (string? key-name) (keyword key-name) key-name)]
-                                 (if-let [existing (get bb kw-key)]
-                                   ;; Key exists - the input overrides it
-                                   (assoc bb kw-key
-                                          (assoc (metadata-entry existing value)
-                                                 :version 1))
-                                   ;; Key doesn't exist - create entry from input
-                                   ;; This handles cache misses where bb-entries is empty
-                                   (assoc bb kw-key
-                                          (metadata-entry
-                                           {:sheet-id (:sheet-id event)
-                                            :key kw-key
-                                            :schema :any  ;; Unknown schema, but value is provided
-                                            :version 1}
-                                           value)))))
-                             bb-entries
-                             inputs)]
+          blackboard (reduce-kv
+                       (fn [bb key-name source]
+                         (let [k (if (string? key-name) (keyword key-name) key-name)]
+                           (update bb k (fn [entry]
+                                          (assoc (or entry {:key k :schema :any :version 1})
+                                                 :source source)))))
+                       bb-entries
+                       (or (:seed-sources event) {}))]
       (assoc state (:tick-id event)
              (cond-> {:sheet-id (:sheet-id event)
                       :nodes-by-id (:nodes-by-id snapshot)
@@ -1039,7 +1012,7 @@
                ;; depth. Absent -> not stored (backward-compatible).
                (:tool-context event)
                (assoc :tool-context (:tool-context event)))))
-    ;; No snapshot - legacy tick, no context stored
+    ;; Snapshot-less UI tick: no execution context stored
     state))
 
 (defmethod tick-execution-contexts* :sheet/execution-value-written
@@ -1061,9 +1034,22 @@
           ;; "the value of k" is ambiguous after the fact — a reader that
           ;; resolves k by name alone gets the LAST write, which may have
           ;; happened after the node that read it already finished.
-          ;; Recording the source event id lets a reader capture exactly
+          ;; Recording the source reference lets a reader capture exactly
           ;; which write it saw, making rehydration an exact lookup.
-          (assoc-in [tick-id :blackboard k :source-event-id] (:event/id event)))
+          (assoc-in [tick-id :blackboard k :source]
+                    {:tick-id tick-id :event-id (:event/id event)}))
+      state)))
+
+(defmethod tick-execution-contexts* :sheet/execution-value-referenced
+  [state event]
+  (let [tick-id (:tick-id event)
+        k (:key event)]
+    (if (contains? state tick-id)
+      (-> state
+          (update-in [tick-id :blackboard k]
+                     (fn [entry] (or entry {:key k :schema :any})))
+          (update-in [tick-id :blackboard k :version] (fnil inc 0))
+          (assoc-in [tick-id :blackboard k :source] (:source event)))
       state)))
 
 (defmethod tick-execution-contexts* :default [state _] state)
@@ -1079,7 +1065,7 @@
 ;; found by read-partition-manifest, incrementally updated from its watermark,
 ;; and left holding :value for every key written before the deploy: a
 ;; mixed-shape blackboard. A fresh key space forces re-derivation from events,
-;; which reproduces the metadata exactly (including every :source-event-id).
+;; which reproduces the metadata exactly (including every :source).
 (defreadmodel :sheet tick-execution-contexts
   {:events tick-execution-context-events :version 3
    :partition-fn :sheet-id
@@ -1088,7 +1074,7 @@
 
 (defn get-tick-execution-context
   "Get the full execution context for a tick-scoped execution.
-   Returns nil if this tick has no snapshot (legacy UI tick)."
+   Returns nil if this is a snapshot-less UI tick."
   [ctx tick-id]
   (get (rmp/project ctx :sheet/tick-execution-contexts {:tags #{[:tick tick-id]}})
        tick-id))

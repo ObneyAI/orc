@@ -153,7 +153,7 @@
 (defn- resolve-blackboard
   "Get blackboard METADATA for a tick from tick-scoped execution context.
    Entries carry key, schema, version, size profile and (for written keys) a
-   :source-event-id — but NO :value. Use hydrate-values when values are
+   :source — but NO :value. Use hydrate-values when values are
    needed."
   [ctx _sheet-id tick-id]
   (rm/get-tick-blackboard ctx tick-id))
@@ -1038,7 +1038,7 @@
    produced the value the node is about to see: {read-key event-id}.
 
    Returns {} when `exec-context` is non-empty — i.e. inside a map-each
-   iteration. The blackboard holds ONE :source-event-id per key, and
+   iteration. The blackboard holds ONE :source per key, and
    concurrent iterations sharing the item key clobber it, so any id captured
    here would name an arbitrary iteration's write. The iteration's own
    exec-context is the reliable identity and travels on both the completion
@@ -1058,7 +1058,7 @@
    (if (seq exec-context)
      {}
      (reduce (fn [acc k]
-               (if-let [src (get-in blackboard [k :source-event-id])]
+               (if-let [src (get-in blackboard [k :source])]
                  (assoc acc k src)
                  acc))
              {}
@@ -1117,7 +1117,7 @@
     (when (= :leaf (:type node))
       ;; Hydrate only what this leaf declared it reads. gather-inputs,
       ;; extract-read-inputs and compute-input-profile all restrict themselves
-      ;; to (:reads node); read-sources needs only :source-event-id, which is
+      ;; to (:reads node); read-sources needs only :source, which is
       ;; metadata. Order matters: hydrate FIRST, then overlay event-inputs —
       ;; a map-each item value arrives on the started event and must win over
       ;; whatever the shared item key resolves to.
@@ -1624,6 +1624,7 @@
                                acc))
                            {}
                            read-keys)
+            target-input-sources (read-sources read-keys blackboard exec-context)
             ;; Honest-grounding capture (same rationale as repl-researcher):
             ;; the control node that started this delegate dropped its reads
             ;; (delegate is non-leaf), so the eval trace would default the
@@ -1644,7 +1645,9 @@
                                           target-inputs
                                           :timeout-ms timeout-ms
                                           :tick-id child-tick-id
-                                          :parent-tick-id tick-id)
+                                          :parent-tick-id tick-id
+                                          :input-sources target-input-sources
+                                          :return-references? true)
                   duration-ms (- (System/currentTimeMillis) start-time)
                   status (:status result)
 
@@ -1661,7 +1664,14 @@
                                  (assoc acc k v)
                                  acc)))
                            {}
-                           write-keys)]
+                           write-keys)
+                  output-sources (reduce
+                                  (fn [acc k]
+                                    (let [kw-key (if (keyword? k) k (keyword k))
+                                          source (or (get (:output-sources result) kw-key)
+                                                     (get (:output-sources result) (name k)))]
+                                      (if source (assoc acc k source) acc)))
+                                  {} write-keys)]
 
               ;; Complete node execution (ORC pattern). Carry :node-type :delegate
               ;; so the completion command can project the child's structured
@@ -1679,7 +1689,8 @@
                                 :node-id node-id
                                 :node-type (:type node)
                                 :status status
-                                :writes (normalize-output-keys outputs)
+                                :write-sources (normalize-output-keys output-sources)
+                                :write-references? true
                                 :duration-ms duration-ms}
                          ;; Carry the node's real read inputs (plus any map-each
                          ;; context) so the eval trace has honest grounding
@@ -2115,8 +2126,9 @@
                                   ;; Propagate the child's writes so the parent's
                                   ;; completion reports them. Resolved from the
                                   ;; write log; the event carries only keys now.
-                                  :writes (value-log/resolve-writes
-                                            event-store (:tenant-id context) tick-id event)}
+                                  :write-sources (value-log/resolve-write-sources
+                                                  event-store (:tenant-id context)
+                                                  tick-id event)}
                            (seq exec-context) (assoc :inputs exec-context))))
                 nil))
 
@@ -2571,9 +2583,8 @@
                    ;; wrote nothing anywhere: reproduce the old whole-blackboard
                    ;; sweep, built from the events already in hand rather than
                    ;; from the read model.
-                   (let [latest (merge (value-log/seeded-values
-                                        (value-log/tick-started-event
-                                         event-store (:tenant-id context) tick-id))
+                   (let [latest (merge (value-log/tick-seeds
+                                        event-store (:tenant-id context) tick-id)
                                        (value-log/latest-values tick-events))]
                      (reduce-kv
                       (fn [acc k v]
@@ -2736,8 +2747,16 @@
 
 (defn- tick-written-keys
   "The set of blackboard keys this tick actually wrote, read from its
-   :sheet/execution-value-written events — the canonical record of every
-   write.
+   canonical value and reference events.
+
+   SEED writes are EXCLUDED. Under main's cross-tick value-reference design
+   (commands.clj tick-tree) a tick's seeded inputs are materialized as
+   :sheet/execution-value-written events carrying :tick-seed? true — they are
+   the caller's working set, NOT something this tick produced. Counting them
+   as writes misclassifies a pure input as an output: complete-tree-tick would
+   echo every seeded key back out (re-storing values the tick never touched),
+   and the trace's :input-snapshot would drop the seeded key it is supposed to
+   cover. Filtering on :tick-seed? honors the marker main already sets.
 
    Returns nil when the set cannot be determined (no event store, or the
    read threw). Callers MUST treat nil as \"include every key\" so that a
@@ -2747,9 +2766,11 @@
   (try
     (when event-store
       (into #{}
-            (map :key)
+            (comp (remove :tick-seed?)
+                  (map :key))
             (es/read event-store
-                     (cond-> {:types #{:sheet/execution-value-written}
+                     (cond-> {:types #{:sheet/execution-value-written
+                                       :sheet/execution-value-referenced}
                               :tags #{[:tick tick-id]}}
                        tenant-id (assoc :tenant-id tenant-id)))))
     (catch Exception _ nil)))
@@ -2857,12 +2878,36 @@
 ;; Execution Completion Delivery
 ;; =============================================================================
 
+(defn- tick-family-ids
+  "Return `tick-id` and every transitively nested child tick.
+
+   Child starts carry a [:parent-tick parent-id] tag, so this walk is bounded
+   by the execution tree. It never scans unrelated tenant history."
+  [event-store tenant-id tick-id]
+  (loop [seen #{tick-id}
+         frontier [tick-id]]
+    (if (empty? frontier)
+      seen
+      (let [children
+            (into #{}
+                  (mapcat (fn [parent-id]
+                            (into []
+                                  (comp (map :tick-id)
+                                        (remove seen))
+                                  (es/read event-store
+                                           (cond-> {:types #{:sheet/tree-tick-started}
+                                                    :tags #{[:parent-tick parent-id]}}
+                                             tenant-id (assoc :tenant-id tenant-id))))))
+                  frontier)]
+        (recur (into seen children) (vec children))))))
+
 (defn- build-node-trace
-  "Build a per-leaf-node execution trace for a completed tick. Reads all
-   `:sheet/node-execution-completed` events with timestamp >= the tick's
-   start time, capturing the parent tick's nodes AND any Phase 2 child
-   sheet/tick events (which have different tick-ids but are spawned from
-   within this tick's lifecycle).
+  "Build a per-node execution trace for a completed tick and its descendants.
+
+   The trace is lineage-scoped through :parent-tick tags. Completion and write
+   events are read only for that tick family, and writes are indexed once for
+   constant-time lookup per completion. Runtime is therefore linear in this
+   execution's event count, independent of accumulated tenant history.
 
    Returns a vector of selected per-event fields, sorted by timestamp.
    The shape mirrors what bench harnesses (predict_rlm_comparison, R-Inject)
@@ -2879,45 +2924,29 @@
    returns an empty vector. Never throws."
   [event-store tenant-id tick-id]
   (try
-    (when event-store
-      (let [;; Find this tick's :sheet/tree-tick-started timestamp so we
-            ;; filter out completions from prior runs.
-            tick-events (into [] (es/read event-store
-                                  (cond-> {:tags #{[:tick tick-id]}}
-                                    tenant-id (assoc :tenant-id tenant-id))))
-            started-event (first (filter #(= :sheet/tree-tick-started (:event/type %))
-                                         tick-events))
-            start-ts (some-> started-event :event/timestamp)
-            ;; Query completions + the write events they reference across
-            ;; tick-ids (parent + any child sheets spawned during Phase 2).
-            ;; The completion carries only :write-keys, so the values come
-            ;; from the canonical write log (:sheet/execution-value-written).
-            ;; CURSOR-BOUNDED to this tick's lifetime via :after = the
-            ;; tree-tick-started event id (event ids are UUIDv7, so id order
-            ;; is time order and the store skips earlier events without
-            ;; decoding them). Without the cursor this read decodes EVERY
-            ;; completion the tenant ever recorded, on EVERY tick delivery,
-            ;; BEFORE the completion promise is delivered — on a multi-source
-            ;; accretion store that is minutes-to-hours of CPU and the waiting
-            ;; deref burns its whole budget (the 2026-07 pseo survey-hang root
-            ;; cause). The timestamp filter below stays as the semantic guard.
-            all-events (into [] (es/read event-store
-                                  (cond-> {:types #{:sheet/node-execution-completed
-                                                    :sheet/execution-value-written}}
-                                    tenant-id (assoc :tenant-id tenant-id)
-                                    started-event (assoc :after (:event/id started-event)))))
-            in-window? (fn [ev]
-                         (let [ts (:event/timestamp ev)]
-                           (or (nil? start-ts)
-                               (.isAfter ^java.time.OffsetDateTime ts start-ts)
-                               (.isEqual ^java.time.OffsetDateTime ts start-ts))))
-            in-window-events (filterv in-window? all-events)]
-        (->> all-events
+    (if-not event-store
+      []
+      (let [family-ids (tick-family-ids event-store tenant-id tick-id)
+            family-events
+            (into []
+                  (mapcat (fn [family-tick-id]
+                            (into []
+                                  (es/read event-store
+                                           (cond-> {:types #{:sheet/node-execution-completed
+                                                            :sheet/execution-value-written}
+                                                    :tags #{[:tick family-tick-id]}}
+                                             tenant-id (assoc :tenant-id tenant-id))))))
+                  family-ids)
+            writes-by-execution (value-log/writes-by-execution family-events)]
+        (->> family-events
              (filter #(= :sheet/node-execution-completed (:event/type %)))
-             (filter in-window?)
              (sort-by :event/timestamp)
              (mapv (fn [ev]
-                     (let [writes (value-log/writes-for in-window-events ev)]
+                     (let [writes (or (not-empty
+                                       (get writes-by-execution
+                                            (value-log/execution-key ev)))
+                                      (:writes ev)
+                                      {})]
                        (cond-> {:node-id (:node-id ev)
                                 :sheet-id (:sheet-id ev)
                                 :tick-id (:tick-id ev)
@@ -3045,7 +3074,13 @@
             ;; First-class field — consumers (bench harnesses, eval frameworks,
             ;; ontology consolidators) read `:node-trace` from the result
             ;; instead of querying the event store themselves.
-            node-trace (build-node-trace event-store tenant-id tick-id)]
+            trace-start-ms (System/currentTimeMillis)
+            node-trace (build-node-trace event-store tenant-id tick-id)
+            trace-duration-ms (- (System/currentTimeMillis) trace-start-ms)
+            _ (u/log ::execution-result-trace-built
+                     :tick-id tick-id
+                     :node-count (count node-trace)
+                     :duration-ms trace-duration-ms)]
         ;; Clean up budget and usage tracking for this tick
         (clear-llm-count! tick-id)
         (clear-tick-usage! tick-id)
@@ -3070,6 +3105,7 @@
                              :blocked :blocked
                              :failure)
                    :outputs (or outputs {})
+                   :output-sources (value-log/final-sources event-store tenant-id tick-id)
                    ;; Include raw tree for :tree-generated status (canonical form generated at execution time)
                    :generated-tree-raw (get outputs :generated-tree-raw)
                    :trace-id tick-id

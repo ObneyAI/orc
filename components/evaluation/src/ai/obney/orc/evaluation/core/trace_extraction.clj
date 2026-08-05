@@ -203,7 +203,19 @@
                         ;;    key and the blackboard slot holds only the last.
                         (get-in input-seeds [iter k])
                         ;; 2. The specific write this node recorded reading.
-                        (some->> (get sources k) (get by-event-id))
+                        ;;    Under the cross-tick value-reference design a
+                        ;;    :read-source is a {:tick-id :event-id} REFERENCE
+                        ;;    (which may chain through parent ticks), so resolve
+                        ;;    it with the canonical value-log resolver rather
+                        ;;    than a bare per-tick event-id index — that index
+                        ;;    holds only THIS tick's writes and cannot see a
+                        ;;    parent tick's seeded value. A bare event-id (older
+                        ;;    events) still resolves through by-event-id.
+                        (let [src (get sources k)]
+                          (cond
+                            (map? src) (orc/value-log-resolve-source
+                                        event-store tenant-id src)
+                            (some? src) (get by-event-id src)))
                         ;; 3. Seeded into the tick (no write event exists).
                         (get seeded k)
                         ;; 4. Last write to the key. Ambiguous when a key is

@@ -294,6 +294,12 @@
           ;; (d) No SUBSEQUENT tree leaf ran: the after-block leaf never wrote
           ;; its sentinel (budget not wasted).
           (let [after-writes (->> (events-of ctx :sheet/execution-value-written)
+                                  ;; main's value-log materializes blackboard SEEDS
+                                  ;; as :sheet/execution-value-written events
+                                  ;; (:tick-seed? true) — :after-block is seeded, so
+                                  ;; exclude seeds; only a real leaf write (the
+                                  ;; "SHOULD-NOT-RUN" sentinel) would mean it ran.
+                                  (remove :tick-seed?)
                                   (filter #(= :after-block (:key %)))
                                   (map :value))]
             (is (empty? after-writes)

@@ -36,6 +36,7 @@
             [ai.obney.orc.orc-service.core.sandbox-tools :as sandbox-tools]
             [ai.obney.orc.orc-service.core.source-tools :as source-tools]
             [ai.obney.orc.orc-service.core.orientation-card :as orientation-card]
+            [ai.obney.orc.orc-service.core.value-log :as value-log]
             [com.brunobonacci.mulog :as u])
   (:import [java.io StringWriter]))
 
@@ -720,9 +721,19 @@
                                (last entries))))
         read-tick-events (fn [tick-id]
                            (when tick-id
-                             (into [] (es/read event-store
-                                        (cond-> {:tags #{[:tick tick-id]}}
-                                          tenant-id (assoc :tenant-id tenant-id))))))
+                             (into []
+                                   (map (fn [event]
+                                          (if (= :sheet/execution-value-referenced
+                                                 (:event/type event))
+                                            (assoc event
+                                                   :event/type :sheet/execution-value-written
+                                                   :value (value-log/resolve-source
+                                                           event-store tenant-id
+                                                           (:source event)))
+                                            event)))
+                                   (es/read event-store
+                                            (cond-> {:tags #{[:tick tick-id]}}
+                                              tenant-id (assoc :tenant-id tenant-id))))))
         tree-detail-fn (fn
                          ([] (when-let [entry (find-tree-result nil)]
                                (drill/tree-detail-from-events
