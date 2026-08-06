@@ -563,7 +563,9 @@
                ;; child tick spawned around the moment its parent was
                ;; cancelled still self-terminates.
                (:parent-tick-id event)
-               (assoc :parent-tick-id (:parent-tick-id event)))))))
+               (assoc :parent-tick-id (:parent-tick-id event))
+               (:correlation-id event)
+               (assoc :correlation-id (:correlation-id event)))))))
 
 (defmethod ticks* :sheet/tree-tick-completed
   [state event]
@@ -862,23 +864,22 @@
   [state event]
   (let [trace-id (:trace-id event)]
     (assoc state trace-id
-           ;; RB-2b: new events carry no :input-snapshot/:output-snapshot —
-           ;; only project them when present (older events) so the detail
-           ;; queries can distinguish "stored" from "reconstruct on demand".
            (cond-> {:trace-id trace-id
                     :sheet-id (:sheet-id event)
-                    :version-number (:version-number event)
+                    :correlation-id (:correlation-id event)
+                    :root-trace-id (:root-trace-id event)
+                    :child-trace-ids (vec (or (:child-trace-ids event) []))
                     :started-at (str (:started-at event))
                     :completed-at (str (:completed-at event))
                     :duration-ms (:duration-ms event)
                     :status (:status event)
-                    :node-traces (:node-traces event)
-                    :error (:error event)}
-             (contains? event :input-snapshot)
-             (assoc :input-snapshot (:input-snapshot event))
-
-             (contains? event :output-snapshot)
-             (assoc :output-snapshot (:output-snapshot event))))))
+                    :input-snapshot (:input-snapshot event)
+                    :output-snapshot (:output-snapshot event)
+                    :node-traces (:node-traces event)}
+             (nil? (:correlation-id event)) (dissoc :correlation-id)
+             (:parent-trace-id event) (assoc :parent-trace-id (:parent-trace-id event))
+             (:version-number event) (assoc :version-number (:version-number event))
+             (:error event) (assoc :error (:error event))))))
 
 (defmethod traces* :default [state _] state)
 
@@ -888,7 +889,7 @@
   (reduce traces* (or initial-state {}) events))
 
 (defreadmodel :sheet traces
-  {:events trace-events :version 2
+  {:events trace-events :version 4
    :partition-fn :sheet-id
    :entity-id-fn :trace-id}
   [state event] (traces* state event))
@@ -907,6 +908,12 @@
   "Get all execution traces for a sheet"
   [ctx sheet-id]
   (vals (rmp/project ctx :sheet/traces {:partition-key sheet-id})))
+
+(defn get-traces-for-correlation
+  "Get traces carrying a caller-defined operation correlation UUID."
+  [ctx correlation-id]
+  (vals (rmp/project ctx :sheet/traces
+                     {:tags #{[:correlation correlation-id]}})))
 
 (defn get-traces-for-version
   "Get all execution traces for a specific version of a sheet"
@@ -1007,6 +1014,8 @@
                       :options (:options event)}
                (:instruction-overrides snapshot)
                (assoc :instruction-overrides (:instruction-overrides snapshot))
+               (:correlation-id event)
+               (assoc :correlation-id (:correlation-id event))
                ;; G1 (ADR 0018): surface the opaque :tool-context per tick so
                ;; execute-leaf-node can assoc it onto the leaf's context at any
                ;; depth. Absent -> not stored (backward-compatible).
@@ -1019,7 +1028,8 @@
   [state event]
   (let [tick-id (:tick-id event)
         k (:key event)
-        v (:value event)]
+        v (:value event)
+        value-profile (:value-profile event)]
     (if (contains? state tick-id)
       (-> state
           ;; Shape, not the value. update-in (rather than assoc-in on :profile)
@@ -1027,7 +1037,9 @@
           ;; present is itself information, and assoc-in on a nil profile would
           ;; record it as a key with a nil shape.
           (update-in [tick-id :blackboard k]
-                     (fn [entry] (metadata-entry (or entry {}) v)))
+                     (fn [entry]
+                       (cond-> (metadata-entry (or entry {}) v)
+                         value-profile (assoc :profile value-profile))))
           (update-in [tick-id :blackboard k :version] (fnil inc 0))
           ;; Provenance: which write event produced the value currently under
           ;; this key. A key can be written several times in one tick, so
@@ -1067,7 +1079,7 @@
 ;; mixed-shape blackboard. A fresh key space forces re-derivation from events,
 ;; which reproduces the metadata exactly (including every :source).
 (defreadmodel :sheet tick-execution-contexts
-  {:events tick-execution-context-events :version 3
+  {:events tick-execution-context-events :version 4
    :partition-fn :sheet-id
    :entity-id-fn :tick-id}
   [state event] (tick-execution-contexts* state event))

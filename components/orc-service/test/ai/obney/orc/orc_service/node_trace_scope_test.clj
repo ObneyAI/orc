@@ -82,7 +82,9 @@
         trace (with-redefs [es/read (fn [store q]
                                       (swap! queries conj q)
                                       (orig-read store q))]
-                (build-node-trace es tenant this-tick))]
+                ;; sweep-3: build-node-trace now takes a CONTEXT map (it may
+                ;; also carry a value-store for externalized values).
+                (build-node-trace {:event-store es} tenant this-tick))]
     (try
       (testing "trace covers this tick + its lineage child, never the prior run"
         (is (= #{[this-tick node-a] [child-tick node-c]}

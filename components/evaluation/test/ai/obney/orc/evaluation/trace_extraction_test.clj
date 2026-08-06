@@ -87,6 +87,10 @@
            #{[:sheet sheet-id] [:trace trace-id]}
            {:trace-id trace-id
             :sheet-id sheet-id
+            ;; sweep-3: the execution-traced schema now REQUIRES the correlated-
+            ;; tracing lineage fields; a standalone trace is its own root.
+            :root-trace-id trace-id
+            :child-trace-ids []
             :started-at started-at
             :completed-at started-at
             :duration-ms 500

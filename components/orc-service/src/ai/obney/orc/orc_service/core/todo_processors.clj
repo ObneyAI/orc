@@ -15,6 +15,7 @@
             [ai.obney.orc.orc-service.core.tracing :as tracing]
             [ai.obney.orc.orc-service.core.profile :as profile]
             [ai.obney.orc.orc-service.core.value-log :as value-log]
+            [ai.obney.orc.orc-service.core.value-storage :as value-storage]
             [ai.obney.grain.event-store-v3.interface :as es :refer [->event]]
             [ai.obney.grain.command-processor-v2.interface :as cp]
             [ai.obney.grain.todo-processor-v2.interface :refer [defprocessor]]
@@ -170,8 +171,8 @@
    nil ks means EVERY key, so narrowing call sites must pass (or (:reads node)
    []) rather than (:reads node) — a node that declares no reads would
    otherwise silently hydrate the whole blackboard."
-  [{:keys [event-store tenant-id]} tick-id metadata-bb ks]
-  (value-log/hydrate-blackboard event-store tenant-id tick-id metadata-bb ks))
+  [{:keys [tenant-id] :as context} tick-id metadata-bb ks]
+  (value-log/hydrate-blackboard context tenant-id tick-id metadata-bb ks))
 
 (defn- resolve-blackboard-values
   "Project a tick's blackboard metadata and hydrate `ks` in one step, for
@@ -942,25 +943,27 @@
    iteration a given item write was for — and the blackboard slot itself only
    ever holds the most recent one. With it, each item write is addressable by
    the same [node-id exec-context] identity every other write uses."
-  ([sheet-id tick-id key value]
-   (make-bb-write-event sheet-id tick-id key value nil))
-  ([sheet-id tick-id key value attribution]
+  ([context sheet-id tick-id key value]
+   (make-bb-write-event context sheet-id tick-id key value nil))
+  ([context sheet-id tick-id key value attribution]
    (->event
     {:type :sheet/execution-value-written
      :tags #{[:sheet sheet-id]
              [:tick tick-id]}
-     :body (cond-> {:tick-id tick-id
-                    :sheet-id sheet-id
-                    :key key
-                    :value value}
-             (:node-id attribution) (assoc :node-id (:node-id attribution))
-             (seq (:exec-context attribution))
-             (assoc :exec-context (:exec-context attribution))
-             ;; Direction matters. A map-each child often reads AND writes the
-             ;; same item key, so "attributed to execution E" is ambiguous
-             ;; without it: is this the value E was given, or the value E
-             ;; produced? :input-seed? marks the former.
-             (:input-seed? attribution) (assoc :input-seed? true))})))
+     :body (value-storage/prepare-write
+            context
+            (cond-> {:tick-id tick-id
+                     :sheet-id sheet-id
+                     :key key
+                     :value value}
+              (:node-id attribution) (assoc :node-id (:node-id attribution))
+              (seq (:exec-context attribution))
+              (assoc :exec-context (:exec-context attribution))
+              ;; Direction matters. A map-each child often reads AND writes the
+              ;; same item key, so "attributed to execution E" is ambiguous
+              ;; without it: is this the value E was given, or the value E
+              ;; produced? :input-seed? marks the former.
+              (:input-seed? attribution) (assoc :input-seed? true)))})))
 
 ;; =============================================================================
 ;; Tick Execution Processor
@@ -1443,6 +1446,7 @@
                   ;; is written once, on tree-tick-started, so it cannot change
                   ;; between dispatch and this future running.
                   tool-context (:tool-context tick-ctx)
+                  correlation-id (:correlation-id tick-ctx)
                   enriched-context (cond-> (assoc context
                                                   :sheet-id sheet-id
                                                   :tick-id tick-id
@@ -1450,7 +1454,8 @@
                                                   ;; events (iteration/phase2) carry the
                                                   ;; hosting repl-researcher node.
                                                   :node-id node-id)
-                                     tool-context (assoc :tool-context tool-context))
+                                     tool-context (assoc :tool-context tool-context)
+                                     correlation-id (assoc :orc/correlation-id correlation-id))
                   result (if provider
                            (executor/execute-repl-researcher node blackboard provider enriched-context)
                            {:status :failure :error "No DSCloj provider configured"})
@@ -1610,6 +1615,8 @@
                                raw-blackboard
                                event-inputs)
             exec-context (extract-execution-context event-inputs)
+            correlation-id (:correlation-id
+                            (rm/get-tick-execution-context context tick-id))
 
             target-sheet-id (:target-sheet-id node)
             read-keys (:reads node)
@@ -1646,6 +1653,7 @@
                                           :timeout-ms timeout-ms
                                           :tick-id child-tick-id
                                           :parent-tick-id tick-id
+                                          :correlation-id correlation-id
                                           :input-sources target-input-sources
                                           :return-references? true)
                   duration-ms (- (System/currentTimeMillis) start-time)
@@ -2039,7 +2047,7 @@
         ;; Resolved from the write log: the completion event carries only
         ;; :write-keys. Needed to keep a map-each iteration's sequence chained
         ;; to its own values — see the :inputs note in the :sequence branch.
-        child-writes (value-log/resolve-writes event-store (:tenant-id context) tick-id event)
+        child-writes (value-log/resolve-writes context (:tenant-id context) tick-id event)
         event-inputs (:inputs event)
         exec-context (extract-execution-context event-inputs)
         nodes-by-id (resolve-nodes-by-id context sheet-id tick-id)
@@ -2429,7 +2437,7 @@
           (empty? source-list)
           ;; Empty list - succeed with empty results
           {:result/events
-           [(make-bb-write-event sheet-id tick-id output-key [])
+           [(make-bb-write-event context sheet-id tick-id output-key [])
             (->event
              {:type :sheet/node-execution-completed
               :tags #{[:sheet sheet-id]
@@ -2444,7 +2452,7 @@
           (not child-id)
           ;; No child subtree - succeed with original list
           {:result/events
-           [(make-bb-write-event sheet-id tick-id output-key (vec source-list))
+           [(make-bb-write-event context sheet-id tick-id output-key (vec source-list))
             (->event
              {:type :sheet/node-execution-completed
               :tags #{[:sheet sheet-id]
@@ -2502,7 +2510,7 @@
                    ;; Attributed to the ITERATION that will read it, so a
                    ;; consumer can tell iteration i's item from iteration j's.
                    ;; The shared blackboard slot cannot — it holds one value.
-                   [(make-bb-write-event sheet-id tick-id item-key item
+                   [(make-bb-write-event context sheet-id tick-id item-key item
                                          {:node-id child-id
                                           :input-seed? true
                                           :exec-context {::map-each-index idx
@@ -2534,7 +2542,7 @@
         ;; One read of the tick's events, reused for every resolution below.
         ;; This used to be a resolve-writes call that read the tick and threw
         ;; the events away, so holding them costs nothing extra.
-        tick-events (value-log/read-tick-events event-store (:tenant-id context) tick-id)
+        tick-events (value-log/read-tick-events context (:tenant-id context) tick-id)
         ;; This iteration's writes, resolved from the canonical write log by
         ;; (node-id, exec-context). Attribution matters here more than
         ;; anywhere else: with max-concurrency > 1 several iterations of the
@@ -2584,7 +2592,7 @@
                    ;; sweep, built from the events already in hand rather than
                    ;; from the read model.
                    (let [latest (merge (value-log/tick-seeds
-                                        event-store (:tenant-id context) tick-id)
+                                        context (:tenant-id context) tick-id)
                                        (value-log/latest-values tick-events))]
                      (reduce-kv
                       (fn [acc k v]
@@ -2688,7 +2696,7 @@
                     :tags #{[:sheet sheet-id] [:node map-each-parent-id] [:tick tick-id]}
                     :body {:sheet-id sheet-id :tick-id tick-id :node-id map-each-parent-id
                            :item-index (:completed-count act) :total-items total-items}})
-                  (make-bb-write-event sheet-id tick-id output-key into-value)
+                  (make-bb-write-event context sheet-id tick-id output-key into-value)
                   (->event
                    {:type :sheet/node-execution-completed
                     :tags #{[:sheet sheet-id] [:node map-each-parent-id] [:tick tick-id]}
@@ -2706,7 +2714,7 @@
                   ;; Write item to blackboard so children in sequence can read it
                   ;; Attributed to the iteration that will read it — see the
                   ;; batch-dispatch site above.
-                  (make-bb-write-event sheet-id tick-id item-key next-item
+                  (make-bb-write-event context sheet-id tick-id item-key next-item
                                        {:node-id child-id
                                         :input-seed? true
                                         :exec-context {::map-each-index (:next-index act)
@@ -2791,6 +2799,7 @@
         ;; result carries it. orc never interprets it.
         block-payload (:block-payload event)
         tick-ctx (rm/get-tick-execution-context context tick-id)
+        correlation-id (:correlation-id tick-ctx)
         root-node-id (:root-node-id tick-ctx)
         ;; Per-execution override from options, else global dynamic default
         max-ticks (or (get-in tick-ctx [:options :max-ticks]) *max-tick-iterations*)
@@ -2810,12 +2819,13 @@
         {:result/events
          [(->event
            {:type :sheet/tree-tick-completed
-            :tags #{[:sheet sheet-id]
-                    [:tick tick-id]}
-            :body {:sheet-id sheet-id
-                   :tick-id tick-id
-                   :iteration current-iteration
-                   :root-status :failure}})]}
+            :tags (cond-> #{[:sheet sheet-id] [:tick tick-id]}
+                    correlation-id (conj [:correlation correlation-id]))
+            :body (cond-> {:sheet-id sheet-id
+                           :tick-id tick-id
+                           :iteration current-iteration
+                           :root-status :failure}
+                    correlation-id (assoc :correlation-id correlation-id))})]}
 
         ;; Status is running and we haven't hit max iterations - re-tick
         (and (= status :running)
@@ -2823,19 +2833,21 @@
         {:result/events
          [(->event
            {:type :sheet/tree-tick-completed
-            :tags #{[:sheet sheet-id]
-                    [:tick tick-id]}
-            :body {:sheet-id sheet-id
-                   :tick-id tick-id
-                   :iteration current-iteration
-                   :root-status :running}})
+            :tags (cond-> #{[:sheet sheet-id] [:tick tick-id]}
+                    correlation-id (conj [:correlation correlation-id]))
+            :body (cond-> {:sheet-id sheet-id
+                           :tick-id tick-id
+                           :iteration current-iteration
+                           :root-status :running}
+                    correlation-id (assoc :correlation-id correlation-id))})
           (->event
            {:type :sheet/tree-tick-started
-            :tags #{[:sheet sheet-id]
-                    [:tick tick-id]}
-            :body {:sheet-id sheet-id
-                   :tick-id tick-id
-                   :iteration (inc current-iteration)}})]}
+            :tags (cond-> #{[:sheet sheet-id] [:tick tick-id]}
+                    correlation-id (conj [:correlation correlation-id]))
+            :body (cond-> {:sheet-id sheet-id
+                           :tick-id tick-id
+                           :iteration (inc current-iteration)}
+                    correlation-id (assoc :correlation-id correlation-id))})]}
 
         ;; Either success/failure, or hit max iterations
         :else
@@ -2862,13 +2874,14 @@
           {:result/events
            [(->event
              {:type :sheet/tree-tick-completed
-              :tags #{[:sheet sheet-id]
-                      [:tick tick-id]}
+              :tags (cond-> #{[:sheet sheet-id] [:tick tick-id]}
+                      correlation-id (conj [:correlation correlation-id]))
               :body (cond-> {:sheet-id sheet-id
                              :tick-id tick-id
                              :iteration current-iteration
                              :root-status final-status}
                       output-keys (assoc :output-keys output-keys)
+                      correlation-id (assoc :correlation-id correlation-id)
                       ;; WS-2a: carry the opaque payload when the tree blocked.
                       (= :blocked final-status) (assoc :block-payload block-payload)
                       error (assoc :error error))})]})))))
@@ -2922,21 +2935,23 @@
 
    When events of that type haven't been emitted (or event-store is nil),
    returns an empty vector. Never throws."
-  [event-store tenant-id tick-id]
+  [{:keys [event-store] :as context} tenant-id tick-id]
   (try
     (if-not event-store
       []
       (let [family-ids (tick-family-ids event-store tenant-id tick-id)
             family-events
-            (into []
-                  (mapcat (fn [family-tick-id]
-                            (into []
-                                  (es/read event-store
-                                           (cond-> {:types #{:sheet/node-execution-completed
-                                                            :sheet/execution-value-written}
-                                                    :tags #{[:tick family-tick-id]}}
-                                             tenant-id (assoc :tenant-id tenant-id))))))
-                  family-ids)
+            (value-storage/hydrate-events
+             context
+             (into []
+                   (mapcat (fn [family-tick-id]
+                             (into []
+                                   (es/read event-store
+                                            (cond-> {:types #{:sheet/node-execution-completed
+                                                             :sheet/execution-value-written}
+                                                     :tags #{[:tick family-tick-id]}}
+                                              tenant-id (assoc :tenant-id tenant-id))))))
+                   family-ids))
             writes-by-execution (value-log/writes-by-execution family-events)]
         (->> family-events
              (filter #(= :sheet/node-execution-completed (:event/type %)))
@@ -3056,7 +3071,7 @@
         ;; MUST run before forget-tick! below, which drops the memoized seeds.
         outputs (or (when-let [bb (rm/get-tick-blackboard context tick-id)]
                       (merge (zipmap (keys bb) (repeat nil))
-                             (value-log/final-values event-store tenant-id tick-id)))
+                             (value-log/final-values context tenant-id tick-id)))
                     (:outputs event))
         error (:error event)
         ;; WS-2a: the opaque block payload, present on a :blocked tree tick.
@@ -3075,7 +3090,7 @@
             ;; ontology consolidators) read `:node-trace` from the result
             ;; instead of querying the event store themselves.
             trace-start-ms (System/currentTimeMillis)
-            node-trace (build-node-trace event-store tenant-id tick-id)
+            node-trace (build-node-trace context tenant-id tick-id)
             trace-duration-ms (- (System/currentTimeMillis) trace-start-ms)
             _ (u/log ::execution-result-trace-built
                      :tick-id tick-id
@@ -3105,7 +3120,7 @@
                              :blocked :blocked
                              :failure)
                    :outputs (or outputs {})
-                   :output-sources (value-log/final-sources event-store tenant-id tick-id)
+                   :output-sources (value-log/final-sources context tenant-id tick-id)
                    ;; Include raw tree for :tree-generated status (canonical form generated at execution time)
                    :generated-tree-raw (get outputs :generated-tree-raw)
                    :trace-id tick-id
@@ -3180,6 +3195,60 @@
           (:duration-ms completed) (assoc :duration-ms (:duration-ms completed))
           (:error completed) (assoc :error (:error completed)))))))
 
+(defn- originating-tick-started
+  [event-store tenant-id tick-id]
+  (some #(when (:execution-snapshot %) %)
+        (into [] (es/read event-store
+                          {:types #{:sheet/tree-tick-started}
+                           :tags #{[:tick tick-id]}
+                           :tenant-id tenant-id}))))
+
+(defn- trace-lineage
+  "Return durable parent/root/direct-child tick IDs for a trace."
+  [event-store tenant-id tick-id]
+  (let [started (originating-tick-started event-store tenant-id tick-id)
+        parent-id (:parent-tick-id started)
+        root-id (loop [current tick-id, seen #{}, depth 0]
+                  (if (or (contains? seen current) (>= depth 100))
+                    tick-id
+                    (if-let [parent (:parent-tick-id
+                                     (originating-tick-started event-store tenant-id current))]
+                      (recur parent (conj seen current) (inc depth))
+                      current)))
+        children (->> (es/read event-store
+                               {:types #{:sheet/tree-tick-started}
+                                :tags #{[:parent-tick tick-id]}
+                                :tenant-id tenant-id})
+                      (into [])
+                      (map :tick-id)
+                      distinct
+                      (sort-by str)
+                      vec)]
+    {:parent-trace-id parent-id
+     :root-trace-id root-id
+     :child-trace-ids children}))
+
+(defn- timestamp-ms [timestamp]
+  (cond
+    (instance? java.time.Instant timestamp) (.toEpochMilli ^java.time.Instant timestamp)
+    (instance? java.time.OffsetDateTime timestamp) (-> ^java.time.OffsetDateTime timestamp .toInstant .toEpochMilli)
+    :else (-> (java.time.OffsetDateTime/parse (str timestamp)) .toInstant .toEpochMilli)))
+
+(defn- elapsed-ms [started completed]
+  (when (and started completed)
+    (max 0 (- (timestamp-ms (:event/timestamp completed))
+              (timestamp-ms (:event/timestamp started))))))
+
+(defn- trace-node-path [nodes-by-id node-id]
+  (loop [current node-id, path (), seen #{}, depth 0]
+    (if (or (nil? current) (contains? seen current) (>= depth 100))
+      (vec path)
+      (let [node (get nodes-by-id current)]
+        (recur (:parent-id node)
+               (conj path (:name node))
+               (conj seen current)
+               (inc depth))))))
+
 (defn assemble-execution-trace
   "After a tick completes, assemble an execution trace from events and store it.
    Only runs for tick-scoped executions (snapshot-based).
@@ -3194,6 +3263,7 @@
     (when tick-ctx
       (let [nodes-by-id (:nodes-by-id tick-ctx)
             version-number (:version-number tick-ctx)
+            correlation-id (:correlation-id tick-ctx)
             ;; Read all events for this tick (into [] to realize reducible)
             tick-events (into [] (es/read event-store {:tags #{[:tick tick-id]} :tenant-id (:tenant-id context)}))
             ;; Find tick-started event for timing
@@ -3204,8 +3274,10 @@
             ;; the values. :output-snapshot profiles the keys this tick wrote;
             ;; :input-snapshot profiles the keys it was given and did not
             ;; write. Values rehydrate via the node-trace-detail query.
-            written-keys (or (tick-written-keys event-store (:tenant-id context) tick-id)
-                             #{})
+            written-keys (apply disj
+                                (or (tick-written-keys event-store (:tenant-id context) tick-id)
+                                    #{})
+                                (keys (:seed-sources started-event)))
             ;; From the projection already bound above. This handler runs on
             ;; tree-tick-completed, and complete-node-execution appends a
             ;; node's writes and its completion event in ONE command result,
@@ -3227,6 +3299,7 @@
             ;; Correlate node-execution-started and completed events
             started-events (filter #(= :sheet/node-execution-started (:event/type %)) tick-events)
             completed-events (filter #(= :sheet/node-execution-completed (:event/type %)) tick-events)
+            started-by-execution (into {} (map (juxt trace-execution-key identity) started-events))
             ;; Build completed map by node plus execution context. Map-each runs
             ;; the same child node-id once per item, so keying only by node-id
             ;; collapses all child completions into whichever event was seen last.
@@ -3240,28 +3313,37 @@
                                 :let [node-id (:node-id started)
                                       node (get nodes-by-id node-id)
                                       completed (get completed-by-execution
-                                                     (trace-execution-key started))]
+                                                     (trace-execution-key started))
+                                      exec-context (trace-execution-context (:inputs started))
+                                      parent-started (when-let [parent-id (:parent-id node)]
+                                                       (or (get started-by-execution [parent-id exec-context])
+                                                           (get started-by-execution [parent-id {}])))
+                                      node-duration (or (:duration-ms completed)
+                                                        (elapsed-ms started completed))]
                                 :when node]
                             (cond-> {:node-id node-id
+                                     :trace-instance-id (:event/id started)
                                      :node-name (:name node)
                                      :node-type (:type node)
+                                     :path (trace-node-path nodes-by-id node-id)
                                      ;; :node-type and :executor are separate
                                      ;; axes and consumers need both — a leaf is
                                      ;; :leaf whether it calls an LLM or runs
                                      ;; Clojure, and only :executor says which.
-                                     :executor (:executor node)
-                                     :parent-id (:parent-id node)
                                      ;; A node-id is not unique within a tick —
                                      ;; map-each runs the same child once per
                                      ;; item — so this is what makes each entry
                                      ;; addressable. Same shape
                                      ;; value-log/execution-key reads off
                                      ;; lifecycle events.
-                                     :exec-context (trace-execution-context (:inputs started))
+                                     :exec-context exec-context
                                      :status (or (:status completed) :unknown)
                                      :started-at (str (:event/timestamp started))
                                      :completed-at (when completed (str (:event/timestamp completed)))}
-                              (:duration-ms completed) (assoc :duration-ms (:duration-ms completed))
+                              (:executor node) (assoc :executor (:executor node))
+                              (:parent-id node) (assoc :parent-id (:parent-id node))
+                              parent-started (assoc :parent-trace-instance-id (:event/id parent-started))
+                              (some? node-duration) (assoc :duration-ms node-duration)
                               (:error completed) (assoc :error (:error completed))
                               ;; Shape, not values — every value here is
                               ;; already durable in
@@ -3284,10 +3366,12 @@
                                      :input-profile (:input-profile completed)))))
             ;; Calculate duration
             duration-ms (if (and started-at completed-at)
-                          (- (.toEpochMilli (java.time.Instant/parse (str completed-at)))
-                             (.toEpochMilli (java.time.Instant/parse (str started-at))))
+                          (max 0 (- (timestamp-ms completed-at)
+                                    (timestamp-ms started-at)))
                           0)
             trace-id tick-id
+            {:keys [parent-trace-id root-trace-id child-trace-ids]}
+            (trace-lineage event-store (:tenant-id context) tick-id)
             final-status (case root-status
                            :success :success
                            :failure :failure
@@ -3308,6 +3392,8 @@
                               :command/name :sheet/store-execution-trace
                               :trace-id trace-id
                               :sheet-id sheet-id
+                              :root-trace-id root-trace-id
+                              :child-trace-ids child-trace-ids
                               :started-at (str (or started-at (time/now)))
                               :completed-at (str (or completed-at (time/now)))
                               :duration-ms duration-ms
@@ -3320,6 +3406,8 @@
                               :input-snapshot input-snapshot
                               :output-snapshot output-snapshot
                               :node-traces node-traces}
+                       parent-trace-id (assoc :parent-trace-id parent-trace-id)
+                       correlation-id (assoc :correlation-id correlation-id)
                        version-number (assoc :version-number version-number)
                        (:error event) (assoc :error (:error event)))))
             (catch Throwable _t
