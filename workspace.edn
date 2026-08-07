@@ -7,6 +7,29 @@
  :tag-patterns {:stable "^stable-.*"
                 :release "^v[0-9].*"}
  :projects {"development" {:alias "dev"}
+            ;; SWEEP-5 RESOLUTION — preserve-ours, with evidence.
+            ;;
+            ;; main (4ba13826) sets each packaging project to
+            ;; `{:test {:include ["<its-brick>"]}}` so each project validates
+            ;; its primary brick. Adopted verbatim, then gated: it makes every
+            ;; brick suite run TWICE — once under the `orc` umbrella project
+            ;; and again in its own packaging project (orc-service 97→109 ns,
+            ;; ontology 136→171 ns) — and the second run reproduces exactly the
+            ;; two failures the comments below were written for:
+            ;;   orc-service : sql-conforms-to-container-contract →
+            ;;                 DriverManager "No suitable driver" (the sqlite
+            ;;                 driver is registered in the FIRST project
+            ;;                 classloader only).
+            ;;   ontology    : embed-plus-index-streamed-reads-preserve-counts-
+            ;;                 end-to-end-test → HuggingFaceTokenizer natives
+            ;;                 already loaded in another classloader.
+            ;; Both are JVM-level single-load/single-registration constraints,
+            ;; not classpath composition gaps, so scoping the include does not
+            ;; address them — only running each brick's suite ONCE does.
+            ;; Keeping `:include []` on every packaging project: ALL brick
+            ;; tests run under the `orc` umbrella, the only context composing
+            ;; every test dependency. Relayed upstream rather than silenced.
+            ;;
             ;; orc-colbert is a deps-only packaging project; its brick tests
             ;; already run under the orc project. Re-running them here loads
             ;; the DJL tokenizers native library in a second classloader in
@@ -18,8 +41,8 @@
             ;; streamed embed+index end-to-end test they exercise the colbert
             ;; encoder's HuggingFace tokenizers natives. A second run in the
             ;; orc-ontology project's classloader within the same test JVM
-            ;; fails with NoClassDefFoundError (tokenizers natives already
-            ;; loaded in the orc project's classloader). Run them once.
+            ;; fails (tokenizers natives already loaded in the orc project's
+            ;; classloader). Run them once. [re-confirmed sweep-5]
             "orc-ontology" {:test {:include []}}
             ;; orc-evaluation is likewise a deps-only packaging project whose
             ;; brick tests (evaluation + orc-service) already run under the orc
