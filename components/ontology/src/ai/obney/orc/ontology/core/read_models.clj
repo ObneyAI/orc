@@ -79,7 +79,18 @@
 
 (defmethod concepts* :ontology/concept-created
   [state event]
-  (assoc state (:uri event)
+  ;; SWEEP-4 (DET-120 isolation contract): a SECOND ontology creating the
+  ;; SAME URI must not clobber the first — migrate the existing entry to a
+  ;; composite [ontology-id uri] key so both remain independently queryable.
+  ;; Single-ontology stores (all our builds) never hit the migration branch.
+  (let [state (let [existing (get state (:uri event))]
+                (if (and existing
+                         (not= (:ontology-id existing) (:ontology-id event)))
+                  (-> state
+                      (dissoc (:uri event))
+                      (assoc [(:ontology-id existing) (:uri event)] existing))
+                  state))]
+    (assoc state (:uri event)
          (cond-> {:uri (:uri event)
                   :id (:concept-id event)
                   :ontology-id (:ontology-id event)
@@ -107,13 +118,66 @@
            ;; light concept (cross-source candidates). Additive/optional — a legacy
            ;; concept-created event has neither, so the concept omits them.
            (:kind event)              (assoc :kind (:kind event))
-           (:type event)              (assoc :type (:type event)))))
+           (:type event)              (assoc :type (:type event))))))
 
 (defmethod concepts* :ontology/concept-updated
   [state event]
-  (if-let [concept (get state (some-> event :concept-id str))]
-    (update state (:uri concept) merge (:changes event))
+  (if-let [[concept-key _] (some #(when (= (:concept-id event) (:id (val %))) %)
+                                  state)]
+    (update state concept-key merge (:changes event))
     state))
+
+(defn- concept-keys-for-uri
+  "SWEEP-4 (main) — all state keys whose concept matches `uri` (and, when
+   given, `ontology-id`). Supports the collision-migrated composite
+   `[ontology-id uri]` keys main's :evolutionary/* handlers write. Used ONLY
+   by those handlers — the evolutionary-pipeline methods keep their O(1)
+   direct-keyed updates."
+  [state uri ontology-id]
+  (->> state
+       (keep (fn [[k concept]]
+               (when (and (= uri (:uri concept))
+                          (or (nil? ontology-id) (= ontology-id (:ontology-id concept))))
+                 k)))))
+
+(defn- update-concepts-by-uri
+  "SWEEP-4 (main) — apply an edge-bucket update to every state entry matching
+   (uri, ontology-id). See concept-keys-for-uri."
+  [state uri ontology-id field target-uri]
+  (reduce #(update-in %1 [%2 field] (fnil conj #{}) target-uri)
+          state
+          (concept-keys-for-uri state uri ontology-id)))
+
+(defn- concept-key-for
+  "SWEEP-4 (DET-120) — resolve the STATE KEY(s) an edge-bucket update for
+   `uri` should land on, honoring per-endpoint ontology scoping under the
+   collision-migrated composite keys. FAST PATH (all single-ontology builds):
+   the bare `uri` entry exists and its ontology matches the scope (or no
+   scope was given) → O(1), returns [uri]. Only when a collision migrated
+   entries to composite keys does this fall back to the scan. When the scope
+   matches NOTHING, returns [] — an edge scoped to ontology A must never
+   mutate ontology B's same-URI concept. Unscoped with no entry → [uri]
+   (legacy stub-creating behavior preserved)."
+  [state uri scope-oid]
+  (let [direct (get state uri)]
+    (cond
+      (and direct (or (nil? scope-oid) (= scope-oid (:ontology-id direct))))
+      [uri]
+
+      (some? scope-oid)
+      (vec (concept-keys-for-uri state uri scope-oid))
+
+      (nil? direct)
+      [uri]
+
+      :else
+      [uri])))
+
+(defn- update-buckets
+  "Apply `f` (a state->state update for ONE resolved key) across every key
+   `concept-key-for` resolves for (uri, scope)."
+  [state uri scope-oid f]
+  (reduce f state (concept-key-for state uri scope-oid)))
 
 (defn- edge-metadata
   "S06 — Extract the metadata sub-map from a relationship-created event.
@@ -145,28 +209,41 @@
 
 (defmethod concepts* :ontology/relationship-created
   [state event]
-  (let [{:keys [source-uri target-uri predicate]} event
-        ;; S06 — attach edge metadata regardless of predicate type. The
-        ;; metadata is queryable in the same shape across all predicates,
-        ;; so downstream consumers (review queue, TTL exporter) consult
-        ;; a single :typed-edges-meta map rather than branching on which
-        ;; bucket the edge landed in.
-        state' (with-edge-meta state source-uri predicate target-uri event)]
+  (let [{:keys [source-uri target-uri predicate
+                source-ontology-id target-ontology-id ontology-id]} event
+        ;; SWEEP-4 (DET-120) — per-endpoint ontology scope: main's explicit
+        ;; source/target ids win; our S06 single :ontology-id scopes both
+        ;; endpoints of a same-ontology edge; absent → legacy unscoped.
+        s-scope (or source-ontology-id ontology-id)
+        t-scope (or target-ontology-id ontology-id)
+        skey (fn [st field val]
+               (update-buckets st source-uri s-scope
+                               #(update-in %1 [%2 field] (fnil conj #{}) val)))
+        tkey (fn [st field val]
+               (update-buckets st target-uri t-scope
+                               #(update-in %1 [%2 field] (fnil conj #{}) val)))
+        ;; S06 — attach edge metadata regardless of predicate type, on the
+        ;; RESOLVED source key(s) so isolation holds for metadata too.
+        state' (if-let [m (edge-metadata event)]
+                 (update-buckets state source-uri s-scope
+                                 #(update-in %1 [%2 :typed-edges-meta predicate target-uri]
+                                             (fnil conj #{}) m))
+                 state)]
     (case predicate
       "skos:broader"
       (-> state'
-          (update-in [source-uri :broader] (fnil conj #{}) target-uri)
-          (update-in [target-uri :narrower] (fnil conj #{}) source-uri))
+          (skey :broader target-uri)
+          (tkey :narrower source-uri))
 
       "skos:narrower"
       (-> state'
-          (update-in [source-uri :narrower] (fnil conj #{}) target-uri)
-          (update-in [target-uri :broader] (fnil conj #{}) source-uri))
+          (skey :narrower target-uri)
+          (tkey :broader source-uri))
 
       "skos:related"
       (-> state'
-          (update-in [source-uri :related] (fnil conj #{}) target-uri)
-          (update-in [target-uri :related] (fnil conj #{}) source-uri))
+          (skey :related target-uri)
+          (tkey :related source-uri))
 
       ;; R05a — behavior:composes-into is the bridge from behavioral
       ;; subtrees (Layer 2) to structural shells (Layer 1). The behavior
@@ -176,8 +253,8 @@
       ;; candidates by structural-context.
       "behavior:composes-into"
       (-> state'
-          (update-in [source-uri :composes-into] (fnil conj #{}) target-uri)
-          (update-in [target-uri :composed-by] (fnil conj #{}) source-uri))
+          (skey :composes-into target-uri)
+          (tkey :composed-by source-uri))
 
       ;; Other predicates (owl:causes, follows, immediately-follows,
       ;; etc.) — preserve TWO views:
@@ -191,9 +268,10 @@
       ;;    Without this typed view, the predicate name is erased into
       ;;    the :related bucket and the axiom filter has no key to match.
       (-> state'
-          (update-in [source-uri :related] (fnil conj #{}) target-uri)
-          (update-in [source-uri :typed-edges predicate]
-                     (fnil conj #{}) target-uri)))))
+          (skey :related target-uri)
+          ((fn [st] (update-buckets st source-uri s-scope
+                                    #(update-in %1 [%2 :typed-edges predicate]
+                                                (fnil conj #{}) target-uri))))))))
 
 ;; -----------------------------------------------------------------------------
 ;; Evolutionary Event Handlers
@@ -208,7 +286,13 @@
   (let [ontology-id (:ontology-id event)]
     (reduce (fn [acc concept]
               (let [uri (:uri concept)]
-                (assoc acc uri
+                (let [existing (get acc uri)
+                      acc (if (and existing (not= (:ontology-id existing) ontology-id))
+                            (-> acc
+                                (dissoc uri)
+                                (assoc [(:ontology-id existing) uri] existing))
+                            acc)]
+                  (assoc acc uri
                        {:uri uri
                         :id nil  ;; No concept-id from evolutionary path
                         :ontology-id ontology-id
@@ -222,34 +306,36 @@
                         :alt-labels (or (:alt-labels concept) [])
                         :confidence (:confidence concept 1.0)
                         :source-id (:source-id concept)
-                        :created-at (:extracted-at event)})))
+                        :created-at (:extracted-at event)
+                        ::projection-order (count acc)}))))
             state
             (:concepts event))))
 
 (defmethod concepts* :evolutionary/relationships-extracted
   [state event]
   ;; event has :relationships vector, each with :subject :predicate :object
-  (reduce (fn [acc {:keys [subject predicate object]}]
+  (let [ontology-id (:ontology-id event)]
+    (reduce (fn [acc {:keys [subject predicate object]}]
             (case predicate
               "skos:broader"
               (-> acc
-                  (update-in [subject :broader] (fnil conj #{}) object)
-                  (update-in [object :narrower] (fnil conj #{}) subject))
+                  (update-concepts-by-uri subject ontology-id :broader object)
+                  (update-concepts-by-uri object ontology-id :narrower subject))
 
               "skos:narrower"
               (-> acc
-                  (update-in [subject :narrower] (fnil conj #{}) object)
-                  (update-in [object :broader] (fnil conj #{}) subject))
+                  (update-concepts-by-uri subject ontology-id :narrower object)
+                  (update-concepts-by-uri object ontology-id :broader subject))
 
               "skos:related"
               (-> acc
-                  (update-in [subject :related] (fnil conj #{}) object)
-                  (update-in [object :related] (fnil conj #{}) subject))
+                  (update-concepts-by-uri subject ontology-id :related object)
+                  (update-concepts-by-uri object ontology-id :related subject))
 
               ;; Other predicates - store as related by default
-              (update-in acc [subject :related] (fnil conj #{}) object)))
+              (update-concepts-by-uri acc subject ontology-id :related object)))
           state
-          (:relationships event)))
+          (:relationships event))))
 
 (defmethod concepts* :default [state _] state)
 
@@ -417,7 +503,14 @@
   ;; fallback path: scan to find sections containing both endpoints and
   ;; apply the edge to each. The fallback preserves back-compat for
   ;; replays of older event streams.
-  (if-let [ont-id (:ontology-id event)]
+  (if-let [ont-id (or (:ontology-id event)
+                      ;; SWEEP-4 (DET-120) — main's per-endpoint scoping: a
+                      ;; same-scope edge routes to that section; a genuinely
+                      ;; cross-ontology edge (source≠target scope) applies the
+                      ;; SOURCE-side view here (the by-section map is
+                      ;; source-anchored), never a both-endpoints scan that
+                      ;; would mutate an unrelated same-URI section.
+                      (:source-ontology-id event))]
     ;; Direct path — O(1) section routing.
     (apply-section-edge state ont-id event)
     ;; Legacy fallback — find sections that contain both endpoints.
@@ -2031,9 +2124,15 @@
    (no :ontology-id / :ontology-ids), today's URI-keyed projection
    behavior is preserved — back-compat for single-tenant consumers."
   [ctx & [{:keys [scope broader-uri ontology-id ontology-ids]}]]
-  (let [ont-id-set (cond
-                     ontology-ids (set ontology-ids)
-                     ontology-id #{ontology-id}
+  (let [;; SWEEP-4 union — main's string->namespace-UUID coercion (its fixed
+        ;; behavioral/tree-class ontology ids arrive as strings) folded onto
+        ;; OUR section-scoped, collision-safe read path.
+        normalize-id #(if (string? %)
+                        (java.util.UUID/nameUUIDFromBytes (.getBytes ^String % "UTF-8"))
+                        %)
+        ont-id-set (cond
+                     ontology-ids (set (map normalize-id ontology-ids))
+                     ontology-id #{(normalize-id ontology-id)}
                      :else nil)
         all-concepts (if ont-id-set
                        ;; Scoped: union the per-section maps' values so
@@ -2052,32 +2151,47 @@
   "Get a single concept by URI.
 
    S02: accepts an optional `opts` map with `:ontology-id` or
-   `:ontology-ids` for section-scoped lookup. When scoped, consults
-   the section-keyed `:ontology/concepts-by-section` projection so
-   URI collisions across sections resolve to the correct concept;
-   the unscoped 2-arity preserves today's URI-keyed behavior (the
-   projection's last-writer-wins shape) for back-compat with single-
-   tenant callers.
-
-   When `:ontology-ids` (a coll) is passed, returns the FIRST matching
-   concept in input order (callers needing all matches should use
-   `get-concepts` with the scoping coll)."
+   `:ontology-ids` for section-scoped lookup (collision-safe via the
+   section-keyed projection). SWEEP-4 union: ALSO accepts main's
+   positional scoped form `(ctx ontology-id uri)` — the DET-era callers
+   (consolidator, evolutionary builder) use it; a string ontology-id is
+   coerced to its namespace UUID. Both scoped forms resolve through OUR
+   O(1) `:ontology/concepts-by-section` lookup (never an O(n) scan).
+   The unscoped 2-arity preserves the URI-keyed last-writer-wins
+   behavior for single-tenant callers."
   ([ctx uri]
-   (get (rmp/project ctx :ontology/concepts) uri))
-  ([ctx uri {:keys [ontology-id ontology-ids]}]
-   (cond
-     ontology-id
-     (get-in (rmp/project ctx :ontology/concepts-by-section)
-             [ontology-id uri])
+   ;; SWEEP-4 (DET-120 contract): the unscoped lookup must NOT guess when
+   ;; the URI exists in more than one ontology. Fast path: the bare-key hit;
+   ;; ambiguity only exists when a collision migrated a copy to a composite
+   ;; [ontology-id uri] key, so scan only on that (rare) condition.
+   (let [state (rmp/project ctx :ontology/concepts)
+         direct (get state uri)]
+     (when direct
+       (let [others (filter (fn [[k c]] (and (vector? k) (= uri (:uri c)))) state)]
+         (when (empty? others) direct)))))
+  ([ctx a b]
+   (if (map? b)
+     ;; our S02 opts form: (ctx uri {:ontology-id .. | :ontology-ids ..})
+     (let [{:keys [ontology-id ontology-ids]} b
+           uri a]
+       (cond
+         ontology-id
+         (get-in (rmp/project ctx :ontology/concepts-by-section)
+                 [ontology-id uri])
 
-     (seq ontology-ids)
-     (some (fn [oid]
-             (get-in (rmp/project ctx :ontology/concepts-by-section)
-                     [oid uri]))
-           ontology-ids)
+         (seq ontology-ids)
+         (some (fn [oid]
+                 (get-in (rmp/project ctx :ontology/concepts-by-section)
+                         [oid uri]))
+               ontology-ids)
 
-     :else
-     (get (rmp/project ctx :ontology/concepts) uri))))
+         :else
+         (get (rmp/project ctx :ontology/concepts) uri)))
+     ;; main's positional form: (ctx ontology-id uri)
+     (let [oid (if (string? a)
+                 (java.util.UUID/nameUUIDFromBytes (.getBytes ^String a "UTF-8"))
+                 a)]
+       (get-in (rmp/project ctx :ontology/concepts-by-section) [oid b])))))
 
 (defn concepts-by-uris-from-section
   "TP1-S2b — the PURE core of `get-concepts-by-uris`: point-lookup `{uri concept}`

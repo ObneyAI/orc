@@ -182,7 +182,16 @@ Commands -> Events -> Read Models -> Queries
                |
                v
          Todo Processors (side effects)
+               ^
+               |
+       Periodic trigger events
 ```
+
+Grain's executable grammar is six macros: `defcommand`, `defquery`,
+`defreadmodel`, `defprocessor`, `defperiodic`, and `defschemas`. ORC uses the v2
+processor stack over the v3 event-store protocol; every event-store operation
+and projection is tenant-scoped. The store, not callers, assigns UUIDv7 event
+IDs and timestamps when an append commits.
 
 - **Sheets** are behavior trees stored as event streams
 - **Nodes** are composable: `sequence`, `fallback`, `parallel`, `map-each`, `llm`, `code`, `condition`, `repl-researcher`
@@ -216,6 +225,27 @@ Commands -> Events -> Read Models -> Queries
 5. Pareto frontier selection (multi-objective)
 6. Repeat until budget exhausted
 ```
+
+### Durable operations added in this release
+
+The normal consumer interfaces remain compatible, with additive operational
+controls for long-running and adaptive workloads:
+
+- `orc/resume-in-progress!` reconstructs abandoned leaf frontiers from the
+  durable event stream after processors restart. Completed work keeps its
+  original identity and is not re-enqueued; repeated recovery is idempotent.
+- `gepa/resume!` advances one missing durable optimization transition, while
+  `gepa/apply-winner!` applies a completed winner to an explicitly named source
+  version and publishes a new immutable workflow version.
+- `colbert/activate-index!` switches a stable alias to a fully readable index
+  atomically; `colbert/search-active` resolves and searches one snapshot.
+- `orc/start-telemetry-exporter!` provides bounded, non-blocking export of
+  durable events. Queue overflow, retries, failures, acknowledgements, and
+  drops are visible through `orc/telemetry-exporter-stats`.
+
+Model-backed evaluation, optimization, and ontology artifacts retain resolved
+model and usage provenance. All public ontology reads—including aggregate
+statistics—honor `:tenant-id` from the caller context.
 
 ## Node Types
 
@@ -335,7 +365,10 @@ orc/
 
 ORC is a library — consumers provide:
 
-- **Grain infrastructure**: event store (in-memory or Postgres), LMDB cache, control plane
+- **Grain infrastructure**: tenant-scoped event store (in-memory, embedded SQLite,
+  or Postgres), LMDB projection cache, and—when deploying multiple
+  instances—the control plane; add the event tailer when shared-store events
+  must reach each node's local live-update pub/sub
 - **LLM provider**: DSCloj configuration (`:dscloj-provider` in context)
 - **Optional**: Langfuse client for tracing, MCP servers for tool calling
 

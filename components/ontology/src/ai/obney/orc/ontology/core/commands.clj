@@ -480,8 +480,15 @@
    The transitive `\"follows\"` predicate is the planned extension
    (S07 will add the transitive-marker auto-closure mechanism); S05
    establishes only the convention so callers can start writing
-   sequences today."
-  [{{:keys [ontology-id source-uri target-uri predicate properties
+   sequences today.
+
+   SWEEP-4 (main's DET-120 isolation contract, UNIONED with S06): a
+   relationship may SPAN ontologies — `:source-ontology-id` /
+   `:target-ontology-id` scope each endpoint independently (the
+   behavioral-subtree ↔ tree-class bridge). Same-ontology callers keep
+   using the single `:ontology-id`; all three are optional + additive."
+  [{{:keys [ontology-id source-ontology-id target-ontology-id
+            source-uri target-uri predicate properties
             confidence-class evidence valid-from valid-to superseded-by]} :command
     :keys [event-store]}]
   (let [relationship-id (generate-uuid)
@@ -491,9 +498,9 @@
        {:type :ontology/relationship-created
         ;; S06 — when an `:ontology-id` is supplied, ALSO tag the event
         ;; by it so per-ontology event queries can locate relationships
-        ;; without scanning. When not supplied (legacy callers), only the
-        ;; [:relationship id] tag is emitted — the projection still works
-        ;; via the find-where-endpoints-live fallback.
+        ;; without scanning (tag values are UUIDs). When not supplied
+        ;; (legacy callers), only the [:relationship id] tag is emitted —
+        ;; the projection still works via the endpoints fallback.
         :tags (cond-> #{[:relationship relationship-id]}
                 ontology-id (conj [:ontology ontology-id]))
         :body (cond-> {:relationship-id relationship-id
@@ -506,7 +513,11 @@
                 ;; distinguish "no metadata" from "metadata was empty",
                 ;; and the serializer skips reified emission entirely
                 ;; for bare edges (reify-on-demand).
-                ontology-id      (assoc :ontology-id ontology-id)
+                ontology-id        (assoc :ontology-id ontology-id)
+                ;; SWEEP-4 union — main's per-endpoint ontology scoping
+                ;; (cross-ontology bridges / DET-120 isolation).
+                source-ontology-id (assoc :source-ontology-id source-ontology-id)
+                target-ontology-id (assoc :target-ontology-id target-ontology-id)
                 confidence-class (assoc :confidence-class confidence-class)
                 (seq evidence)   (assoc :evidence (vec evidence))
                 valid-from       (assoc :valid-from valid-from)
@@ -861,7 +872,7 @@
   "Record (or update) the description for a node-type — a cross-sheet
    aggregation across every node of this :type. Emits the
    :ontology/node-type-description-updated event."
-  [{{:keys [target-id body]} :command}]
+  [{{:keys [target-id body model-provenance]} :command}]
   {:command-result/events
    [(->event
      {:type :ontology/node-type-description-updated
@@ -869,13 +880,14 @@
       :body {:target-type :node-type
              :target-id target-id
              :body body
-             :recorded-at (now-str)}})]})
+             :recorded-at (now-str)
+             :model-provenance model-provenance}})]})
 
 (defcommand :ontology record-node-instance-description
   "Record (or update) the description for a specific node instance —
    keyed by [sheet-id node-id]. Emits the
    :ontology/node-instance-description-updated event."
-  [{{:keys [target-id body]} :command}]
+  [{{:keys [target-id body model-provenance]} :command}]
   (let [[sheet-id node-id] target-id]
     {:command-result/events
      [(->event
@@ -887,13 +899,14 @@
         :body {:target-type :node-instance
                :target-id target-id
                :body body
-               :recorded-at (now-str)}})]}))
+               :recorded-at (now-str)
+               :model-provenance model-provenance}})]}))
 
 (defcommand :ontology record-tree-description
   "Record (or update) the description for a tree-fingerprint —
    identifying all trees with the same canonical structure. Emits the
    :ontology/tree-description-updated event."
-  [{{:keys [target-id body]} :command}]
+  [{{:keys [target-id body model-provenance]} :command}]
   {:command-result/events
    [(->event
      {:type :ontology/tree-description-updated
@@ -902,7 +915,8 @@
       :body {:target-type :tree-fingerprint
              :target-id target-id
              :body body
-             :recorded-at (now-str)}})]})
+             :recorded-at (now-str)
+             :model-provenance model-provenance}})]})
 
 (defcommand :ontology record-tree-class-description
   "C-Loop-1: record (or update) the description for a tree-class —
@@ -911,7 +925,7 @@
    SHAs of observed trees; :tree-class keys on the stable seed UUID
    (or fresh-mint root UUID) the classifier assigns. Emits the same
    :ontology/tree-description-updated event with :target-type :tree-class."
-  [{{:keys [target-id body]} :command}]
+  [{{:keys [target-id body model-provenance]} :command}]
   {:command-result/events
    [(->event
      {:type :ontology/tree-description-updated
@@ -920,7 +934,8 @@
       :body {:target-type :tree-class
              :target-id target-id
              :body body
-             :recorded-at (now-str)}})]})
+             :recorded-at (now-str)
+             :model-provenance model-provenance}})]})
 
 (defcommand :ontology record-anti-recency-rejection
   "Gap-6: record an audit event when the anti-recency validator
@@ -929,7 +944,7 @@
    prior body. Emits :ontology/anti-recency-rejection. Audit trail
    only — does not affect the description read-model."
   [{{:keys [target-type target-id bucket entry-trait prior-confidence
-            prior-evidence-count reason rejected-body]} :command}]
+            prior-evidence-count reason rejected-body model-provenance]} :command}]
   {:command-result/events
    [(->event
      {:type :ontology/anti-recency-rejection
@@ -943,6 +958,7 @@
              :prior-evidence-count prior-evidence-count
              :reason reason
              :rejected-body rejected-body
+             :model-provenance model-provenance
              :detected-at (now-str)}})]})
 
 (defcommand :ontology record-anti-recency-clamp

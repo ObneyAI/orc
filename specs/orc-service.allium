@@ -70,8 +70,21 @@ contract LeafExecutor {
         -- A leaf receives only the blackboard values named by its read contract.
 
     @invariant DeclaredOutputsOnly
-        -- A successful leaf may update only keys named by its write contract,
-        -- and every update must satisfy the key's declared schema.
+        -- A successful leaf supplies a non-null value for every key named by
+        -- its write contract, supplies no undeclared keys, and every supplied
+        -- value satisfies the key's declared schema.
+}
+
+contract WorkflowDefinitionConstruction {
+    build_definition: (definition: Any) -> Any
+
+    @invariant AtomicDefinitionBuild
+        -- A complete workflow definition is validated before any authoring
+        -- state changes. An invalid definition leaves no partial workflow.
+
+    @invariant DeterministicDefinitionIdentity
+        -- Rebuilding an unchanged named definition preserves workflow identity
+        -- and produces no effective authoring changes.
 }
 
 contract ExecutionEventStream {
@@ -86,6 +99,22 @@ contract ExecutionEventStream {
     @invariant DurableRecovery
         -- Every durable fact represented by the ephemeral stream remains
         -- recoverable from the execution record and its lineage.
+}
+
+contract ExecutionRecovery {
+    resume: (execution: WorkflowExecution) -> Any
+
+    @invariant StableExecutionIdentity
+        -- Recovery continues the abandoned execution and node identities; it
+        -- does not create a replacement run for unfinished frontier work.
+
+    @invariant CompletedWorkIsNotRepeated
+        -- Durable completion evidence is authoritative. Recovery reconstructs
+        -- only unfinished frontier work and does not repeat completed effects.
+
+    @invariant IdempotentResume
+        -- Repeated recovery requests converge on the same frontier and do not
+        -- duplicate resumptions, completions, or externally visible effects.
 }
 
 ------------------------------------------------------------
@@ -467,6 +496,13 @@ rule CancelWorkflowExecution {
             CancelWorkflowExecution(consumer: consumer, execution: child)
 }
 
+rule ResumeWorkflowExecution {
+    when: ResumeWorkflowExecution(consumer, execution)
+    requires: execution.status = running
+
+    ensures: RecoveryFrontierReconstructed(execution: execution)
+}
+
 rule DelegateToWorkflow {
     when: ExecuteDelegateNode(node_execution, target_workflow, mapped_inputs, options)
     requires: node_execution.status = running
@@ -555,6 +591,9 @@ surface WorkflowAuthoring {
         PublishWorkflow(consumer, workflow, description)
         RevertDraftToVersion(consumer, workflow, version)
         RestoreDraftStash(consumer, workflow, stash)
+
+    contracts:
+        fulfils WorkflowDefinitionConstruction
 }
 
 surface WorkflowExecutionAccess {
@@ -573,9 +612,11 @@ surface WorkflowExecutionAccess {
     provides:
         RunWorkflow(consumer, workflow, inputs, options)
         CancelWorkflowExecution(consumer, execution)
+        ResumeWorkflowExecution(consumer, execution)
 
     contracts:
         fulfils ExecutionEventStream
+        fulfils ExecutionRecovery
         demands LeafExecutor
 
     @guarantee IsolatedBlackboard

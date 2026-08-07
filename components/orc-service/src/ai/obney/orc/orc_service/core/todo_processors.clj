@@ -21,6 +21,9 @@
             [ai.obney.grain.todo-processor-v2.interface :refer [defprocessor]]
             [ai.obney.grain.time.interface :as time]
             [clojure.string :as str]
+            [malli.core :as m]
+            [malli.error :as me]
+            [malli.transform :as mt]
             [com.brunobonacci.mulog :as u]))
 
 ;; =============================================================================
@@ -40,6 +43,42 @@
                  (assoc acc (if (keyword? k) k (keyword k)) v))
                {}
                outputs)))
+
+(defn- validate-leaf-outputs
+  "Normalize JSON object keys according to each declared Malli schema, then
+   reject an invalid successful leaf result before its writes become canonical.
+
+   Model providers necessarily return JSON string keys. Malli's key transformer
+   changes only keys declared by a :map schema (including nested maps), while
+   preserving keys governed by :map-of, so this is schema-directed rather than
+   a lossy recursive keywordization."
+  [blackboard result]
+  (if (not= :success (:status result))
+    result
+    (let [key-transformer (mt/key-transformer {:decode keyword :encode name})
+          normalized (reduce-kv
+                       (fn [outputs key value]
+                         (assoc outputs key
+                                (if-let [schema (get-in blackboard [key :schema])]
+                                  (m/decode schema value key-transformer)
+                                  value)))
+                       {}
+                       (:outputs result))]
+      (if-let [[key explanation]
+               (some (fn [[key value]]
+                       (when-let [schema (get-in blackboard [key :schema])]
+                         (try
+                           (when-not (m/validate schema value)
+                             [key (me/humanize (m/explain schema value))])
+                           (catch Exception e
+                             [key {:invalid-schema (.getMessage e)}]))))
+                     normalized)]
+        (-> result
+            (assoc :status :failure
+                   :error (str "Blackboard schema validation failed for "
+                               (pr-str key) ": " explanation)
+                   :outputs {}))
+        (assoc result :outputs normalized)))))
 
 ;; =============================================================================
 ;; W6: Throwable guard — diagnosable error message for fire-and-forget futures
@@ -80,16 +119,6 @@
 ;; Tracks LLM call counts per tick-id for budget enforcement.
 (defonce ^:private tick-llm-counts (atom {}))
 
-(defn- increment-llm-count!
-  "Increment LLM call count for a tick."
-  [tick-id]
-  (swap! tick-llm-counts update tick-id (fnil inc 0)))
-
-(defn- get-llm-count
-  "Get current LLM call count for a tick."
-  [tick-id]
-  (get @tick-llm-counts tick-id 0))
-
 (defn clear-llm-count!
   "Clear LLM count for a tick (called on tick completion)."
   [tick-id]
@@ -126,21 +155,32 @@
   [tick-id]
   (swap! tick-usage dissoc tick-id))
 
-(defn- check-llm-budget
-  "Check if LLM budget exceeded. Returns nil if no budget set (unlimited).
-   Only checks if :llm-call-budget was explicitly set in tick options.
+(defn- reserve-llm-call!
+  "Atomically reserve one call against the root tick's shared LLM budget.
+   Returns nil when reserved, or an exceeded descriptor when no capacity
+   remains. With no explicit budget, records the call without imposing a cap.
 
    Takes the ALREADY-PROJECTED tick execution context rather than projecting
    its own. Every projection of :sheet/tick-execution-contexts decodes the
    tick's cached blob, and callers here already hold it."
   [tick-ctx tick-id]
-  (let [budget (get-in tick-ctx [:options :llm-call-budget])]
-    ;; CRITICAL: Only check if budget was explicitly set (not nil)
-    ;; nil means unlimited - no cap enforced
-    (when budget
-      (let [current (get-llm-count tick-id)]
-        (when (>= current budget)
-          {:exceeded true :current current :budget budget})))))
+  (let [budget (get-in tick-ctx [:options :llm-call-budget])
+        budget-tick-id (or (get-in tick-ctx [:options :llm-budget-root-tick-id])
+                           tick-id)
+        budget-sheet-id (get-in tick-ctx [:options :llm-budget-root-sheet-id])
+        outcome (atom nil)]
+    (swap! tick-llm-counts
+           (fn [counts]
+             (let [current (get counts budget-tick-id 0)]
+               (if (and budget (>= current budget))
+                 (do (reset! outcome {:exceeded true
+                                      :current current
+                                      :budget budget
+                                      :root-tick-id budget-tick-id
+                                      :root-sheet-id budget-sheet-id})
+                     counts)
+                 (assoc counts budget-tick-id (inc current))))))
+    @outcome))
 
 ;; =============================================================================
 ;; Tick-Scoped Resolution Helpers
@@ -824,6 +864,32 @@
                 (map-indexed (partial format-behavioral-entry ctx))
                 (str/join "\n"))))))
 
+(defn- current-node-type-guidance
+  "Read the current Living Description for this node type when the ontology
+   component is present. R-Inject already marks the execution as opted into
+   adaptive guidance; this adds the complementary node-type learning to the
+   retrieved tree/behavior guidance without introducing a production
+   dependency from orc-service to ontology."
+  [ctx node]
+  (when-let [node-type (:type node)]
+    (try
+      (when-let [get-description
+                 (requiring-resolve
+                  'ai.obney.orc.ontology.interface/get-description)]
+        (when-let [body (get-description ctx :node-type node-type)]
+          {:target-id node-type
+           :version (:version body)
+           :body body}))
+      (catch Throwable _ nil))))
+
+(defn- format-node-type-guidance [guidance]
+  (when guidance
+    (str "### Current learned guidance for node type `"
+         (:target-id guidance) "` (version " (:version guidance) ")\n"
+         "This is the current persisted Living Description for the executor "
+         "you are using. Apply it alongside the retrieved corpus examples.\n"
+         (pr-str (:body guidance)) "\n")))
+
 (defn apply-r05-classifier-context
   "R-Inject: prepend R05's classifier output to the node's :instruction
    when the wedge has stashed a :r05-classifier payload on :context.
@@ -842,6 +908,7 @@
       node
       (let [structural (:structural payload)
             behavioral (:behavioral payload)
+            node-type-guidance (current-node-type-guidance ctx node)
             block (str "## Suggested patterns from corpus\n\n"
                        "These are concrete EXAMPLES retrieved from the seed corpus based on "
                        "classification of your task. Each example includes:\n"
@@ -863,6 +930,8 @@
                        (format-structural-section ctx structural)
                        "\n"
                        (format-behavioral-section ctx behavioral)
+                       "\n"
+                       (format-node-type-guidance node-type-guidance)
                        "\n---\n")
             result (update node :instruction (fn [inst] (str block inst)))
             ;; Trace capture: write the rendered prepend + full classifier
@@ -878,7 +947,10 @@
                            :prepend-chars (count block)
                            :original-instruction-chars (- (count (:instruction result))
                                                           (count block))
-                           :classifier-payload payload}))
+                           :classifier-payload
+                           (cond-> payload
+                             node-type-guidance
+                             (assoc :node-type-guidance node-type-guidance))}))
             (catch Exception _ nil)))
         (println (format "[DEBUG R-Inject] prepended %d chars (instruction now %d chars)"
                          (count block)
@@ -993,7 +1065,14 @@
           :body {:sheet-id sheet-id
                  :tick-id tick-id
                  :node-id root-id
-                 :inputs {}}})]})))
+                 ;; A re-tick reuses the durable tick identity, so iteration
+                 ;; must participate in node-execution identity. Without it,
+                 ;; duplicate-completion defense mistakes iteration N's
+                 ;; parent completion for iteration N+1 and suppresses the
+                 ;; newly started tree.
+                 :inputs (cond-> {}
+                           (> (or (:iteration event) 1) 1)
+                           (assoc ::tick-iteration (:iteration event)))}})]})))
 
 ;; =============================================================================
 ;; Node Execution Processor
@@ -1006,7 +1085,7 @@
   "Extract map-each execution context from inputs.
    Returns a map with only the context keys needed for correlation."
   [inputs]
-  (select-keys inputs [::map-each-index ::map-each-parent]))
+  (select-keys inputs [::map-each-index ::map-each-parent ::tick-iteration]))
 
 ;; =============================================================================
 ;; Input Profile Computation (deep module — pure function, testable in isolation)
@@ -1142,15 +1221,12 @@
             ;; per-tick context.
             tool-context (:tool-context tick-ctx)
             ;; SL-B5: thread the streaming correlation keys onto the context
-            ;; handed to execute-leaf -> execute-code. A long-lived :code node
-            ;; (the windowed reconcile) that makes durable progress via STORE
-            ;; events but emits NO stream envelopes would otherwise be invisible
-            ;; to the PW-1 progress watchdog and false-cancelled as a stall.
-            ;; With :tick-id in ctx the node can emit a live progress heartbeat
-            ;; per committed unit (`streaming/emit! (:tick-id ctx) ...`) so the
-            ;; watchdog SEES the progress. Additive/backward-compatible: existing
-            ;; leaves that ignore these keys are byte-identical.
-            leaf-context (cond-> (assoc context
+            ;; handed to execute-leaf -> execute-code (progress heartbeats for
+            ;; the PW-1 watchdog) — UNIONED with main's ephemeral context +
+            ;; :tick-options threading.
+            leaf-context (cond-> (assoc (merge context
+                                                (runtime/ephemeral-context-for tick-id))
+                                        :tick-options (:options tick-ctx)
                                         :tick-id tick-id
                                         :sheet-id sheet-id
                                         :node-id node-id)
@@ -1161,7 +1237,7 @@
             ;; Extract execution context for correlation
             exec-context (extract-execution-context event-inputs)
             ;; Check LLM budget ONLY for AI executor types (not code)
-            is-llm-call? (and (= :ai executor-type) provider)
+            is-llm-call? (and (#{:ai :repl-researcher} executor-type) provider)
             ;; Stage 2 token streaming: only built when a live subscriber
             ;; opted into deltas for this tick. execute-ai falls back to
             ;; blocking predict when nil (or when DSCloj lacks
@@ -1177,18 +1253,29 @@
                              (assoc :map-each {:parent (::map-each-parent exec-context)
                                                :index (::map-each-index exec-context)}))))]
         ;; Check budget before execution (only if budget set and this is an LLM call)
-        (if-let [exceeded (and is-llm-call? (check-llm-budget tick-ctx tick-id))]
+        (if-let [exceeded (and is-llm-call? (reserve-llm-call! tick-ctx tick-id))]
           ;; Budget exceeded - fail immediately
-          (cp/process-command
-            (assoc context :command
-                   {:command/id (random-uuid)
-                    :command/timestamp (time/now)
-                    :command/name :sheet/fail-node-execution
-                    :sheet-id sheet-id
-                    :tick-id tick-id
-                    :node-id node-id
-                    :error (str "LLM call budget exceeded: "
-                               (:current exceeded) "/" (:budget exceeded))}))
+          (let [reason (str "LLM call budget exceeded: "
+                            (:current exceeded) "/" (:budget exceeded))]
+            (cp/process-command
+              (assoc context :command
+                     {:command/id (random-uuid)
+                      :command/timestamp (time/now)
+                      :command/name :sheet/cancel-tick
+                      :sheet-id sheet-id
+                      :tick-id tick-id
+                      :reason reason}))
+            (when (and (:root-sheet-id exceeded)
+                       (:root-tick-id exceeded)
+                       (not= tick-id (:root-tick-id exceeded)))
+              (cp/process-command
+                (assoc context :command
+                       {:command/id (random-uuid)
+                        :command/timestamp (time/now)
+                        :command/name :sheet/cancel-tick
+                        :sheet-id (:root-sheet-id exceeded)
+                        :tick-id (:root-tick-id exceeded)
+                        :reason reason}))))
           ;; Run execution in a future to avoid blocking
           (do
             (when is-llm-call?
@@ -1212,8 +1299,6 @@
                           :node-id node-id
                           :error "tick cancelled"}))
                 (do
-              ;; Increment LLM count before making the call (if applicable)
-              (when is-llm-call? (increment-llm-count! tick-id))
               (let [start-ms (System/currentTimeMillis)
                     _ (when is-llm-call?
                         (let [instr (or (:instruction node) "")
@@ -1224,7 +1309,7 @@
                                  :map-idx map-idx
                                  :thread (.getName (Thread/currentThread))
                                  :instruction-preview instr-preview)))
-                    result (cond
+                    raw-result (cond
                              ;; Code executor doesn't need provider
                              (= :code executor-type)
                              (executor/execute-leaf node blackboard nil
@@ -1237,6 +1322,7 @@
                              ;; No provider - use mock
                              :else
                              (executor/execute-leaf-mock node blackboard))
+                    result (validate-leaf-outputs blackboard raw-result)
                   {:keys [status outputs error duration-ms usage raw-response block-payload]} result
                   _ (when is-llm-call?
                       (u/log ::leaf-llm-subcall-completed
@@ -1290,7 +1376,9 @@
                                    ;; a last-write-wins guess on the key name.
                                    (seq reads)
                                    (assoc :read-sources (read-sources (:reads node) blackboard exec-context)))))
-                         (seq usage) (assoc :usage usage))))
+                         (seq usage) (assoc :usage usage)
+                         (and is-llm-call? (:model node))
+                         (assoc :model (:model node)))))
               ;; ALSO emit the RLM-specific learning-signal event when an LLM
               ;; call has usage. Carries a precomputed structured node-path
               ;; and an :input-profile derived from the node's :reads so
@@ -1405,7 +1493,20 @@
             ;; answers as hallucinations. We carry these into the completion
             ;; event; assemble-execution-trace prefers them over the (empty)
             ;; started inputs.
-            read-inputs (extract-read-inputs (:reads base-node) blackboard)]
+            read-inputs (extract-read-inputs (:reads base-node) blackboard)
+            budget-exceeded (when provider
+                              (reserve-llm-call! tick-ctx tick-id))]
+        (if budget-exceeded
+          (cp/process-command
+            (assoc context :command
+                   {:command/id (random-uuid)
+                    :command/timestamp (time/now)
+                    :command/name :sheet/cancel-tick
+                    :sheet-id sheet-id
+                    :tick-id tick-id
+                    :reason (str "LLM call budget exceeded: "
+                                 (:current budget-exceeded) "/"
+                                 (:budget budget-exceeded))}))
         (future
           (try
             ;; C-Loop-3: thread sheet-id / tick-id / cache through to
@@ -1450,6 +1551,7 @@
                   enriched-context (cond-> (assoc context
                                                   :sheet-id sheet-id
                                                   :tick-id tick-id
+                                                  :tick-options (:options tick-ctx)
                                                   ;; node-id rides along so RLM stream
                                                   ;; events (iteration/phase2) carry the
                                                   ;; hosting repl-researcher node.
@@ -1563,7 +1665,8 @@
                          (= :blocked effective-status) (assoc :block-payload block-payload)
                          ;; Propagate :usage (including :by-node from Phase 2)
                          ;; so per-node detail bubbles up to the parent tick.
-                         (seq usage) (assoc :usage usage)))))
+                         (seq usage) (assoc :usage usage)
+                         (:model node) (assoc :model (:model node))))))
             ;; W6: catch Throwable (not just Exception) so an Error (OOM / stack
             ;; overflow) in this fire-and-forget worker becomes an honest
             ;; fail-node-execution (with the throwable class named) rather than
@@ -1577,7 +1680,7 @@
                         :sheet-id sheet-id
                         :tick-id tick-id
                         :node-id node-id
-                        :error (throwable->error-message t)})))))
+                        :error (throwable->error-message t)}))))))
         nil))))
 
 ;; =============================================================================
@@ -2000,6 +2103,21 @@
      :total-children total
      :completed (count child-completions)}))
 
+(defmulti next-child-strategy
+  "Select the next sibling for an ordered control node.
+
+   Custom strategies dispatch on :strategy-id. Missing and unknown ids retain
+   the engine's linear behavior."
+  (fn [{:keys [strategy-id]}] (or strategy-id :linear)))
+
+(defmethod next-child-strategy :linear
+  [{:keys [siblings child-index]}]
+  (get (vec siblings) (inc child-index)))
+
+(defmethod next-child-strategy :default
+  [opts]
+  (next-child-strategy (assoc opts :strategy-id :linear)))
+
 (defn- evaluate-parallel-completion
   "Evaluate if a parallel node should complete based on its policies.
    Returns nil if not ready, or {:status :success/:failure} if ready."
@@ -2033,6 +2151,18 @@
       ;; Not all children completed yet
       :else nil)))
 
+(defmulti parallel-completion-strategy
+  "Evaluate parallel completion through an extensible strategy id."
+  (fn [{:keys [strategy-id]}] (or strategy-id :boolean)))
+
+(defmethod parallel-completion-strategy :boolean
+  [{:keys [child-counts success-policy failure-policy]}]
+  (evaluate-parallel-completion child-counts success-policy failure-policy))
+
+(defmethod parallel-completion-strategy :default
+  [opts]
+  (parallel-completion-strategy (assoc opts :strategy-id :boolean)))
+
 (defn handle-child-completion
   "When a child node completes, handle the parent's logic.
    For sequences: continue on success, fail on failure.
@@ -2053,11 +2183,25 @@
         nodes-by-id (resolve-nodes-by-id context sheet-id tick-id)
         child (get nodes-by-id child-id)
         parent-id (:parent-id child)]
-    (when parent-id
+    (when (and parent-id
+               ;; Parent completion is a canonical fact for one execution
+               ;; context. At-least-once delivery of a child completion must
+               ;; not propagate another terminal parent completion.
+               (not (some #(and (= parent-id (:node-id %))
+                                (matches-execution-context? % exec-context))
+                          (into [] (es/read event-store
+                                           {:types #{:sheet/node-execution-completed}
+                                            :tags #{[:tick tick-id]}
+                                            :tenant-id tenant-id})))))
       (let [parent (get nodes-by-id parent-id)
             siblings (:children-ids parent)
             child-index (.indexOf (vec siblings) child-id)
-            next-child-id (get (vec siblings) (inc child-index))]
+            next-child-id (next-child-strategy
+                           {:strategy-id (:strategy-id parent)
+                            :siblings siblings
+                            :child-index child-index
+                            :event event
+                            :parent parent})]
         (case (:type parent)
           :sequence
           (cond
@@ -2298,10 +2442,13 @@
           ;; Uses event-store CAS to prevent duplicate completions when
           ;; multiple children complete rapidly and all see the same state.
           (let [child-counts (count-child-statuses context sheet-id tick-id parent exec-context)
-                completion (evaluate-parallel-completion
-                            child-counts
-                            (:success-policy parent)
-                            (:failure-policy parent))]
+                completion (parallel-completion-strategy
+                            {:strategy-id (:strategy-id parent)
+                             :child-counts child-counts
+                             :success-policy (:success-policy parent)
+                             :failure-policy (:failure-policy parent)
+                             :event event
+                             :parent parent})]
             (when completion
               (let [event (->event
                             {:type :sheet/node-execution-completed
@@ -2566,7 +2713,12 @@
                 ;; In that case, read all non-special keys from the blackboard.
                 effective-writes
                 (let [source-key (:source-key state)
-                      special? #{item-key source-key output-key}]
+                      ;; The iteration item key is a legitimate output: a leaf
+                      ;; commonly transforms and rewrites `:as`. Excluding it
+                      ;; here made composite children fall back to the stale
+                      ;; pre-execution seed. Only collection plumbing keys are
+                      ;; special.
+                      special? #{source-key output-key}]
                   (or
                    (not-empty writes)
                    ;; Composite child: the direct child produced no attributed
@@ -3053,6 +3205,7 @@
   [{:keys [event event-store tenant-id] :as context}]
   (let [tick-id (:tick-id event)
         root-status (:root-status event)
+        executed-version (:version-number (rm/get-tick-execution-context context tick-id))
         ;; complete-tree-tick stores only the keys this tick wrote, so the
         ;; full blackboard is rehydrated here from the tick-execution-context
         ;; read model. Falls back to the event's own :outputs for legacy ticks
@@ -3125,12 +3278,14 @@
                    :generated-tree-raw (get outputs :generated-tree-raw)
                    :trace-id tick-id
                    :error error}
+            executed-version (assoc :executed-version executed-version)
             ;; Include usage if any LLM calls were made
             (pos? (:total-tokens usage 0)) (assoc :usage usage-with-breakdown)
             ;; WS-2a: carry the opaque payload out to the caller's result.
             (= :blocked root-status) (assoc :block-payload block-payload)
             ;; Always include :node-trace when we have any leaf events.
-            (seq node-trace) (assoc :node-trace node-trace)))))
+            (seq node-trace) (assoc :node-trace node-trace)))
+        (runtime/forget-ephemeral-context! tick-id)))
     ;; No events to emit
     nil))
 
@@ -3144,13 +3299,14 @@
   (let [tick-id (:tick-id event)]
     (runtime/deliver-completion! tick-id
       {:status :failure
-       :error "tick cancelled"
+       :error (or (:reason event) "tick cancelled")
        :cancelled? true
        :outputs {}
        :trace-id tick-id})
     ;; A cancelled tick never reaches deliver-execution-result, so its seed
     ;; memo would otherwise be retained for the life of the process.
-    (value-log/forget-tick! tick-id))
+    (value-log/forget-tick! tick-id)
+    (runtime/forget-ephemeral-context! tick-id))
   nil)
 
 ;; =============================================================================

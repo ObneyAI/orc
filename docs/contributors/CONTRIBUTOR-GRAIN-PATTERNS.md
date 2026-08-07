@@ -5,11 +5,15 @@
 
 A complete guide to the backend patterns used in this project. Written for AI agents and developers who need to understand how things work and build new features that fit naturally.
 
+> Audited against the sibling Grain checkout at commit `774c4db` (2026-08-07).
+> Source and registered schemas are authoritative when older Grain prose differs.
+
 ---
 
 ## Architecture Overview
 
-This is a **Polylith monolith** powered by **Grain** (event-sourced CQRS framework).
+This is a **Polylith monolith** powered by Grain's constrained CQRS/event-sourcing
+DSL. ORC uses the v2 processor stack on the tenant-scoped v3 event store.
 
 **Stack:** Clojure + Grain
 
@@ -20,7 +24,7 @@ This is a **Polylith monolith** powered by **Grain** (event-sourced CQRS framewo
 
 This compendium covers patterns and conventions, but the **Grain framework** is the real source of truth for how things work at the protocol level. When something is unclear:
 
-1. **Grain source** — Ask the user where the grain repo lives locally (typically `../grain/`). Key files:
+1. **Grain source** — Use the sibling `../grain/` checkout. Key files:
    - `components/command-processor-v2/` — how commands are processed, CAS, event storage
    - `components/read-model-processor-v2/` — how projections, L1/L2 caching, and partitioning work
    - `components/event-store-v3/` — how append/read work, tenant isolation, schema validation
@@ -41,9 +45,15 @@ This compendium covers patterns and conventions, but the **Grain framework** is 
 
 ## Part 1: Backend Patterns
 
+Grain's complete executable grammar is `defcommand`, `defquery`, `defreadmodel`,
+`defprocessor`, `defperiodic`, and `defschemas`. The first five register their
+handlers globally when their namespaces load; schemas register validation rules.
+
 ### 1.1 Command Handlers
 
-Commands are defined with `defcommand` from `grain.command-processor-v2.interface`. Each lives in `{service}/core/commands.clj`.
+Commands are defined with `defcommand` from
+`ai.obney.grain.command-processor-v2.interface`. Each lives in
+`{service}/core/commands.clj`.
 
 **Structure:**
 ```clojure
@@ -62,6 +72,9 @@ Commands are defined with `defcommand` from `grain.command-processor-v2.interfac
 - `(constantly true)` — public
 - `(fn [ctx] (some? (:auth-claims ctx)))` — requires login
 - Custom role checks on `(:auth-claims ctx)`
+
+Request-handler and Datastar adapters deny by default: omitting
+`:authorized?`, or returning anything other than `true`, rejects the request.
 
 **Validation pattern** — use `cond` with early anomaly returns:
 ```clojure
@@ -99,7 +112,9 @@ Commands are defined with `defcommand` from `grain.command-processor-v2.interfac
 
 ### 1.2 Query Handlers
 
-Queries are defined with `defquery` from `grain.query-processor.interface`. Each lives in `{service}/core/queries.clj`.
+Queries are defined with `defquery` from
+`ai.obney.grain.query-processor.interface`. Each lives in
+`{service}/core/queries.clj`.
 
 **Basic query:**
 ```clojure
@@ -124,7 +139,9 @@ Queries are defined with `defquery` from `grain.query-processor.interface`. Each
 
 ### 1.3 Read Models
 
-Read models are defined with `defreadmodel` from `grain.read-model-processor-v2.interface`. Each lives in `{service}/core/read_models.clj`.
+Read models are defined with `defreadmodel` from
+`ai.obney.grain.read-model-processor-v2.interface`. Each lives in
+`{service}/core/read_models.clj`.
 
 **Pattern:**
 ```clojure
@@ -165,7 +182,7 @@ State is a flat map: `{entity-id entity-data, ...}`. Increment `:version` when t
   {:events thing-event-types
    :version 1
    :partition-fn (fn [entity] (:category-id entity))
-   :entity-id-fn :id}
+   :entity-id-fn :thing-id}
   [state event] (things* state event))
 ```
 
@@ -185,25 +202,26 @@ Event-driven side effects. Defined in `{service}/core/todo_processors.clj`.
 
 **Pattern:**
 ```clojure
-(defn send-notification
+(defprocessor :service send-notification
+  {:topics #{:service/thing-happened}}
+  "Dispatch the durable follow-up command."
   [{{:keys [user-id message]} :event :as context}]
-  (cp/process-command
-   (assoc context :command {:command/id (random-uuid)
-                            :command/timestamp (time/now)
-                            :command/name :notifications/send
-                            :user-id user-id
-                            :message message})))
-
-(def todo-processors
-  {:service/send-notification
-   {:handler-fn #'send-notification
-    :topics [:service/thing-happened]}})
+  {:result/effect
+   #(cp/process-command
+     (assoc context :command {:command/id (random-uuid)
+                              :command/timestamp (time/now)
+                              :command/name :notifications/send
+                              :user-id user-id
+                              :message message}))
+   :result/checkpoint :after})
 ```
 
 - Receive the triggering `:event` in context
-- Typically dispatch a follow-up command via `cp/process-command`
-- Use var references (`#'fn`) for REPL reloading
-- `:topics` — event types that trigger this processor
+- Return `:result/events` for pure reactions, or an explicit `:result/effect`
+  with `:result/checkpoint :before` (at-most-once) or `:after` (at-least-once)
+- `:topics` is the set of event types that trigger the processor
+- `defprocessor` registers the processor globally when its namespace loads;
+  there is no hand-maintained processor map to export or concatenate
 
 ### 1.4.1 Periodic Tasks
 
@@ -211,53 +229,40 @@ Scheduled background jobs. Defined in `{service}/core/periodic_tasks.clj`.
 
 **Pattern:**
 ```clojure
-(defn send-reminders
-  "Scan for items due soon and send notifications."
-  [context _time]
-  (let [items (rm/get-pending-items context)]
-    (doseq [item items]
-      (cp/process-command
-       (assoc context :command {:command/id (random-uuid)
-                                :command/timestamp (time/now)
-                                :command/name :service/send-reminder
-                                :item-id (:id item)})))))
-
-(def periodic-tasks
-  {:service/send-reminders
-   {:handler-fn #'send-reminders
-    :schedule {:cron "0 * * * *" :timezone "America/Chicago"}}})
+(defperiodic :service send-reminders
+  {:schedule {:cron "0 * * * *" :timezone "America/Chicago"}}
+  "Emit a durable reminder trigger for each tenant."
+  [_tenant-id time]
+  {:result/events
+   [(->event {:type :service/reminder-check-triggered
+              :tags #{[:reminder-check (random-uuid)]}
+              :body {:triggered-at (str time)}})]})
 ```
 
-- Function signature: `[context time]` — context is the full system context, time is provided by the scheduler
-- `:schedule` accepts either `{:every N :duration :seconds}` or `{:cron "..." :timezone "..."}`
-- Use var references (`#'fn`) for REPL reloading
-- Wire into the system via the interface, same as todo-processors
+- Handler signature is `[tenant-id time]`; Grain invokes it once per tenant and
+  appends its `:result/events` in that tenant
+- `:schedule` uses `{:cron "..." :timezone "..."}`
+- Put the real work in a `defprocessor` subscribed to the lightweight trigger
+- `defperiodic` registers globally when the namespace loads
 
-**Multi-tenant iteration** — periodic tasks run globally, so iterate over tenants:
+Do not manually iterate the event store's tenants inside a periodic handler;
+the framework supplies the tenant iteration and scoping.
+
+**CAS for idempotency** — return CAS with the trigger events; Grain performs the
+tenant-scoped append and only one node wins:
 ```clojure
-(defn my-task [context _time]
-  (let [tenants (es/tenants (:event-store context))]
-    (doseq [tid (keys tenants)]
-      (let [ctx (assoc context :tenant-id tid)]
-        ;; ... do work scoped to this tenant
-        ))))
-```
-
-`es/tenants` returns `{tenant-id {:tenant/last-event-id uuid-or-nil}}`. Use `(keys ...)` for just the ids, or read per-tenant metadata from the value.
-
-**CAS for idempotency** — when multiple instances run the same task, use CAS to prevent duplicate work:
-```clojure
-(es/append (:event-store ctx)
-           {:tenant-id (:tenant-id ctx)
-            :events [(->event {:type :service/reminder-sent :tags #{[:item item-id]} :body {...}})]
-            :cas {:types #{:service/reminder-sent}
-                  :tags #{[:item item-id]}
-                  :predicate-fn (fn [existing] (empty? (into [] existing)))}})
+{:result/events [(->event {:type :service/reminder-check-triggered
+                           :body {:period period}})]
+ :result/cas {:types #{:service/reminder-check-triggered}
+              :predicate-fn (fn [existing]
+                              (not (some #(= period (:period %))
+                                         (into [] existing))))}}
 ```
 
 ### 1.5 Schemas
 
-Defined with `defschemas` from `grain.schema-util.interface` in `{service}/interface/schemas.clj`.
+Defined with `defschemas` from `ai.obney.grain.schema-util.interface` in
+`{service}/interface/schemas.clj`.
 
 Three sections — `events`, `commands`, `queries`:
 ```clojure
@@ -307,7 +312,10 @@ Uses Malli syntax. Common patterns: `:uuid`, `:string`, `[:enum :a :b]`, `[:mayb
 
 ### 1.7 Event Tagging Strategy
 
-Every event carries a `:tags` set — tuples of `[:entity-type entity-id]`. Tags serve the purpose of efficient filtered reads.
+Every event carries a `:tags` set — tuples of `[:entity-type entity-id]` where
+the entity type is a keyword and the entity ID is a UUID. String URIs and enum
+keywords belong in the event body/read model, not in tags. Tags enable efficient
+filtered reads.
 
 **Tag design rules:**
 
@@ -358,12 +366,10 @@ Every Polylith component has an `interface.clj` that defines its public boundary
   (:require ;; Side-effect requires — loading these registers commands/queries in global registries
             [ai.obney.orc.my-service.core.commands]
             [ai.obney.orc.my-service.core.queries]
+            [ai.obney.orc.my-service.core.todo-processors]
+            [ai.obney.orc.my-service.core.periodic-tasks]
             ;; Aliased requires for re-export
-            [ai.obney.orc.my-service.interface.read-models :as rm]
-            [ai.obney.orc.my-service.core.todo-processors :as tp]))
-
-;; Re-export registries for wiring
-(def todo-processors tp/todo-processors)
+            [ai.obney.orc.my-service.interface.read-models :as rm]))
 
 ;; Re-export read model helpers as stable public API
 (def get-item rm/get-item)
@@ -372,7 +378,8 @@ Every Polylith component has an `interface.clj` that defines its public boundary
 
 **What goes where:**
 - **Commands/queries** — NOT re-exported. They're accessed by keyword name (`:service/create-item`) through global registries. The `require` is side-effect-only.
-- **Todo processors** — re-exported as `todo-processors` map for wiring into Integrant.
+- **Todo processors and periodic tasks** — side-effect-required so their macros
+  register them globally; no registry maps are re-exported.
 - **Read model helpers** — re-exported as stable functions. These are the public API for cross-service data access.
 - **Schemas** — live in `interface/schemas.clj` (separate namespace). Required for side-effect registration.
 
@@ -427,13 +434,21 @@ validation + anomaly check
 emit events (->event)
   |
 command-processor/append
+  |                  \
+  v                   v
+shared event store    optional local pubsub
+  |                   (live UI/stream notification)
+  v
+tenant pollers run defprocessor handlers
   |
-pubsub broadcast
-  /             \
- v               v
-[Todo Processors]   [Read Model Cache]
-(side effects)      (invalidation)
+  v
+read models project on demand with L1/L2 caching
 ```
+
+Todo processors poll the durable event store and checkpoint with CAS; they do
+not depend on pub/sub delivery. Pub/sub is an optional low-latency notification
+path. In multi-node Datastar deployments, the event tailer republishes shared
+store events into each node's local pub/sub.
 
 ---
 
@@ -462,13 +477,13 @@ Adding a new feature? Create these files:
 3. **`components/{service}/core/commands.clj`** — defcommand handlers
 4. **`components/{service}/core/queries.clj`** — defquery handlers
 5. **`components/{service}/core/todo_processors.clj`** — event-driven side effects (if needed)
-6. **`components/{service}/interface.clj`** — public API (re-export commands, queries, read models, todo-processors registries)
+6. **`components/{service}/interface.clj`** — public API; side-effect-require handlers and re-export stable read functions
 7. **`components/{service}/test/test_helpers.clj`** — test factories
 8. **`components/{service}/test/*_test.clj`** — tests
 
-Then wire the interface + schemas into the system:
-- Add `require` for the interface + schemas
-- Add todo-processors to the system's todo-processor concat
+Then require the interface and schemas from the relevant project. Handler,
+processor, and periodic-task discovery uses Grain's global registries; there is
+no project-level processor concatenation step.
 
 ---
 
@@ -483,7 +498,8 @@ When something doesn't work, use **nREPL** (`/nrepl-connect`) and **the server c
 ;; Via nREPL — read events directly:
 (into [] (es/read (:event-store ctx) {:tenant-id tenant-id :types #{:service/thing-created}}))
 ;; Empty? Check if the command schema is registered (defschemas in interface/schemas.clj loaded?)
-;; The v3 event store validates events against schemas — unregistered types silently fail.
+;; The command processor validates events against registered schemas and returns
+;; a Cognitect anomaly (with validation details) when a type is unregistered.
 ```
 
 **Read model returns nil or empty map:**
@@ -491,7 +507,7 @@ When something doesn't work, use **nREPL** (`/nrepl-connect`) and **the server c
 ;; Via nREPL — check if events exist:
 (into [] (es/read (:event-store ctx) {:tenant-id (:tenant-id ctx) :types #{:service/thing-created}}))
 ;; Check if the read model is registered:
-(get @(ai.obney.grain.read-model-processor-v2.interface/global-read-model-registry) :service/things)
+(get (ai.obney.grain.read-model-processor-v2.interface/global-read-model-registry) :service/things)
 ;; nil means the namespace wasn't loaded (require the interface)
 ```
 
@@ -521,5 +537,5 @@ When something doesn't work, use **nREPL** (`/nrepl-connect`) and **the server c
 (keys (cp/global-command-registry))
 
 ;; Check registered queries:
-(keys @(ai.obney.grain.query-processor.interface/query-registry*))
+(keys (ai.obney.grain.query-processor.interface/global-query-registry))
 ```

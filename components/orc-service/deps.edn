@@ -13,7 +13,8 @@
                   ;; Test-only: build-atomicity-test exercises the real SQLite
                   ;; event store. Declared here (not in top-level :deps) so it
                   ;; stays out of the brick's runtime/consumer surface.
-                  :extra-deps {obneyai/grain-event-store-sqlite-v3
+                  :extra-deps {dk.ative/docjure {:mvn/version "1.21.0"}
+                               obneyai/grain-event-store-sqlite-v3
                                {:git/url "https://github.com/ObneyAI/grain.git"
                                 :git/sha "1616dacab3e287fbabd6a5ca9fe3d0ee51326cf4"
                                 :deps/root "projects/grain-event-store-sqlite-v3"}}}}}

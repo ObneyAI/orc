@@ -119,14 +119,14 @@
   "Get a single concept by URI from the event-sourced graph.
 
    S02: accepts an optional `opts` map carrying `:ontology-id` or
-   `:ontology-ids`. When scoped, returns the concept from the requested
-   section even if another section overwrote the same URI in the
-   URI-keyed projection. The unscoped 2-arity preserves today's
-   last-writer-wins behavior for single-tenant consumers."
+   `:ontology-ids` (section-scoped, collision-safe). SWEEP-4 union:
+   also accepts main's positional scoped form `(ctx ontology-id uri)`;
+   both resolve through the O(1) section projection. The unscoped
+   2-arity preserves last-writer-wins for single-tenant consumers."
   ([ctx uri]
    (rm/get-concept-by-uri ctx uri))
-  ([ctx uri opts]
-   (rm/get-concept-by-uri ctx uri opts)))
+  ([ctx a b]
+   (rm/get-concept-by-uri ctx a b)))
 
 (defn get-narrower-concepts
   "Get all concepts narrower than (children of) the given URI.

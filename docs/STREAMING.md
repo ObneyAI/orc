@@ -150,7 +150,7 @@ Notes:
 
 ## Ordering, loss, and reconnection
 
-**Plain summary:** `:seq` is a strictly monotonic integer per subscription. A gap in `:seq` means your consumer fell behind the sliding buffer and lost events. For lost events, reconstruct from the event store using `(es/read event-store {:tags #{[:tick tick-id]}})`. This is why streaming is not a replacement for event store queries — it is a live feed, not a guarantee.
+**Plain summary:** `:seq` is a strictly monotonic integer per subscription. A gap in `:seq` means your consumer fell behind the sliding buffer and lost events. For lost events, reconstruct from the event store using `(es/read event-store {:tenant-id tenant-id :tags #{[:tick tick-id]}})`. Grain v3 event-store operations are always tenant-scoped. This is why streaming is not a replacement for event store queries — it is a live feed, not a guarantee.
 
 - `:seq` is strictly monotonic per subscription, assigned by a single
   router in arrival order. In practice a node's `:node-started` precedes
@@ -183,6 +183,12 @@ Notes:
   from the live stream of a fresh subscription (child ticks must be
   re-discovered from `:parent-tick-id` on their `tree-tick-started`
   events).
+- **Execution restart is separate from stream reconnection.** After rebuilding
+  processors against the same event store, call
+  `(orc/resume-in-progress! ctx)` to reconstruct abandoned leaf frontiers.
+  Completed nodes are not rerun and repeated calls are idempotent. A fresh
+  subscription observes only new live events; rebuild earlier UI state from
+  durable events first.
 - Streams self-close on the root's terminal event. A TTL backstop
   (`:ttl-ms`, default 1h) closes streams whose tick never completes.
   `close!` is idempotent.

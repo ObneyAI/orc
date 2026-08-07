@@ -336,6 +336,11 @@
     ;; field is absent. The command-side handler always supplies it on
     ;; new writes — the optionality is a back-compat affordance only.
     [:ontology-id {:optional true} :uuid]
+    ;; SWEEP-4 union — main's per-endpoint ontology scoping (cross-
+    ;; ontology bridges / DET-120 isolation). Optional: same-ontology
+    ;; writers keep using the single :ontology-id.
+    [:source-ontology-id {:optional true} :uuid]
+    [:target-ontology-id {:optional true} :uuid]
     [:source-uri :string]
     [:target-uri :string]
     [:predicate :string]                  ;; "skos:broader", "skos:related", "owl:causes"
@@ -451,6 +456,10 @@
     [:target-type [:= :node-type]]
     [:target-id :keyword]                  ;; e.g. :llm, :map-each
     [:body description-body]
+    [:model-provenance {:optional true} [:maybe [:map
+                                                 [:trace-id :uuid]
+                                                 [:model :string]
+                                                 [:usage [:map-of :keyword :int]]]]]
     [:recorded-at :string]]
 
    :ontology/node-instance-description-updated
@@ -458,6 +467,10 @@
     [:target-type [:= :node-instance]]
     [:target-id node-instance-target]      ;; [sheet-id node-id]
     [:body description-body]
+    [:model-provenance {:optional true} [:maybe [:map
+                                                 [:trace-id :uuid]
+                                                 [:model :string]
+                                                 [:usage [:map-of :keyword :int]]]]]
     [:recorded-at :string]]
 
    :ontology/tree-description-updated
@@ -475,6 +488,10 @@
     ;; model retrieves descriptions against.
     [:target-id [:or :string :uuid]]
     [:body description-body]
+    [:model-provenance {:optional true} [:maybe [:map
+                                                 [:trace-id :uuid]
+                                                 [:model :string]
+                                                 [:usage [:map-of :keyword :int]]]]]
     [:recorded-at :string]]
 
    ;; -------------------------------------------------------------------------
@@ -579,6 +596,10 @@
     [:prior-evidence-count :int]
     [:reason          :keyword]
     [:rejected-body   :map]
+    [:model-provenance {:optional true} [:maybe [:map
+                                                 [:trace-id :uuid]
+                                                 [:model :string]
+                                                 [:usage [:map-of :keyword :int]]]]]
     [:detected-at     :string]]
 
    :ontology/anti-recency-clamp-applied
@@ -1224,6 +1245,13 @@
     ;; projection's handler falls back to the legacy
     ;; find-where-endpoints-live scan.
     [:ontology-id {:optional true} :uuid]
+    ;; SWEEP-4 union — main's per-endpoint scoping. Main declared these
+    ;; REQUIRED; unioned as OPTIONAL because every existing evolutionary-
+    ;; pipeline caller (spine, hierarchy, recovery, reconcile) writes
+    ;; same-ontology edges via :ontology-id alone. If a DET contract
+    ;; asserts required-ness, surface it — do not silently break callers.
+    [:source-ontology-id {:optional true} :uuid]
+    [:target-ontology-id {:optional true} :uuid]
     [:source-uri :string]
     [:target-uri :string]
     [:predicate :string]
@@ -1313,19 +1341,22 @@
    :ontology/record-node-type-description
    [:map
     [:target-id :keyword]
-    [:body description-body]]
+    [:body description-body]
+    [:model-provenance {:optional true} [:maybe :map]]]
 
    :ontology/record-node-instance-description
    [:map
     [:target-id node-instance-target]   ;; [sheet-id node-id]
-    [:body description-body]]
+    [:body description-body]
+    [:model-provenance {:optional true} [:maybe :map]]]
 
    :ontology/record-tree-description
    [:map
     ;; Either a SHA hash or a task-class UUID — see the event schema
     ;; for the rationale.
     [:target-id [:or :string :uuid]]
-    [:body description-body]]
+    [:body description-body]
+    [:model-provenance {:optional true} [:maybe :map]]]
 
    :ontology/record-tree-class-description
    [:map
@@ -1333,7 +1364,8 @@
     ;; the classifier assigned). Distinct from :tree-fingerprint, which
     ;; keys on observed-tree SHA strings.
     [:target-id [:or :string :uuid]]
-    [:body description-body]]
+    [:body description-body]
+    [:model-provenance {:optional true} [:maybe :map]]]
 
    ;; Gap-6: audit-trail commands for the anti-recency validator.
    ;; Dispatched by the consolidator processor when the validator
@@ -1352,7 +1384,8 @@
     [:prior-confidence number?]
     [:prior-evidence-count :int]
     [:reason          :keyword]
-    [:rejected-body   :map]]
+    [:rejected-body   :map]
+    [:model-provenance {:optional true} [:maybe :map]]]
 
    :ontology/record-anti-recency-clamp
    [:map
@@ -1910,12 +1943,14 @@
 (defschemas queries
   {:ontology/get-concepts
    [:map
+    [:ontology-id {:optional true} [:or :uuid :string]]
     [:scope {:optional true} ontology-scope]
     [:broader-uri {:optional true} :string]
     [:include-narrower? {:optional true} :boolean]]
 
    :ontology/get-concept
    [:map
+    [:ontology-id {:optional true} [:or :uuid :string]]
     [:uri :string]]
 
    :ontology/get-tree-profile
@@ -2079,6 +2114,7 @@
                          [:alt-labels {:optional true} [:vector :string]]
                          [:source-id {:optional true} :uuid]
                          [:confidence {:optional true} :double]]]]
+    [:model-provenance {:optional true} [:maybe :map]]
     [:extracted-at :string]]
 
    :evolutionary/relationships-extracted
@@ -2199,6 +2235,7 @@
     [:ontology-id :uuid]
     [:snapshot-id :uuid]
     [:format ttl-format]
+    [:ttl-string :string]
     [:triple-count :int]
     [:checksum :string]
     [:created-at :string]]

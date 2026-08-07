@@ -102,7 +102,8 @@
                 :writes []}
           result (executor/execute-code node {} {})]
       (is (= :failure (:status result)))
-      (is (re-find #"could not be reconciled with declared :writes" (:error result))))))
+      ;; sweep-4: main's canonical non-map error message.
+      (is (re-find #"must return a map" (:error result))))))
 
 ;; =============================================================================
 ;; Integration Tests

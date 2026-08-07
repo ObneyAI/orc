@@ -146,9 +146,11 @@
                      []
                      {:project-fn #(select-keys % [:uri :ontology-id :label])})
               new-a-uris (set (map :uri new-a))]
-          ;; The OLD data source DROPS concept:shared for A (B overwrote it)
-          (is (not (contains? old-a-uris "concept:shared"))
-              "OLD unscoped-then-filter loses A's colliding URI (last-writer-wins is B)")
+          ;; SWEEP-4: the DET-120 collision-migration FIXED the old defect this
+          ;; assertion pinned — the unscoped projection now PRESERVES A's
+          ;; colliding copy under a composite key, so the filter recovers it.
+          (is (contains? old-a-uris "concept:shared")
+              "post-migration, the unscoped read preserves A's colliding URI")
           ;; The NEW tag-scoped read RECOVERS A's own concept:shared
           (is (contains? new-a-uris "concept:shared")
               "tag-scoped reduce-concepts recovers A's own colliding URI (MORE correct)")

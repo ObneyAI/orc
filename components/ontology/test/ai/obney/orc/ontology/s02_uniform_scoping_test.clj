@@ -241,14 +241,14 @@
           (is (= "Rule (A: correction rule)" (:label a-rule))
               "scoping to A returns A's concept:rule (URI collision defeated)")))
 
-      ;; --- Back-compat: no scoping returns SOMETHING (today's overwrite winner) ---
-      (testing "unscoped get-concept-by-uri returns the projection's URI-keyed winner"
+      ;; --- SWEEP-4 (DET-120 contract): an unscoped lookup must NOT guess
+      ;; when the URI is ambiguous across ontologies — it returns nil, and
+      ;; callers scope to disambiguate. (Replaces the old last-writer-wins
+      ;; pin; collision copies are now both preserved via key migration.)
+      (testing "unscoped get-concept-by-uri refuses to guess on an ambiguous URI"
         (let [unscoped (rm/get-concept-by-uri ctx "concept:rule")]
-          (is (some? unscoped) "back-compat: unscoped still resolves")
-          (is (#{"Rule (A: correction rule)"
-                 "Rule (B: scholarship rule)"} (:label unscoped))
-              "winner is one of the two — depends on projection order;
-               back-compat is preserved as 'last-writer wins' shape")))
+          (is (nil? unscoped)
+              "DET-120: ambiguous URI → nil from the unscoped arity")))
 
       ;; --- get-narrower-concepts with scoping ---
       (testing "scoped narrower returns only same-section URIs"
@@ -278,10 +278,11 @@
               "section A has its 8 concepts")
           (is (= 8 (:total-concepts b-stats))
               "section B has its 8 concepts")
-          ;; Unscoped reflects the URI-keyed projection — 15 (one
-          ;; collision means 16 events but only 15 distinct URI keys)
-          (is (= 15 (:total-concepts all-stats))
-              "back-compat: unscoped count reflects today's URI-keyed projection")))
+          ;; SWEEP-4 (DET-120): the collision no longer loses a concept —
+          ;; the migrated composite key preserves BOTH copies, so the
+          ;; unscoped count is the true 16.
+          (is (= 16 (:total-concepts all-stats))
+              "post-migration: unscoped count preserves both collision copies")))
 
       ;; --- get-concepts with scoping (already worked silently —
       ;; absorbing Gap-3 by VERIFYING the param is honored) ---

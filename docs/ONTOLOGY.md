@@ -200,6 +200,28 @@ Given CSV, JSON, SQL, or plain text, the builder uses ORC behavior trees to LLM-
 
 **`ontology-id` isolation**: each call returns a fresh `:ontology-id` UUID. All events for that graph are tagged with that UUID. Multiple graphs coexist in one event store — pass `:ontology-id` to scoped queries to isolate results. See [Known issues](#known-issues) below for the current BFS scoping limitation.
 
+**Tenant isolation is an outer boundary.** Every evolutionary public query reads
+with `:tenant-id` from `ctx`; equal ontology, source, or URI identifiers in a
+shared event store never widen a query into another tenant. This includes
+aggregate statistics:
+
+```clojure
+(evolutionary/get-statistics ctx ontology-id)
+;; => {:ontology-id ontology-id
+;;     :build-count 3
+;;     :concept-count 127
+;;     :latest-build {...}}
+```
+
+Keep `:tenant-id` on every production context. Omitting it requests the event
+store's unscoped/default behavior and should be reserved for explicitly
+single-tenant deployments and administrative tooling.
+
+Model-derived source extractions and Living Description versions retain model
+provenance (trace identity, resolved model or models, call evidence, and usage
+when available), so replay and audit do not need to infer which model produced
+an artifact.
+
 ## Overview
 
 The ontology component enables:
@@ -1701,16 +1723,14 @@ Memory:
 
 ## Tag Strategy for Multi-Level Scoping
 
-Events use tags for efficient querying:
+Grain v3 tags are strictly `[:tuple :keyword :uuid]`. Tag durable UUID
+identities such as trees and traces; keep string URIs, domain names, and node
+type keywords in the event body and filter them through read models.
 
 ```clojure
 (->event
   {:type :ontology/tree-weakness-recorded
-   :tags #{[:ontology ontology-id]      ;; Query all events in ontology
-           [:tree tree-id]              ;; Query by tree
-           [:failure failure-uri]       ;; Query by failure type
-           [:domain domain-name]        ;; Query by domain
-           [:node-type node-type]}      ;; Query by node type
+   :tags #{[:tree tree-id]}             ;; tree-id is a UUID
    :body {...}})
 ```
 
@@ -1718,16 +1738,15 @@ Query examples:
 
 ```clojure
 ;; All events for a specific tree
-(es/read event-store {:types tree-profile-events
+(es/read event-store {:tenant-id tenant-id
+                      :types tree-profile-events
                       :tags #{[:tree tree-id]}})
 
-;; All hallucination failures
-(es/read event-store {:types #{:ontology/tree-weakness-recorded}
-                      :tags #{[:failure "failure:Hallucination"]}})
+;; Failure URI is a string body field, so query the projection.
+(ontology/find-trees-with-weakness ctx "failure:Hallucination")
 
-;; All LLM node patterns
-(es/read event-store {:types node-learning-events
-                      :tags #{[:node-type :llm]}})
+;; Node type is also projected body data, not a Grain tag.
+(get (ontology/get-all-node-learnings ctx) :llm)
 ```
 
 ## Static Ontology Reference
