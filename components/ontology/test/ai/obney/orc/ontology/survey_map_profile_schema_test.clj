@@ -33,9 +33,16 @@
       (is (str/includes? rendered "FREE-TEXT")
           "embed-worthy-fields carries its MEANING (free-text fields worth embedding)")
       ;; WORKED EXAMPLES from the descriptions surface — the concrete fragments.
-      (is (str/includes? rendered "onet-soc-code")
+      ;; SD-1 renders these descriptions into the Survey node's PROMPT, so the
+      ;; schema's examples are now read by the model. They were de-verticalized
+      ;; (O*NET occupation/SOC -> a neutral product/assembly-step illustration)
+      ;; because a domain-flavoured example anchors the model toward that domain's
+      ;; entity shapes on an unrelated source — discipline 12. The fragments below
+      ;; are the new neutral literals; the ASSERTION is unchanged in intent: a
+      ;; concrete worked example value must surface, not a bare type.
+      (is (str/includes? rendered "product-code")
           "a worked example value surfaces (build-guidance, not a bare type)")
-      (is (str/includes? rendered "15-1252.00")
+      (is (str/includes? rendered "PRD-4417")
           "the :sample worked example surfaces a real row value")
       ;; The thin failure mode is gone: no key renders as the bare
       ;; \"<key>?: any value\" with no description (the pre-enrichment shape).

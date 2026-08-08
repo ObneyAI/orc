@@ -117,14 +117,14 @@
               (str "The real-world ENTITY TYPES this source is about — one short "
                    "type-description string per candidate. Build from the columns + "
                    "sampled values by asking 'what thing does each row describe?'. "
-                   "Example: [\"occupation\" \"task performed in an occupation\"].")}
+                   "Example: [\"product\" \"assembly step performed on a product\"].")}
      :string]]
    [:identifying-keys {:optional true}
     [:map-of {:description
               (str "Which field(s) IDENTIFY each entity candidate — a map from an "
                    "entity-candidate string to the field name(s) that key it. Build "
                    "by matching each candidate to the id/code column(s) that make a "
-                   "row unique. Example: {\"occupation\" [\"onet-soc-code\"] "
+                   "row unique. Example: {\"product\" [\"product-code\"] "
                    "\"task\" [\"task-id\"]}.")}
      :string :any]]
    [:scope-fields {:optional true}
@@ -139,21 +139,21 @@
               (str "Code/key field names that likely LINK this source to OTHER "
                    "sources (foreign keys, shared codes) — one field name per entry. "
                    "Build from id/code columns that also appear in or reference other "
-                   "datasets. Example: [\"onet-soc-code\" \"employer-id\"].")}
+                   "datasets. Example: [\"product-code\" \"facility-id\"].")}
      :string]]
    [:grain-signals {:optional true}
     [:vector {:description
               (str "Notes on where ROWS are FINER-GRAINED than the entities — one "
                    "note string per signal. Build by spotting when many rows describe "
                    "one entity (a join/bridge table, a per-year row). Example: "
-                   "[\"multiple rows per occupation — one per associated task\"].")}
+                   "[\"multiple rows per product — one per assembly step\"].")}
      :string]]
    [:sample {:optional true}
     [:vector {:description
               (str "A few REPRESENTATIVE ROW MAPS read verbatim from the source — "
                    "each entry a real map of column-name -> value (NOT a string). "
                    "Build by copying 2-3 rows you sampled. Example: "
-                   "[{\"onet-soc-code\" \"15-1252.00\" \"title\" \"Software Developers\"}].")}
+                   "[{\"product-code\" \"PRD-4417\" \"title\" \"Left-hand sprocket\"}].")}
      [:map-of :string :any]]]
    [embed-field-signal-key {:optional true}
     [:vector {:description
@@ -183,6 +183,54 @@
        "codes/ids/numbers with no free-text field. This signal is consumed by a "
        "later embed+index step."))
 
+;; -----------------------------------------------------------------------------
+;; SD-1 — the shape instruction the model receives is DERIVED from the declared
+;; schema, never maintained alongside it.
+;;
+;; The `:profile` write is VALIDATED against `profile-contract-schema`, whose
+;; entries already carry the meaning + how-to-build + a worked EXAMPLE per key.
+;; A separately hand-written per-key block in the prompt is a SECOND text for one
+;; contract: the two drift, and the drift is invisible because only one of them is
+;; ever read by the model. (Measured: the schema said a `:sample` entry is a real
+;; map "(NOT a string)" with a worked example; the hand-written line said only
+;; "vector of a few representative row maps"; the model returned strings, the
+;; source extracted zero concepts, the run produced an empty graph.)
+;;
+;; So the block below is RENDERED off the schema value at call time: what
+;; validates the write is what instructs the write. Nothing here knows any field
+;; by name.
+;;
+;; The renderer is NOT written here. `orc-service`'s
+;; `executor/malli-schema->description` already exists for exactly this purpose
+;; ("Generate a human-readable description from a Malli schema for AI context")
+;; and already surfaces each field's key, its type, its optionality and its
+;; declared `:description` — it is the same function the `:llm`/AI executor path
+;; uses to describe a structured write, and this schema's own docstring names it
+;; as payoff (1) of SURVEY-MAP(A). A SECOND schema→text renderer would be the
+;; very disease this slice cures, one level up: two texts for one contract, free
+;; to drift. So we resolve and reuse it, and add only prose around it.
+;; -----------------------------------------------------------------------------
+
+(defn- resolve-schema-describer
+  "Lazy-resolve orc-service's Malli schema → AI-facing description renderer (a
+   peer component; resolved at runtime, the same discipline as the source-tool
+   and executor resolutions elsewhere in this component)."
+  []
+  (requiring-resolve
+   'ai.obney.orc.orc-service.core.executor/malli-schema->description))
+
+(defn- schema-derived-shape-text
+  "The per-key shape instruction, RENDERED from `schema` by orc-service's
+   existing schema describer. Every declared field arrives named, typed, marked
+   optional, and carrying its declared `:description` (meaning + how-to-build +
+   worked example) VERBATIM.
+
+   A field that declares NO `:description` is still NAMED, with its rendered
+   TYPE — the describer's own behaviour, not a special case here: the model
+   always learns the key exists and what shape it must take."
+  [schema]
+  ((resolve-schema-describer) schema))
+
 (def ^:private runtime-goal-sentinel
   "The DT2 Profile body interpolates the goal inline. The Survey subbehavior gets
    its goal at RUNTIME as a `:delegate` :reads input (so one per-source sheet
@@ -198,6 +246,12 @@
    discovery-tree promotion seam, PLUS the EB2 embed-worthy-field instruction and
    an explicit instruction to emit ALL the contract keys (incl. the embed signal)
    with `(final! …)`.
+
+   SD-1: the per-key SHAPE block of that final-output instruction is RENDERED
+   from `profile-contract-schema` by orc-service's existing schema describer
+   (`schema-derived-shape-text`) — the same schema the `:profile` write is
+   validated against — so the model is told exactly what it is judged by, and a
+   schema edit cannot silently fail to reach it.
 
    The goal is read at RUNTIME from `(get-input :goal)` (a `:delegate` :reads
    input) so a single per-source sheet serves any goal; `fmt` selects the
@@ -247,16 +301,17 @@
    "one key, :profile, whose value is a MAP containing ALL of these fields (a "
    "real Clojure map, NOT a JSON string):\n"
    "  (final! {:profile {" (str/join " " (map (fn [k] (str k " …")) profile-contract-keys)) "}})\n"
-   "where:\n"
-   "  :entity-candidates — vector of candidate entity-type descriptions\n"
-   "  :identifying-keys  — map of entity-candidate -> the field(s) that identify it\n"
-   "  :scope-fields      — vector of field names that COULD scope the source\n"
-   "  :linking-keys      — vector of code/key field names that likely link to other sources\n"
-   "  :grain-signals     — vector of notes on where rows are finer-grained than entities\n"
-   "  :sample            — vector of a few representative row maps read from the source\n"
-   "  " (name embed-field-signal-key)
-   " — vector of field name(s) whose VALUES are free-text worth embedding (empty if none)\n"
-   "Do NOT put these keys at the top level of (final! …); they all live INSIDE "
+   ;; SD-1 — RENDERED from `profile-contract-schema`, the very schema this write
+   ;; is validated against, by orc-service's existing schema describer. Do NOT
+   ;; hand-write shape text here and do NOT write a second renderer: change the
+   ;; schema and this instruction changes with it, which is what makes drift
+   ;; impossible.
+   "where the :profile map is DECLARED as follows — this is the contract your "
+   "answer is validated against, so build each value exactly as its entry says "
+   "(a trailing ? marks an optional key; each entry's text after the em-dash is "
+   "the key's meaning, how to build it, and a worked example):\n"
+   (schema-derived-shape-text profile-contract-schema)
+   "\nDo NOT put these keys at the top level of (final! …); they all live INSIDE "
    "the :profile map."))
 
 ;; =============================================================================
