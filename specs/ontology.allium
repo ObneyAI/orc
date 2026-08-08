@@ -608,3 +608,677 @@ surface SemanticMemory {
         -- Description retrieval and description-writing consolidation are
         -- independently enabled.
 }
+
+-- =========================================================================
+-- THE EVOLUTIONARY BUILDER — the decision layer
+--
+-- Distilled from components/ontology on feature/ontology-architecture.
+-- Scope: how a source becomes concepts — survey, competency questions, the
+-- shared discovered vocabulary, the Model's model-spec, container selection,
+-- extraction, resolve-identity-then-commit, and the CQ-objective loop.
+-- Excludes: prompt text, LLM providers, LSH/embedding mechanics, window
+-- sizing heuristics, storage layout (all implementation).
+--
+-- Terminology is CONTEXT.md's, verbatim.
+--
+-- INTENDED vs ACCIDENTAL: this section specifies intended behaviour. Where
+-- the implementation currently falls short, the obligation is specified and
+-- the shortfall is recorded as an `open question` — never specified as-is.
+-- =========================================================================
+
+enum ContainerRole { entity | subordinate | vocabulary }
+enum ContainerTreatment { standalone_entity | edge | observation | vocabulary | model_choice }
+enum ConceptKind { entity | observation }
+enum QuestionVerdict { pass | fail | unknown }
+enum IdentityVerdict { same | distinct | requires_review }
+enum EvolverOutcome { complete | failed_cq | partial_reconcile }
+enum SourceOutcome { pending | reconciled | failed }
+
+-- REF-1 — why a source was refused at the model-extract seam. FOUR reasons share
+-- one shape today and all four were surfaced on a returned result and emitted as
+-- NO event, so a failed source could not be diagnosed from the store alone.
+enum RefusalReason {
+    grain_floor | keying_disagreement | landed_keying_immutable | empty_extraction
+}
+
+-- The set of fields the shared vocabulary declares as identifying an
+-- entity-type. Two concepts with the SAME scheme and DIFFERENT values are
+-- distinct by definition.
+-- IK-3a divergence 3 (code bug in the SPEC, confirmed): keying_fields was
+-- List<String>, whose structural equality is ORDER-SENSITIVE — contradicting the
+-- ratified and implemented comparison, which is on normalized field SETS.
+-- Declaration order alone must never read as a different identity.
+value IdentityKeyingScheme {
+    entity_type: String
+    keying_fields: Set<String>
+}
+
+-- The model-spec contract naming an Observation entity-type and its
+-- grain-tuple: the declared set of qualifier dimensions identifying one
+-- Observation. Never an emergent property of row iteration.
+value DeclaredGrain {
+    entity_type: String
+    grain_tuple: List<String>
+}
+
+-- The deterministic, domain-agnostic measurement that one container's column
+-- values are a high-fraction subset of another container's entity-key values.
+value ReferenceSignal {
+    container_name: String
+    references_container: String
+    overlap_fraction: Decimal
+    cardinality: Decimal
+    role: ContainerRole
+}
+
+-- The default modelling treatment derived from a Subordinate container's
+-- measured structure. A strong default the Model may override with
+-- justification, never a mandate.
+value TreatmentProposal {
+    container_name: String
+    proposed_treatment: ContainerTreatment
+    rationale: String
+}
+
+-- One entity-type as the Model declared it. An Observation's keying IS its
+-- Grain-tuple — the qualifier dimensions identifying one Observation — so the
+-- Declared grain is READ from this declaration, never authored or stored
+-- separately.
+--
+-- IK-1 prototype finding (falsified the earlier shape): ModelSpec previously
+-- carried `declared_grains` as a list parallel to `entity_types`. That is
+-- duplication — two sources of truth for one fact, the exact failure mode this
+-- arc exists to remove. Verified against the implementation: an entity-type
+-- entry carries type + kind + keying, and for kind = observation the keying IS
+-- the grain-tuple; a realistic spec round-trips through normalization with
+-- keying preserved verbatim.
+value EntityTypeDeclaration {
+    entity_type: String
+    kind: ConceptKind
+    keying: IdentityKeyingScheme
+}
+
+-- IK-1 divergence (spec NARROWER than code — aspirational, not wrong; now
+-- corrected): the persisted body is closed over the five keys the Model-spec
+-- contract actually produces. A closed top level means an unexpected key gets
+-- the revision REJECTED rather than silently key-stripped — loud over silent,
+-- deliberately. IK-5's caller must handle that anomaly rather than assume the
+-- record always succeeds.
+value ModelSpec {
+    entity_types: List<EntityTypeDeclaration>
+    scope_filter: ScopeFilter?
+    edges: List<TypeEdge>
+    embed_fields: List<String>
+    linking_keys: List<String>
+}
+
+value ScopeFilter {
+    field: String
+    values: List<String>
+}
+
+value TypeEdge {
+    source_type: String
+    target_type: String
+    predicate: String
+}
+
+entity EvolverRun {
+    ontology: Ontology
+    goal: String
+    outcome: EvolverOutcome?
+    iterations_used: Integer
+    started_at: Timestamp
+    completed_at: Timestamp?
+
+    questions: CompetencyQuestion with run = this
+    source_passes: SourcePass with run = this
+}
+
+entity SourceProfile {
+    run: EvolverRun
+    source: RegisteredSource
+    containers: List<String>
+    reference_signals: List<ReferenceSignal>
+    treatment_proposals: List<TreatmentProposal>
+    profiled_at: Timestamp
+}
+
+entity CompetencyQuestion {
+    run: EvolverRun
+    question: String
+    verdict: QuestionVerdict?
+    answerable_by_landed_graph: Boolean?
+    evaluated_at: Timestamp?
+}
+
+-- One shared vocabulary synthesised from ALL source profiles BEFORE any
+-- per-source modelling: canonical types and keys drawn from real columns.
+entity DiscoveredVocabulary {
+    run: EvolverRun
+    entity_types: List<String>
+    keying_schemes: List<IdentityKeyingScheme>
+    synthesised_at: Timestamp
+}
+
+entity SourcePass {
+    run: EvolverRun
+    source: RegisteredSource
+    model_spec: ModelSpec?
+    selected_containers: List<String>
+    outcome: SourceOutcome
+    drafts_extracted: Integer
+    concepts_committed: Integer
+    -- Recorded and surfaced, never silently accepted (component-ADR-0002).
+    keying_proposals: List<KeyingProposal>
+
+    windows: ReconcileWindow with pass = this
+    refusals: SourceRefusal with pass = this
+    -- Present only when the builder REFUSED this source at the model-extract
+    -- seam; absent for a delegate-level fault, which is a different failure.
+    refusal_reason: RefusalReason?
+}
+
+-- A draft carries a resolved identity BEFORE anything persists.
+entity ConceptDraft {
+    pass: SourcePass
+    uri: String
+    entity_type: String
+    kind: ConceptKind
+    keying_scheme: IdentityKeyingScheme
+    declared_grain: DeclaredGrain?
+    identity_resolved: Boolean
+    well_formed: Boolean
+    resolution: IdentityVerdict?
+}
+
+-- Land-as-you-go: a source's drafts are processed in bounded windows; each
+-- window resolves identity and commits atomically, so a failure bounds to a
+-- single window and the source resumes from the last committed window.
+entity ReconcileWindow {
+    pass: SourcePass
+    sequence: Integer
+    committed: Boolean
+    drafts_in_window: Integer
+    merges_recorded: Integer
+    committed_at: Timestamp?
+}
+
+config {
+    -- The CQ-objective loop's exit criterion.
+    question_pass_threshold: Decimal = 0.8
+    question_unknown_threshold: Decimal = 0.3
+    max_loop_iterations: Integer = 3
+    -- Identity errors are unrecoverable, so the merge tier spends no LLM
+    -- budget by default: ambiguity surfaces, it never resolves itself.
+    concept_merge_llm_budget: Integer = 0
+    -- Reference-signal overlap above which a container is Subordinate.
+    subordination_overlap_threshold: Decimal = 0.9
+    -- ADR-0002: the Model gets exactly ONE chance to correct a keying
+    -- disagreement. Deliberately distinct from the grain-floor path's shared
+    -- recovery bound — same seam, different decision.
+    max_keying_reask_attempts: Integer = 1
+    -- WEED finding (spec bug, tended): a defensive bound on how many
+    -- entity-type declarations one persisted revision retains. Bounds ENTRY
+    -- COUNT, not bytes — the prototype measured bytes as a non-risk. A
+    -- backstop against a runaway model, never a tuned constant.
+    max_persisted_entity_types: Integer = 100
+}
+
+-- SD-1 — the shape instructions a model receives MUST be derived from the
+-- declared schema for that write, never maintained alongside it.
+--
+-- MEASURED: the survey's profile schema declares, for its sample field, "each
+-- entry a real map of column-name -> value (NOT a string)" plus a build
+-- instruction and a worked example. The instruction the model actually received
+-- was a separately hand-written line reading only "vector of a few
+-- representative row maps". The warning, the instruction and the example were
+-- written, stored, and never shown. The model returned strings; the source
+-- extracted nothing; the run produced an empty graph.
+--
+-- Two texts describing one contract will drift, and the drift is invisible
+-- because only one of them is ever read by the party being constrained. The
+-- declared schema is the single source of truth: what validates the write is
+-- what instructs the write.
+rule DeriveShapeInstructionsFromDeclaredSchema {
+    when: ModelInstructionRendered(node, write_key)
+    requires: declared_schema_for(node, write_key) != null
+
+    ensures:
+        for field in declared_fields(node, write_key):
+            instruction_contains(node, field.description)
+}
+
+invariant NoHandMaintainedShapeInstruction {
+    for node in InstructedNodes:
+        node.declares_write_schema implies
+            node.shape_instructions_derived_from_schema
+}
+
+rule SurveySource {
+    when: SourceSurveyRequested(run, source)
+
+    ensures: SourceProfile.created(
+        run: run,
+        source: source,
+        profiled_at: now
+    )
+}
+
+rule DeriveCompetencyQuestions {
+    when: CompetencyQuestionsRequested(run, profiles)
+    requires: profiles.count > 0
+
+    ensures:
+        for question in derived_questions(run.goal, profiles):
+            CompetencyQuestion.created(run: run, question: question)
+}
+
+-- The GC-6 keystone: one vocabulary for ALL sources, synthesised before any
+-- per-source modelling, so per-source naming cannot fragment the graph.
+rule SynthesizeDiscoveredVocabulary {
+    when: VocabularySynthesisRequested(run, profiles)
+    requires: profiles.count > 0
+
+    ensures: DiscoveredVocabulary.created(
+        run: run,
+        synthesised_at: now
+    )
+}
+
+-- Role-aware selection: the count budget applies to entity and vocabulary
+-- containers; a Subordinate container is never a candidate for an entity slot.
+rule SelectContainersByRole {
+    when: ContainerSelectionRequested(pass, profile)
+
+    ensures:
+        for signal in profile.reference_signals:
+            signal.role = subordinate implies
+                signal.container_name not in pass.selected_containers
+}
+
+-- Ride-along: a Subordinate container is selected because a parent entity it
+-- references is already selected — in this source or in the accreted graph.
+rule SubordinateContainerRidesAlong {
+    when: RideAlongEvaluated(pass, signal)
+    requires: signal.role = subordinate
+    requires: signal.references_container in pass.selected_containers
+
+    ensures: signal.container_name in pass.selected_containers
+}
+
+-- Subordination backstop: a deterministic refusal that binds on GRAIN. The
+-- Model keeps full modelling freedom — it may still make nodes, but only by
+-- declaring a coarser grain, an edge, or a vocabulary. A consistency check
+-- between measured structure and the Model's grain choice; never a threshold
+-- on volume, never a dictate of treatment.
+rule SubordinationBackstopRefusesRowGrain {
+    when: ModelSpecProposed(pass, specification)
+    requires: some_selected_container_is_subordinate(pass)
+    requires: specification_mints_at_row_grain(specification)
+
+    ensures: ModelSpecRejected(pass: pass, reason: subordination_backstop)
+    ensures: ModelSpecReasked(pass: pass)
+}
+
+-- T3: the deterministic layer owns identity and enforces by GATE + RE-ASK.
+-- It never rewrites the model-spec — a post-model repair guardrail once
+-- regressed clean sources and was removed.
+-- IK-3a divergence 2 (spec bug, confirmed): the membership test was written over
+-- ALL declared schemes, which reads as "a type the vocabulary never declared
+-- triggers a re-ask". That is wrong — an undeclared type is a Keying-proposal
+-- question, not a disagreement. The gate compares one type's TWO declarations,
+-- so it applies only where the vocabulary declares that same type.
+rule BindKeyingToVocabulary {
+    when: ModelSpecProposed(pass, specification)
+    requires: vocabulary_for(pass.run) != null
+
+    ensures:
+        for declaration in specification.entity_types:
+            vocabulary_declares(pass.run, declaration.entity_type) and
+            declaration.keying != vocabulary_keying_for(pass.run, declaration.entity_type)
+                implies ModelSpecReasked(pass: pass, reason: keying_disagrees_with_vocabulary)
+}
+
+rule AcceptModelSpec {
+    when: ModelSpecProposed(pass, specification)
+    requires: keying_agrees_with_vocabulary(pass, specification)
+    requires: grain_agrees_with_reference_signals(pass, specification)
+
+    ensures: pass.model_spec = specification
+}
+
+rule ExtractDrafts {
+    when: ExtractionRequested(pass)
+    requires: pass.model_spec != null
+
+    ensures:
+        for draft in extracted_drafts(pass):
+            ConceptDraft.created(
+                pass: pass,
+                uri: canonical_uri(draft),
+                identity_resolved: false
+            )
+}
+
+-- REG-2 — an extraction that yields NOTHING must fail the source LOUDLY.
+--
+-- Measured on a real pseo build: the Model succeeded and its spec was recorded,
+-- extraction produced 0 concepts, and then reconcile, axiom and embed EACH
+-- reported success on the empty set. Nothing failed; the run only died later at
+-- the exit gate, and only because there was nothing left to ask questions about.
+-- A build that completes with zero concepts is a FAILURE, and the pipeline's own
+-- reporting called it success at every stage.
+--
+-- The test is STRUCTURAL, not a threshold: the accepted Model-spec declared at
+-- least one entity-type, so producing no drafts is a broken transform, not an
+-- empty source. A spec declaring no types is already a hard stop elsewhere.
+rule FailSourceOnEmptyExtraction {
+    when: ExtractionCompleted(pass, drafts)
+    requires: pass.model_spec != null
+    requires: pass.model_spec.entity_types.count > 0
+    requires: drafts.count = 0
+
+    ensures: pass.outcome = failed
+    ensures: EmptyExtractionRefused(pass: pass, reason: extraction_yielded_no_drafts)
+}
+
+-- A source that landed nothing never reports success. Downstream stages must not
+-- launder an empty extraction into a green run.
+invariant NoSourceSucceedsWithZeroConcepts {
+    for pass in SourcePasses:
+        pass.outcome = reconciled implies pass.concepts_committed > 0
+}
+
+-- The Well-formedness guard: structural, never a banned-word list. A
+-- violator can resolve no valid identity, so it is quarantined and surfaced
+-- in provenance — never silently dropped, never silently repaired.
+rule QuarantineMalformedDraft {
+    when: WellFormednessEvaluated(draft)
+    requires: draft.well_formed = false
+
+    ensures: DraftQuarantined(draft: draft, surfaced_in_provenance: true)
+}
+
+rule FailSourceOnSystemicMalformedFraction {
+    when: WellFormednessEvaluated(draft)
+    requires: malformed_fraction(draft.pass) > 0.5
+
+    ensures: draft.pass.outcome = failed
+}
+
+-- Resolve-identity-then-commit (ADR-0005): within a window a draft's identity
+-- is resolved BEFORE anything persists — blocked in memory against the
+-- Blocking index, then either merged into an existing concept or minted new,
+-- and only the resolved result commits.
+rule ResolveIdentityThenCommit {
+    when: WindowCommitRequested(window)
+    requires: all_drafts_in_window_resolved(window)
+
+    ensures: window.committed = true
+    ensures: window.committed_at = now
+}
+
+-- Two concepts with the same Identity keying scheme and different key values
+-- are distinct BY DEFINITION — decided deterministically from the URI, with
+-- no scoring and no LLM.
+rule KeepDistinctBySchemeAndValues {
+    when: IdentityCompared(left, right)
+    requires: left.keying_scheme = right.keying_scheme
+    requires: left.uri != right.uri
+
+    ensures: IdentityResolved(left: left, right: right, verdict: distinct)
+}
+
+-- An entity may never be merged with an Observation: a category error.
+rule NeverMergeAcrossKind {
+    when: IdentityCompared(left, right)
+    requires: left.kind != right.kind
+
+    ensures: IdentityResolved(left: left, right: right, verdict: distinct)
+}
+
+-- Identity errors are unrecoverable, so ambiguity SURFACES. At zero merge
+-- budget the cascade may keep or refuse, never merge on a judgement call.
+rule SurfaceAmbiguityAtZeroBudget {
+    when: IdentityCompared(left, right)
+    requires: config.concept_merge_llm_budget = 0
+    requires: not deterministically_decidable(left, right)
+
+    ensures: IdentityResolved(left: left, right: right, verdict: requires_review)
+}
+
+rule EvaluateCompetencyQuestion {
+    when: QuestionEvaluationRequested(question, graph)
+
+    ensures: question.evaluated_at = now
+    ensures: question.verdict != null
+}
+
+-- The futility gate: a focal close that adds no new distinct concept and
+-- improves no verdict marks the question unanswerable, so the loop
+-- terminates honestly instead of re-extracting to the iteration cap.
+rule CloseUnanswerableQuestion {
+    when: FocalCloseCompleted(run, question, new_concepts, verdict_improved)
+    requires: new_concepts = 0
+    requires: verdict_improved = false
+
+    ensures: question.answerable_by_landed_graph = false
+}
+
+rule CompleteEvolverRun {
+    when: ExitGateEvaluated(run)
+    requires: question_pass_rate(run) >= config.question_pass_threshold
+    requires: question_unknown_rate(run) <= config.question_unknown_threshold
+
+    ensures: run.outcome = complete
+    ensures: run.completed_at = now
+}
+
+rule FailRunOnExhaustedQuestions {
+    when: ExitGateEvaluated(run)
+    requires: run.iterations_used >= config.max_loop_iterations
+
+    ensures: run.outcome = failed_cq
+    ensures: run.completed_at = now
+}
+
+-- A source counts as done only when reconcile succeeded; a source whose
+-- drafts never landed must not advance the manifest.
+rule FailRunOnUnlandedSource {
+    when: ExitGateEvaluated(run)
+    requires: some_source_pass_unreconciled(run)
+
+    ensures: run.outcome = partial_reconcile
+}
+
+-- One entity-type resolves to exactly one Identity keying scheme within a
+-- run. This is the invariant identity-scheme instability violates.
+invariant OneKeyingSchemePerEntityTypeInARun {
+    for a in ConceptDrafts:
+        for b in ConceptDrafts:
+            a.pass.run = b.pass.run and a.entity_type = b.entity_type implies
+                a.keying_scheme = b.keying_scheme
+}
+
+-- Nothing un-reconciled is ever visible, even transiently.
+invariant CommittedWindowsContainOnlyResolvedDrafts {
+    for window in ReconcileWindows:
+        window.committed implies all_drafts_in_window_resolved(window)
+}
+
+-- An Observation always carries the Declared grain it was minted under, so
+-- the contract is recoverable from the store rather than inferred from URI
+-- shape.
+invariant ObservationsCarryTheirDeclaredGrain {
+    for draft in ConceptDrafts:
+        draft.kind = observation implies draft.declared_grain != null
+}
+
+-- A quarantined draft is surfaced, never silently dropped.
+invariant MalformedDraftsAreNeverSilentlyDropped {
+    for draft in ConceptDrafts:
+        draft.well_formed = false implies draft.identity_resolved = false
+}
+
+-- =========================================================================
+-- RATIFIED — component-ADR-0002: identity keying is gated like type names,
+-- and a landed Identity keying scheme is immutable.
+-- =========================================================================
+
+-- The Identity keying scheme equivalent of a Vocabulary proposal: the Model's
+-- explicit, justified declaration that a type's keying should differ from the
+-- vocabulary's. Recorded and surfaced; never silently accepted.
+value KeyingProposal {
+    entity_type: String
+    proposed_keying: IdentityKeyingScheme
+    justification: String
+}
+
+-- The Model-spec, persisted append-only per (ontology, source) so a later
+-- pass has a prior to carry forward and the Declared grain is recoverable
+-- from the store rather than inferred from URI shape.
+entity ModelSpecRevision {
+    ontology: Ontology
+    source: RegisteredSource
+    specification: ModelSpec
+    supersedes: ModelSpecRevision?
+    recorded_at: Timestamp
+    -- WEED finding (spec bug, tended): a cap that fires must SURFACE what it
+    -- dropped — never a silent truncation. Present only when the bound engaged,
+    -- and it rides the history entry too, not just the current revision.
+    entity_types_truncated: Integer?
+}
+
+-- A landed concept points at the revision that minted it, so "which Declared
+-- grain minted this concept?" is answered by reading, never by replay.
+-- A refusal is a first-class recorded FACT, not a return value. Forensics READ
+-- it; they never replay the build to discover why a source died. Carries the
+-- re-ask count so "how many chances did the Model get" is measurable.
+entity SourceRefusal {
+    pass: SourcePass
+    reason: RefusalReason
+    evidence: RefusalEvidence
+    reask_count: Integer
+    refused_at: Timestamp
+}
+
+-- The deciding facts, so the refusal explains itself without the reader holding
+-- the pipeline in their head. Mirrors the equivalence events' deciding-tier +
+-- evidence discipline.
+value RefusalEvidence {
+    entity_type: String?
+    expected_keying: IdentityKeyingScheme?
+    proposed_keying: IdentityKeyingScheme?
+    declared_entity_types: List<String>
+    detail: String
+}
+
+rule RecordSourceRefusal {
+    when: SourceRefused(pass, reason, evidence, reask_count)
+
+    ensures: SourceRefusal.created(
+        pass: pass,
+        reason: reason,
+        evidence: evidence,
+        reask_count: reask_count,
+        refused_at: now
+    )
+}
+
+-- THE POINT OF THE SLICE: a source REFUSED by the builder must be explainable
+-- from events alone. A refused pass with no recorded refusal is an unreadable
+-- failure.
+--
+-- REF-1 divergence (confirmed, tended): this was written over EVERY failed pass,
+-- which the code does not deliver and should not pretend to. A pass can also fail
+-- from a delegate-level fault — a timeout, a transport loss — which is not one of
+-- the four refusals and carries no refusal evidence to record. Scoping the
+-- invariant to refusals keeps it true; claiming every failure would make it a
+-- statement the implementation quietly violates.
+invariant EveryRefusedSourceHasARecordedRefusal {
+    for pass in SourcePasses:
+        pass.outcome = failed and pass.refusal_reason != null
+            implies pass.refusals.count > 0
+}
+
+rule RecordModelSpecRevision {
+    when: ModelSpecAccepted(pass, specification)
+
+    ensures: ModelSpecRevision.created(
+        ontology: pass.run.ontology,
+        source: pass.source,
+        specification: specification,
+        recorded_at: now
+    )
+}
+
+-- Carry-forward: the prior landed Model-spec is offered to a later pass as a
+-- prior — keep, update or retire — and uncertainty ABSTAINS rather than
+-- minting a new type. Learned stability, not a cage.
+rule CarryForwardPriorModelSpec {
+    when: ModelSpecRequested(pass)
+    requires: current_model_spec_revision(pass.run.ontology, pass.source) != null
+
+    ensures: PriorModelSpecOffered(
+        pass: pass,
+        prior: current_model_spec_revision(pass.run.ontology, pass.source)
+    )
+}
+
+rule AbstainRatherThanMintOnUncertainty {
+    when: CarryForwardDecided(pass, entity_type, decision)
+    requires: decision = uncertain
+
+    ensures: PriorEntityTypeRetained(pass: pass, entity_type: entity_type)
+}
+
+-- Once a type has landed concepts under a keying scheme, that scheme is
+-- immutable for the life of the graph: re-keying would either fragment the
+-- identity or require retraction, which does not exist.
+rule RefuseRekeyOfLandedType {
+    when: ModelSpecProposed(pass, specification)
+    requires: type_has_landed_concepts(pass.run.ontology, proposed_entity_type(specification))
+    requires: keying_differs_from_landed(pass.run.ontology, specification)
+
+    ensures: KeyingChangeRefused(pass: pass, reason: landed_keying_is_immutable)
+    ensures: ModelSpecReasked(pass: pass, reason: landed_keying_is_immutable)
+}
+
+-- The Model keeps full modelling freedom through an explicit, justified
+-- proposal; the deterministic layer records and surfaces it, and never
+-- rewrites the Model-spec.
+rule RecordKeyingProposal {
+    when: KeyingProposalEmitted(pass, proposal)
+
+    ensures: KeyingProposalRecorded(pass: pass, proposal: proposal, surfaced: true)
+}
+
+-- Unjustified disagreement earns exactly one re-ask, then honest failure —
+-- the same shape ADR-0001 ratified for entity-type names.
+--
+-- IK-3a divergence 1 (spec bug, confirmed): the guard was `reask_count > 1`,
+-- which is DEAD as written — the ratified bound grants exactly ONE re-ask, so
+-- reask_count never exceeds 1 and the rule could never fire. It must trip once
+-- the granted re-ask is spent and the disagreement persists.
+rule FailSourceOnUnresolvedKeyingDisagreement {
+    when: ModelSpecReasked(pass, reason)
+    requires: reask_count(pass) >= config.max_keying_reask_attempts
+
+    ensures: pass.outcome = failed
+}
+
+invariant LandedKeyingSchemesAreImmutable {
+    for a in ConceptDrafts:
+        for b in ConceptDrafts:
+            a.entity_type = b.entity_type and a.pass.run.ontology = b.pass.run.ontology
+                implies a.keying_scheme = b.keying_scheme
+}
+
+-- ACCIDENTAL GAPS — recorded, deliberately NOT specified as current behaviour.
+
+open question "The Landing gate obligation: the land-then-reconcile path that enforced it was deliberately removed at the resolve-identity-then-commit cutover, and no outcome now reports an unverified landing. Does CommittedWindowsContainOnlyResolvedDrafts fully discharge the Landing gate's obligation by construction? If so, Landing gate and Unverified draft should be retired from CONTEXT.md."
+
+open question "Graph fragmentation is not part of the exit criterion: a fragmentation measure over identity schemes is computed but the exit gate consults only question pass and unknown rates, so a run can complete while one identity spans multiple schemes. Should fragmentation = 0 join the exit gate?"
+
+open question "Extraction fan-out is hand-rolled rather than expressed as tree nodes, so per-leaf failure handling and retry are invisible to the execution machinery. Is the fan-out a domain-level obligation or purely an implementation choice?"

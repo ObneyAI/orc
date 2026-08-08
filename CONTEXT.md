@@ -67,8 +67,28 @@ Stall detection on long-running work: abort only when progress stops, never beca
 _Avoid_: timeout, deadline (for this mechanism)
 
 **Identity keying scheme**:
-The set of fields the shared vocabulary declares as identifying a given entity-type (uri-keying-fields; for observations, the grain-tuple). Two concepts with the SAME scheme and DIFFERENT values are distinct by definition.
+The set of fields the shared vocabulary declares as identifying a given entity-type (uri-keying-fields; for observations, the grain-tuple). Two concepts with the SAME scheme and DIFFERENT values are distinct by definition. Two DIFFERENT entity-types may legitimately share a keying scheme — sameness of keying is therefore never on its own proof of sameness of identity.
 _Avoid_: key columns (source-level), URI format
+
+**Model-spec**:
+The Model's landed entity model for one source: its entity-types, their Identity keying schemes, their Declared grains, and the linking keys. The artifact the Model is solely responsible for authoring, and the unit that is carried forward to a later pass.
+_Avoid_: spec (bare — ambiguous with the ORSD spec), schema, entity model
+
+**ORSD spec**:
+The ontology's requirements contract — purpose, scope, intended uses, competency questions, natural-language statements. What the ontology is FOR. Distinct from the Model-spec, which is what one source's entities ARE.
+_Avoid_: spec (bare), requirements doc
+
+**Vocabulary proposal**:
+An extraction author's explicit, justified request to use an entity-type the shared vocabulary does not contain — the sanctioned alternative to emitting a vocabulary type verbatim. Recorded and surfaced; never silently accepted, never fuzzy-matched.
+_Avoid_: new type, override
+
+**Keying proposal**:
+The Identity keying scheme equivalent of a Vocabulary proposal: the Model's explicit, justified declaration that a type's keying should differ from the vocabulary's. Recorded and surfaced. Unjustified disagreement is not a proposal — it earns one re-ask, then honest source failure.
+_Avoid_: keying override, re-key
+
+**Carry-forward**:
+Offering a source's previously landed Model-spec to a later pass or run as a prior — presented for keep, update, or retire, with uncertainty ABSTAINING rather than minting a new type. Learned stability, not a cage: the prior informs the decision, it never replaces it.
+_Avoid_: pinning, locking, reuse (bare)
 
 **Blocking index**:
 The persisted read model of dedup candidate neighborhoods (LSH bucket membership folded from concept events). A new concept's dedup cost is its bucket, not the graph.

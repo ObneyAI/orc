@@ -388,6 +388,55 @@ rule StartNodeExecution {
     )
 }
 
+-- PF-2 — a declared collection write must be salvaged AT EVERY DECLARED DEPTH.
+--
+-- A model answering a complex-spec field can return a Clojure/EDN literal as raw
+-- text. PF-1 already salvages that when the WHOLE value arrives as a String where
+-- a collection was declared. It has no notion of depth: when a vector's declared
+-- ELEMENT is a map and an element arrives as a String, the top-level value is a
+-- collection, so PF-1 does not fire and the write fails validation instead.
+--
+-- MEASURED: a survey profile declaring `sample` as a vector of row maps received
+-- a vector of STRINGS. The write was refused, the source extracted nothing, and
+-- the run produced an empty graph. Non-deterministic by nature — the same call
+-- returns maps on some attempts and strings on others.
+--
+-- Salvage is not tolerance: an element that cannot be parsed into its declared
+-- shape stays UNSALVAGEABLE and takes the existing loud-failure path, so the node
+-- re-asks rather than landing a lie.
+rule SalvageDeclaredCollectionWrites {
+    when: NodeCompletes(node_execution, outputs, usage)
+
+    ensures:
+        for write in declared_collection_writes(node_execution.node, outputs):
+            write.value_is_text implies
+                SalvageAttempted(write: write, depth: write.declared_depth)
+}
+
+-- PF-3 divergence (confirmed, tended): this obligation is INDIFFERENT to how a
+-- node produced its write, but the implementation was not. A leaf's writes are
+-- expanded per declared field before salvage; a repl-researcher's `final!` write
+-- was only ever checked at its top level, so a declared MAP whose FIELDS arrived
+-- as text satisfied the top-level check and landed as text anyway.
+--
+-- MEASURED: a survey profile arrived as a proper map whose seven fields were each
+-- a String of valid JSON. The top-level value was a map, so nothing fired, the
+-- write failed validation, and the source extracted nothing. The survey is the
+-- one sanctioned repl-researcher in that pipeline, so it is uniquely exposed.
+--
+-- The obligation holds for EVERY declared collection write at every declared
+-- depth, whatever node kind produced it.
+invariant NoDeclaredCollectionLandsAsText {
+    for value in ExecutionValues:
+        value.declared_as_collection implies not value.is_text
+}
+
+invariant FinalWritesAreExpandedLikeLeafWrites {
+    for node_execution in NodeExecutions:
+        node_execution.produced_final_write implies
+            node_execution.writes_expanded_per_declared_field
+}
+
 rule NodeSucceeds {
     when: NodeCompletes(node_execution, outputs, usage)
     requires: node_execution.status = running
