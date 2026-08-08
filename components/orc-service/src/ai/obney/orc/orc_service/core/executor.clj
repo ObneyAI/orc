@@ -1178,6 +1178,66 @@
       (when (coll? v) v))
     (catch Exception _ nil)))
 
+(defn- declared-element-spec
+  "PF-2 — the DECLARED spec of what a collection spec CONTAINS, or nil when the
+   spec declares no single uniform element shape. Purely spec-driven (never
+   field names, never values):
+     [:vector X] / [:sequential X] / [:set X] -> X   (the element spec)
+     [:map-of K V]                            -> V   (the VALUE spec — a
+       map-of's keys are declared :string/:keyword scalars in practice and are
+       never parsed here)
+   An optional Malli properties map in second position is skipped.
+   Positional (:tuple) and closed (:map) schemas declare a DIFFERENT spec per
+   slot, so they return nil — a closed [:map …] write is already flattened into
+   one output field per nested field by `flatten-output-schema`, which is where
+   its per-field depth is handled."
+  [spec]
+  (when (vector? spec)
+    (let [args (rest spec)
+          args (if (and (map? (first args)) (seq (rest args))) (rest args) args)]
+      (case (first spec)
+        (:vector :sequential :set) (first args)
+        :map-of (second args)
+        nil))))
+
+(defn- salvage-collection-elements
+  "PF-2 — one declared level down. When a collection's DECLARED element spec is
+   itself a collection schema, an element that arrived as a String can never be
+   the correct value (same argument PF-1 makes at the top level), so it is
+   safe-EDN-parsed in place. Sequential/set values are walked elementwise; a
+   :map-of's VALUES are walked (its keys are untouched).
+
+   SALVAGE IS NOT TOLERANCE: an element that will not parse into a collection is
+   NEVER dropped and NEVER coerced. If any element is unsalvageable the whole
+   value is returned UNTOUCHED with :unsalvageable? true, so the caller reports
+   the path on PF-1's existing loud-failure branch and the node re-asks.
+
+   Returns {:value v' :salvaged? bool :unsalvageable? bool}; a value with no
+   String elements (including an empty collection) comes back untouched with
+   both flags false. A salvaged sequential comes back as a vector (order
+   preserved); untouched values keep their exact original type.
+
+   The declared element spec is NOT a parameter: the caller only reaches here
+   once it has established that the element spec is a collection schema, which
+   is the entire decision this function depends on."
+  [v]
+  (let [;; ::failed marks a String element the safe EDN parse could not turn
+        ;; into a collection — distinct from a legitimately nil element.
+        parse-element (fn [x]
+                        (if (string? x)
+                          (or (safe-edn-collection-parse x) ::failed)
+                          x))
+        parsed (cond
+                 (map? v) (reduce-kv (fn [m k x] (assoc m k (parse-element x))) v v)
+                 (set? v) (into #{} (map parse-element) v)
+                 (sequential? v) (mapv parse-element v)
+                 :else v)
+        values (fn [x] (if (map? x) (vals x) x))]
+    (cond
+      (not-any? string? (values v)) {:value v :salvaged? false :unsalvageable? false}
+      (some #{::failed} (values parsed)) {:value v :salvaged? false :unsalvageable? true}
+      :else {:value parsed :salvaged? true :unsalvageable? false})))
+
 (defn- salvage-collection-string-writes
   "PF-1 — collection-schema writes must never land as raw Strings. DSCloj's
    `parse-json-value` lenient fallback returns the RAW text when a
@@ -1202,13 +1262,33 @@
        (let [path (if nested-key
                     [original-key (keyword nested-key)]
                     [original-key])
-             v (get-in (:outputs acc) path)]
-         (if (and (collection-spec? spec) (string? v))
-           (if-let [parsed (safe-edn-collection-parse v)]
-             (-> acc
-                 (update :outputs assoc-in path parsed)
-                 (update :salvaged conj path))
-             (update acc :unsalvageable conj path))
+             v (get-in (:outputs acc) path)
+             ;; PF-1 — the WHOLE value is text under a collection spec.
+             acc (if (and (collection-spec? spec) (string? v))
+                   (if-let [parsed (safe-edn-collection-parse v)]
+                     (-> acc
+                         (update :outputs assoc-in path parsed)
+                         (update :salvaged conj path))
+                     (update acc :unsalvageable conj path))
+                   acc)
+             ;; PF-2 — one declared level down, on whatever the value is NOW
+             ;; (so a PF-1 salvage that yields a collection of text is caught
+             ;; too, and the no-text invariant holds at both depths).
+             v (get-in (:outputs acc) path)
+             elem-spec (when (and (collection-spec? spec) (coll? v))
+                         (declared-element-spec spec))]
+         (if (collection-spec? elem-spec)
+           (let [{:keys [value salvaged? unsalvageable?]}
+                 (salvage-collection-elements v)]
+             (cond
+               salvaged? (-> acc
+                             (update :outputs assoc-in path value)
+                             (update :salvaged conj path))
+               ;; SALVAGE IS NOT TOLERANCE — the bad element is neither dropped
+               ;; nor coerced; the path joins PF-1's loud-failure branch so the
+               ;; node re-asks instead of landing a mangled collection.
+               unsalvageable? (update acc :unsalvageable conj path)
+               :else acc))
            acc)))
      {:outputs outputs :salvaged [] :unsalvageable []}
      output-fields)))
@@ -1218,20 +1298,39 @@
    blackboard schema is a collection (:map / :map-of / :vector …) must never
    cross the :delegate seam as a raw String. Gemini (marker parsing) can
    stringify a model-authored map into JSON/EDN text and pass that to final!.
-   REUSES the PF-1 salvage-collection-string-writes (no new parser): each
-   declared write is one top-level field ({:original-key k :nested-key nil
-   :spec <blackboard schema>}); a String value under a collection schema is
-   safe-EDN-parsed (salvage), an unsalvageable String is reported for the
-   loud-failure branch — NEVER silent-coerced. `final-output` may be nil (no
-   final! yet) or a non-map — passed through untouched.
+   REUSES the PF-1 salvage-collection-string-writes (no new parser): a String
+   value under a collection schema is safe-EDN-parsed (salvage), an
+   unsalvageable String is reported for the loud-failure branch — NEVER
+   silent-coerced. `final-output` may be nil (no final! yet) or a non-map —
+   passed through untouched.
+
+   PF-3 — the field list is built by the SAME `flatten-output-schema` the :ai
+   leaf path uses, not by a second walker (a hardcoded `:nested-key nil` here
+   is exactly how the three depth cases drifted apart). Expansion is driven
+   purely by the DECLARED blackboard schema, never by field names:
+     - a non-map schema flattens to the single top-level field this always
+       produced ({:original-key k :nested-key nil :spec <schema>}), so
+       PF-1/PF-2 behaviour for those writes is byte-identical;
+     - a closed [:map …] schema ALSO contributes one entry per declared field
+       (:original-key k + :nested-key <field>), which is the incident: the
+       model called final! with a proper map whose FIELDS were each a String
+       of JSON, so the top-level check passed and nothing fired.
+   The whole-value entry is kept FIRST for a [:map …] write and the salvage
+   reduce re-reads the value at each step, so a whole-value String is
+   salvaged into a map and THEN walked per field; PF-2's element depth then
+   applies inside each salvaged field. The three depths compose.
    Returns {:outputs final-output' :salvaged [path …] :unsalvageable [path …]}."
   [final-output node blackboard]
   (salvage-collection-string-writes
     final-output
-    (for [k (:writes node)]
-      {:original-key k
-       :nested-key nil
-       :spec (get-in blackboard [k :schema])})))
+    (mapcat
+      (fn [k]
+        (let [spec (get-in blackboard [k :schema])
+              fields (flatten-output-schema k spec)]
+          (if (map-schema? spec)
+            (cons {:original-key k :nested-key nil :spec spec} fields)
+            fields)))
+      (:writes node))))
 
 (defn execute-ai
   "Execute a leaf node using DSCloj AI.
