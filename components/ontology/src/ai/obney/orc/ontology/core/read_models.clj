@@ -12,6 +12,12 @@
    3. node-experiences - Aggregated patterns by node type"
   (:require [ai.obney.grain.read-model-processor-v2.interface :as rmp :refer [defreadmodel]]
             [ai.obney.orc.ontology.core.dedup-cascade :as dedup]
+            ;; IK-1 — the Declared grain is READ from the persisted Model-spec
+            ;; through the EXISTING canonical-type readers (`canonical-types`
+            ;; exposes :type + :kind + :uri-keying-fields; `observation-type?`
+            ;; carries the C1 keyword/string tolerance). No second reader, no
+            ;; parallel grain structure.
+            [ai.obney.orc.ontology.core.vocabulary-binding :as vb]
             [clojure.set :as set]))
 
 ;; =============================================================================
@@ -1249,6 +1255,175 @@
   [ctx ontology-id]
   (or (get-in (rmp/project ctx :ontology/ontology-specs)
               [ontology-id :history])
+      []))
+
+;; =============================================================================
+;; IK-1 — Model-spec revisions projection (append-only, per ontology + source)
+;; =============================================================================
+;;
+;; The Model-spec decided every entity type, its Identity keying scheme and (for
+;; an observation) its Declared grain. Each :ontology/model-spec-recorded event
+;; REPLACES :current with the new revision AND APPENDS it to :history, keyed by
+;; (ontology-id, source-id) — two sources of one ontology hold independent
+;; streams, so a source can never read another source's contract.
+;;
+;; State shape:
+;;   {<ontology-id> {<source-id> {:current <revision>
+;;                                :history [<revision> ...chronological]}}}
+;;
+;; A revision is {:body <spec-as-authored> :recorded-at <ts> :event-id <eid>}
+;; plus :supersedes (the event-id of the revision it replaced — absent on the
+;; first) and :entity-types-truncated when the defensive cap fired.
+
+(def model-spec-revision-events
+  "Events that affect the model-spec-revisions read model. Single event type,
+   append-only — the same idiom as the ORSD spec projection."
+  #{:ontology/model-spec-recorded})
+
+(defmulti model-spec-revisions*
+  "Apply an event to the Model-spec revision read-model state."
+  (fn [_state event] (:event/type event)))
+
+(defmethod model-spec-revisions* :default [state _] state)
+
+(defmethod model-spec-revisions* :ontology/model-spec-recorded
+  [state event]
+  (let [ontology-id (:ontology-id event)
+        source-id (:source-id event)
+        ;; `:supersedes` — the revision this one replaced, derived HERE from the
+        ;; prior :current rather than stamped by the command handler. A handler
+        ;; that looked the predecessor up would have to READ the projection and
+        ;; decide, turning an append-only side-channel into a read-check-act
+        ;; shape that multi-fires under a burst. The projection is a pure ordered
+        ;; reduce, so the chain it derives is exact and replayable. Absent on the
+        ;; FIRST revision for a (ontology, source) — it supersedes nothing.
+        superseded (get-in state [ontology-id source-id :current :event-id])
+        revision (cond-> {:body (:body event)
+                          :recorded-at (:recorded-at event)
+                          :event-id (:event/id event)}
+                   (some? superseded)
+                   (assoc :supersedes superseded)
+                   (some? (:entity-types-truncated event))
+                   (assoc :entity-types-truncated (:entity-types-truncated event)))]
+    (-> state
+        (assoc-in [ontology-id source-id :current] revision)
+        (update-in [ontology-id source-id :history] (fnil conj []) revision))))
+
+(defn model-spec-revisions
+  "Build the Model-spec revision state from a seq of events."
+  [initial-state events]
+  (reduce model-spec-revisions* initial-state events))
+
+(defreadmodel :ontology model-spec-revisions
+  {:events model-spec-revision-events, :version 1}
+  [state event] (model-spec-revisions* state event))
+
+(defn get-current-model-spec
+  "IK-1: return the CURRENT Model-spec revision recorded for (ontology-id,
+   source-id) — `{:body :recorded-at :event-id (:entity-types-truncated)}` — or
+   nil when no revision has ever been recorded for that pair.
+
+   NIL, never an empty spec: a Carry-forward pass would misread `{}` as 'the
+   Model declared nothing' rather than 'nothing was recorded'."
+  [ctx ontology-id source-id]
+  (get-in (rmp/project ctx :ontology/model-spec-revisions)
+          [ontology-id source-id :current]))
+
+(defn get-model-spec-history
+  "IK-1: return the chronological vector of EVERY Model-spec revision recorded
+   for (ontology-id, source-id) — earliest first. Each entry carries
+   `{:body :recorded-at :event-id}` (plus `:entity-types-truncated` when the cap
+   fired). Empty vector when none recorded — never nil, so callers can safely
+   iterate. Append-only: a new revision never destroys an earlier one, so the
+   contract a concept was minted under stays readable after the Model is re-run."
+  [ctx ontology-id source-id]
+  (or (get-in (rmp/project ctx :ontology/model-spec-revisions)
+              [ontology-id source-id :history])
+      []))
+
+(defn declared-grain
+  "IK-1 (pure): the Declared grain-tuple `entity-type` carries INSIDE a persisted
+   Model-spec revision, or nil.
+
+   The grain is not a stored field — an Observation's `:uri-keying-fields` ARE
+   its Grain-tuple, so the tuple is READ back off the declaration the Model
+   authored. A plain entity has NO Declared grain (nil, never an empty tuple);
+   so does an Observation that declared no keying, and so does an unrecorded
+   revision. Matching is on the shared `normalize-name` form, so a case/separator
+   variant of the type name resolves to the same declaration that mints its URI.
+   Pure + total."
+  [revision entity-type]
+  (when-let [target (vb/normalize-name entity-type)]
+    (some (fn [entry]
+            (when (and (= target (vb/normalize-name (:type entry)))
+                       (vb/observation-type? entry))
+              (when-let [keying (seq (:uri-keying-fields entry))]
+                (vec keying))))
+          (vb/canonical-types (:body revision)))))
+
+(defn get-declared-grain
+  "IK-1: the Declared grain-tuple for `entity-type` under (ontology-id,
+   source-id), read from the CURRENT persisted Model-spec revision — from the
+   store, with no LLM re-roll. Nil when the type is a plain entity, when no
+   revision has been recorded, or when the type is not declared at all."
+  [ctx ontology-id source-id entity-type]
+  (declared-grain (get-current-model-spec ctx ontology-id source-id) entity-type))
+
+;; =============================================================================
+;; REF-1 — Source-refusal log (append-only, per ontology)
+;; =============================================================================
+;;
+;; Four sibling refusals share ONE seam and, until now, ONE blind spot: each
+;; failed the source on the returned result and wrote NOTHING, so a store where a
+;; source died recorded only that nothing landed — never why. Every
+;; :ontology/source-refused event APPENDS to this ontology's refusal log, in the
+;; order the refusals happened, so a failed source is explainable FROM EVENTS
+;; ALONE.
+;;
+;; State shape:
+;;   {<ontology-id> [<refusal> ...chronological]}
+;;
+;; A refusal is {:source-id :reason :evidence :reask-count :refused-at
+;;               :event-id}.
+
+(def source-refusal-events
+  "Events that affect the source-refusals read model. ONE event type for all four
+   reasons — a forensic reads a single refusal log, never four."
+  #{:ontology/source-refused})
+
+(defmulti source-refusals*
+  "Apply an event to the source-refusal log state."
+  (fn [_state event] (:event/type event)))
+
+(defmethod source-refusals* :default [state _] state)
+
+(defmethod source-refusals* :ontology/source-refused
+  [state event]
+  (update state (:ontology-id event) (fnil conj [])
+          {:source-id (:source-id event)
+           :reason (:reason event)
+           :evidence (:evidence event)
+           :reask-count (:reask-count event)
+           :refused-at (:refused-at event)
+           :event-id (:event/id event)}))
+
+(defn source-refusals
+  "Build the source-refusal log state from a seq of events."
+  [initial-state events]
+  (reduce source-refusals* initial-state events))
+
+(defreadmodel :ontology source-refusals
+  {:events source-refusal-events, :version 1}
+  [state event] (source-refusals* state event))
+
+(defn get-source-refusals
+  "REF-1: the chronological vector of EVERY refusal recorded under `ontology-id`
+   — each `{:source-id :reason :evidence :reask-count :refused-at :event-id}` —
+   earliest first. Empty vector when none, never nil, so callers can safely
+   iterate (and so an empty log reads as 'nothing refused', which is exactly what
+   it means on a clean run)."
+  [ctx ontology-id]
+  (or (get (rmp/project ctx :ontology/source-refusals) ontology-id)
       []))
 
 ;; =============================================================================

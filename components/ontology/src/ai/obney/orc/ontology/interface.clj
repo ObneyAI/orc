@@ -49,6 +49,7 @@
             [ai.obney.orc.ontology.core.concept-stream :as concept-stream]
             ;; ColBERT is resolved lazily via `colbert-fn` (optional Layer-5
             ;; upgrade) — no direct compile-time require (see main's packaging).
+            [ai.obney.orc.ontology.interface.schemas :as ontology-schemas]
             [ai.obney.grain.event-store-v3.interface :as event-store]
             [ai.obney.grain.read-model-processor-v2.interface :as rmp]
             [com.brunobonacci.mulog :as u]))
@@ -206,6 +207,63 @@
    revision is preserved (revisions never destroy history)."
   [ctx ontology-id]
   (rm/get-ontology-spec-history ctx ontology-id))
+
+;; =============================================================================
+;; IK-1 — Model-spec revisions (append-only, per ontology + source)
+;; =============================================================================
+
+(def max-persisted-entity-types
+  "IK-1: the defensive bound on how many entity-type entries a single Model-spec
+   revision persists. A backstop against a runaway generation, not a tuned
+   constant — see `schemas/max-persisted-entity-types`. When it fires, the
+   DROPPED count is surfaced on the revision as `:entity-types-truncated`."
+  ontology-schemas/max-persisted-entity-types)
+
+(defn get-current-model-spec
+  "IK-1: return the CURRENT Model-spec revision recorded for (ontology-id,
+   source-id), or nil when none has been recorded. The revision is
+   `{:body :recorded-at :event-id}` plus `:entity-types-truncated` when the
+   defensive entity-type cap fired; `:body` is the spec AS THE MODEL AUTHORED
+   IT. Nil — never an empty spec, which a Carry-forward pass would misread as
+   'the Model declared nothing'."
+  [ctx ontology-id source-id]
+  (rm/get-current-model-spec ctx ontology-id source-id))
+
+(defn get-model-spec-history
+  "IK-1: return the chronological vector of every Model-spec revision recorded
+   for (ontology-id, source-id), earliest first. Empty vector when none — never
+   nil, so callers can safely iterate. Append-only: a new revision never
+   destroys an earlier one."
+  [ctx ontology-id source-id]
+  (rm/get-model-spec-history ctx ontology-id source-id))
+
+(defn get-declared-grain
+  "IK-1: return the Declared grain-tuple for `entity-type` under (ontology-id,
+   source-id), read from the persisted Model-spec revision. Nil for an entity —
+   only an Observation has a Declared grain."
+  [ctx ontology-id source-id entity-type]
+  (rm/get-declared-grain ctx ontology-id source-id entity-type))
+
+;; =============================================================================
+;; REF-1 — the source-refusal log (append-only, per ontology)
+;; =============================================================================
+
+(defn get-source-refusals
+  "REF-1: every refusal recorded under `ontology-id`, earliest first. Each entry
+   is `{:source-id :reason :evidence :reask-count :refused-at :event-id}`, where
+   `:reason` names WHICH of the four sibling refusals ended the source
+   (`:grain-floor` / `:keying-disagreement` / `:landed-keying-immutable` /
+   `:empty-extraction`) and `:evidence` carries the deciding facts — the entity
+   type at issue, the expected and proposed keying where the reason is a keying
+   one, the entity types the accepted spec declared, and a self-contained
+   human-readable detail.
+
+   The point: a source that failed is explainable FROM THE STORE, without
+   re-running the build and without reconstructing the cause from the sheet
+   layer's node-execution events. Empty vector when nothing was refused — never
+   nil."
+  [ctx ontology-id]
+  (rm/get-source-refusals ctx ontology-id))
 
 ;; =============================================================================
 ;; S13 — Evidence Tier-1 (deterministic, always-on)

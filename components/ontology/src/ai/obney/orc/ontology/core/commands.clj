@@ -18,6 +18,10 @@
             [ai.obney.orc.ontology.core.rule-extraction :as rule-extraction]
             [ai.obney.orc.ontology.core.dedup-cascade :as dedup]
             [ai.obney.orc.ontology.core.evidence :as evidence]
+            ;; IK-1 — the persisted-entity-type bound lives with the schema it
+            ;; bounds (`interface.schemas`), so the command and the public
+            ;; accessor read ONE constant.
+            [ai.obney.orc.ontology.interface.schemas :as schemas]
             [ai.obney.grain.event-store-v3.interface :as es :refer [->event]]
             [ai.obney.grain.command-processor-v2.interface :as cp :refer [defcommand]]
             [ai.obney.grain.read-model-processor-v2.interface :as rmp]
@@ -386,6 +390,78 @@
       :body {:ontology-id ontology-id
              :body body
              :recorded-at (now-str)}})]})
+
+;; IK-1 — persist the accepted Model-spec for one (ontology, source) as an
+;; append-only revision:
+;;   command (with :source-id + :body)
+;;     → :ontology/model-spec-recorded event tagged [:ontology id]
+;;     → model-spec-revisions projection holds :current + :history per
+;;       (ontology-id, source-id).
+;; The :body schema (`model-spec-revision-body`) is closed at the top level, so
+;; the Grain command-processor's pre-handler Malli gate rejects a garbage shape
+;; with ::anom/incorrect before this handler ever runs (no defensive parsing
+;; here). The body is persisted AS AUTHORED — this is a side-channel that
+;; CHANGES NO DECISION; it records what the Model already chose.
+(defcommand :ontology record-model-spec
+  "IK-1: record the accepted Model-spec for `source-id` under `ontology-id` as
+   an append-only revision. The body carries what the Model decided — the entity
+   types with their `:kind` and Identity keying scheme (for an observation the
+   keying IS the Declared grain-tuple), the scope filter, the edges and the
+   cross-source linking keys — persisted VERBATIM. Every invocation APPENDS: the
+   model-spec-revisions projection retains the latest revision as :current and
+   the full chronological history as :history.
+
+   `:entity-types` is defensively bounded to `schemas/max-persisted-entity-types`
+   ENTRIES (the prototype measured bytes as a non-risk, so the bound is on entry
+   COUNT, not size); when the bound fires, `:entity-types-truncated` records how
+   many entries were DROPPED — an honest surface, never a silent drop."
+  [{{:keys [ontology-id source-id body]} :command}]
+  (let [entity-types (vec (:entity-types body))
+        truncated (max 0 (- (count entity-types) schemas/max-persisted-entity-types))
+        body* (if (pos? truncated)
+                (assoc body :entity-types
+                       (vec (take schemas/max-persisted-entity-types entity-types)))
+                body)]
+    {:command-result/events
+     [(->event
+       {:type :ontology/model-spec-recorded
+        :tags #{[:ontology ontology-id]}
+        :body (cond-> {:ontology-id ontology-id
+                       :source-id source-id
+                       :body body*
+                       :recorded-at (now-str)}
+                (pos? truncated) (assoc :entity-types-truncated truncated))})]}))
+
+;; REF-1 — record ONE source refusal as an append-only fact:
+;;   command (:source-id + :reason + :evidence + :reask-count)
+;;     → :ontology/source-refused event tagged [:ontology id]
+;;     → source-refusals projection holds the chronological refusal log per
+;;       ontology-id.
+;; The `:reason` enum and the `:evidence` map are both closed schemas, so the
+;; Grain command-processor's pre-handler Malli gate rejects an unknown reason or
+;; a garbage evidence shape with ::anom/incorrect before this handler ever runs
+;; (no defensive parsing here). Like IK-1 this is a side-channel that CHANGES NO
+;; DECISION — the refusal already happened; this records why.
+(defcommand :ontology record-source-refusal
+  "REF-1: record that `source-id` was REFUSED under `ontology-id`, naming which
+   of the four sibling reasons refused it (grain floor / keying disagreement /
+   landed-keying immutable / empty extraction), the deciding evidence, and the
+   number of re-asks the Model had already been given.
+
+   ONE event type for all four reasons: a forensic reads a single refusal log
+   rather than reassembling four. Append-only — every refusal is preserved in
+   chronological order, so a source refused twice across passes keeps both."
+  [{{:keys [ontology-id source-id reason evidence reask-count]} :command}]
+  {:command-result/events
+   [(->event
+     {:type :ontology/source-refused
+      :tags #{[:ontology ontology-id]}
+      :body {:ontology-id ontology-id
+             :source-id source-id
+             :reason reason
+             :evidence evidence
+             :reask-count reask-count
+             :refused-at (now-str)}})]})
 
 ;; W1b — persist the per-container SHAPE verdict W1a's exact-stats classifier
 ;; assigned. Pure observability: a future forensic reads the shape directly

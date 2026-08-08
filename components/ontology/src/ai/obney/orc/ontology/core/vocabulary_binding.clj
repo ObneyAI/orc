@@ -386,6 +386,223 @@
       (let [aa (keying-arity a) ab (keying-arity b)]
         (boolean (and aa ab (= aa ab)))))))
 
+;; ---------------------------------------------------------------------------
+;; IK-3a (component-ADR-0002) — the IDENTITY KEYING GATE's pure conformance
+;; predicate.
+;;
+;; ADR-0001 bound entity-type NAMES to the shared discovered vocabulary but left
+;; the fields that actually MINT the URI ungated, so a model-spec could key a
+;; type on one field while its own constraining vocabulary declared another and
+;; nothing objected — measured, one real-world thing split across two permanently
+;; unmergeable URI schemes. This predicate is the deterministic verdict the gate
+;; acts on; the gate re-asks and refuses, it NEVER rewrites the model-spec.
+;; ---------------------------------------------------------------------------
+
+(defn- vocabulary-types
+  "The shared discovered vocabulary's canonical entity-type entries
+   (`{:canonical-entity-types [{:type … :uri-keying-fields …} …]}`), read through
+   the SAME tolerant `coerce-entity-types` reader the model-spec side uses — so a
+   C1-stringified vocabulary is parsed identically on both sides of the
+   comparison and can never be read two different ways. Pure + total."
+  [vocabulary]
+  (coerce-entity-types (:canonical-entity-types vocabulary)))
+
+(defn keying-conformance
+  "IK-3a — the DETERMINISTIC verdict on whether a model-spec keys every type the
+   way the shared discovered `vocabulary` declares for that SAME type. Returns
+   `{:conforming? bool
+     :disagreements [{:type … :spec-keying […] :vocabulary-keying […]} …]}`
+   in the spec's declaration order.
+
+   For each type the spec declares that the vocabulary ALSO declares — matched by
+   the SHARED `resolve-entity-type`, so a type declared under one of the
+   vocabulary's own `:aliases` (a spelling ADR-0001 already treats as the SAME
+   entity) is gated too, and the alias spelling can never become a hole straight
+   through the gate — the two Identity keying
+   schemes are compared with the SHARED `same-keying?` predicate — never a second
+   predicate, so spelling-canonicalization and identity-gating can never drift
+   apart. Comparison is on NORMALIZED keying-field SETS, so declaration ORDER
+   alone is never a disagreement (a false positive here would burn the source's
+   one and only re-ask).
+
+   `same-keying?`'s keying-ARITY fallback is STRUCTURALLY UNREACHABLE from here:
+   a pair is compared only when BOTH sides expose a usable `:uri-keying-fields`
+   set, which is exactly the predicate's strong field-set branch. The fallback
+   exists for `canonicalize-entity-types`, which compares against landed
+   graph-context types carrying URI SAMPLES instead of field names.
+
+   NOT a disagreement (each is silent, never a re-ask):
+     - a spec type the vocabulary does not declare — that is a Keying PROPOSAL
+       question, deliberately out of scope here;
+     - either side declaring no usable keying fields — there is nothing to
+       compare, and inventing a verdict would spend the source's one retry on a
+       measurement gap.
+
+   Pure + total; no domain names, no thresholds."
+  [model-spec vocabulary]
+  (let [vocab (vocabulary-types vocabulary)
+        vocab-by-name (reduce (fn [m e]
+                                (let [n (normalize-name (:type e))]
+                                  (if (and (seq (str n)) (not (contains? m n)))
+                                    (assoc m n e)   ; declaration order — first wins
+                                    m)))
+                              {}
+                              vocab)
+        ;; the ONE resolution ADR-0001 already uses (normalized-EXACT on `:type` OR
+        ;; `:aliases`, no fuzz) → the vocabulary's canonical entry, or nil.
+        vocab-entry-for (fn [t]
+                          (some-> (resolve-entity-type vocab t)
+                                  (normalize-name)
+                                  (vocab-by-name)))
+        disagreements
+        (into []
+              (keep (fn [spec-entry]
+                      (when-let [vocab-entry (vocab-entry-for (:type spec-entry))]
+                        ;; BOTH sides must expose a usable keying-field set — this is
+                        ;; what keeps `same-keying?` on its strong field-set branch.
+                        (when (and (keying-field-set spec-entry)
+                                   (keying-field-set vocab-entry)
+                                   (not (same-keying? spec-entry vocab-entry)))
+                          {:type (:type spec-entry)
+                           :spec-keying (vec (:uri-keying-fields spec-entry))
+                           :vocabulary-keying (vec (:uri-keying-fields vocab-entry))}))))
+              (canonical-types model-spec))]
+    {:conforming? (empty? disagreements)
+     :disagreements disagreements}))
+
+(defn keying-disagreement-feedback
+  "IK-3a — a concise, self-contained RE-ASK reason for a set of
+   `keying-conformance` `disagreements`. Names each type and BOTH declarations
+   (the spec's keying and the vocabulary's), then states what the Model must do.
+   Fed to the Model VERBATIM on its one re-ask — the deterministic layer never
+   edits the spec itself. nil for an empty disagreement set.
+
+   Self-contained (no file paths, no slice codenames) and domain-agnostic: every
+   concrete name in the message comes from the run's OWN spec + vocabulary, never
+   from a baked-in list. Pure + total."
+  [disagreements]
+  (when (seq disagreements)
+    (str "A prior modeling attempt keyed entity type(s) DIFFERENTLY from the shared "
+         "canonical vocabulary this run already agreed on. The uri-keying fields ARE "
+         "the identity of a concept: two declarations of one type under different "
+         "keying mint two permanently unmergeable URI schemes for the same real-world "
+         "thing. Re-model ONLY the type(s) below so their uri-keying-fields match the "
+         "vocabulary's, keeping the rest of the model the same:\n"
+         (str/join "\n"
+                   (map (fn [{:keys [type spec-keying vocabulary-keying]}]
+                          (str "  - type \"" type "\" was keyed on "
+                               (str/join ", " (map #(str "\"" % "\"") spec-keying))
+                               " but the vocabulary declares it keyed on "
+                               (str/join ", " (map #(str "\"" % "\"") vocabulary-keying))
+                               "."))
+                        disagreements)))))
+
+;; ---------------------------------------------------------------------------
+;; IK-4 (component-ADR-0002) — a LANDED Identity keying scheme is IMMUTABLE.
+;; ---------------------------------------------------------------------------
+
+(defn landed-keying-conflicts
+  "IK-4 — the DETERMINISTIC verdict on whether `proposed-spec` RE-KEYS an entity
+   type that already has LANDED concepts. Returns
+   `[{:type … :landed-keying […] :proposed-keying […]} …]` in the proposed
+   spec's declaration order (empty = nothing re-keyed).
+
+   A conflict exists only when ALL THREE hold for a proposed type:
+     - it is in `landed-types` (the set of entity-type names the GRAPH actually
+       holds concepts for — the test is the graph, not a document);
+     - `landed-spec` (the persisted Model-spec revision that minted them)
+       declares a usable keying for that SAME type; and
+     - the two keying schemes differ as NORMALIZED field SETS.
+
+   Comparison reuses the SHARED `same-keying?` / `keying-field-set`, so keying
+   identity can never fork into a third predicate. Both sides must expose a
+   usable `:uri-keying-fields` set, which keeps `same-keying?` on its strong
+   field-set branch — the ARITY fallback would call two DIFFERENT single-field
+   schemes 'the same', which is precisely the fragmentation this refuses. That is
+   why the landed keying is read from the persisted revision (FIELD NAMES) and
+   never from the graph-context snapshot (URI SAMPLES only).
+
+   NOT a conflict (each is silent, never a re-ask):
+     - a type with nothing landed — immutability is SCOPED to types that have
+       concepts, not a general freeze; keep/update/retire stay open;
+     - no persisted revision at all (`landed-spec` nil/empty) — a first pass has
+       no landed keying to conflict WITH;
+     - a landed type ABSENT from the proposed spec — retiring a type from a later
+       spec re-keys nothing; the already-minted concepts keep their scheme;
+     - either side declaring no usable keying fields — nothing to compare, and
+       inventing a verdict would spend the source's one and only re-ask.
+
+   Pure + total; no domain names, no thresholds."
+  [proposed-spec landed-spec landed-types]
+  (let [landed (canonical-types landed-spec)
+        landed-by-name (reduce (fn [m e]
+                                 (let [n (normalize-name (:type e))]
+                                   (if (and (seq (str n)) (not (contains? m n)))
+                                     (assoc m n e)   ; declaration order — first wins
+                                     m)))
+                               {}
+                               landed)
+        ;; the ONE resolution ADR-0001 already uses (normalized-EXACT on `:type`
+        ;; OR `:aliases`) → the landed revision's canonical entry, or nil. An
+        ;; alias spelling therefore cannot become a hole straight through.
+        landed-entry-for (fn [t]
+                           (some-> (resolve-entity-type landed t)
+                                   (normalize-name)
+                                   (landed-by-name)))
+        landed-names (into #{} (keep normalize-name) landed-types)]
+    (into []
+          (keep (fn [proposed-entry]
+                  (when-let [landed-entry (landed-entry-for (:type proposed-entry))]
+                    ;; the graph's landed type-set is matched under EITHER spelling
+                    ;; (as proposed, or the revision's canonical `:type`) — the same
+                    ;; normalized-EXACT compare, never fuzz.
+                    (when (and (or (contains? landed-names
+                                              (normalize-name (:type proposed-entry)))
+                                   (contains? landed-names
+                                              (normalize-name (:type landed-entry))))
+                               (keying-field-set proposed-entry)
+                               (keying-field-set landed-entry)
+                               (not (same-keying? proposed-entry landed-entry)))
+                      {:type (:type proposed-entry)
+                       :landed-keying (vec (:uri-keying-fields landed-entry))
+                       :proposed-keying (vec (:uri-keying-fields proposed-entry))}))))
+          (canonical-types proposed-spec))))
+
+(defn landed-keying-feedback
+  "IK-4 — a concise, self-contained RE-ASK reason for a set of
+   `landed-keying-conflicts`. Names each type, the keying it ALREADY LANDED under
+   and the keying now proposed, and states the only acceptable correction. Fed to
+   the Model VERBATIM on its one re-ask — the deterministic layer never edits the
+   spec itself. nil for an empty conflict set.
+
+   DELIBERATELY DISTINCT from `keying-disagreement-feedback`: a vocabulary
+   disagreement is a modelling difference the Model may argue with, whereas a
+   landed keying is a FACT about the graph — concepts already carry those URIs and
+   nothing in this component can retract them. The message says so, so the Model is
+   not asked to reconcile two negotiable opinions.
+
+   Self-contained (no file paths, no slice codenames) and domain-agnostic: every
+   concrete name comes from the run's OWN spec + persisted revision, never from a
+   baked-in list. Pure + total."
+  [conflicts]
+  (when (seq conflicts)
+    (str "Entity type(s) below ALREADY HAVE LANDED CONCEPTS in this graph, minted "
+         "under the uri-keying fields recorded when they landed. A landed keying "
+         "scheme is IMMUTABLE: the URIs already exist, and re-keying would either "
+         "split one real-world thing across two permanently unmergeable URI schemes "
+         "or require retracting every concept already minted, which is not possible. "
+         "Re-model ONLY the type(s) below so their uri-keying-fields match the keying "
+         "they landed under, keeping the rest of the model the same. Types with no "
+         "landed concepts stay entirely free:\n"
+         (str/join "\n"
+                   (map (fn [{:keys [type landed-keying proposed-keying]}]
+                          (str "  - type \"" type "\" has landed concepts keyed on "
+                               (str/join ", " (map #(str "\"" % "\"") landed-keying))
+                               " but this spec keys it on "
+                               (str/join ", " (map #(str "\"" % "\"") proposed-keying))
+                               "."))
+                        conflicts)))))
+
 (defn- add-alias
   "Fold `variant` (an as-emitted type spelling) into an entity-type entry's
    `:aliases` (deduped, normalized-compare), skipping when it equals the entry's

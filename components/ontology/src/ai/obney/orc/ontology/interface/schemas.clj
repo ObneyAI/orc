@@ -144,6 +144,110 @@
    [:non-functional              {:optional true} [:map-of :keyword :any]]])
 
 ;; =============================================================================
+;; IK-1 — Model-spec revision body (persisted per ontology + source)
+;; =============================================================================
+;;
+;; The Model-spec decided every entity type, its Identity keying scheme and (for
+;; an observation) its Declared grain. IK-1 persists that decision append-only so
+;; an operator can ask "under what contract was this concept minted?" from the
+;; store alone, and a later Carry-forward pass has a prior to carry.
+;;
+;; PERSIST AS AUTHORED. The prototype proved a realistic spec round-trips through
+;; the existing normalization with entity-type count and keying preserved
+;; verbatim, so the revision stores what the Model wrote — a side-channel that
+;; CHANGES NO DECISION must not rewrite its subject.
+;;
+;; The Declared grain is NOT a field here. An entity-type declaration carries
+;; `:type` + `:kind` + `:uri-keying-fields`, and for `:kind` observation the
+;; keying IS the Grain-tuple; the grain is READ back from this declaration. A
+;; parallel `declared-grains` list would be two sources of truth for one fact.
+;;
+;; Top level is `{:closed true}` over the Model-spec's contract keys — a garbage
+;; shape is rejected by the command-processor's pre-handler Malli gate before the
+;; handler runs, so the handler does no defensive parsing. The INNER maps are
+;; `{:closed false}` with permissive leaf types, mirroring the model-spec
+;; contract's own tolerance (the C1 stringify boundary can deliver `:kind` /
+;; `:grain-strategy` as a keyword, a string, or a stringified keyword). Strict
+;; leaves here would reject a spec the pipeline itself accepted — recording must
+;; never be pickier about a decision than the decision was.
+
+(def max-persisted-entity-types
+  "IK-1 — defensive bound on the NUMBER of entity-type entries a single revision
+   persists. The prototype measured bytes as a non-risk (a realistic spec ~410
+   bytes; a pathological 50-type x 8-keying-field spec ~6.4 KB), so this bounds
+   ENTRY COUNT rather than copying the container-shape event's column cap.
+
+   The value is a backstop against a runaway generation, deliberately NOT a tuned
+   constant: it sits at twice the prototype's pathological measurement, so it
+   cannot fire on any spec a model plausibly authors for one source and only
+   engages when generation has genuinely run away. When it fires the DROPPED
+   count is surfaced on the event as `:entity-types-truncated` — never a silent
+   drop."
+  100)
+
+(def model-spec-revision-body
+  "IK-1 — the persisted Model-spec body. Closed over the Model-spec contract keys
+   (`:entity-types :scope-filter :edges :embed-fields :linking-keys`); inner maps
+   open with permissive leaves so the spec is persisted exactly as authored."
+  [:map {:closed true}
+   [:entity-types {:optional true}
+    [:vector [:map {:closed false}
+              [:type              {:optional true} :string]
+              [:kind              {:optional true} :any]
+              [:uri-keying-fields {:optional true} [:vector :any]]
+              [:grain-strategy    {:optional true} :any]]]]
+   [:scope-filter {:optional true} :any]
+   [:edges        {:optional true} [:vector [:map {:closed false}]]]
+   [:embed-fields {:optional true} [:vector :any]]
+   [:linking-keys {:optional true} [:vector :any]]])
+
+;; =============================================================================
+;; REF-1 — a source REFUSAL is a recorded fact, not a return value
+;; =============================================================================
+;;
+;; FOUR refusal reasons share ONE seam (the Model→Extract gate): the
+;; subordination grain floor, a keying disagreement with the shared vocabulary, a
+;; re-key of an already-landed keying, and an extraction that yielded nothing
+;; against a declared vocabulary. Each of them already fails the source loudly on
+;; the RETURNED RESULT — and wrote nothing, so a store where a source died
+;; recorded only that nothing landed, never why.
+;;
+;; ONE reason enum + ONE event, never four event types: a forensic must read one
+;; refusal log rather than reassemble four. The reason NAMES which sibling
+;; refused; the evidence carries the deciding facts so the record explains itself
+;; without the pipeline in the reader's head.
+
+(def refusal-reason
+  "REF-1 — WHICH of the four sibling refusals ended this source. A closed enum:
+   an unknown reason is rejected by the command gate rather than landing an
+   uninterpretable refusal. The names are the DECISIONS, not their call sites."
+  [:enum :grain-floor :keying-disagreement :landed-keying-immutable
+   :empty-extraction])
+
+(def refusal-evidence
+  "REF-1 — the deciding facts a recorded refusal carries so it EXPLAINS ITSELF.
+
+   `:entity-type` and the two keying schemes are optional because they are not
+   meaningful for every reason (an empty extraction has no offending type and no
+   keying question at all) — an absent field STAYS ABSENT rather than being
+   written as nil, which is what keeps the shape honest across all four
+   siblings. `:declared-entity-types` and `:detail` are always present: the types
+   the accepted spec declared and the self-contained human-readable reason, which
+   between them make every refusal readable on its own.
+
+   Top level is `{:closed true}` (the IK-1 discipline — the command-processor's
+   pre-handler Malli gate rejects a garbage shape before the handler runs);
+   keying-field leaves are permissive `:any`, mirroring
+   `model-spec-revision-body` — recording must never be pickier about a decision
+   than the decision was."
+  [:map {:closed true}
+   [:entity-type           {:optional true} :string]
+   [:expected-keying       {:optional true} [:vector :any]]
+   [:proposed-keying       {:optional true} [:vector :any]]
+   [:declared-entity-types [:vector :string]]
+   [:detail                :string]])
+
+;; =============================================================================
 ;; C-2b-2 — Reranker output shape
 ;; =============================================================================
 
@@ -297,6 +401,41 @@
     [:ontology-id :uuid]
     [:body        ontology-spec-body]
     [:recorded-at :string]]
+
+   ;; IK-1 — a Model-spec revision recorded for one (ontology, source).
+   ;; Append-only: the projection holds :current + the full chronological
+   ;; :history per (ontology-id, source-id), so a later pass reads the
+   ;; contract a concept was minted under from the store instead of
+   ;; re-running the Model. `:body` is the closed-map
+   ;; `model-spec-revision-body` (the event-store's append-time validator
+   ;; rejects unknown top-level keys here too — defense in depth behind the
+   ;; command-processor's pre-handler gate). `:entity-types-truncated` is
+   ;; the count of entity-type entries DROPPED by the defensive cap,
+   ;; present ONLY when the cap fired (honest surface, never silent).
+   :ontology/model-spec-recorded
+   [:map
+    [:ontology-id            :uuid]
+    [:source-id              :string]
+    [:body                   model-spec-revision-body]
+    [:entity-types-truncated {:optional true} :int]
+    [:recorded-at            :string]]
+
+   ;; REF-1 — ONE source was REFUSED, under exactly one of the four sibling
+   ;; reasons. Append-only; the source-refusals projection holds the
+   ;; chronological refusal log per ontology-id, so a source that died is
+   ;; explainable FROM EVENTS ALONE (the reason, the deciding evidence and how
+   ;; many re-asks the Model was given) without re-running the build or
+   ;; reconstructing the cause from the sheet layer's node-execution events.
+   ;; `:reask-count` is the re-asks SPENT before the refusal became terminal —
+   ;; 'how many chances did the Model get' as a measured number, not a guess.
+   :ontology/source-refused
+   [:map
+    [:ontology-id :uuid]
+    [:source-id   :string]
+    [:reason      refusal-reason]
+    [:evidence    refusal-evidence]
+    [:reask-count :int]
+    [:refused-at  :string]]
 
    ;; W1b — persist the per-container SHAPE verdict W1a's exact-stats
    ;; classifier assigned (pure observability; a future forensic reads the
@@ -1215,6 +1354,32 @@
    [:map
     [:ontology-id :uuid]
     [:body        ontology-spec-body]]
+
+   ;; IK-1 — record the accepted Model-spec for one (ontology, source) as an
+   ;; append-only revision. `:source-id` is REQUIRED and a string: a revision
+   ;; that cannot say WHICH source's contract it records is not a revision, so
+   ;; a nil/absent source-id is rejected by this gate rather than landing an
+   ;; unattributable event. `:body` is the closed `model-spec-revision-body`;
+   ;; a garbage shape is rejected here, BEFORE the handler runs.
+   :ontology/record-model-spec
+   [:map
+    [:ontology-id :uuid]
+    [:source-id   :string]
+    [:body        model-spec-revision-body]]
+
+   ;; REF-1 — record ONE source refusal. `:source-id` is REQUIRED and a string
+   ;; for the IK-1 reason: a refusal that cannot say WHICH source it refused is
+   ;; unattributable, so it is rejected here rather than landing as noise in the
+   ;; log. `:reason` is the closed `refusal-reason` enum and `:evidence` the
+   ;; closed `refusal-evidence` — a garbage shape is rejected at this gate,
+   ;; BEFORE the handler runs.
+   :ontology/record-source-refusal
+   [:map
+    [:ontology-id :uuid]
+    [:source-id   :string]
+    [:reason      refusal-reason]
+    [:evidence    refusal-evidence]
+    [:reask-count :int]]
 
    ;; W1b — record ONE container-shape verdict (the fields carried by a
    ;; `classify-source-containers` candidate). All body fields except

@@ -276,7 +276,12 @@
       {:status :success
        :tick-id (random-uuid)
        :outputs {:model-spec spec :candidate-axioms {:axioms []}
-                 :concept-drafts [] :relationship-drafts [] :extraction-report {}}})))
+                 ;; REG-2: one draft, not [] — a type-declaring spec that extracts NOTHING is
+                 ;; now an illegal state (the source fails loudly). These tests assert
+                 ;; keying/grain behaviour and make NO assertion about drafts, so this
+                 ;; is incidental fixture data, not a weakened contract.
+                 :concept-drafts [{:uri "thing/1" :entity-type "Thing"}]
+                 :relationship-drafts [] :extraction-report {}}})))
 
 (defn- run-mx [specs calls-atom]
   (ce/delegate-model-extract!

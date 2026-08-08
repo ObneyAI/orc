@@ -88,7 +88,12 @@
             [ai.obney.grain.time.interface :as time]
             [clojure.core.async :as async]
             [clojure.set :as set]
-            [clojure.string :as str]))
+            [clojure.string :as str]
+            ;; REF-1 — `cp/process-command` RETURNS anomalies (it does not throw
+            ;; them), so a recorder that only catches Throwable would report a
+            ;; rejected write as recorded. The refusal recorder inspects the
+            ;; result.
+            [cognitect.anomalies :as anom]))
 
 ;; =============================================================================
 ;; The fixed-composed per-source PIPELINE sheet — Model → Extract via :delegate
@@ -198,6 +203,10 @@
         ;; it models subordinate containers at a non-row grain. Optional ([:maybe …])
         ;; so the no-evidence path is behavior-preserving.
         model/subordination-evidence-key [:maybe [:map {:closed false}]]
+        ;; IK-3a — the identity-KEYING re-ask reason, delegated IN to the Model so its
+        ;; ONE re-ask is informed rather than blind. Optional ([:maybe …]) — absent on
+        ;; the first attempt and on every conforming path.
+        :keying-feedback [:maybe :string]
         ;; GC-9 — the reduced-cap knobs, delegated IN to the Extract step (below) so a
         ;; caller can bound the per-source draft volume for a reduced-cap build.
         ;; Optional ([:maybe …]) so the unset → extract-default path still runs.
@@ -224,8 +233,9 @@
           :target-sheet-id model-sid
           ;; GM-1 — also thread the graph-context snapshot into the Model.
           ;; SL-A2 — also thread the subordination evidence + treatment proposal.
+          ;; IK-3a — also thread the identity-keying re-ask reason (re-ask only).
           :reads [:goal :profile :vocabulary gcs/graph-context-key
-                  model/subordination-evidence-key]
+                  model/subordination-evidence-key :keying-feedback]
           :writes [:reasoning :model-spec :candidate-axioms]
           ;; MS-5b — the LAST flat-180s literal: the Model node is ~10s on a
           ;; fast provider, but on a slow-provider day a single Model call can
@@ -760,6 +770,294 @@
    never an unbounded loop."
   3)
 
+(def max-keying-reask-attempts
+  "IK-3a (component-ADR-0002) — the BOUND on the IDENTITY-KEYING re-ask in
+   `delegate-model-extract!`: a model-spec whose Identity keying scheme disagrees
+   with the shared discovered vocabulary's scheme for the SAME type earns exactly
+   ONE re-ask, then the source fails honestly (`:failed-at-keying-gate`).
+
+   DELIBERATELY NOT `max-vocabulary-recovery-retries`. That bound (3) exists for a
+   transient C1 `:delegate`-crossing LOSS, where re-running identical inputs is
+   the recovery. This one bounds a MODELLING DISAGREEMENT the Model is told about
+   and asked to correct — ADR-0001's ratified shape for entity-type names is 'one
+   re-ask on mismatch, then honest per-container failure', and ADR-0002 carries it
+   forward verbatim to the fields that mint the URI. Two different decisions that
+   happen to live at the same seam; they are not collapsed into one constant."
+  1)
+
+;; ---------------------------------------------------------------------------
+;; IK-4 — the LANDED-KEYING inputs, read from REAL STATE.
+;;
+;; The refusal is only as real as its inputs. Both are read here, in the
+;; production caller, and threaded into `delegate-model-extract!`:
+;;   - the LANDED KEYING, in FIELD NAMES, from IK-1's persisted Model-spec
+;;     revision for this (ontology, source). Deliberately NOT from the
+;;     graph-context snapshot: that snapshot carries URI SAMPLES, so comparing
+;;     against it could only compare keying ARITY (`same-keying?`'s weak
+;;     fallback), which would call two DIFFERENT single-field schemes "the same"
+;;     and wave the exact fragmentation through.
+;;   - the LANDED TYPES, from the graph the build is accreting into (uncapped —
+;;     see `gcs/landed-entity-types`).
+;; ---------------------------------------------------------------------------
+
+(defn model-spec-source-id
+  "IK-4 — the stable STRING identity of a `source` for the (ontology-id,
+   source-id)-keyed Model-spec revision stream (ADR-0002: the spec is persisted
+   append-only per (ontology, source)). Built from the source's OWN descriptor —
+   its `:type` and `:path`, the same two fields the container-shape record
+   already identifies a source by — joined with a fixed separator, so the SAME
+   source re-processed in a later pass reads back the revision its earlier pass
+   recorded. nil when the descriptor carries neither (no identity → nothing to
+   record against, and nothing to read). Domain-agnostic, no per-source rule.
+   Pure + total."
+  [source]
+  (let [part (fn [v] (let [s (cond (keyword? v) (name v) (some? v) (str v) :else nil)]
+                       (when (seq (str/trim (or s ""))) (str/trim s))))
+        t (part (:type source))
+        p (part (:path source))
+        id (str/join ":" (remove nil? [t p]))]
+    (when (seq id) id)))
+
+(defn landed-model-spec-for
+  "IK-4 — the Model-spec BODY the given (ontology, source) last recorded, or nil
+   when no revision has ever been recorded (a first pass — nothing landed to
+   conflict with). Reads IK-1's projection; NON-MUTATING. Skipped (nil) when
+   `ctx` carries no `:event-store` or the source has no derivable identity, so a
+   harness injecting fakes degrades to the pre-IK-4 behavior rather than throwing."
+  [ctx ontology-id source]
+  (when (and ontology-id (:event-store ctx))
+    (when-let [sid (model-spec-source-id source)]
+      (:body (rm/get-current-model-spec ctx ontology-id sid)))))
+
+(defn record-model-spec-revision!
+  "IK-4 — persist the ACCEPTED Model-spec for this (ontology, source) as an
+   append-only IK-1 revision, so the NEXT pass over this source can read the
+   keying its concepts landed under. This is the WRITE half of the landed-keying
+   refusal: without it `landed-model-spec-for` is nil forever and the refusal can
+   never fire in production.
+
+   It records; it decides nothing and changes nothing (IK-1's side-channel
+   discipline). Only the persisted contract's own keys are sent — the revision
+   body is a CLOSED schema, so a spec carrying extra top-level keys would be
+   rejected wholesale; selecting the contract keys records what the schema holds
+   rather than losing the revision entirely.
+
+   Best-effort, mirroring the container-shape record: skipped entirely when `ctx`
+   has no `:event-store`, no ontology-id, no source identity or no spec. Returns
+   `{:recorded? bool}` (plus `:error` / `:reason`) so the outcome is SURFACED on
+   the source's result — never a silent inert gate."
+  [ctx ontology-id source model-spec]
+  (let [sid (model-spec-source-id source)
+        ;; SHAPE-only coercion for the CLOSED revision schema, which rejects the
+        ;; whole revision (and would leave the gate permanently inert) over a
+        ;; container-type mismatch: a sequential that arrived as a LIST must be a
+        ;; VECTOR, and a `:type` that arrived as a KEYWORD must be a STRING. No
+        ;; value is invented, renamed or dropped — an absent key STAYS absent
+        ;; (writing `nil` over it would itself fail the schema), and the keying
+        ;; fields are persisted exactly as authored.
+        vecify (fn [v] (if (and (sequential? v) (not (vector? v))) (vec v) v))
+        stringify-type (fn [v] (cond (string? v) v
+                                     (keyword? v) (name v)
+                                     (some? v) (str v)
+                                     :else v))
+        entry (fn [e]
+                (if (map? e)
+                  (cond-> e
+                    (contains? e :uri-keying-fields) (update :uri-keying-fields vecify)
+                    (contains? e :type) (update :type stringify-type))
+                  e))
+        body (-> (select-keys model-spec
+                              [:entity-types :scope-filter :edges :embed-fields :linking-keys])
+                 (update :entity-types (fn [ets] (when ets (mapv entry (vecify ets)))))
+                 (update :edges vecify)
+                 (update :embed-fields vecify)
+                 (update :linking-keys vecify)
+                 (->> (into {} (remove (comp nil? val)))))]
+    (cond
+      (not (and ontology-id (:event-store ctx))) {:recorded? false :reason :no-store}
+      (nil? sid) {:recorded? false :reason :no-source-identity}
+      ;; nothing keyable to record — a revision declaring no usable entity type
+      ;; carries no keying, so it can neither be conflicted with nor read back.
+      (empty? (vb/canonical-types model-spec)) {:recorded? false :reason :no-model-spec}
+      :else
+      (try
+        ;; REG-3 — `cp/process-command` RETURNS anomalies; it does not throw them.
+        ;; An unknown command, a pre-handler Malli rejection and an event-store
+        ;; append failure all come back as `::anom/category` ON THE RESULT. The
+        ;; earlier shape discarded that result and answered `:recorded? true`, so
+        ;; a refused write reported success while NOTHING LANDED — the exact
+        ;; false-green this arc exists to abolish. A catch alone cannot see it.
+        (let [result (cp/process-command
+                      (assoc ctx :command {:command/name :ontology/record-model-spec
+                                           :command/id (random-uuid)
+                                           :command/timestamp (time/now)
+                                           :ontology-id ontology-id
+                                           :source-id sid
+                                           :body body}))]
+          (if-let [category (::anom/category result)]
+            {:recorded? false :reason :command-rejected
+             :error (or (::anom/message result) (str category))}
+            {:recorded? true :source-id sid}))
+        (catch Throwable t
+          {:recorded? false :reason :command-failed :error (ex-message t)})))))
+
+;; =============================================================================
+;; REF-1 — a source REFUSAL is a recorded fact, not a return value
+;; =============================================================================
+;;
+;; Four refusal reasons share the Model→Extract seam: the subordination GRAIN
+;; FLOOR, a KEYING DISAGREEMENT with the shared vocabulary, a re-key of an
+;; already-LANDED keying, and an EMPTY EXTRACTION against a declared vocabulary.
+;; Each already fails the source loudly ON THE RETURNED RESULT — and wrote
+;; nothing, so a store where a source died recorded only that nothing landed,
+;; never why. (Measured three times in one session: the cause had to be
+;; reconstructed from the SHEET layer's node-execution events.)
+;;
+;; The refusal DECISION is untouched here — this is the recording half.
+
+(defn- refusal-name
+  "REF-1 (pure): the STRING form of a type name for the refusal record. The
+   Model-spec's `:type` is a string by contract but the C1 stringify boundary can
+   deliver a keyword, and a refusal must never be lost to a container-type
+   mismatch on the closed evidence schema. Shape-only — no value is invented,
+   renamed or dropped; nil stays nil so an absent field stays ABSENT."
+  [v]
+  (cond (string? v) v
+        (keyword? v) (name v)
+        (some? v) (str v)
+        :else nil))
+
+(defn empty-extraction-detail
+  "REG-2 (pure) — the self-contained loud reason for an extraction that yielded
+   NO concept drafts against a spec that DECLARED entity types. Names EXTRACTION
+   as the failing stage and quotes the declared types, so a failed source is
+   diagnosable WITHOUT re-running the build.
+
+   REF-1 lifted this out of the `:error` map so the returned error and the
+   RECORDED refusal render the identical sentence from one place — two authored
+   copies of one reason would drift. Domain-agnostic: every concrete name comes
+   from the run's own spec."
+  [declared-types]
+  (str "Extraction yielded NO concept drafts, "
+       "although the accepted Model-spec DECLARED "
+       (count declared-types)
+       " entity-type(s): "
+       (str/join ", " declared-types)
+       ". A declared vocabulary that extracts nothing "
+       "is a broken extraction transform, not a "
+       "legitimately empty source — this source FAILS "
+       "AT EXTRACTION instead of passing the empty set "
+       "on to reconcile/axiom/embed."))
+
+(defn source-refusal
+  "REF-1 (pure): the REFUSAL a Model→Extract outcome earned — `{:reason :evidence}`
+   — or nil when nothing refused it.
+
+   ONE reason of four, in the SAME PRECEDENCE the terminal `:status` uses (grain
+   floor first — a spec that violates both grain and keying is a grain problem
+   first; then the landed keying, which is a FACT where the vocabulary's is an
+   opinion; then the vocabulary disagreement; then the residual empty
+   extraction). The reason NAMES which sibling refused; it never invents a fifth.
+
+   The evidence EXPLAINS ITSELF: the entity type at issue, the expected and
+   proposed keying where the reason is a keying one, the entity types the
+   accepted spec declared, and the self-contained human-readable detail — the
+   SAME message the re-ask/`:error` path already renders, never a second
+   authored string that could drift from it. A field that is not meaningful for a
+   reason (an empty extraction has no offending type and no keying question) is
+   ABSENT, never written as nil.
+
+   Pure + total; no domain names, no thresholds, no per-source rules."
+  [{:keys [grain-violations landed-conflicts keying-disagreements empty-extraction?
+           declared-types]}]
+  (let [declared (into [] (keep refusal-name) declared-types)
+        evidence (fn [m] (into {:declared-entity-types declared}
+                               (remove (comp nil? val))
+                               m))]
+    (cond
+      (seq grain-violations)
+      ;; the grain floor is not a keying question — the offending fact is the
+      ;; TYPE the spec would mint at raw-row grain, and the containers, parents
+      ;; and row-grain columns that prove it ride out in the detail. Both keying
+      ;; fields stay ABSENT.
+      {:reason :grain-floor
+       :evidence (evidence {:entity-type (refusal-name
+                                          (first (mapcat :offending-types grain-violations)))
+                            :detail (extract/grain-floor-feedback grain-violations)})}
+
+      (seq landed-conflicts)
+      ;; the EXPECTED keying here is the LANDED one — the scheme this source's
+      ;; concepts were already minted under. It is a fact, where the
+      ;; vocabulary's is an opinion, which is why it outranks the disagreement
+      ;; in the status AND in the reason.
+      (let [{:keys [type landed-keying proposed-keying]} (first landed-conflicts)]
+        {:reason :landed-keying-immutable
+         :evidence (evidence {:entity-type (refusal-name type)
+                              :expected-keying (when landed-keying (vec landed-keying))
+                              :proposed-keying (when proposed-keying (vec proposed-keying))
+                              :detail (vb/landed-keying-feedback landed-conflicts)})})
+
+      (seq keying-disagreements)
+      (let [{:keys [type spec-keying vocabulary-keying]} (first keying-disagreements)]
+        {:reason :keying-disagreement
+         :evidence (evidence {:entity-type (refusal-name type)
+                              :expected-keying (when vocabulary-keying (vec vocabulary-keying))
+                              :proposed-keying (when spec-keying (vec spec-keying))
+                              :detail (vb/keying-disagreement-feedback keying-disagreements)})})
+
+      empty-extraction?
+      ;; no offending type and no keying question at all — the evidence is the
+      ;; DECLARED types (which extracted nothing) plus the reason. Both keying
+      ;; fields stay ABSENT rather than being written as nil.
+      {:reason :empty-extraction
+       :evidence (evidence {:detail (empty-extraction-detail declared)})}
+
+      :else nil)))
+
+(defn record-source-refusal!
+  "REF-1 — record a `source-refusal` under (ontology-id, source) as an
+   append-only fact, so a source that died is explainable FROM THE STORE.
+
+   Best-effort, mirroring `record-model-spec-revision!`: skipped entirely when
+   there is no refusal, no `:event-store`, no ontology-id or no derivable source
+   identity. Returns `{:recorded? bool}` (plus `:reason` / `:error`) so the
+   outcome is SURFACED on the source's result — never a silently inert recorder.
+
+   RECORDING MUST NEVER BECOME A NEW FAILURE MODE. Every write path is wrapped:
+   a refusal that cannot be written is reported as unwritten and the source
+   still fails for its ORIGINAL reason. A recorder that could mask the refusal
+   it records would be strictly worse than the blind spot it replaces."
+  [ctx ontology-id source refusal]
+  (let [sid (model-spec-source-id source)
+        {:keys [reason evidence reask-count]} refusal]
+    (cond
+      (nil? refusal) {:recorded? false :reason :no-refusal}
+      (not (and ontology-id (:event-store ctx))) {:recorded? false :reason :no-store}
+      (nil? sid) {:recorded? false :reason :no-source-identity}
+      :else
+      (try
+        (let [result (cp/process-command
+                      (assoc ctx :command {:command/name :ontology/record-source-refusal
+                                           :command/id (random-uuid)
+                                           :command/timestamp (time/now)
+                                           :ontology-id ontology-id
+                                           :source-id sid
+                                           :reason reason
+                                           :evidence evidence
+                                           :reask-count (or reask-count 0)}))]
+          ;; `process-command` RETURNS its failures as anomalies rather than
+          ;; throwing them — an unknown command, a schema rejection at the
+          ;; pre-handler gate, or an event-store append that would not take the
+          ;; event. Reporting `:recorded? true` on any of those would be the
+          ;; exact false-green this slice exists to abolish, one level up: a
+          ;; recorder claiming it wrote a refusal that is not in the store.
+          (if-let [category (::anom/category result)]
+            {:recorded? false :reason :command-rejected
+             :anomaly category :error (::anom/message result)}
+            {:recorded? true :source-id sid :reason reason}))
+        (catch Throwable t
+          {:recorded? false :reason :command-failed :error (ex-message t)})))))
+
 (defn delegate-model-extract!
   "Production Model→Extract seam: `:delegate` the fixed per-source pipeline sheet
    (Model → Extract). Returns the drafts + the model-spec + candidate-axioms +
@@ -785,9 +1083,28 @@
    attempt's raw PRE-normalize `:model-spec` output VERBATIM (never truncated,
    #11: the dossier for the deeper dscloj parse root-cause fix). A failure whose
    read-back vocabulary is NON-empty (a genuine extract-stage failure) never
-   retries — behavior-preserving apart from the surfaced `:vocabulary-retries 0`."
+   retries — behavior-preserving apart from the surfaced `:vocabulary-retries 0`.
+
+   REG-2 — an extraction that yields NOTHING fails the source LOUDLY at
+   `:failed-at-empty-extraction`. STRUCTURAL, never a threshold: the delegate
+   COMPLETED, the accepted model-spec DECLARED at least one entity-type, and ZERO
+   concept drafts came back — a broken transform, not a legitimately empty source.
+   A spec declaring NO types is the SEPARATE empty-vocabulary hard stop and this
+   rule never claims it (the same `empty-vocabulary?` predicate draws the line, so
+   the two diagnoses stay distinguishable). Unlike the grain/keying gates it earns
+   NO re-ask. Measured: a real pseo build extracted 0 concepts and reconcile,
+   axiom AND embed then each reported `:success` on the empty set — this refusal
+   breaks the FIRST link of that false-green chain, and the declared types ride
+   out on `:empty-extraction-declared-types` so the source is diagnosable WITHOUT
+   a re-run."
   [ctx {:keys [source goal profile vocabulary graph-context pipeline-sheet-id max-containers max-windows
-               selected-containers reference-signal delegate-fn]}]
+               selected-containers reference-signal delegate-fn
+               landed-model-spec landed-types
+               ;; REF-1 — the ontology this source is being extracted FOR. Used
+               ;; ONLY to key the append-only refusal record; absent (a harness
+               ;; that threads no ontology) the recorder is inert and every
+               ;; decision below is byte-identical.
+               ontology-id]}]
   (let [;; SL-A2 — the injectable delegate seam (default: the real central `:delegate`;
         ;; tests inject a fake to drive the grain-floor gate + re-ask deterministically).
         delegate-fn (or delegate-fn delegate-subbehavior!)
@@ -799,7 +1116,7 @@
                         {:reference-signal reference-signal
                          :treatment-proposal (extract/treatment-proposal reference-signal)})
         run-delegate!
-        (fn [grain-feedback]
+        (fn [grain-feedback keying-feedback]
           (delegate-fn
            ctx {:timeout-ms (model-extract-timeout-ms {:max-containers max-containers})
                 :central-name (str "ontology-central/pipeline-" (name (:type source)) "@v1")
@@ -829,6 +1146,10 @@
                             ;; treatment proposal + optional grain-floor feedback),
                             ;; optional so the no-evidence path is behavior-preserving.
                             model/subordination-evidence-key [:maybe [:map {:closed false}]]
+                            ;; IK-3a — the identity-KEYING re-ask reason (present ONLY
+                            ;; on a re-ask; [:maybe …] so the first attempt and every
+                            ;; conforming path are behavior-preserving).
+                            :keying-feedback [:maybe :string]
                             :model-spec model/model-spec-contract-schema
                             :candidate-axioms model/candidate-axioms-schema
                             :concept-drafts extract/concept-drafts-schema
@@ -836,7 +1157,7 @@
                             :extraction-report extract/extraction-report-schema}
                 :reads [:goal :profile :source :vocabulary gcs/graph-context-key
                         :max-containers :max-windows :selected-containers
-                        model/subordination-evidence-key]
+                        model/subordination-evidence-key :keying-feedback]
                 :writes [:model-spec :candidate-axioms
                          :concept-drafts :relationship-drafts :extraction-report]
                 :inputs {"goal" goal "profile" profile "source" source
@@ -855,7 +1176,13 @@
                          "subordination-evidence"
                          (when base-evidence
                            (cond-> base-evidence
-                             grain-feedback (assoc :grain-floor-feedback grain-feedback)))}}))]
+                             grain-feedback (assoc :grain-floor-feedback grain-feedback)))
+                         ;; IK-3a — the identity-KEYING re-ask reason. Threaded as its OWN
+                         ;; top-level input rather than nested inside the subordination
+                         ;; evidence: that map is nil whenever no reference signal was
+                         ;; measured, which would silently SWALLOW the reason and turn the
+                         ;; re-ask into a blind retry. nil on the first attempt.
+                         "keying-feedback" keying-feedback}}))]
     ;; MT-7d — bounded retry loop: run the delegate; re-run up to
     ;; `max-vocabulary-recovery-retries` times when EITHER (a) the attempt FAILED and
     ;; its read-back model-spec normalizes to an EMPTY vocabulary (the transient C1
@@ -865,10 +1192,22 @@
     ;; the re-ask carries the specific reason (the deterministic layer NEVER mutates
     ;; the spec — GC-16 — it gates + re-asks). A persistent grain-floor violation
     ;; after the SAME bound fails the source LOUDLY (never a silent accept — #5).
+    ;;
+    ;; IK-3a (component-ADR-0002) — the third, INDEPENDENTLY-BOUNDED re-ask driver
+    ;; at this same seam: the read-back model-spec keys a type DIFFERENTLY from the
+    ;; shared discovered vocabulary's scheme for that same type. That earns exactly
+    ;; `max-keying-reask-attempts` (1) re-ask carrying the specific reason, then the
+    ;; source fails LOUDLY at `:failed-at-keying-gate` with the disagreements
+    ;; surfaced. Like the grain floor it GATES + RE-ASKS + REFUSES; it never edits
+    ;; the model-spec. The recovery/grain drivers keep PRECEDENCE (an empty or
+    ;; grain-violating spec is not a keying question), so the pre-IK-3a paths are
+    ;; behavior-preserving.
     (loop [retries 0
+           keying-reasks 0
            first-degraded-raw nil
-           grain-feedback nil]
-      (let [r (run-delegate! grain-feedback)
+           grain-feedback nil
+           keying-feedback nil]
+      (let [r (run-delegate! grain-feedback keying-feedback)
             raw-model-spec (get-in r [:outputs :model-spec])
             ;; GC-10 Fix A — coerce a STRING-form `:entity-types` (the intermittent C1
             ;; parse failure) back to a vector of maps at the model-spec read-back
@@ -886,41 +1225,223 @@
             ;; read-back model-spec (empty vector = conforms). Measures the read-back
             ;; spec against the signal + selected containers; it NEVER mutates the spec.
             grain-violations (extract/subordinate-grain-floor-violations
-                              model-spec reference-signal selected-containers)]
-        (if (and (< retries max-vocabulary-recovery-retries)
-                 (or empty-vocab? (seq grain-violations)))
+                              model-spec reference-signal selected-containers)
+            ;; IK-3a — the deterministic IDENTITY-KEYING verdict over the read-back
+            ;; model-spec against the shared discovered vocabulary (empty vector =
+            ;; conforms; an absent/empty vocabulary yields nothing to compare, so the
+            ;; no-vocabulary path is inert). It NEVER mutates the spec.
+            keying-disagreements (:disagreements
+                                  (vb/keying-conformance model-spec vocabulary))
+            ;; IK-4 — the deterministic LANDED-KEYING verdict: does this spec
+            ;; re-key a type that ALREADY HAS CONCEPTS in the graph? Measured
+            ;; against the PERSISTED Model-spec revision (`landed-model-spec` —
+            ;; keying FIELD NAMES, the strong field-set comparison) intersected
+            ;; with the types the graph actually holds (`landed-types`). Absent
+            ;; either — a first pass, or a greenfield graph — it is inert and the
+            ;; pre-IK-4 path is byte-identical. It NEVER mutates the spec.
+            landed-conflicts (vb/landed-keying-conflicts
+                              model-spec landed-model-spec landed-types)
+            ;; REG-2 — the read-back concept drafts, read ONCE here so the
+            ;; empty-extraction verdict and the returned envelope agree by
+            ;; construction (never two independent reads of the same output).
+            concept-drafts (vec (or (get-in r [:outputs :concept-drafts]) []))
+            ;; REG-2 — the deterministic EMPTY-EXTRACTION verdict: the delegate
+            ;; COMPLETED (a failed delegate already carries the more specific
+            ;; diagnosis — extraction never got to yield anything), the accepted
+            ;; model-spec DECLARED at least one entity-type, and extraction
+            ;; produced ZERO concept drafts. STRUCTURAL, never a threshold: with
+            ;; a declared vocabulary, no drafts is a broken transform, not a
+            ;; legitimately empty source. The declared-types test REUSES the SAME
+            ;; deterministic `empty-vocabulary?` predicate the MT-7a hard stop
+            ;; uses (no fork — #8), which is exactly what keeps the two diagnoses
+            ;; distinguishable: a spec declaring NO types is the empty-vocabulary
+            ;; hard stop and is NOT this rule's business. It NEVER mutates the
+            ;; spec, and — unlike the grain/keying gates — it earns NO re-ask: an
+            ;; empty extraction is not something the Model gets a second attempt
+            ;; at here.
+            declared-types (mapv :type (vb/canonical-types model-spec))
+            empty-extraction? (and (= :success (:status r))
+                                   (not (vb/empty-vocabulary? model-spec))
+                                   (empty? concept-drafts))
+            ;; the EXISTING (MT-7d / SL-A2) recovery+grain re-ask, unchanged.
+            recovery-reask? (and (< retries max-vocabulary-recovery-retries)
+                                 (or empty-vocab? (seq grain-violations)))
+            ;; IK-3a — the keying re-ask, on its OWN bound, and only once the
+            ;; recovery/grain drivers have nothing left to say. A spec that is STILL
+            ;; empty-vocabulary or grain-violating at this point has exhausted its
+            ;; recovery bound and is already failing, so spending a further model call
+            ;; on its keying buys nothing — the disagreement is surfaced as evidence
+            ;; instead. Budget is the scarce resource.
+            ;; IK-4 — the landed-keying refusal shares the keying re-ask's ONE
+            ;; budget (`max-keying-reask-attempts`), never a second one: both are
+            ;; the same kind of event (the Model keyed a type wrongly and is told
+            ;; exactly how), and a spec that trips both must not earn two model
+            ;; calls. The LANDED reason takes precedence in the re-ask AND in the
+            ;; terminal status, because a landed keying is the only keying that
+            ;; CAN be adopted — asking the Model to also satisfy a vocabulary that
+            ;; declares a third scheme for the same landed type would be a
+            ;; contradictory instruction.
+            keying-reask? (and (not recovery-reask?)
+                               (not empty-vocab?)
+                               (empty? grain-violations)
+                               (< keying-reasks max-keying-reask-attempts)
+                               (or (seq landed-conflicts)
+                                   (seq keying-disagreements)))]
+        (cond
+          recovery-reask?
           ;; RE-ASK. The FIRST empty-vocab attempt's raw pre-normalize spec is the
           ;; dossier (#11); the grain-floor re-ask carries the specific reason.
           (recur (inc retries)
+                 keying-reasks
                  (cond first-degraded-raw first-degraded-raw
                        empty-vocab? raw-model-spec
                        :else nil)
-                 (extract/grain-floor-feedback grain-violations))
+                 (extract/grain-floor-feedback grain-violations)
+                 keying-feedback)
+
+          keying-reask?
+          ;; IK-3a RE-ASK — hand the Model the specific keying reason (verbatim) and
+          ;; let it re-author. The recovery counter is untouched: a keying
+          ;; disagreement is a MODELLING decision, not a transport loss.
+          (recur retries
+                 (inc keying-reasks)
+                 first-degraded-raw
+                 grain-feedback
+                 (if (seq landed-conflicts)
+                   (vb/landed-keying-feedback landed-conflicts)
+                   (vb/keying-disagreement-feedback keying-disagreements)))
+
+          :else
+          ;; REF-1 — the source is now TERMINAL. Before returning, RECORD the
+          ;; refusal (if one fired) as an append-only fact, so the reason, its
+          ;; evidence and the re-ask count survive the run instead of living only
+          ;; on this returned map. It records; it decides nothing — the statuses
+          ;; and the error below are untouched. An unrecordable refusal is
+          ;; SURFACED as `:refusal-record` and the source still fails for its
+          ;; ORIGINAL reason.
+          (let [refusal (source-refusal {:grain-violations grain-violations
+                                         :landed-conflicts landed-conflicts
+                                         :keying-disagreements keying-disagreements
+                                         :empty-extraction? empty-extraction?
+                                         :declared-types declared-types})
+                ;; every chance the Model was given on this source before the
+                ;; refusal became terminal — the recovery/grain re-asks AND the
+                ;; keying re-ask, which draw on independent budgets.
+                refusal (some-> refusal (assoc :reask-count (+ retries keying-reasks)))
+                refusal-record (when refusal
+                                 (record-source-refusal! ctx ontology-id source refusal))]
           (cond-> {;; SL-A2 — a PERSISTENT grain-floor violation after the bound fails
                    ;; the source LOUDLY (the per-source loop treats a non-:success mx as
                    ;; a hard failure), never a silent accept of a fragmenting spec.
-                   :status (if (seq grain-violations) :failed-at-grain-floor (:status r))
+                   ;; IK-3a — a keying disagreement surviving its own bound fails the
+                   ;; source at a NAMEABLE outcome too. The grain floor keeps
+                   ;; precedence (a spec that violates both is a grain problem first).
+                   :status (cond (seq grain-violations) :failed-at-grain-floor
+                                 ;; IK-4 — a landed-keying refusal is its OWN
+                                 ;; nameable terminal, and outranks a vocabulary
+                                 ;; disagreement: the landed scheme is a fact, the
+                                 ;; vocabulary's is an opinion.
+                                 (seq landed-conflicts) :failed-at-landed-keying
+                                 (seq keying-disagreements) :failed-at-keying-gate
+                                 ;; REG-2 — an extraction that yielded NOTHING
+                                 ;; against a DECLARED vocabulary fails the source
+                                 ;; at its own nameable terminal, so reconcile,
+                                 ;; axiom and embed can never launder the empty set
+                                 ;; into three green stages (the measured pseo
+                                 ;; false-green chain). It ranks LAST of the four
+                                 ;; refusals: a grain-floor / keying / landed-keying
+                                 ;; violation is a specific defect IN the spec and
+                                 ;; the better diagnosis, whereas "declared types,
+                                 ;; produced nothing" is the residual symptom.
+                                 empty-extraction? :failed-at-empty-extraction
+                                 :else (:status r))
                    :model-spec model-spec
                    :candidate-axioms (get-in r [:outputs :candidate-axioms])
                    ;; embed-fields are folded into the model-spec (EB3); surface them for Embed.
                    :embed-fields (vec (or (model/embed-fields-key model-spec) []))
-                   :concept-drafts (vec (or (get-in r [:outputs :concept-drafts]) []))
+                   :concept-drafts concept-drafts
                    :relationship-drafts (vec (or (get-in r [:outputs :relationship-drafts]) []))
                    :extraction-report (get-in r [:outputs :extraction-report])
                    :tick-id (:tick-id r)
                    ;; SL-A2 — a persistent grain-floor violation carries a self-contained
                    ;; loud reason; otherwise the delegate's own error passes through.
-                   :error (if (seq grain-violations)
+                   :error (cond
+                            (seq grain-violations)
                             {:reason :grain-floor-unsatisfied
                              :message (extract/grain-floor-feedback grain-violations)
                              :grain-floor-violations (vec grain-violations)}
-                            (:error r))
+
+                            ;; IK-4 — a persistent LANDED-keying refusal carries its
+                            ;; own self-contained loud reason, and outranks the
+                            ;; vocabulary disagreement for the same reason the status
+                            ;; does. Any underlying delegate error rides along.
+                            (seq landed-conflicts)
+                            (cond-> {:reason :landed-keying-is-immutable
+                                     :message (vb/landed-keying-feedback landed-conflicts)
+                                     :landed-keying-conflicts (vec landed-conflicts)}
+                              (seq keying-disagreements)
+                              (assoc :keying-disagreements (vec keying-disagreements))
+                              (:error r) (assoc :delegate-error (:error r)))
+
+                            ;; IK-3a — a persistent keying disagreement carries its own
+                            ;; self-contained loud reason. Any underlying delegate error
+                            ;; rides along rather than being shadowed, so the failure
+                            ;; stays root-traceable.
+                            (seq keying-disagreements)
+                            (cond-> {:reason :keying-disagrees-with-vocabulary
+                                     :message (vb/keying-disagreement-feedback
+                                               keying-disagreements)
+                                     :keying-disagreements (vec keying-disagreements)}
+                              (:error r) (assoc :delegate-error (:error r)))
+
+                            ;; REG-2 — an empty extraction against a DECLARED
+                            ;; vocabulary carries its own self-contained loud
+                            ;; reason, naming EXTRACTION as the failing stage and
+                            ;; quoting the declared types, so a failed source is
+                            ;; diagnosable WITHOUT re-running the build (the pseo
+                            ;; incident cost a by-hand read of the per-source
+                            ;; report to find a cause the pipeline never named).
+                            empty-extraction?
+                            {:reason :extraction-yielded-no-drafts
+                             ;; REF-1 — rendered from the ONE pure detail fn the
+                             ;; recorded refusal also uses, so the returned error
+                             ;; and the stored fact can never drift apart.
+                             :message (empty-extraction-detail declared-types)
+                             :declared-entity-types declared-types
+                             :concept-drafts 0}
+
+                            :else (:error r))
                    ;; MT-7d — the retry is SURFACED on EVERY return (#5).
                    :vocabulary-retries retries}
             ;; SL-A2 — surface the grain-floor violations (present only when non-empty:
             ;; evidence for the loud fail + observability), never a spec mutation.
             (seq grain-violations) (assoc :grain-floor-violations (vec grain-violations))
-            (pos? retries) (assoc :degraded-model-spec-raw first-degraded-raw)))))))
+            ;; IK-3a — surface the residual keying disagreements as the evidence for the
+            ;; loud fail, so a failed source is diagnosable WITHOUT re-running it.
+            (seq keying-disagreements) (assoc :keying-disagreements
+                                              (vec keying-disagreements))
+            ;; IK-4 — surface the residual landed-keying conflicts as the evidence
+            ;; for the refusal, so a refused source is diagnosable WITHOUT re-running
+            ;; it (and without re-reading the graph). Added only when non-empty, so
+            ;; the clean-path return shape is unchanged.
+            (seq landed-conflicts) (assoc :landed-keying-conflicts
+                                          (vec landed-conflicts))
+            ;; REG-2 — surface the types the accepted spec DECLARED while
+            ;; extraction produced nothing: the whole evidence for this refusal
+            ;; (the draft count is zero by definition), added only when the
+            ;; refusal fires so the clean-path return shape is unchanged.
+            empty-extraction? (assoc :empty-extraction-declared-types declared-types)
+            ;; IK-3a — and the re-ask COUNT whenever one was spent. Added only when
+            ;; positive (the `:grain-floor-violations` / `:degraded-model-spec-raw`
+            ;; precedent) so the untouched clean-path return shape is byte-identical
+            ;; to the pre-IK-3a contract.
+            (pos? keying-reasks) (assoc :keying-reasks keying-reasks)
+            (pos? retries) (assoc :degraded-model-spec-raw first-degraded-raw)
+            ;; REF-1 — the OUTCOME of recording this refusal, present only when a
+            ;; refusal fired (so the clean-path return shape is unchanged). An
+            ;; unrecorded refusal is visible here rather than silent; the source
+            ;; fails for its original reason either way.
+            refusal (assoc :refusal-record refusal-record))))))))
 
 (def per-probe-budget-ms
   "MS-2 (GC-8 style) — the per-DRAFT time budget the Reconcile delegate sizes its
@@ -1778,6 +2299,18 @@
             mx ((or model-extract-fn delegate-model-extract!)
                 ctx {:source source :goal goal :profile profile :vocabulary vocabulary
                      :graph-context graph-context
+                     ;; REF-1 — the ontology the refusal log is keyed by. A focal
+                     ;; re-model is a SECOND pass over an already-landed source,
+                     ;; so it is exactly where a refusal most needs to be
+                     ;; readable from the store afterwards.
+                     :ontology-id ontology-id
+                     ;; IK-4 — the focal re-model is a SECOND pass over a source whose
+                     ;; concepts are already landed, so it is exactly where a re-key
+                     ;; would fragment a live graph. It reads the landed keying (field
+                     ;; names, from the persisted revision) + the landed types (from
+                     ;; the graph) and gets the SAME refusal the first pass would.
+                     :landed-model-spec (landed-model-spec-for ctx ontology-id source)
+                     :landed-types (gcs/landed-entity-types ctx ontology-id)
                      ;; GC-9 — the focal re-extract obeys the SAME reduced caps.
                      :max-containers max-containers :max-windows max-windows
                      :pipeline-sheet-id pipeline-sheet-id :model model :resilient? resilient?})]
@@ -2076,21 +2609,27 @@
    → `rlm_discovery.clj` discovery-provenance); nil when the reconcile failed or
    the report doesn't carry it (nil, not a fabricated 0)."
   [{:keys [source concept-drafts relationship-drafts
-           reconcile-result axiom-result embed-result]}]
-  {:source (select-keys source [:type :path])
-   :extracted {:concepts (count concept-drafts)
-               :relationships (count relationship-drafts)}
+           reconcile-result axiom-result embed-result model-spec-revision]}]
+  (cond-> {:source (select-keys source [:type :path])
+           :extracted {:concepts (count concept-drafts)
+                       :relationships (count relationship-drafts)}
    ;; MS-4 — a non-:success reconcile's ERROR travels IN the report (bounded):
    ;; without it, the only copy lives in a giant node-execution event that a
    ;; forensic es/read cannot cheaply decode. Absent error → no :error key
    ;; (the :success shape is unchanged).
-   :reconcile (cond-> {:status (or (:status reconcile-result) :not-run)
-                       :landed (get-in reconcile-result
-                                       [:reconcile-report :landed :concepts-emitted])}
-                (some? (:error reconcile-result))
-                (assoc :error (bounded-error-str (:error reconcile-result))))
-   :axiom {:status (or (:status axiom-result) :not-run)}
-   :embed {:status (or (:status embed-result) :not-run)}})
+           :reconcile (cond-> {:status (or (:status reconcile-result) :not-run)
+                               :landed (get-in reconcile-result
+                                               [:reconcile-report :landed :concepts-emitted])}
+                        (some? (:error reconcile-result))
+                        (assoc :error (bounded-error-str (:error reconcile-result))))
+           :axiom {:status (or (:status axiom-result) :not-run)}
+           :embed {:status (or (:status embed-result) :not-run)}}
+    ;; IK-4 — the Model-spec REVISION outcome for this source. Present only when
+    ;; there was an accepted spec to record, so the pre-IK-4 report shape is
+    ;; unchanged. Surfaced because a revision that silently failed to record
+    ;; leaves the landed-keying refusal permanently inert on the NEXT pass — an
+    ;; inert gate must never be invisible.
+    (some? model-spec-revision) (assoc :model-spec-revision model-spec-revision)))
 
 (defn- reconcile-not-success?
   "MS-2 — did this per-source pipeline entry's reconcile RUN and return
@@ -2220,6 +2759,12 @@
                            mx (model-extract-fn
                                ctx {:source src :goal goal :profile profile
                                     :vocabulary vocab
+                                    ;; REF-1 — the ontology the refusal log is
+                                    ;; keyed by, so a source refused on this
+                                    ;; build is explainable FROM THE STORE
+                                    ;; (reason + evidence + re-ask count)
+                                    ;; instead of only from this returned map.
+                                    :ontology-id ontology-id
                                     ;; GM-1 — the pre-Model graph-context snapshot.
                                     :graph-context graph-context
                                     ;; GC-9 — thread the reduced-cap knobs into EVERY
@@ -2233,6 +2778,18 @@
                                     ;; gets it (+ the derived treatment proposal) as evidence
                                     ;; and the grain-floor gate binds on the measured role.
                                     :reference-signal (:reference-signal sel)
+                                    ;; IK-4 — the LANDED-KEYING refusal's two inputs,
+                                    ;; read from REAL STATE and threaded into the gate:
+                                    ;; the keying this source's concepts were minted
+                                    ;; under (FIELD NAMES, from IK-1's persisted
+                                    ;; revision — never the snapshot's URI samples),
+                                    ;; and the types the accreting graph actually holds
+                                    ;; concepts for. Both nil/empty on a greenfield
+                                    ;; first pass, which leaves the gate inert.
+                                    :landed-model-spec (landed-model-spec-for
+                                                        ctx ontology-id src)
+                                    :landed-types (gcs/landed-entity-types
+                                                   ctx ontology-id)
                                     :pipeline-sheet-id pipeline-sheet-id
                                     :model model :resilient? resilient?})]
                        ;; MS-2 — the reconcile/axiom/embed returns are CAPTURED per
@@ -2247,6 +2804,18 @@
                        ;; The statuses surface via :source-reports + the final
                        ;; :partial-reconcile status (below).
                        (let [ok? (= :success (:status mx))
+                             ;; IK-4 — persist the ACCEPTED Model-spec as an IK-1
+                             ;; revision BEFORE anything lands under it, so the
+                             ;; keying a concept was minted under is readable from
+                             ;; the store on the NEXT pass. This is the WRITE half of
+                             ;; the landed-keying refusal: without it the persisted
+                             ;; revision is nil forever and the refusal, however
+                             ;; correct, could never fire on a real build. It records
+                             ;; and decides nothing; the outcome is SURFACED below
+                             ;; (never a silently inert gate).
+                             spec-rev (when ok?
+                                        (record-model-spec-revision!
+                                         ctx ontology-id src (:model-spec mx)))
                              ;; LAND + RECONCILE (Reconcile lands the drafts via
                              ;; compile-discovery-source! then entity/attr reconcile
                              ;; AGAINST CURRENT GRAPH STATE — the maintain seam: an
@@ -2270,9 +2839,16 @@
                          ;; MT-2 — carry THIS source's selection-report (drop reasons +
                          ;; the rank-degraded flag) so the build surfaces it honestly
                          ;; (no false-green: a silently-degraded LLM rank is VISIBLE).
-                         (assoc mx :source src :selection-report (:selection-report sel)
-                                ;; MS-2 — the captured per-source seam returns.
-                                :reconcile-result rc :axiom-result ax :embed-result em))))
+                         (cond-> (assoc mx :source src
+                                        :selection-report (:selection-report sel)
+                                        ;; MS-2 — the captured per-source seam returns.
+                                        :reconcile-result rc :axiom-result ax
+                                        :embed-result em)
+                           ;; IK-4 — the revision-record outcome, surfaced whenever
+                           ;; an accepted spec existed to record. Present only on the
+                           ;; ok? path, so the pre-IK-4 failure shape is unchanged.
+                           (some? spec-rev)
+                           (assoc :model-spec-revision spec-rev)))))
                    sources profiles)
                   ;; MS-2 — the per-source outcome reports + the honest run status.
                   source-reports (mapv source-report per-source)

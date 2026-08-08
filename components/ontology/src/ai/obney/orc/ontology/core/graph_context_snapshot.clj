@@ -257,3 +257,24 @@
    (snapshot-from (concepts-in-scope ctx ontology-id)
                   (relationships-in-scope ctx ontology-id)
                   opts)))
+
+(defn landed-entity-types-from
+  "IK-4 (pure) — the SET of entity-type names a concept collection has LANDED, as
+   their URI TYPE-PREFIX (`uri-scheme`, which IS the GC-1 normalized entity-type
+   the URI was minted under). Read-only over the projection state.
+
+   DELIBERATELY UNCAPPED, unlike `entity-types-digest`: that digest is a bounded
+   PREVIEW for the Model's prompt, and a type outside its top-N cap is merely
+   unmentioned. Here a missing type would be a HOLE STRAIGHT THROUGH the landed-
+   keying refusal — the type would read as 'nothing landed' and its scheme would
+   become re-keyable. A gate's input is never sampled. Pure + total."
+  [concepts]
+  (into #{} (keep (fn [c] (when-let [u (:uri c)] (uri-scheme u)))) concepts))
+
+(defn landed-entity-types
+  "IK-4 — the SET of entity-type names `ontology-id`'s graph currently holds
+   concepts for. NON-MUTATING (the same read-only projection `graph-context-
+   snapshot` uses); this is the `landed-types` input to the landed-keying refusal
+   — the test is the GRAPH, not a document."
+  [ctx ontology-id]
+  (landed-entity-types-from (concepts-in-scope ctx ontology-id)))

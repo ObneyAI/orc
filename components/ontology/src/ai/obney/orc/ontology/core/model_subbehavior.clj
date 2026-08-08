@@ -461,6 +461,19 @@
    OPTIONAL so the no-evidence path is behavior-preserving."
   :subordination-evidence)
 
+(def keying-feedback-key
+  "IK-3a (component-ADR-0002) — the blackboard key carrying the IDENTITY-KEYING
+   re-ask reason: the deterministic gate found the model-spec keying an entity
+   type differently from the shared discovered vocabulary's scheme for that same
+   type, and is asking the Model to re-author it. Threaded IN by the central
+   evolver ONLY on the re-ask; absent otherwise.
+
+   It is its OWN top-level key rather than a field of `subordination-evidence`
+   because that map is nil whenever no reference signal was measured — nesting
+   the reason there would silently swallow it and turn the Model's one and only
+   re-ask into a blind retry."
+  :keying-feedback)
+
 (defn- subordination-evidence-block
   "SL-A2 — present the deterministic subordination EVIDENCE to the Model. The Model
    reads a `subordination-evidence` input carrying, per source container: its
@@ -504,6 +517,29 @@
        "subordinate container at raw-row grain: re-model exactly those containers at "
        "a coarser grain (edge / coarse observation / vocabulary), keeping everything "
        "else the same.\n"))
+
+(defn- keying-feedback-block
+  "IK-3a — present the identity-KEYING re-ask to the Model. The `keying-feedback`
+   input is present ONLY when a prior attempt keyed an entity type differently
+   from the shared discovered vocabulary's scheme for that same type: the fields
+   that mint a concept's URI ARE its identity, so two declarations of one type
+   under different keying produce two permanently unmergeable schemes for the
+   same real-world thing. The deterministic layer never edits the spec — it asks
+   the Model to re-author, ONCE, and refuses the source if the disagreement
+   survives. Domain-agnostic (#12): every concrete name in the message comes from
+   the run's own spec + vocabulary."
+  []
+  (str "\n\nIDENTITY-KEYING RE-ASK (present only when a prior attempt disagreed):\n"
+       "  - If a `keying-feedback` input is present, a PRIOR attempt declared "
+       "`uri-keying-fields` for an entity type that DISAGREE with the shared "
+       "canonical vocabulary's keying for that SAME type. The keying fields are the "
+       "concept's IDENTITY — disagreeing declarations mint two schemes for one thing "
+       "and can never be merged afterwards.\n"
+       "  - Re-model EXACTLY the type(s) the feedback names so their "
+       "`uri-keying-fields` match the vocabulary's for that type, keeping the rest of "
+       "your model unchanged. Keep using REAL reported column names.\n"
+       "  - This is your ONE correction: if the disagreement survives, the source is "
+       "refused rather than landed under a split identity.\n"))
 
 (defn- output-framing
   "Spell out the `:llm` node's declared `:writes` for the model — `:reasoning`
@@ -563,6 +599,9 @@
    ;; SL-A2 — the measured subordination evidence + treatment proposal + the grain
    ;; floor (a proven-subordinate container may not mint at raw-row grain).
    (subordination-evidence-block)
+   ;; IK-3a — the identity-KEYING re-ask (present only on the ONE re-ask the gate
+   ;; grants when the spec's keying disagrees with the shared vocabulary).
+   (keying-feedback-block)
    ;; The #13 reasoning-first output framing across the three write keys.
    (output-framing)))
 
@@ -644,8 +683,9 @@
             ;; GC-6 — also read the shared discovered :vocabulary (when threaded in).
             ;; GM-1 — also read the :graph-context snapshot (when threaded in).
             ;; SL-A2 — also read the subordination evidence + treatment proposal.
+            ;; IK-3a — also read the identity-keying re-ask reason (re-ask only).
             :reads [:goal :profile :vocabulary gcs/graph-context-key
-                    subordination-evidence-key]
+                    subordination-evidence-key keying-feedback-key]
             ;; #13 — :reasoning FIRST (chain-of-thought before the structured spec).
             :writes [:reasoning :model-spec :candidate-axioms]))
         body
@@ -679,6 +719,11 @@
             :instruction (model-prompt)
             ;; GC-6 — also read the shared discovered :vocabulary (when threaded in).
             ;; GM-1 — also read the :graph-context snapshot (when threaded in).
+            ;; IK-3a deliberately does NOT add `keying-feedback` here, for the same
+            ;; reason SL-A2's `subordination-evidence` is absent: this NON-resilient
+            ;; node's `:reads` are a pinned contract, and every production build
+            ;; registers the RESILIENT path (which does read it). The asymmetry is
+            ;; pre-existing, not introduced by the keying gate.
             :reads [:goal :profile :vocabulary gcs/graph-context-key]
             :writes [:reasoning :model-spec :candidate-axioms]))]
     (dsl/workflow nm
@@ -701,6 +746,10 @@
          ;; STRUCTURED so it crosses :delegate parsed; [:maybe …] tolerates the
          ;; no-evidence path (behavior-preserving).
          subordination-evidence-key [:maybe [:map {:closed false}]]
+         ;; IK-3a — the identity-KEYING re-ask reason, threaded IN by the central
+         ;; evolver's keying gate. [:maybe :string] — absent on the first attempt and
+         ;; on every conforming path (behavior-preserving).
+         keying-feedback-key [:maybe :string]
          :reasoning :string
          ;; C1 — STRUCTURED schemas for the map contracts that cross
          ;; :delegate; NEVER a bare :map (the :llm-node failure mode).
