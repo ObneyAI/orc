@@ -396,6 +396,34 @@
                    (:reason run-result))
      :evaluated-count (count (:evaluated run-result))}))
 
+(defn- zero-state-graph-health
+  "REG-1 — the graph-health metric for an ontology with NO evaluated CQs.
+
+   `rm/get-graph-health` honestly returns nil there ('no CQ has ever been
+   evaluated'), and that read-model contract is correct and stays. But the GATE
+   node DECLARES `:graph-health` as a write, and a node that promises a write
+   must produce one — the executor fails a nil declared write outright (a
+   deterministic-contract tightening that is also correct). Passing the nil
+   through was our latent defect: it killed every build whose first gate ran
+   before any CQ had been evaluated.
+
+   The zero state is the honest value, not a placeholder: zero evaluated CQs
+   means a pass-rate of 0.0, so the exit criterion (pass-rate >= 0.8) still
+   REFUSES the build. It distinguishes 'we have measured nothing yet' from a
+   missing write, without ever letting the former read as healthy. Pure + total."
+  [ontology-id]
+  {:ontology-id        ontology-id
+   :total-cqs          0
+   :pass-count         0
+   :unknown-count      0
+   :fail-count         0
+   :pass-rate          0.0
+   :unknown-rate       0.0
+   :fail-rate          0.0
+   :last-evaluation-ts nil
+   :layer-counts       {}
+   :judge-share        0.0})
+
 (defn gate-code
   "The GATE `:code` node `:fn`. Receives the code-node calling convention
    (`{:inputs {:ontology-id … :judge-fn <optional>}}`). Reuses `run-gate!` (the S15
@@ -413,8 +441,9 @@
                 (dissoc ctx :inputs :execution-context)
                 {:ontology-id ontology-id
                  :judge-fn judge-fn})]
-    {cq-verdict-key (:cq-verdict result)
-     graph-health-key (:graph-health result)}))
+    {cq-verdict-key (or (:cq-verdict result) [])
+     graph-health-key (or (:graph-health result)
+                          (zero-state-graph-health ontology-id))}))
 
 ;; =============================================================================
 ;; The delegatable Validate+CQ sheet — built on the EB1-EB7 registry pattern
