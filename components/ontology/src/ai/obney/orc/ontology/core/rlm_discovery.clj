@@ -1728,6 +1728,31 @@
       (:kind draft) (assoc :kind (:kind draft))
       (:type draft) (assoc :type (:type draft)))))
 
+(defn- concept-draft->update-command
+  "Turn an occurrence-merged draft for an existing URI into the explicit
+   lifecycle update command. Creation remains uniqueness-enforcing; accretion
+   enriches only mutable descriptive fields and the merged attribute evidence."
+  [ontology-id existing draft]
+  (let [candidate {:label (:label draft)
+                   :description (:description draft)
+                   :broader (vec (or (:broader draft) []))
+                   :indicators (vec (or (:indicators draft) []))
+                   :attributes (or (normalize-attributes (:attributes draft)) {})}
+        current {:label (:label existing)
+                 :description (:description existing)
+                 :broader (vec (or (:broader existing) []))
+                 :indicators (vec (or (:indicators existing) []))
+                 :attributes (or (:attributes existing) {})}
+        changes (into {} (filter (fn [[key value]] (not= value (get current key))))
+                      candidate)]
+    (when (seq changes)
+      {:command/name :ontology/update-concept
+       :command/id (random-uuid)
+       :command/timestamp (time/now)
+       :ontology-id ontology-id
+       :concept-id (:id existing)
+       :changes changes})))
+
 (defn- normalize-evidence
   "Coerce a draft's :evidence into the S06 relationship-evidence schema shape —
    `[:vector [:map [:source :string] [:quote :string]]]`. The discovery model
@@ -1757,6 +1782,8 @@
    :command/id (random-uuid)
    :command/timestamp (time/now)
    :ontology-id ontology-id
+   :source-ontology-id ontology-id
+   :target-ontology-id ontology-id
    :source-uri (:source-uri draft)
    :target-uri (:target-uri draft)
    :predicate (:predicate draft)
@@ -2381,9 +2408,9 @@
 (defn compile-discovery-source!
   "Adapter from a `run-discovery!` output to S17-ingestible events.
 
-   Emits the draft concepts and relationships through the existing
-   `:ontology/create-concept` and `:ontology/create-relationship`
-   commands. Returns a 'source stub' the S17 build! can pass through
+   Emits new concepts through `:ontology/create-concept`, enriches an existing
+   URI through `:ontology/update-concept`, and emits relationships through
+   `:ontology/create-relationship`. Returns a 'source stub' the S17 build! can pass through
    its `:sources` list — by design the stub is an `:inline-concepts`
    with empty `:concepts` (because we already emitted), giving S17 a
    no-op parse stage to record provenance against.
@@ -2514,12 +2541,28 @@
         ;; With no drafts the group-by below is over `[]`, so an empty
         ;; pre-existing-triples set is byte-identical (relationships → [],
         ;; skipped → nil → count 0).
+        relationship-source-concepts
+        (if (seq validated-relationships)
+          (rm/get-concepts-by-uris
+           ctx ontology-id (set (map :source-uri validated-relationships)))
+          {})
+        concept-carried-triples
+        (into #{}
+              (mapcat (fn [{:keys [uri broader]}]
+                        (map (fn [target-uri]
+                               (rm/relationship-identity
+                                {:ontology-id ontology-id
+                                 :source-uri uri
+                                 :target-uri target-uri
+                                 :predicate "skos:broader"}))
+                             broader)))
+              (concat concepts (vals relationship-source-concepts)))
         pre-existing-triples (if (seq validated-relationships)
-                               (into #{}
+                               (into concept-carried-triples
                                      (comp (filter #(= ontology-id (:ontology-id %)))
                                            (map rm/relationship-identity))
                                      (rm/get-relationships ctx))
-                               #{})
+                               concept-carried-triples)
         {relationships false skipped-relationships true}
         (group-by #(contains? pre-existing-triples
                               (rm/relationship-identity (assoc % :ontology-id ontology-id)))
@@ -2528,7 +2571,12 @@
         ;; TP1-S2 — build the concept-created COMMANDS once so the emit below can
         ;; CAPTURE the resulting events (S2/S2b return them as
         ;; :landed-concept-events; see the emit doseq for the capture).
-        concept-commands (mapv #(concept-draft->command ontology-id %) concepts)
+        concept-commands (into []
+                               (keep (fn [draft]
+                                       (if-let [existing (get existing-by-uri (:uri draft))]
+                                         (concept-draft->update-command ontology-id existing draft)
+                                         (concept-draft->command ontology-id draft))))
+                               concepts)
         axioms (:emitted-axioms discovery-output)
         rlm-trace (:rlm-trace discovery-output)
 

@@ -19,7 +19,7 @@
   (:require [eb12-graph-b-central-evolver :as h]
             [ai.obney.orc.orc-service.core.source-tools :as st]
             [ai.obney.orc.ontology.core.container-select :as csel]
-            [dscloj.core :as dscloj]
+            [ai.obney.orc.llm.interface :as llm]
             [clojure.string :as str]
             [clojure.pprint :as pp]))
 
@@ -146,7 +146,7 @@
                      "pick the SINGLE scale to rank by and set filter-col/filter-val; otherwise leave them empty. "
                      "Reason FIRST. Table: " nm "\nStructural role hints (may be imperfect — verify against the sample): "
                      (pr-str roles) "\nSAMPLE ROWS:\n" (str/join "\n" (map pr-str (take 15 sample))))}
-        r (dscloj/predict :openrouter module {:request "Author the rollup spec."} {:validate? false :with-metadata? false})
+        r (llm/predict :openrouter module {:request "Author the rollup spec."} {:validate? false :with-metadata? false})
         o (or (:outputs r) r)]
     o))
 

@@ -46,6 +46,13 @@
         :relationship-drafts relationship-drafts
         :llm-budget 0}))
 
+(defn- create-test-ontology!
+  [ctx]
+  (:ontology-id
+   (ontology/create-ontology!
+    ctx {:name (str "EB11 fixture " (random-uuid))
+         :scope :custom})))
+
 (defn- count-concepts [ctx oid]
   (count (rm/get-concepts ctx {:ontology-id oid})))
 
@@ -62,9 +69,10 @@
             against the EXISTING graph — NOT the deferred stub. The maintain arm
             reuses the SAME subbehavior seams greenfield uses (no fork)."
     (h/with-async-test-context [ctx]
-      (let [oid (random-uuid)
+      (let [oid (create-test-ontology! ctx)
             ;; seed an EXISTING graph (so the front-of-tree condition selects maintain)
             _ (land! ctx oid [{:uri "ent:widget/w1" :label "Widget One"
+                               :description "Synthetic widget."
                                :attributes {:region "north"}}] [])
             survey-calls (atom 0)
             derive-calls (atom 0)
@@ -81,6 +89,7 @@
             model-extract-fn (fn [c _p]
                                (swap! mx-calls inc)
                                (land! c oid [{:uri "ent:gadget/g1" :label "Gadget One"
+                                              :description "Synthetic gadget."
                                               :attributes {:region "north"}}] [])
                                {:status :success
                                 :concept-drafts [{:uri "ent:gadget/g1"}]
@@ -140,12 +149,14 @@
             (does NOT duplicate) — EB5's against-graph-state seam. Asserted via the
             projection read-back (discipline 7), NOT a return value."
     (h/with-async-test-context [ctx]
-      (let [oid (random-uuid)
+      (let [oid (create-test-ontology! ctx)
             ;; seed the graph so maintain is selected
             _ (land! ctx oid [{:uri "ent:widget/w1" :label "Widget One"
+                               :description "Synthetic widget."
                                :attributes {:region "north"}}] [])
             ;; the new source ALWAYS extracts the SAME draft set (an unchanged source)
             stable-drafts [{:uri "ent:gadget/g1" :label "Gadget One"
+                            :description "Synthetic gadget."
                             :attributes {:region "north"}}]
             model-extract-fn (fn [c _p]
                                (land! c oid stable-drafts [])
@@ -197,12 +208,14 @@
             proven with the REAL reconcile seam (default delegate stubbed only for
             the landing draft set)."
     (h/with-async-test-context [ctx]
-      (let [oid (random-uuid)
+      (let [oid (create-test-ontology! ctx)
             ;; EXISTING graph: a widget carrying :region "north"
             _ (land! ctx oid [{:uri "ent:widget/w1" :label "Widget One"
+                               :description "Synthetic widget."
                                :attributes {:region "north"}}] [])
             ;; the new source extracts a NEW gadget carrying the SAME :region value
             new-drafts [{:uri "ent:gadget/g1" :label "Gadget One"
+                         :description "Synthetic gadget."
                          :attributes {:region "north" :model "x9"}}]
             ;; run the maintain composition, but use the REAL reconcile orchestration
             ;; for the new drafts (so the attribute-link pass actually runs against
@@ -254,8 +267,10 @@
             :failed-at-<step> (no false green, no silent partial) — the maintain arm
             shares greenfield's honest-failure surfacing"
     (h/with-async-test-context [ctx]
-      (let [oid (random-uuid)
-            _ (land! ctx oid [{:uri "ent:widget/w1" :label "Widget One"}] [])
+      (let [oid (create-test-ontology! ctx)
+            _ (land! ctx oid [{:uri "ent:widget/w1"
+                               :label "Widget One"
+                               :description "Synthetic widget."}] [])
             derive-calls (atom 0)
             result (ce/run-central-evolver!
                     ctx {:ontology-id oid :sources [{:type :csv :path "b"}] :goal "g"

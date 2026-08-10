@@ -7,9 +7,10 @@
    (def my-workflow
      (workflow \"recommendations\"
        (blackboard
-         {:student-profile :map
-          :programs [:vector :map]
-          :recommendations [:vector :map]})
+         {:student-profile [:map [:student-id :string]]
+          :programs [:vector [:map [:program-id :string]]]
+          :recommendations [:vector [:map [:program-id :string]
+                                         [:score :double]]]})
 
        (sequence \"main\"
          (code \"fetch-programs\"
@@ -50,10 +51,12 @@
    - Reordering nodes preserves their IDs
    - Renaming a node = new identity"
   (:require [ai.obney.orc.orc-service.test-helpers :as h]
+            [ai.obney.orc.orc-service.core.blackboard-schema :as blackboard-schema]
             [ai.obney.orc.orc-service.core.read-models :as rm]
             [ai.obney.grain.time.interface :as time]
             [ai.obney.grain.command-processor-v2.interface :as cp]
             [ai.obney.grain.anomalies.interface :as anomalies]
+            [malli.core :as m]
             [clojure.java.io :as io]
             [clojure.pprint :as pprint]
             [clojure.string])
@@ -116,6 +119,27 @@
 ;; Content Hashing
 ;; =============================================================================
 
+(defn- effective-schema-form
+  "Resolve every registry reference reachable from a Malli schema and return
+   the resulting data form. The form is both hashed and persisted, making a
+   built workflow a snapshot of the schema registry state it depends on."
+  [schema]
+  (try
+    (-> schema m/schema m/deref-recursive m/form)
+    (catch Exception e
+      (throw (ex-info (str "Unable to resolve blackboard schema " (pr-str schema))
+                      {:schema schema}
+                      e)))))
+
+(defn- effective-workflow-definition
+  [workflow-def]
+  (update workflow-def :blackboard-schema
+          (fn [schema-map]
+            (into (empty schema-map)
+                  (map (fn [[key schema]]
+                         [key (effective-schema-form schema)]))
+                  schema-map))))
+
 (defn- workflow-content-hash
   "Compute a deterministic SHA-256 hash of a workflow definition."
   [workflow-def]
@@ -147,7 +171,7 @@
                  :include-failures true
                  :tree-id uuid  ;; for self-learning
                  :self-learning? true}
-     :options - Executor options passed through to DSCloj for this node"
+     :options - Executor options passed through to ORC LLM for this node"
   [name & {:keys [model instruction reads writes retry judges context options]}]
   (cond-> {:node-type :leaf
            :name name
@@ -359,6 +383,15 @@
 ;; Blackboard Schema Builder
 ;; =============================================================================
 
+(defn- reject-unconstrained-schemas!
+  [schema-map]
+  (when-let [violations (seq (blackboard-schema/schema-map-violations schema-map))]
+    (throw
+     (ex-info
+      (blackboard-schema/feedback violations)
+      {:blackboard-keys (vec (distinct (map :key violations)))
+       :schema-violations (vec violations)}))))
+
 (defn blackboard
   "Define the blackboard schema.
 
@@ -366,10 +399,11 @@
    ```
    (blackboard
      {:input :string
-      :items [:vector :map]
+      :items [:vector [:map [:id :string]]]
       :result :int})
-   ```"
+  ```"
   [schema-map]
+  (reject-unconstrained-schemas! schema-map)
   {:blackboard-schema schema-map})
 
 ;; =============================================================================
@@ -645,7 +679,8 @@
   [{:keys [workflow-name blackboard-schema root-node]}]
   (when-not (and (string? workflow-name) (seq workflow-name))
     (throw (ex-info "Workflow requires a non-empty name" {:workflow-name workflow-name})))
-  (let [declared (set (keys (or blackboard-schema {})))
+  (let [_ (reject-unconstrained-schemas! blackboard-schema)
+        declared (set (keys (or blackboard-schema {})))
         nodes (if root-node (tree-seq #(seq (:children %)) :children root-node) [])
         names (keep :name nodes)
         duplicate-names (->> names frequencies (keep (fn [[n c]] (when (> c 1) n))) vec)]
@@ -690,8 +725,9 @@
 
    Returns the sheet-id (deterministic, based on workflow name)."
   [ctx workflow-def]
-  (validate-workflow-definition! workflow-def)
-  (let [{:keys [workflow-name]} workflow-def
+  (let [workflow-def (effective-workflow-definition workflow-def)
+        _ (validate-workflow-definition! workflow-def)
+        {:keys [workflow-name]} workflow-def
         ;; Deterministic sheet-id from workflow name
         sheet-id (sheet-id-for-name workflow-name)
         new-hash (workflow-content-hash workflow-def)]

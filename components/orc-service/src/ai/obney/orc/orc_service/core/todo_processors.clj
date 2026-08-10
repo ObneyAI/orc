@@ -21,9 +21,6 @@
             [ai.obney.grain.todo-processor-v2.interface :refer [defprocessor]]
             [ai.obney.grain.time.interface :as time]
             [clojure.string :as str]
-            [malli.core :as m]
-            [malli.error :as me]
-            [malli.transform :as mt]
             [com.brunobonacci.mulog :as u]))
 
 ;; =============================================================================
@@ -43,42 +40,6 @@
                  (assoc acc (if (keyword? k) k (keyword k)) v))
                {}
                outputs)))
-
-(defn- validate-leaf-outputs
-  "Normalize JSON object keys according to each declared Malli schema, then
-   reject an invalid successful leaf result before its writes become canonical.
-
-   Model providers necessarily return JSON string keys. Malli's key transformer
-   changes only keys declared by a :map schema (including nested maps), while
-   preserving keys governed by :map-of, so this is schema-directed rather than
-   a lossy recursive keywordization."
-  [blackboard result]
-  (if (not= :success (:status result))
-    result
-    (let [key-transformer (mt/key-transformer {:decode keyword :encode name})
-          normalized (reduce-kv
-                       (fn [outputs key value]
-                         (assoc outputs key
-                                (if-let [schema (get-in blackboard [key :schema])]
-                                  (m/decode schema value key-transformer)
-                                  value)))
-                       {}
-                       (:outputs result))]
-      (if-let [[key explanation]
-               (some (fn [[key value]]
-                       (when-let [schema (get-in blackboard [key :schema])]
-                         (try
-                           (when-not (m/validate schema value)
-                             [key (me/humanize (m/explain schema value))])
-                           (catch Exception e
-                             [key {:invalid-schema (.getMessage e)}]))))
-                     normalized)]
-        (-> result
-            (assoc :status :failure
-                   :error (str "Blackboard schema validation failed for "
-                               (pr-str key) ": " explanation)
-                   :outputs {}))
-        (assoc result :outputs normalized)))))
 
 ;; =============================================================================
 ;; W6: Throwable guard — diagnosable error message for fire-and-forget futures
@@ -119,10 +80,27 @@
 ;; Tracks LLM call counts per tick-id for budget enforcement.
 (defonce ^:private tick-llm-counts (atom {}))
 
+;; A budget can be exceeded concurrently by sibling leaves. Reserve each
+;; cancellation dispatch once so those leaves cannot append duplicate terminal
+;; events before the first cancellation has reached the ticks projection.
+(defonce ^:private budget-cancellation-claims (atom #{}))
+
+(defn- claim-budget-cancellation!
+  [tick-id]
+  (let [claimed? (atom false)]
+    (swap! budget-cancellation-claims
+           (fn [claims]
+             (if (contains? claims tick-id)
+               claims
+               (do (reset! claimed? true)
+                   (conj claims tick-id)))))
+    @claimed?))
+
 (defn clear-llm-count!
   "Clear LLM count for a tick (called on tick completion)."
   [tick-id]
-  (swap! tick-llm-counts dissoc tick-id))
+  (swap! tick-llm-counts dissoc tick-id)
+  (swap! budget-cancellation-claims disj tick-id))
 
 ;; =============================================================================
 ;; Tick-Scoped Usage Tracking
@@ -181,6 +159,40 @@
                      counts)
                  (assoc counts budget-tick-id (inc current))))))
     @outcome))
+
+(defn- reserve-llm-call-or-cancel!
+  "Reserve one call and durably cancel both the active and root ticks when the
+   shared root budget is exhausted. Returns the exceeded descriptor, or nil."
+  [context tick-ctx sheet-id tick-id]
+  (when-let [exceeded (reserve-llm-call! tick-ctx tick-id)]
+    (let [reason (str "LLM call budget exceeded: "
+                      (:current exceeded) "/" (:budget exceeded))]
+      ;; Every started tick owns its terminal event. Cancel the active child
+      ;; first, then the shared-budget root when they differ. Root-node
+      ;; completions racing either cancellation are fenced by
+      ;; complete-tree-tick and cannot append a second terminal event.
+      (when (claim-budget-cancellation! tick-id)
+        (cp/process-command
+         (assoc context :command
+                {:command/id (random-uuid)
+                 :command/timestamp (time/now)
+                 :command/name :sheet/cancel-tick
+                 :sheet-id sheet-id
+                 :tick-id tick-id
+                 :reason reason})))
+      (when (and (:root-sheet-id exceeded)
+                 (:root-tick-id exceeded)
+                 (not= tick-id (:root-tick-id exceeded))
+                 (claim-budget-cancellation! (:root-tick-id exceeded)))
+        (cp/process-command
+         (assoc context :command
+                {:command/id (random-uuid)
+                 :command/timestamp (time/now)
+                 :command/name :sheet/cancel-tick
+                 :sheet-id (:root-sheet-id exceeded)
+                 :tick-id (:root-tick-id exceeded)
+                 :reason reason})))
+      exceeded)))
 
 ;; =============================================================================
 ;; Tick-Scoped Resolution Helpers
@@ -1079,7 +1091,7 @@
 ;; =============================================================================
 
 ;; Default provider - set to nil to use mock, or :openrouter etc for real execution
-(def ^:dynamic *default-dscloj-provider* :openrouter)
+(def ^:dynamic *default-llm-provider* :openrouter)
 
 (defn- extract-execution-context
   "Extract map-each execution context from inputs.
@@ -1171,13 +1183,13 @@
 (defn execute-leaf-node
   "Execute a leaf node when node-execution-started is emitted.
    Supports multiple executor types:
-   - :ai - DSCloj AI execution (default)
+   - :ai - ORC LLM AI execution (default)
    - :code - Clojure function execution
    - :tool - Direct tool invocation
 
    Runs execution in a future to avoid blocking the pubsub thread.
    Uses cp/process-command to emit completion events."
-  [{:keys [event event-store dscloj-provider] :as context}]
+  [{:keys [event event-store llm-provider] :as context}]
   (let [sheet-id (:sheet-id event)
         tick-id (:tick-id event)
         node-id (:node-id event)
@@ -1232,7 +1244,7 @@
                                         :node-id node-id)
                            tool-context (assoc :tool-context tool-context))
             ;; Use provider from context, fall back to default, or use mock if nil
-            provider (or dscloj-provider *default-dscloj-provider*)
+            provider (or llm-provider *default-llm-provider*)
             executor-type (or (:executor node) :ai)
             ;; Extract execution context for correlation
             exec-context (extract-execution-context event-inputs)
@@ -1240,7 +1252,7 @@
             is-llm-call? (and (#{:ai :repl-researcher} executor-type) provider)
             ;; Stage 2 token streaming: only built when a live subscriber
             ;; opted into deltas for this tick. execute-ai falls back to
-            ;; blocking predict when nil (or when DSCloj lacks
+            ;; blocking predict when nil (or when ORC LLM lacks
             ;; predict-stream-v2).
             stream-cfg (when is-llm-call?
                          (when-let [cfg (streaming/delta-config tick-id)]
@@ -1253,29 +1265,12 @@
                              (assoc :map-each {:parent (::map-each-parent exec-context)
                                                :index (::map-each-index exec-context)}))))]
         ;; Check budget before execution (only if budget set and this is an LLM call)
-        (if-let [exceeded (and is-llm-call? (reserve-llm-call! tick-ctx tick-id))]
-          ;; Budget exceeded - fail immediately
-          (let [reason (str "LLM call budget exceeded: "
-                            (:current exceeded) "/" (:budget exceeded))]
-            (cp/process-command
-              (assoc context :command
-                     {:command/id (random-uuid)
-                      :command/timestamp (time/now)
-                      :command/name :sheet/cancel-tick
-                      :sheet-id sheet-id
-                      :tick-id tick-id
-                      :reason reason}))
-            (when (and (:root-sheet-id exceeded)
-                       (:root-tick-id exceeded)
-                       (not= tick-id (:root-tick-id exceeded)))
-              (cp/process-command
-                (assoc context :command
-                       {:command/id (random-uuid)
-                        :command/timestamp (time/now)
-                        :command/name :sheet/cancel-tick
-                        :sheet-id (:root-sheet-id exceeded)
-                        :tick-id (:root-tick-id exceeded)
-                        :reason reason}))))
+        (if-let [_exceeded (and is-llm-call?
+                                (reserve-llm-call-or-cancel!
+                                 context tick-ctx sheet-id tick-id))]
+          ;; The shared helper has already durably cancelled the active tick
+          ;; and, when different, its shared-budget root.
+          nil
           ;; Run execution in a future to avoid blocking
           (do
             (when is-llm-call?
@@ -1322,8 +1317,8 @@
                              ;; No provider - use mock
                              :else
                              (executor/execute-leaf-mock node blackboard))
-                    result (validate-leaf-outputs blackboard raw-result)
-                  {:keys [status outputs error duration-ms usage raw-response block-payload]} result
+                    result (executor/validate-leaf-outputs blackboard raw-result is-llm-call?)
+                  {:keys [status outputs rejected-writes error duration-ms usage raw-response block-payload]} result
                   _ (when is-llm-call?
                       (u/log ::leaf-llm-subcall-completed
                              :node-id node-id
@@ -1348,6 +1343,8 @@
                                 :node-type (:type node)
                                 :status status
                                 :writes (normalize-output-keys (or outputs {}))}
+                         (seq rejected-writes)
+                         (assoc :rejected-writes (normalize-output-keys rejected-writes))
                          duration-ms (assoc :duration-ms duration-ms)
                          error (assoc :error error)
                          ;; WS-2a: carry the OPAQUE block payload through on a
@@ -1446,7 +1443,7 @@
 (defn execute-repl-researcher-node
   "Execute a repl-researcher node when node-execution-started is emitted.
    Runs in a future like leaf/llm-condition nodes to avoid blocking pubsub."
-  [{:keys [event event-store dscloj-provider] :as context}]
+  [{:keys [event event-store llm-provider] :as context}]
   (let [sheet-id (:sheet-id event)
         tick-id (:tick-id event)
         node-id (:node-id event)
@@ -1483,7 +1480,7 @@
                                    bb))
                                raw-blackboard
                                event-inputs)
-            provider (or dscloj-provider *default-dscloj-provider*)
+            provider (or llm-provider *default-llm-provider*)
             exec-context (extract-execution-context event-inputs)
             ;; Honest-grounding capture: the values this node actually read
             ;; from the (fully-resolved) blackboard, restricted to its declared
@@ -1493,20 +1490,7 @@
             ;; answers as hallucinations. We carry these into the completion
             ;; event; assemble-execution-trace prefers them over the (empty)
             ;; started inputs.
-            read-inputs (extract-read-inputs (:reads base-node) blackboard)
-            budget-exceeded (when provider
-                              (reserve-llm-call! tick-ctx tick-id))]
-        (if budget-exceeded
-          (cp/process-command
-            (assoc context :command
-                   {:command/id (random-uuid)
-                    :command/timestamp (time/now)
-                    :command/name :sheet/cancel-tick
-                    :sheet-id sheet-id
-                    :tick-id tick-id
-                    :reason (str "LLM call budget exceeded: "
-                                 (:current budget-exceeded) "/"
-                                 (:budget budget-exceeded))}))
+            read-inputs (extract-read-inputs (:reads base-node) blackboard)]
         (future
           (try
             ;; C-Loop-3: thread sheet-id / tick-id / cache through to
@@ -1552,16 +1536,30 @@
                                                   :sheet-id sheet-id
                                                   :tick-id tick-id
                                                   :tick-options (:options tick-ctx)
+                                                  ;; Recursive researchers make several
+                                                  ;; provider calls inside one durable
+                                                  ;; node execution. Charge each at its
+                                                  ;; actual call boundary against the
+                                                  ;; same root-tick budget.
+                                                  :reserve-llm-call!
+                                                  #(reserve-llm-call-or-cancel!
+                                                    context tick-ctx sheet-id tick-id)
                                                   ;; node-id rides along so RLM stream
                                                   ;; events (iteration/phase2) carry the
                                                   ;; hosting repl-researcher node.
                                                   :node-id node-id)
                                      tool-context (assoc :tool-context tool-context)
                                      correlation-id (assoc :orc/correlation-id correlation-id))
-                  result (if provider
-                           (executor/execute-repl-researcher node blackboard provider enriched-context)
-                           {:status :failure :error "No DSCloj provider configured"})
-                  {:keys [status outputs error duration-ms generated-tree-raw iteration-reasonings usage iterations block-payload]} result
+                  raw-result (if provider
+                               (executor/execute-repl-researcher node blackboard provider enriched-context)
+                               {:status :failure :error "No ORC LLM provider configured"})
+                  ;; A repl-researcher's final! values are model-authored writes
+                  ;; just like an :llm leaf's outputs. Apply the same declared
+                  ;; schema gate before any value becomes canonical; otherwise a
+                  ;; malformed final! can report success and feed downstream
+                  ;; nodes despite violating the workflow contract.
+                  result (executor/validate-leaf-outputs blackboard raw-result true)
+                  {:keys [status outputs rejected-writes error duration-ms generated-tree-raw iteration-reasonings usage iterations block-payload]} result
                   ;; Track usage for this tick (RLM mode aggregates all LLM calls)
                   _ (when usage (add-usage! tick-id usage))
                   ;; Handle :tree-generated status - only propagate raw tree (canonical contains fns)
@@ -1645,6 +1643,8 @@
                                 :node-type :repl-researcher
                                 :status effective-status
                                 :writes (normalize-output-keys (or effective-outputs {}))}
+                         (seq rejected-writes)
+                         (assoc :rejected-writes (normalize-output-keys rejected-writes))
                          duration-ms (assoc :duration-ms duration-ms)
                          error (assoc :error error)
                          ;; Carry the node's real read inputs (plus any map-each
@@ -1680,8 +1680,15 @@
                         :sheet-id sheet-id
                         :tick-id tick-id
                         :node-id node-id
+                        ;; PRESERVE-OURS (W6). The enclosing catch merged cleanly
+                        ;; from our side and binds `t`, so main's `(.getMessage e)`
+                        ;; has no `e` in scope — it would not compile here. Ours
+                        ;; also names the throwable CLASS, which is the whole
+                        ;; point of the W6 guard: an OOM/StackOverflow in this
+                        ;; fire-and-forget worker must be diagnosable, not a bare
+                        ;; nil message.
                         :error (throwable->error-message t)}))))))
-        nil))))
+        nil)))
 
 ;; =============================================================================
 ;; Delegate Node Execution Processor
@@ -1917,7 +1924,7 @@
       ;; execute-llm-condition assembles its prompt from (:reads node) only.
       (let [blackboard (resolve-blackboard-values context sheet-id tick-id
                                                   (or (:reads node) []))
-            provider (:dscloj-provider context)]
+            provider (:llm-provider context)]
         (future
           (try
             (let [result (if provider
@@ -1925,7 +1932,7 @@
                                                           :context {:event-store event-store})
                            ;; No provider - fail with error
                            {:status :failure
-                            :error "No dscloj-provider configured for LLM condition"})
+                            :error "No llm-provider configured for LLM condition"})
                   {:keys [status result error duration-ms]} result
                   ;; LLM condition: true = success, false = failure
                   final-status (if (= :success status)
@@ -2961,23 +2968,17 @@
         ;; here instead of running to its own timeout.
         tick (rm/get-tick context tick-id)
         current-iteration (or (:iteration tick) 1)
-        cancelled? (or (= :cancelled (:status tick))
+        cancelled? (or (contains? @budget-cancellation-claims tick-id)
+                       (= :cancelled (:status tick))
                        (and (:parent-tick-id tick)
                             (rm/is-tick-or-ancestor-cancelled? context (:parent-tick-id tick))))]
     (when (= node-id root-node-id)
       (cond
-        ;; Tick was cancelled - don't re-tick
+        ;; Cancellation is already the tick's terminal decision. A root-node
+        ;; completion racing in afterwards must not append a second terminal
+        ;; tree-tick event.
         cancelled?
-        {:result/events
-         [(->event
-           {:type :sheet/tree-tick-completed
-            :tags (cond-> #{[:sheet sheet-id] [:tick tick-id]}
-                    correlation-id (conj [:correlation correlation-id]))
-            :body (cond-> {:sheet-id sheet-id
-                           :tick-id tick-id
-                           :iteration current-iteration
-                           :root-status :failure}
-                    correlation-id (assoc :correlation-id correlation-id))})]}
+        {:result/events []}
 
         ;; Status is running and we haven't hit max iterations - re-tick
         (and (= status :running)
@@ -3305,6 +3306,7 @@
        :trace-id tick-id})
     ;; A cancelled tick never reaches deliver-execution-result, so its seed
     ;; memo would otherwise be retained for the life of the process.
+    (clear-llm-count! tick-id)
     (value-log/forget-tick! tick-id)
     (runtime/forget-ephemeral-context! tick-id))
   nil)
@@ -3511,6 +3513,11 @@
                               (seq (:write-keys completed))
                               (assoc :write-keys (:write-keys completed)
                                      :output-profile (:write-profile completed))
+
+                              (seq (:rejected-write-keys completed))
+                              (assoc :rejected-write-keys (:rejected-write-keys completed)
+                                     :rejected-output-profile
+                                     (:rejected-write-profile completed))
 
                               ;; Read shape comes straight off the completion
                               ;; event, which captures reads resolved at

@@ -160,9 +160,15 @@
 ;; =============================================================================
 
 (defn- land-one! [ctx oid uri label]
+  (ontology/create-ontology!
+   ctx {:command/id oid
+        :name (str "EB10 fixture " oid)
+        :scope :custom})
   (ontology/compile-discovery-source!
    ctx oid {:status :emitted-drafts
-            :emitted-concepts [{:uri uri :label label}]
+            :emitted-concepts [{:uri uri
+                                :label label
+                                :description (str label " fixture concept")}]
             :emitted-relationships []}))
 
 (defn- land-rel! [ctx oid s p t]
@@ -797,7 +803,7 @@
 ;; model-spec normalizes to an EMPTY vocabulary (vb/empty-vocabulary? — the SAME
 ;; deterministic predicate as the hard stop; NEVER the error string, #7). The
 ;; retry is SURFACED (:vocabulary-retries 0|1; on a retry, :degraded-model-spec-raw
-;; = attempt 1's raw PRE-normalize spec VERBATIM — the dossier for the dscloj
+;; = attempt 1's raw PRE-normalize spec VERBATIM — the dossier for the SIO
 ;; root-cause fix, #11). A NON-empty-vocab failure never retries (the swallowed-
 ;; genuine-failure guard, #2/#9); a second empty failure returns honestly.
 ;; =============================================================================
@@ -839,7 +845,7 @@
           (is (= 1 (:vocabulary-retries r)) "the retry is SURFACED, never silent")
           (is (= degraded-raw (:degraded-model-spec-raw r))
               "attempt 1's raw PRE-normalize model-spec is captured VERBATIM
-               (the dossier for the deeper dscloj parse fix — #11)")
+               (the dossier for the deeper SIO parse fix — #11)")
           (is (= (:entity-types good-spec) (:entity-types (:model-spec r)))
               "the returned model-spec is the RECOVERED attempt's spec"))))))
 

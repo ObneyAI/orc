@@ -102,23 +102,24 @@
   "STRUCTURED Malli schema for the `:embed-index-report` write. A concrete
    `[:map …]` (NOT a bare `:map`/`:any`) documents the report shape and keeps the
    contract robust across `:delegate` (the EB2-EB6 defense-in-depth).
-   `{:closed false}` + `:any` leaf values tolerate the rich per-entry shapes."
+   `{:closed false}` preserves additive report evolution while every known field
+   has a finite, serializable contract."
   [:map {:closed false}
-   [:ontology-id {:optional true} :any]
+   [:ontology-id {:optional true} :uuid]
    ;; field resolution (the EB3 :embed-fields signal vs the heuristic fallback)
-   [:embed-fields-used {:optional true} :any]
-   [:embed-fields-source {:optional true} :any]
+   [:embed-fields-used {:optional true} [:vector :keyword]]
+   [:embed-fields-source {:optional true} :keyword]
    ;; embeddings (computed + landed + read back from the projection — discipline 7)
-   [:embedded-count {:optional true} :any]
-   [:embeddings-read-back-count {:optional true} :any]
-   [:concepts-considered {:optional true} :any]
+   [:embedded-count {:optional true} :int]
+   [:embeddings-read-back-count {:optional true} :int]
+   [:concepts-considered {:optional true} :int]
    ;; GC-12 — incremental embed skip accounting (honest, behavior-preserving)
-   [:skipped-already-count {:optional true} :any]
-   [:skipped-reference-count {:optional true} :any]
+   [:skipped-already-count {:optional true} :int]
+   [:skipped-reference-count {:optional true} :int]
    ;; the registered, RESOLVABLE ColBERT index
-   [:index-id {:optional true} :any]
-   [:index-document-count {:optional true} :any]
-   [:index-skipped-reason {:optional true} :any]])
+   [:index-id {:optional true} [:maybe :uuid]]
+   [:index-document-count {:optional true} [:maybe :int]]
+   [:index-skipped-reason {:optional true} [:maybe :keyword]]])
 
 ;; =============================================================================
 ;; The embeddable-field enum the command understands (no hardcoded VOCAB —
@@ -459,7 +460,9 @@
 
    Returns the public embed+index report. Fails loudly without `:ontology-id`
    (no silent empty-graph default — #5)."
-  [ctx {:keys [ontology-id embed-fields]}]
+  [ctx {:keys [ontology-id embed-fields embed-batch-fn index-fn]
+        :or {embed-batch-fn embedding/embed-concepts-batch!
+             index-fn index-concepts!}}]
   (when-not ontology-id
     (throw (ex-info "embed+index! requires :ontology-id (the granted scope)"
                     {:ontology-id ontology-id})))
@@ -479,13 +482,14 @@
         ;; wall-clock cost from the store (best-effort; never fails the phase).
         embed-r (do (cmds/record-phase-marker! ctx ontology-id :embed :started
                                                "embed in-scope concepts")
-                    (let [r (embed-concepts! ctx fields concepts already-embedded-uris)]
+                    (let [r (embed-concepts! ctx fields concepts already-embedded-uris
+                                             embed-batch-fn)]
                       (cmds/record-phase-marker! ctx ontology-id :embed :completed
                                                  "embed in-scope concepts")
                       r))
         index-r (do (cmds/record-phase-marker! ctx ontology-id :index :started
                                                "create late-interaction index")
-                    (let [r (index-concepts! ctx ontology-id fields concepts)]
+                    (let [r (index-fn ctx ontology-id fields concepts)]
                       (cmds/record-phase-marker! ctx ontology-id :index :completed
                                                  "create late-interaction index")
                       r))
@@ -563,7 +567,7 @@
   (let [nm (embed-index-subbehavior-name)]
     (dsl/workflow nm
       (dsl/blackboard {;; public :reads — the granted scope + EB3's embed-fields
-                       :ontology-id :any
+                       :ontology-id :uuid
                        :embed-fields [:maybe [:vector :string]]
                        ;; public :write — the embed+index report
                        embed-index-report-key embed-index-report-schema})

@@ -426,7 +426,7 @@ shape policy: the configured mode applies to every value. See
 
 ## LLM layer
 
-orc's LLM layer is built on **DSCloj** — the Clojure implementation of [DSPy](https://github.com/stanfordnlp/dspy)-style structured prompting that orc uses as its LLM base. When a leaf node dispatches to the AI executor, that layer turns the node's declared shape into a structured call and parses the response back into typed blackboard values:
+ORC's LLM component uses **SIO** for provider-agnostic structured I/O and `litellm-clj` for transport. When a leaf node dispatches to the AI executor, that layer turns the node's declared shape into a structured call and parses the response back into typed blackboard values:
 
 1. **Build a typed module from the node.** The node's blackboard schema (Malli) plus its `:instruction` are compiled into a typed module — `:reads` become typed input fields (with human-readable descriptions derived from the schema), `:writes` become typed output fields, and `:instruction` becomes the module instruction.
 2. **Call the configured provider.** The module and the gathered input values are sent to the provider configured for the deployment (e.g. OpenRouter), along with call options such as temperature.
@@ -547,7 +547,7 @@ Judges are defined at the workflow level (paralleling `sheet/blackboard`) and st
 | `orc-service` | `ai.obney.orc.orc-service.interface` | LLM layer, mulog, sci | `:sheet/*`, `:rlm/*` |
 | `evaluation` | `ai.obney.orc.evaluation.interface` | orc-service, LLM layer, cheshire | `:judge/score-emitted`, `:judge/composite-score-computed` |
 | `gepa` | `ai.obney.orc.gepa.interface` | evaluation, mulog | `:gepa/optimization-*` |
-| `ontology` | `ai.obney.orc.ontology.interface` | ai.djl/api, ai.djl.huggingface/tokenizers, ai.djl.pytorch/pytorch-engine, data.csv, data.json, sqlite-jdbc | `:ontology/*`, `:evolutionary/*` |
+| `ontology` | `ai.obney.orc.ontology.interface` | ai.djl/api, ai.djl.huggingface/tokenizers, ai.djl.pytorch/pytorch-engine, data.csv, data.json, sqlite-jdbc | Tenant-scoped custom graph lifecycle, `:ontology/*`, source evolution through `:evolutionary/*` |
 | `colbert` | `ai.obney.orc.colbert.interface` | mulog, data.json, DJL OnnxRuntime (in-JVM) | `:colbert/*` |
 | `mcp-sheet-builder` | `ai.obney.orc.mcp-sheet-builder.interface` | clj-http, cheshire, sci | none |
 | `langfuse` | `ai.obney.orc.langfuse.interface` | (none) | none |

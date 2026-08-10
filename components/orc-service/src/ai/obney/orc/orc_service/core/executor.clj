@@ -1,22 +1,28 @@
 (ns ai.obney.orc.orc-service.core.executor
-  "DSCloj-based executor for behavior tree leaf nodes.
+  "ORC LLM-based executor for behavior tree leaf nodes.
 
    This module bridges the gap between the behavior tree's leaf nodes
-   and DSCloj's AI execution capabilities.
+   and ORC LLM's AI execution capabilities.
 
    Supports multiple executor types:
-   - :ai - DSCloj AI execution with optional model selection
+   - :ai - ORC LLM AI execution with optional model selection
    - :code - Clojure function execution
    - :tool - Direct tool invocation (future)
    - :repl-researcher - Iterative LLM+SCI code execution
 
    Mapping:
-   - Node instruction → DSCloj module instructions
-   - Node reads + blackboard types → DSCloj module inputs
-   - Node writes + blackboard types → DSCloj module outputs
-   - Blackboard values → DSCloj input values
-   - DSCloj output values → Blackboard writes"
-  (:require [dscloj.core :as dscloj]
+   - Node instruction → ORC LLM module instructions
+   - Node reads + blackboard types → ORC LLM module inputs
+   - Node writes + blackboard types → ORC LLM module outputs
+   - Blackboard values → ORC LLM input values
+   - ORC LLM output values → Blackboard writes"
+  ;; Provider-facing prediction goes through the public ORC LLM interface;
+  ;; SIO owns its structured prompt, parsing, and validation behavior.
+  ;; PRESERVE-OURS: main's ns dropped `sci` and `clojure.edn`, but this file
+  ;; still uses both — `edn/read-string` in PF-1's safe-EDN salvage (:1219) and
+  ;; `sci/merge-opts` for the executor-side `final!` binding (:2037). Dropping
+  ;; them would be an unresolved-symbol compile error, not a cleanup.
+  (:require [ai.obney.orc.llm.interface :as llm]
             [sci.core :as sci]
             [clojure.edn :as edn]
             [clojure.string :as str]
@@ -24,6 +30,8 @@
             [clojure.walk :as walk]
             [cheshire.core :as json]
             [malli.core :as m]
+            [malli.error :as me]
+            [malli.transform :as mt]
             [ai.obney.grain.command-processor-v2.interface :as cp]
             [ai.obney.grain.event-store-v3.interface :as es]
             [ai.obney.grain.time.interface :as time]
@@ -295,7 +303,11 @@
       (= :timeout status)
       (assoc :phase2-elapsed-ms (:phase2-elapsed-ms phase2-result)
              :budget-remaining-ms (:budget-remaining-ms phase2-result)
-             :nodes-completed-before-cancel (count leaf-completions)))))
+             :nodes-completed-before-cancel (count leaf-completions))
+
+      (:preflight-rejected? phase2-result)
+      (assoc :preflight-rejected? true
+             :error (:error phase2-result)))))
 
 (defn merge-tree-result-into-sandbox
   "Return new sandbox-vars after a Phase 2 tree execution.
@@ -310,7 +322,12 @@
      like benchmark EDN capture) can record WHAT the model actually designed."
   [sandbox-vars phase2-result writes summary]
   (let [writes-set (set writes)
-        outputs-to-merge (select-keys (:outputs phase2-result) writes-set)
+        ;; Missing/nil outputs from a later recovery tree are evidence of an
+        ;; incomplete write, not an instruction to erase a value preserved by
+        ;; an earlier successful leaf.
+        outputs-to-merge (into {}
+                               (filter (comp some? val))
+                               (select-keys (:outputs phase2-result) writes-set))
         prior-results (get sandbox-vars :tree-results [])]
     (-> sandbox-vars
         (dissoc :generated-tree)
@@ -356,13 +373,20 @@
   [summary]
   (let [{:keys [status elapsed-ms nodes-succeeded nodes-failed nodes-total
                 outputs-keys outputs-previews nil-writes failed-leaves
-                failure-indices failure-reasons surviving-vars]} summary
+                failure-indices failure-reasons surviving-vars
+                preflight-rejected? error]} summary
         preview-str (fn [k]
                       (let [p (get outputs-previews k)]
                         (if (string? p) p (pr-str p))))
         nil-set (set nil-writes)
         ok-keys (vec (remove nil-set outputs-keys))]
-    (str "Tree executed — status: " status
+    (if preflight-rejected?
+      (str "TREE REJECTED BEFORE EXECUTION — no child tick or leaf ran. "
+           error
+           " Re-emit the same intended tree with explicit, specific "
+           ":output-schemas for every write; do not treat this as an "
+           "executed failure and do not finalize or recover yet.")
+      (str "Tree executed — status: " status
          " | nodes: " nodes-succeeded "/" nodes-total " succeeded"
          (when (and nodes-failed (pos? nodes-failed))
            (str ", " nodes-failed " failed"))
@@ -390,7 +414,7 @@
          (when (seq surviving-vars)
            (str "\nSurviving intermediate vars (successful work inside this"
                 " tree, readable via get-var — do NOT recompute): "
-                (str/join ", " (map str surviving-vars)))))))
+           (str/join ", " (map str surviving-vars))))))))
 
 ;; =============================================================================
 ;; Levenshtein Distance and Variable Suggestions
@@ -458,53 +482,11 @@
            (str "\nDid you mean: " suggestion "?")))))
 
 ;; =============================================================================
-;; Bounded provider calls
-;; =============================================================================
-
-(def llm-call-timeout-ms
-  "Wall-clock ceiling on ONE provider call (env: ORC_LLM_CALL_TIMEOUT_MS).
-
-  Sits well under the delegate/tick ceilings (300s / 600s) so a hung call fails
-  its own leaf rather than surfacing as an ancestor timeout. Healthy calls on the
-  recommendation pipeline run 6-26s, with a slow tail near 130s."
-  (or (some-> (System/getenv "ORC_LLM_CALL_TIMEOUT_MS") parse-long) 120000))
-
-(defn- predict!
-  "dscloj/predict, bounded.
-
-  litellm's `:timeout` does NOT bound a provider call. It maps to hato's request
-  timeout, which is java.net.http's HttpRequest.timeout, and that covers
-  time-to-response-HEADERS only. A provider that answers 200 and then stalls its
-  body leaves the provider's own `@response` deref blocking forever. Proven in
-  isolation (hato-repro/): against a server that sends headers then no body, a
-  2000ms `:timeout` had still not fired after 12s — while the same timeout fires
-  in 2005ms when the stall comes BEFORE headers.
-
-  Unbounded, that is close to undiagnosable from orc's side: the leaf emits no
-  completion, so its tick simply goes quiet, and the first sign of trouble is an
-  ANCESTOR failing with :timeout minutes later at a node that was fine. Observed
-  live: 1043 LLM subcalls started, 1041 completed, the two stragglers still open
-  28 and 31 minutes later against a 30s provider timeout.
-
-  Bounding here turns that into an ordinary leaf failure attributed to the node
-  that actually hung. future-cancel cannot interrupt a socket read blocked in
-  native code, so the underlying thread may linger until the connection drops —
-  orc is freed regardless, which is the point."
-  [provider module inputs opts]
-  (let [f (future (dscloj/predict provider module inputs opts))
-        v (deref f llm-call-timeout-ms ::timeout)]
-    (if (= v ::timeout)
-      (do (future-cancel f)
-          (throw (ex-info "LLM provider call exceeded orc's ceiling"
-                          {:timeout-ms llm-call-timeout-ms})))
-      v)))
-
-;; =============================================================================
 ;; Usage Normalization
 ;; =============================================================================
 
 (defn- normalize-usage
-  "Normalize DSCloj/litellm usage map to kebab-case.
+  "Normalize ORC LLM/litellm usage map to kebab-case.
    Handles both snake_case (raw API) and kebab-case (already normalized) inputs."
   [usage]
   (when usage
@@ -515,6 +497,20 @@
 ;; =============================================================================
 ;; Schema Description Generation
 ;; =============================================================================
+
+(defn- provider-enum-spelling
+  "Render an enum choice as the provider must spell it in JSON.
+
+   JSON has no keyword literal syntax. Malli's JSON transformer decodes
+   `\"changed\"` to :changed, while the EDN spelling `\":changed\"` is a
+   different string and correctly remains invalid. Preserve namespaces so
+   :decision/changed is presented as `decision/changed`."
+  [value]
+  (if (keyword? value)
+    (if-let [keyword-namespace (namespace value)]
+      (str keyword-namespace "/" (name value))
+      (name value))
+    (str value)))
 
 (defn malli-schema->description
   "Generate a human-readable description from a Malli schema for AI context.
@@ -573,7 +569,8 @@
         (str "list of " (malli-schema->description (first args)))
 
         :enum
-        (str "one of: " (clojure.string/join ", " (map str args)))
+        (str "one of: "
+             (clojure.string/join ", " (map provider-enum-spelling args)))
 
         :maybe
         (str (malli-schema->description (first args)) " (optional)")
@@ -597,7 +594,7 @@
     :else (pr-str schema)))
 
 (defn- sanitize-field-name
-  "Sanitize field name for DSCloj - remove ? and other problematic chars"
+  "Sanitize field name for ORC LLM - remove ? and other problematic chars"
   [key-name]
   (-> key-name
       (clojure.string/replace "?" "")
@@ -696,7 +693,7 @@
 (defn- reassemble-flattened-outputs
   "Reassemble flattened outputs back into nested structure for blackboard.
 
-   Given DSCloj outputs:
+   Given ORC LLM outputs:
      {:score 0.85 :reasoning '...' :keyFactors [...]}
 
    And output-mapping:
@@ -732,7 +729,7 @@
       (catch Exception _ nil))))
 
 (defn- build-field
-  "Build a DSCloj field definition from a blackboard key and its entry.
+  "Build a ORC LLM field definition from a blackboard key and its entry.
    Now uses Malli schemas directly instead of legacy field types.
 
    If the Malli schema has a :description property (e.g., [:string {:description \"...\"}]),
@@ -740,7 +737,7 @@
    This aligns with Python DSPy's InputField(desc=\"...\") pattern.
 
    If the Malli schema has a :field-type property (e.g., [:vector {:field-type :image} :string]),
-   it will be set as :type on the DSCloj field definition, enabling multimodal support."
+   it will be set as :type on the ORC LLM field definition, enabling multimodal support."
   [key-name blackboard-entry]
   (let [schema (:schema blackboard-entry)
         field-type (schema-field-type schema)
@@ -775,13 +772,13 @@
 ;; =============================================================================
 
 (defn build-module
-  "Build a DSCloj module from a leaf node and blackboard metadata.
+  "Build a ORC LLM module from a leaf node and blackboard metadata.
 
    Args:
      node - The leaf node map with :instruction, :reads, :writes
      blackboard - Map of key -> {:key, :type, :value, :version}
 
-   Returns a DSCloj module map with :inputs, :outputs, :instructions
+   Returns a ORC LLM module map with :inputs, :outputs, :instructions
    and :output-mapping for converting flattened outputs back to nested structure.
 
    OUTPUT FLATTENING (Python DSPy Alignment):
@@ -853,7 +850,7 @@
      node - The leaf node with :reads
      blackboard - Map of key -> {:key, :schema, :value, :version}
 
-   Returns a map of keyword -> value for DSCloj (using sanitized names).
+   Returns a map of keyword -> value for ORC LLM (using sanitized names).
    Complex values are serialized as JSON for better LLM understanding.
    Values with :field-type in their schema properties (e.g., :image) are
    passed through raw — they should not be JSON-serialized."
@@ -1109,6 +1106,47 @@
 ;; AI Execution
 ;; =============================================================================
 
+(defn validate-leaf-outputs
+  "Decode provider JSON values and normalize object keys according to each
+   declared Malli schema, then reject an invalid successful leaf result before
+   its writes become canonical. Provider JSON numbers are canonicalized through
+   the schema; numeric strings remain invalid. Non-provider leaves receive only
+   schema-directed key normalization and retain strict JVM value types."
+  ([blackboard result]
+   (validate-leaf-outputs blackboard result false))
+  ([blackboard result provider-output?]
+   (if (not= :success (:status result))
+     result
+     (let [key-transformer (mt/key-transformer {:decode keyword :encode name})
+           transformer (if provider-output?
+                         (mt/transformer key-transformer (mt/json-transformer))
+                         key-transformer)
+           rejected-writes (:outputs result)
+           normalized (reduce-kv
+                       (fn [outputs key value]
+                         (assoc outputs key
+                                (if-let [schema (get-in blackboard [key :schema])]
+                                  (m/decode schema value transformer)
+                                  value)))
+                       {}
+                       (:outputs result))]
+       (if-let [[key explanation]
+                (some (fn [[key value]]
+                        (when-let [schema (get-in blackboard [key :schema])]
+                          (try
+                            (when-not (m/validate schema value)
+                              [key (me/humanize (m/explain schema value))])
+                            (catch Exception e
+                              [key {:invalid-schema (.getMessage e)}]))))
+                      normalized)]
+         (-> result
+             (assoc :status :failure
+                    :error (str "Blackboard schema validation failed for "
+                                (pr-str key) ": " explanation)
+                    :outputs {}
+                    :rejected-writes rejected-writes))
+         (assoc result :outputs normalized))))))
+
 (defn- outputs-have-nil?
   "Check if any output values are nil, including nested maps where all values are nil."
   [outputs]
@@ -1138,8 +1176,8 @@
 (defn- collection-spec?
   "PF-1 — true when a declared Malli output spec is a COLLECTION schema: a
    spec for which a raw String can never be the correct blackboard value.
-   This is the collection subset of DSCloj's `complex-spec?` (which routes
-   these fields through its JSON path): :map, :map-of, :vector, :sequential,
+   This is the collection subset that requires structured-output parsing:
+   :map, :map-of, :vector, :sequential,
    :set, :tuple — as bare keywords or vector-form heads. Composite heads
    (:or / :and / :maybe) are deliberately NOT included: a string may
    legitimately satisfy them, so those keys stay untouched."
@@ -1151,9 +1189,8 @@
 
 (defn- strip-markdown-code-fence
   "Strip markdown code-fence formatting (```edn / ```json / ``` …) from a
-   string — the same normalization DSCloj's own strip-markdown-code-block
-   applies before its JSON parse, mirrored here so the EDN salvage sees the
-   same cleaned text DSCloj's parser saw."
+   string — the same code-fence normalization applied at the structured-output
+   boundary, mirrored here so the EDN salvage sees the same cleaned text."
   [s]
   (let [trimmed (str/trim s)]
     (if (str/starts-with? trimmed "```")
@@ -1239,12 +1276,12 @@
       :else {:value parsed :salvaged? true :unsalvageable? false})))
 
 (defn- salvage-collection-string-writes
-  "PF-1 — collection-schema writes must never land as raw Strings. DSCloj's
-   `parse-json-value` lenient fallback returns the RAW text when a
-   complex-spec field's value fails its JSON parse (e.g. the model answered
+  "PF-1 — collection-schema writes must never land as raw Strings. A lenient
+   structured-output parse can preserve the RAW text when a collection field's
+   value fails its JSON parse (e.g. the model answered
    with a Clojure/EDN literal). For each declared output FIELD whose spec is
    a collection schema (`output-fields` is the module's `:outputs` — one
-   entry per DSCloj field, so a flattened [:map …] write contributes one
+   entry per flattened structured-output field, so a [:map …] write contributes one
    entry per NESTED field, addressed via :original-key + :nested-key) and
    whose reassembled value is a String:
      - a safe EDN parse yielding a collection REPLACES the value (salvage);
@@ -1332,14 +1369,25 @@
             fields)))
       (:writes node))))
 
+;; MERGE(sweep-6): pure UNION. Ours is the PF-1/2/3 salvage family; main's
+;; `merge-usage` accumulates usage across provider attempts (including
+;; schema-invalid ones) and is CALLED by the validation code merged into
+;; execute-ai above — dropping it would be an unresolved symbol.
+(defn- merge-usage
+  "Accumulate usage across every provider attempt, including attempts whose
+   structured output fails schema validation."
+  [acc usage]
+  (when (or acc usage)
+    (merge-with + (or acc {}) (or usage {}))))
+
 (defn execute-ai
-  "Execute a leaf node using DSCloj AI.
+  "Execute a leaf node using ORC LLM AI.
 
    Args:
      node - The leaf node map
      blackboard - Map of key -> {:key, :type, :value, :version}
-     provider - DSCloj provider keyword (e.g., :openrouter, :anthropic)
-     options - Optional DSCloj options map (can include :model, :max-retries, :retry-delay-ms)
+     provider - ORC LLM provider keyword (e.g., :openrouter, :anthropic)
+     options - Optional ORC LLM options map (can include :model, :max-retries, :retry-delay-ms)
 
    Returns:
      {:status :success/:failure
@@ -1357,14 +1405,14 @@
   (let [start-time (System/currentTimeMillis)
         ;; Best-effort writes the model may omit (e.g. evidence arrays under
         ;; prompt load): capture them, then strip the marker from the options
-        ;; map so it never reaches DSCloj as a spurious request option.
+        ;; map so it never reaches ORC LLM as a spurious request option.
         optional-writes (set (:optional-writes options))
         options (dissoc options :optional-writes)
         module (build-module node blackboard)
         inputs (gather-inputs node blackboard)
         output-mapping (:output-mapping module)
-        ;; Remove the mapping from module before passing to DSCloj
-        dscloj-module (dissoc module :output-mapping)
+        ;; Remove the mapping from module before passing to ORC LLM
+        llm-module (dissoc module :output-mapping)
         ;; Request metadata for usage tracking via :with-metadata? true.
         ;; Disable validation since we serialize complex inputs to JSON strings.
         ;; Default to marker parsing for historical OpenRouter/Gemini behavior,
@@ -1372,7 +1420,7 @@
         ;; for models where tool-backed structured output is more reliable.
         ;; The node's :model rides through as a per-request override —
         ;; litellm-clj's router honors :model in the request options.
-        dscloj-options (merge {:validate? false
+        llm-options (merge {:validate? false
                                :with-metadata? true
                                :use-function-calling? false}
                               options
@@ -1381,15 +1429,13 @@
         max-retries (get options :max-retries 1)
         retry-delay-ms (get options :retry-delay-ms 500)
 
-        ;; Token streaming (Stage 2). Active only when ALL of: a subscriber
-        ;; asked for deltas on this tick (`stream` config threaded from the
-        ;; todo processor), the loaded DSCloj has predict-stream-v2
-        ;; (capability detection — older pins fall back to blocking), and
-        ;; the node isn't using function-calling (no text stream to parse).
+        ;; Token streaming (Stage 2). Active when a subscriber asked for
+        ;; deltas on this tick and the node is not using function calling
+        ;; (whose structured tool response has no text stream to parse).
         predict-stream-v2 (when (and stream
                                      (or (:fields? stream) (:raw? stream))
-                                     (not (:use-function-calling? dscloj-options)))
-                            (some-> (resolve 'dscloj.core/predict-stream-v2) deref))
+                                     (not (:use-function-calling? llm-options)))
+                            llm/predict-stream-v2)
         emit-delta! (when predict-stream-v2
                       (let [base (cond-> (select-keys stream [:sheet-id :node-id])
                                    (:map-each stream) (assoc :map-each (:map-each stream)))]
@@ -1405,10 +1451,10 @@
         ;; are identical to the blocking path.
         try-once-streaming
         (fn [attempt]
-          (let [ch (predict-stream-v2 provider dscloj-module inputs dscloj-options)]
+          (let [ch (predict-stream-v2 provider llm-module inputs llm-options)]
             (loop [terminal nil]
               (if-let [ev (async/<!! ch)]
-                (case (:dscloj/event ev)
+                (case (:orc/event ev)
                   :delta (do (when (:raw? stream)
                                (emit-delta! attempt
                                             {:orc.stream/type :llm-raw-delta
@@ -1438,15 +1484,15 @@
         try-once (fn [attempt]
                    (if predict-stream-v2
                      (try-once-streaming attempt)
-                     (let [result (predict! provider dscloj-module inputs dscloj-options)
-                           ;; DSCloj returns outputs directly as a flat map, not wrapped in {:outputs ...}
+                     (let [result (llm/predict provider llm-module inputs llm-options)
+                           ;; ORC LLM returns outputs directly as a flat map, not wrapped in {:outputs ...}
                            raw-outputs (or (:outputs result) result)
                            ;; Reassemble flattened outputs back into nested structure
                            outputs (reassemble-flattened-outputs raw-outputs output-mapping)]
                        {:outputs outputs
                         :usage (normalize-usage (:usage result))
                         :model (or (:model result) (:model node))
-                        ;; Verbatim completion text from DSCloj (:with-metadata? true).
+                        ;; Verbatim completion text from ORC LLM (:with-metadata? true).
                         ;; Carried so a nil-parse failure can show WHAT the model
                         ;; actually returned instead of discarding it.
                         :raw-response (:raw-response result)})))
@@ -1457,7 +1503,8 @@
                         (nth retry-delay-ms (min attempt (dec (count retry-delay-ms))))
                         retry-delay-ms))]
 
-    (loop [attempt 0]
+    (loop [attempt 0
+           accumulated-usage nil]
       (let [{:keys [outputs usage model error raw-response]}
             (try
               (try-once attempt)
@@ -1476,7 +1523,22 @@
             _ (when (seq salvaged)
                 (obs/log-edn-salvage!
                   {:node-id (:id node) :node-name (:name node) :model model
-                   :salvaged-paths salvaged :trace-id nil}))]
+                   :salvaged-paths salvaged :trace-id nil}))
+            ;; MERGE(sweep-6) — ORDER IS LOAD-BEARING. Main's schema validation
+            ;; runs AFTER our salvage, so it sees the REPAIRED outputs: salvage
+            ;; is a best-effort repair ATTEMPT, the schema check is the arbiter.
+            ;; Validating first would reject values salvage can legitimately fix
+            ;; and burn a retry for nothing.
+            total-usage (merge-usage accumulated-usage usage)
+            schema-result (when (and (not error)
+                                     (not (outputs-have-nil? outputs)))
+                            (validate-leaf-outputs
+                             blackboard
+                             (cond-> {:status :success :outputs outputs}
+                               raw-response (assoc :raw-response raw-response))
+                             true))
+            schema-error (when (= :failure (:status schema-result))
+                           (:error schema-result))]
         (cond
           ;; Exception — retry with backoff (handles rate limits, transient errors)
           (and error (< attempt max-retries))
@@ -1485,37 +1547,43 @@
                  :attempt (inc attempt) :max-attempts (inc max-retries)
                  :reason error :trace-id nil})
               (Thread/sleep (backoff-for attempt))
-              (recur (inc attempt)))
+              (recur (inc attempt) total-usage))
 
           ;; Exception — retries exhausted
           error
-          (let [result {:status :failure :error error
-                        :duration-ms (- (System/currentTimeMillis) start-time)}]
+          (let [result (cond-> {:status :failure :error error
+                                :duration-ms (- (System/currentTimeMillis) start-time)}
+                         total-usage (assoc :usage total-usage)
+                         model (assoc :model model))]
             (obs/log-ai-execution!
-              {:node-id (:id node) :node-name (:name node) :model nil
+              {:node-id (:id node) :node-name (:name node) :model model
                :executor :ai :duration-ms (:duration-ms result)
-               :status :failure :usage nil :trace-id nil :error error})
+               :status :failure :usage total-usage :trace-id nil :error error})
             result)
 
           ;; Nil outputs — the model answered but no value could be extracted
           ;; for one or more declared writes (e.g. missing [[ ## field ## ]]
-          ;; markers that DSCloj's single-string-field whole-text fallback
+          ;; markers that ORC LLM's single-string-field whole-text fallback
           ;; can't cover, such as structured/multi-write nodes). This is a
           ;; FAILURE, not a success: returning :success with nil writes
           ;; silently corrupts downstream state (a tree can finish "green"
-          ;; with empty deliverables). It is also NOT retried here — rerunning
-          ;; a semantic failure is the node-level :retry primitive's job
-          ;; (execute-with-retry retries any non-:success result). The internal
-          ;; retry above stays reserved for transport errors. The verbatim raw
-          ;; response is carried on the result and logged in full so the parse
-          ;; failure is diagnosable.
+          ;; with empty deliverables). Nil/unextractable output is not retried
+          ;; here; the internal retry now also covers structured outputs that
+          ;; fail their declared schemas (main's addition). A node-level :retry
+          ;; can still retry this parse failure. The verbatim raw response is
+          ;; carried on the result and logged in full so it is diagnosable.
+          ;; PRESERVE-OURS: `(seq unsalvageable)` stays in the guard. Main dropped
+          ;; it because schema-invalid outputs now retry, but PF-1/2/3's
+          ;; UNSALVAGEABLE collection writes are a different case — they must
+          ;; still route to this loud-failure branch, or an unparseable declared
+          ;; collection would fall through and land silently.
           (or (outputs-have-nil? outputs) (seq unsalvageable))
           (let [nil-keys (vec (for [[k v] outputs
                                     :when (or (nil? v)
                                               (and (map? v) (every? nil? (vals v))))]
                                 k))
                 ;; PF-1 — collection-schema writes whose String value survived
-                ;; both DSCloj's JSON parse and the safe EDN salvage. Named
+                ;; both structured JSON parsing and the safe EDN salvage. Named
                 ;; alongside the nil keys so the node-level :retry re-ask names
                 ;; every offending write.
                 bad-keys (mapv (fn [path] (if (= 1 (count path)) (first path) path))
@@ -1547,7 +1615,7 @@
                         :duration-ms (- (System/currentTimeMillis) start-time)
                         ;; Usage is preserved — these tokens were really spent
                         ;; and must not vanish from Phase-2 accounting.
-                        :usage usage :model model}]
+                        :usage total-usage :model model}]
             (obs/log-unparseable-output!
               {:node-id (:id node) :node-name (:name node) :model model
                :nil-keys all-keys :raw-length raw-len
@@ -1555,18 +1623,42 @@
             (obs/log-ai-execution!
               {:node-id (:id node) :node-name (:name node) :model model
                :executor :ai :duration-ms (:duration-ms result)
-               :status :failure :usage usage :trace-id nil :error error-msg})
+               :status :failure :usage total-usage :trace-id nil :error error-msg})
+            result)
+
+          ;; A provider attempt returned structured data, but its decoded value
+          ;; violated the declared blackboard schema. This consumes the same
+          ;; default retry budget as transport/provider exceptions. Only the
+          ;; final exhausted attempt escapes as rejected-write evidence.
+          (and schema-error (< attempt max-retries))
+          (do (obs/log-retry!
+                {:node-id (:id node) :node-name (:name node)
+                 :attempt (inc attempt) :max-attempts (inc max-retries)
+                 :reason schema-error :trace-id nil})
+              (Thread/sleep (backoff-for attempt))
+              (recur (inc attempt) total-usage))
+
+          schema-error
+          (let [result (assoc schema-result
+                              :duration-ms (- (System/currentTimeMillis) start-time)
+                              :usage total-usage
+                              :model model)]
+            (obs/log-ai-execution!
+              {:node-id (:id node) :node-name (:name node) :model model
+               :executor :ai :duration-ms (:duration-ms result)
+               :status :failure :usage total-usage :trace-id nil :error schema-error})
             result)
 
           ;; Success
           :else
-          (let [result {:status :success :outputs outputs
-                        :duration-ms (- (System/currentTimeMillis) start-time)
-                        :usage usage :model model}]
+          (let [result (cond-> {:status :success :outputs (:outputs schema-result)
+                                :duration-ms (- (System/currentTimeMillis) start-time)
+                                :usage total-usage :model model}
+                         raw-response (assoc :raw-response raw-response))]
             (obs/log-ai-execution!
               {:node-id (:id node) :node-name (:name node) :model model
                :executor :ai :duration-ms (:duration-ms result)
-               :status :success :usage usage :trace-id nil})
+               :status :success :usage total-usage :trace-id nil})
             result))))))
 
 (defn execute-llm-condition
@@ -1575,8 +1667,8 @@
    Args:
      node - The llm-condition node map with :instruction, :reads, :model
      blackboard - Map of key -> {:key, :schema, :value, :version}
-     provider - DSCloj provider keyword (e.g., :openrouter)
-     options - Optional DSCloj options map
+     provider - ORC LLM provider keyword (e.g., :openrouter)
+     options - Optional ORC LLM options map
 
    Returns:
      {:status :success/:failure
@@ -1611,14 +1703,19 @@
         ;; Request metadata for usage tracking
         ;; Disable validation since inputs may be JSON serialized
         ;; The node's :model rides through as a per-request override.
-        ;; :with-metadata? true is REQUIRED — without it dscloj/predict returns the
-        ;; bare parsed map ({:result true}), NOT {:outputs {...} :usage … :model …},
-        ;; so (get-in response [:outputs :result]) was ALWAYS nil → (boolean nil) →
-        ;; the condition ALWAYS evaluated false (every :llm-condition silently failed).
-        dscloj-options (cond-> (assoc options :validate? false :with-metadata? true)
+        ;; :with-metadata? true is REQUIRED — without it predict returns the bare
+        ;; parsed map ({:result true}), NOT {:outputs {...} :usage … :model …}, so
+        ;; (get-in response [:outputs :result]) is ALWAYS nil → (boolean nil) →
+        ;; the condition ALWAYS evaluates false (every :llm-condition silently
+        ;; fails). We measured that once already.
+        ;;
+        ;; The public ORC LLM contract returns the parsed output map directly by
+        ;; default and returns {:outputs … :usage … :model …} only when
+        ;; :with-metadata? is true, so the flag is load-bearing here.
+        llm-options (cond-> (assoc options :validate? false :with-metadata? true)
                          (:model node) (assoc :model (:model node)))]
     (try
-      (let [response (predict! provider module input-values dscloj-options)
+      (let [response (llm/predict provider module input-values llm-options)
             ;; Response now has {:outputs {...} :usage {...} :model "..."}
             bool-result (get-in response [:outputs :result])
             duration-ms (- (System/currentTimeMillis) start-time)]
@@ -1774,7 +1871,7 @@
                     history)))))
 
 (defn- build-code-generation-module
-  "Build DSCloj module for generating Clojure code."
+  "Build ORC LLM module for generating Clojure code."
   [node blackboard-metadata history mcp-tools browser-tools]
   (let [has-mcp? (seq mcp-tools)
         has-browser? (seq browser-tools)
@@ -1872,9 +1969,9 @@
    Args:
      node - The repl-researcher node map with :instruction, :reads, :writes, :mcp-tools
      blackboard - Map of key -> {:key, :schema, :value, :version}
-     provider - DSCloj provider keyword
+     provider - ORC LLM provider keyword
      context - Context map with :call-tool-fn (fn [tool-name args-map] -> result) for MCP tool calls
-     options - Optional DSCloj options map
+     options - Optional ORC LLM options map
 
    Returns:
      {:status :success/:failure
@@ -1976,14 +2073,14 @@
                         :context bb-metadata
                         :history (or (build-iteration-history history) "None")
                         :tools (str/join ", " all-tools)}
-                ;; :with-metadata? true ensures dscloj returns {:outputs ... :usage ...} instead of just outputs
+                ;; :with-metadata? true ensures llm returns {:outputs ... :usage ...} instead of just outputs
                 ;; The node's :model rides through as a per-request override.
-                dscloj-options (cond-> (assoc execution-options :validate? false :with-metadata? true)
+                llm-options (cond-> (assoc execution-options :validate? false :with-metadata? true)
                                  (:model node) (assoc :model (:model node)))
 
-                llm-result (predict! provider module inputs dscloj-options)
+                llm-result (llm/predict provider module inputs llm-options)
                 ;; Extract code from LLM result
-                ;; With :with-metadata? true, dscloj returns {:outputs {:code "..."} :usage {...}}
+                ;; With :with-metadata? true, llm returns {:outputs {:code "..."} :usage {...}}
                 ;; Code may be a string or a parsed Clojure form (if function calling mode parsed it)
                 code (let [raw (or (:code llm-result) (get-in llm-result [:outputs :code]))]
                        (cond
@@ -2203,7 +2300,7 @@
              "\n\n")))))
 
 (defn- build-rlm-code-generation-module
-  "Build DSCloj module for generating code in RLM mode.
+  "Build ORC LLM module for generating code in RLM mode.
 
    In RLM mode, the LLM generates code that can:
    - Call (llm \"name\" :instruction \"...\" :writes [:key]) to execute sub-LLM calls
@@ -2213,7 +2310,7 @@
    - Access 'inputs' map for metadata previews of available data
 
    U9: When (:rlm node) is a map containing :available-code-nodes (string), that
-   catalog is surfaced as an extra dscloj input field so the model can use
+   catalog is surfaced as an extra llm input field so the model can use
    the listed functions inside emit-tree! :code nodes.
 
    CE-6b (ADR 0018): when mcp-tools is non-empty, the module advertises the
@@ -2338,9 +2435,12 @@
                       "```clojure\n"
                       "(emit-tree! [:sequence\n"
                       "              [:chunk-document {:from :document :size 5000 :into :chunks}]\n"
-                      "              [:map-each {:from :chunks :as :chunk :into :results}\n"
-                      "                [:llm {:instruction \"Extract key info\" :reads [:chunk] :writes [:info]}]]\n"
-                      "              [:aggregate {:from :results :writes [:all-info]}]\n"
+                      "              [:map-each {:from :chunks :as :chunk :into :results\n"
+                      "                          :output-schemas {:results [:vector [:map [:info :string]]]}}\n"
+                      "                [:llm {:instruction \"Extract key info\" :reads [:chunk] :writes [:info]\n"
+                      "                       :output-schemas {:info :string}}]]\n"
+                      "              [:aggregate {:from :results :writes [:all-info]\n"
+                      "                           :output-schemas {:all-info [:map-of :keyword [:vector :string]]}}]\n"
                       "              [:final {:keys [:summary]}]])\n"
                       "```\n"
                       "- Emits a behavior tree S-expression for two-phase execution\n"
@@ -2349,17 +2449,16 @@
                       "  - :sequence - Execute children in order\n"
                       "  - :parallel - Execute children concurrently (independent work only)\n"
                       "  - :llm - Execute a sub-LLM call with {:instruction :reads :writes}\n"
-                      "      Optional :output-schemas {<write-key> <Malli-schema>} declares the shape of each\n"
-                      "      :writes value. When you set this and the schema is structured (e.g. [:vector [:map-of :any :any]],\n"
+                      "      REQUIRED: :output-schemas {<write-key> <Malli-schema>} must declare the shape of EVERY :writes key.\n"
+                      "      When the schema is structured (e.g. [:vector [:map [:name :string]]],\n"
                       "      [:map [:foo :string] [:bar :int]]), the framework asks the LLM for valid JSON and parses\n"
-                      "      the response back into Clojure data automatically. Without :output-schemas, the LLM's :writes\n"
-                      "      values arrive as raw text strings — fine if your downstream consumer is another :llm prompt,\n"
-                      "      but problematic if a :code node expects parsed Clojure data (vectors, maps, etc.).\n"
+                      "      the response back into Clojure data automatically. A generated tree with any undeclared write\n"
+                      "      schema is rejected before execution. Use the most specific schema matching the value's intent.\n"
                       "      Example:\n"
                       "        [:llm {:instruction \"Identify PII targets on this page; return :targets as a vector of maps.\"\n"
                       "               :reads [:page-text]\n"
                       "               :writes [:targets]\n"
-                      "               :output-schemas {:targets [:vector [:map-of :any :any]]}}]\n"
+                      "               :output-schemas {:targets [:vector [:map [:name :string]]]}}]\n"
                       "  - :map-each - Process collection items with {:from :as :into :max-concurrency N} (N=1 default, use 3-5 for parallel independent items)\n"
                       "  - :chunk-document - Split document into chunks with {:from :size :into}\n"
                       "  - :aggregate - Combine results with {:from :writes}\n"
@@ -2595,10 +2694,15 @@
                              "  [:sequence\n"
                              "   [:llm {:instruction \"Generate recommendations from findings + gaps\"\n"
                              "          :reads [:findings :missing_items]\n"
-                             "          :writes [:recommendation_data]}]\n"
+                             "          :writes [:recommendation_data]\n"
+                             "          :output-schemas {:recommendation_data :string}}]\n"
                              "   [:code {:fn shape-final-writes\n"
                              "           :reads [:findings :missing_items :recommendation_data]\n"
-                             "           :writes [:issues :ambiguities :missing :recommendations]}]\n"
+                             "           :writes [:issues :ambiguities :missing :recommendations]\n"
+                             "           :output-schemas {:issues [:vector :string]\n"
+                             "                            :ambiguities [:vector :string]\n"
+                             "                            :missing [:vector :string]\n"
+                             "                            :recommendations [:vector :string]}}]\n"
                              "   [:final {:keys [:issues :ambiguities :missing :recommendations]}]])\n"
                              "```\n\n"
                              "Re-emitting a tree is appropriate ONLY when the failure is fundamental "
@@ -2644,14 +2748,20 @@
                              ;; Sentinel phrase: 'verify before final' (pinned by unit test).
                              "### Verify before final\n"
                              "Finalization is the DEFAULT next step once the required outputs are "
-                             "populated. Before `(final! {...})`, glance at `:outputs-previews` on "
+                             "populated, unless the task explicitly requires a multi-stage process, "
+                             "failure/recovery audit, verification step, or a particular sequence of "
+                             "primitive calls. Those process requirements remain mandatory even when "
+                             "an output could be produced early. Before `(final! {...})`, audit every "
+                             "task-level MUST against your iteration history, then glance at "
+                             "`:outputs-previews` on "
                              "the most recent `:tree-results` entry to spot CLEARLY broken payloads — "
                              "e.g. an A-Z letter count block that reads `A: 0, B: 0, ...` for "
                              "non-empty transcription text, a required structured array that came "
-                             "back `[]`, or `nil` where structured data should be. Only emit another "
-                             "tree if a value is OBVIOUSLY broken in that sense; minor imperfections, "
-                             "stylistic differences, or completeness questions are fine — finalize "
-                             "and let the evaluation layer judge quality.\n\n")
+                             "back `[]`, or `nil` where structured data should be. When the task has no "
+                             "explicit process requirement, only emit another tree if a value is "
+                             "OBVIOUSLY broken in that sense; minor imperfections, stylistic "
+                             "differences, or completeness questions are fine — finalize and let the "
+                             "evaluation layer judge quality.\n\n")
                         "")
                       ;; T2-Hardening-C: forward guidance — recurring SCI/Clojure
                       ;; pitfalls observed across the bench suite that the model
@@ -2747,14 +2857,18 @@
                       "(emit-tree!\n"
                       "  [:sequence\n"
                       "   [:chunk-document {:from :document :size 8000 :into :chunks}]\n"
-                      "   [:map-each {:from :chunks :as :chunk :into :chunk_results}\n"
+                      "   [:map-each {:from :chunks :as :chunk :into :chunk_results\n"
+                      "               :output-schemas {:chunk_results [:vector [:map [:info :string]]]}}\n"
                       "    [:llm {:instruction \"Extract key information from this section\"\n"
                       "           :reads [:chunk]\n"
-                      "           :writes [:info]}]]\n"
-                      "   [:aggregate {:from :chunk_results :writes [:all_info]}]\n"
+                      "           :writes [:info]\n"
+                      "           :output-schemas {:info :string}}]]\n"
+                      "   [:aggregate {:from :chunk_results :writes [:all_info]\n"
+                      "                :output-schemas {:all_info [:map-of :keyword [:vector :string]]}}]\n"
                       "   [:llm {:instruction \"Synthesize the extracted information into a final summary\"\n"
                       "          :reads [:all_info]\n"
-                      "          :writes [:summary]}]\n"
+                      "          :writes [:summary]\n"
+                      "          :output-schemas {:summary :string}}]\n"
                       "   [:final {:keys [:summary]}]])\n"
                       "```\n"
                       "This is the PREFERRED approach because:\n"
@@ -2931,9 +3045,9 @@
                          (seq mcp-tools) (assoc :tools (str/join ", " mcp-tools)))
                 ;; Default to marker parsing for historical OpenRouter/Gemini behavior,
                 ;; but preserve an explicit caller/node :use-function-calling? override.
-                ;; :with-metadata? true ensures dscloj returns {:outputs ... :usage ...} instead of just outputs
+                ;; :with-metadata? true ensures llm returns {:outputs ... :usage ...} instead of just outputs
                 ;; The node's :model rides through as a per-request override.
-                dscloj-options (merge {:validate? false
+                llm-options (merge {:validate? false
                                        :use-function-calling? false
                                        :with-metadata? true}
                                       options
@@ -2950,23 +3064,28 @@
                 _ (dbg "\n========== ITERATION" (inc (count history)) "==========")
                 _ (dbg "node :model =" (:model node))
                 _ (dbg "provider =" provider)
-                _ (dbg "dscloj-options =" dscloj-options)
+                _ (dbg "llm-options =" llm-options)
                 _ (dbg "module :outputs =" (:outputs module))
                 _ (dbg "module :instructions length =" (count (:instructions module)))
                 _ (dbg "inputs :task =" (:task inputs))
                 _ (dbg "inputs :inputs-info =" (:inputs-info inputs))
-                _ (dbg "calling dscloj/predict...")
-                ;; Retry on a BLANK code-gen completion (the cold-start
-                ;; empty-completion failure mode — the model occasionally
-                ;; returns an empty/whitespace completion on the first
-                ;; iteration, which the loop below turns into a hard
-                ;; ":status :failure / LLM did not generate code"). Reuse the
+                _ (dbg "calling llm/predict...")
+                ;; PRESERVE-OURS — retry a BLANK code-gen completion (the
+                ;; cold-start empty-completion failure mode: the model
+                ;; occasionally returns an empty/whitespace completion on the
+                ;; first iteration, which the loop below would turn into a hard
+                ;; ":status :failure / LLM did not generate code"). Reuses the
                 ;; same `:max-retries` option the LLM-node path honors rather
                 ;; than inventing a new retry knob; default 1 retry preserves
-                ;; prior behavior for callers that don't set it. Wraps main's
-                ;; `predict!` (provider + per-request dscloj-options); main's
-                ;; nil-parse loud-fail + recovery handles a leaf that still
-                ;; fails after the retries are exhausted — the two compose.
+                ;; prior behaviour for callers that don't set it.
+                ;;
+                ;; MERGE(sweep-6): main's LLM call-budget reservation now runs
+                ;; INSIDE this loop, so every attempt reserves — a retry is a
+                ;; real provider call and must be charged as one. Hoisting the
+                ;; reservation out of the loop would let retries escape the
+                ;; budget. `predict!` (our timeout wrapper) is GONE: main
+                ;; unified execution timeouts upstream, so we call llm/predict
+                ;; directly, as main does.
                 code-blank? (fn [r]
                               (let [c (or (:code r) (get-in r [:outputs :code]))]
                                 (or (nil? c)
@@ -2975,9 +3094,15 @@
                 rr-retry-delay-ms (get options :retry-delay-ms 500)
                 llm-result (loop [attempt 0]
                              (let [r (try
-                                       (predict! provider module inputs dscloj-options)
+                                       (when-let [exceeded (and (:reserve-llm-call! context)
+                                                                ((:reserve-llm-call! context)))]
+                                         (throw (ex-info
+                                                 (str "LLM call budget exceeded: "
+                                                      (:current exceeded) "/" (:budget exceeded))
+                                                 exceeded)))
+                                       (llm/predict provider module inputs llm-options)
                                        (catch Exception e
-                                         (dbg "dscloj/predict EXCEPTION:" (.getMessage e))
+                                         (dbg "llm/predict EXCEPTION:" (.getMessage e))
                                          {:code nil :error (.getMessage e)}))]
                                (if (and (code-blank? r) (< attempt rr-max-retries))
                                  (do (dbg "blank code-gen completion; retrying"
@@ -2986,7 +3111,7 @@
                                        (Thread/sleep rr-retry-delay-ms))
                                      (recur (inc attempt)))
                                  r)))
-                _ (dbg "dscloj/predict returned")
+                _ (dbg "llm/predict returned")
                 _ (dbg "llm-result keys:" (keys llm-result))
                 _ (when (and debug? (:usage llm-result))
                     (dbg "usage:" (:usage llm-result)))
@@ -3054,7 +3179,7 @@
             (cond
                 (str/blank? code)
                 {:status :failure
-                 :error "LLM did not generate code"
+                 :error (or (:error llm-result) "LLM did not generate code")
                  :iterations history
                  :duration-ms (- (System/currentTimeMillis) start-time)
                  :usage @total-usage}
@@ -3101,7 +3226,10 @@
                              ;; by setting :rlm {:granted-source {:format <kw>
                              ;; :path <str>}}. Without this key the sandbox does
                              ;; NOT expose source tools (safe default).
-                             :granted-source (get rlm-config :granted-source)})
+                             :granted-source (get rlm-config :granted-source)
+                             ;; ADOPT-MAIN: the LLM call-budget reservation the
+                             ;; sandbox now destructures. UNION, not a choice.
+                             :reserve-llm-call! (:reserve-llm-call! context)})
                     exec-result (rlm-sandbox/execute-rlm-code rlm-ctx code)
                     ;; Track new variables created in this iteration
                     vars-after (set (keys @sandbox-vars))
@@ -3358,10 +3486,35 @@
                        :budget budget}
                       (let [;; Execute Phase 2: spawn child tick with the generated tree
                             ;; Pass all sandbox-vars (except the tree itself) as inputs
-                            phase2-vars (dissoc @sandbox-vars :generated-tree :generated-tree-raw)
+                            ;; Phase-1 control metadata is for the researcher's
+                            ;; next reasoning iteration, not child workflow
+                            ;; blackboard state. Keeping it out of Phase 2 also
+                            ;; avoids inventing a deliberately broad schema for
+                            ;; heterogeneous execution summaries.
+                            phase2-vars (dissoc @sandbox-vars
+                                                :generated-tree
+                                                :generated-tree-raw
+                                                :iteration-reasonings
+                                                :tree-results)
                             _ (when debug?
                                 (println "\n[DEBUG RLM] Phase 2 sandbox vars:" (keys phase2-vars)))
                             phase2-result (try
+                                            (when-let [required-keys
+                                                       (seq (:preflight-required-schema-keys
+                                                             @sandbox-vars))]
+                                              (let [declared (set (keys
+                                                                   (tree-executor/extract-key-schemas
+                                                                    generated-tree)))
+                                                    used (set (tree-executor/extract-all-keys
+                                                               generated-tree))
+                                                    corrected (clojure.set/intersection declared used)
+                                                    still-missing (vec (remove corrected required-keys))]
+                                                (when (seq still-missing)
+                                                  (throw (ex-info
+                                                          (str "The prior generated tree was rejected before execution. "
+                                                               "Re-emit its intended work with explicit schemas for "
+                                                               still-missing)
+                                                          {:blackboard-keys still-missing})))))
                                             (tree-executor/execute-tree
                                               generated-tree
                                               context
@@ -3395,7 +3548,16 @@
                                               (println "[DEBUG RLM] Phase 2 execution ERROR:" (.getMessage e))
                                               (.printStackTrace e)
                                               {:status :failure
+                                               :preflight-rejected? true
+                                               :missing-schema-keys (:blackboard-keys (ex-data e))
                                                :error (str "Phase 2 execution failed: " (.getMessage e))}))
+                            _ (if (:preflight-rejected? phase2-result)
+                                (swap! sandbox-vars update
+                                       :preflight-required-schema-keys
+                                       (fnil into #{})
+                                       (:missing-schema-keys phase2-result))
+                                (swap! sandbox-vars dissoc
+                                       :preflight-required-schema-keys))
                             ;; D-003: when Phase 2 times out, dispatch :sheet cancel-tick
                             ;; on the child tick so it stops executing in the background.
                             ;; The tree executor's timeout default carries :sheet-id +
@@ -3655,14 +3817,14 @@
   "Execute a leaf node based on its executor type.
 
    Executor types:
-   - :ai (default) - DSCloj AI execution
+   - :ai (default) - ORC LLM AI execution
    - :code - Clojure function execution
    - :tool - Direct tool invocation (not yet implemented)
 
    Args:
      node - The leaf node map
      blackboard - Map of key -> {:key, :type, :value, :version}
-     provider - DSCloj provider keyword (for :ai executor)
+     provider - ORC LLM provider keyword (for :ai executor)
      context - Additional context map (event-store, etc.)
 
    Returns:
@@ -3709,15 +3871,15 @@
 ;; =============================================================================
 
 (defn setup-providers!
-  "Set up DSCloj providers from environment variables.
+  "Set up ORC LLM providers from environment variables.
    Call this at application startup."
   []
-  (dscloj/quick-setup!))
+  (llm/quick-setup!))
 
 (defn list-available-providers
-  "List all registered DSCloj providers."
+  "List all registered ORC LLM providers."
   []
-  (dscloj/list-providers))
+  (llm/list-providers))
 
 (comment
   ;; Example usage:

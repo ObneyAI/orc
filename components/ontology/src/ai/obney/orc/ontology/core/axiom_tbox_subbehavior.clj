@@ -79,6 +79,7 @@
    write does not traverse). The blackboard still declares a STRUCTURED schema for
    it (the EB2/EB3/EB4/EB5 defense-in-depth)."
   (:require [ai.obney.orc.orc-service.interface :as dsl]
+            [ai.obney.orc.ontology.core.model-subbehavior :as model]
             [ai.obney.orc.ontology.core.read-models :as rm]
             [ai.obney.grain.command-processor-v2.interface :as cp]
             [ai.obney.grain.time.interface :as time]
@@ -99,21 +100,65 @@
    `:code` node → crosses `:delegate` PARSED."
   :axiom-report)
 
-(def axiom-report-schema
-  "STRUCTURED Malli schema for the `:axiom-report` write. A concrete `[:map …]`
-   (NOT a bare `:map`/`:any`) documents the report shape and keeps the contract
-   robust across `:delegate` (the EB2-EB5 defense-in-depth). `{:closed false}` +
-   `:any` leaf values tolerate the rich per-entry shapes."
+(def ^:private reference-schema [:or :string :keyword :symbol])
+
+(def ^:private grounded-axiom-schema
   [:map {:closed false}
-   [:ontology-id {:optional true} :any]
-   [:candidates-considered {:optional true} :any]
-   [:axioms-emitted {:optional true} :any]
-   [:axioms-emitted-count {:optional true} :any]
-   [:axioms-ungrounded {:optional true} :any]
-   [:axioms-unsupported {:optional true} :any]
-   [:axioms-rejected {:optional true} :any]
+   [:class-uris {:optional true} [:vector :string]]
+   [:predicate {:optional true} :string]
+   [:characteristic {:optional true} [:vector :keyword]]
+   [:inverse-of {:optional true} :string]
+   [:sub-predicate {:optional true} :string]
+   [:super-predicate {:optional true} :string]
+   [:sub-class {:optional true} :string]
+   [:super-class {:optional true} :string]
+   [:chain {:optional true} [:vector :string]]
+   [:derived-predicate {:optional true} :string]])
+
+(def ^:private emitted-axiom-schema
+  [:map {:closed false}
+   [:family :keyword]
+   [:grounded grounded-axiom-schema]])
+
+(def ^:private surfaced-axiom-schema
+  [:map {:closed false}
+   [:family [:maybe :keyword]]
+   [:kind [:maybe [:or :keyword :string]]]
+   [:reason :string]
+   [:unresolved {:optional true} [:vector [:maybe reference-schema]]]
+   [:rationale [:maybe :string]]])
+
+(def ^:private rejected-axiom-schema
+  [:map {:closed false}
+   [:family :keyword]
+   [:grounded grounded-axiom-schema]
+   [:anomaly [:map {:closed false}
+              [::anom/category :keyword]
+              [::anom/message :string]]]])
+
+(def ^:private axiom-projection-schema
+  [:map {:closed false}
+   [:disjointness {:optional true} [:map-of :string [:set :string]]]
+   [:characteristics {:optional true} [:map-of :string [:set :keyword]]]
+   [:inverse-of {:optional true} [:map-of :string :string]]
+   [:sub-property-of {:optional true} [:map-of :string :string]]
+   [:sub-class-of {:optional true} [:map-of :string :string]]
+   [:chains {:optional true} [:map-of :string [:vector :string]]]])
+
+(def axiom-report-schema
+  "Concrete SIO/blackboard schema for the complete Axiom/TBox report. Every
+   collection and leaf is typed so delegate validation catches malformed output
+   without erasing the deliberately tolerant extra fields on report entries."
+  [:map {:closed false}
+   [:ontology-id :uuid]
+   [:candidates-considered :int]
+   [:axioms-emitted [:vector emitted-axiom-schema]]
+   [:axioms-emitted-count :int]
+   [:axioms-ungrounded [:vector surfaced-axiom-schema]]
+   [:axioms-unsupported [:vector surfaced-axiom-schema]]
+   [:axioms-rejected [:vector rejected-axiom-schema]]
    ;; the axioms READ BACK from the projection (discipline 7 — proof they LANDED)
-   [:axioms-read-back {:optional true} :any]])
+   [:axioms-read-back [:maybe axiom-projection-schema]]])
 
 ;; =============================================================================
 ;; Kind normalization — REUSE the V07 vocabulary tables (no fork, discipline 8)
@@ -589,12 +634,12 @@
   (let [nm (axiom-tbox-subbehavior-name)]
     (dsl/workflow nm
       (dsl/blackboard {;; public :reads — the granted scope + EB3's candidate axioms
-                       :ontology-id :any
+                       :ontology-id :uuid
                        ;; tolerate the `{:axioms [...]}` wrapper (the EB3 write
                        ;; shape) — closed false so any candidate fields pass.
-                       :candidate-axioms [:map {:closed false}]
+                       :candidate-axioms model/candidate-axioms-schema
                        ;; the EB3 model-spec (optional) — deepens grounding.
-                       :model-spec [:maybe [:map {:closed false}]]
+                       :model-spec [:maybe model/model-spec-contract-schema]
                        ;; public :write — the emission report
                        axiom-report-key axiom-report-schema})
       (dsl/sequence "axiom-tbox-root"

@@ -32,7 +32,7 @@
             [ai.obney.orc.ontology.test-helpers :as h]
             [ai.obney.orc.orc-service.core.rlm-sandbox :as rlm-sandbox]
             [ai.obney.orc.orc-service.core.sandbox-tools :as st]
-            [dscloj.core :as dscloj]
+            [ai.obney.orc.llm.interface :as llm]
             [clojure.string :as str]
             [clojure.pprint :as pp]))
 
@@ -144,7 +144,7 @@
                 module {:inputs [{:name :prompt :spec :any :description "Task"}]
                         :outputs [{:name :code :spec :any :description "next form"}]
                         :instructions prompt}
-                code-resp (dscloj/predict (keyword "openrouter" model)
+                code-resp (llm/predict (keyword "openrouter" model)
                                           module {:prompt prompt}
                                           {:validate? false :with-metadata? true})
                 code (or (:code (:outputs code-resp)) (:code code-resp))

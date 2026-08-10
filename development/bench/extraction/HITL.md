@@ -204,6 +204,6 @@ future contributor can pick them up cleanly:
 
 - **HITL-6 — Live judge wire-up**. The harness uses
   `always-pass-judge` for CQ verdicts that aren't Layer-1-shaped. A
-  live-verify variant should wire `dscloj/predict` against
+  live-verify variant should wire `llm/predict` against
   `cq-runner-judge-prompt-template` (OpenRouter) — same posture as the
   existing bench `runner.clj`.

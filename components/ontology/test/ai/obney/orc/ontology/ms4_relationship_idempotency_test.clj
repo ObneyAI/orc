@@ -46,7 +46,14 @@
                       (cmd/ontology-create-relationship
                        (assoc c :command body)))))
 
+(defn- ensure-ontology! [ctx oid]
+  (ontology/create-ontology!
+   ctx {:command/id oid
+        :name (str "MS-4 fixture " oid)
+        :scope :custom}))
+
 (defn- seed-pair! [ctx a-uri b-uri]
+  (ensure-ontology! ctx ontology-id)
   (create-concept! ctx {:ontology-id ontology-id :uri a-uri :label "A"
                         :description "Concept A" :scope :custom})
   (create-concept! ctx {:ontology-id ontology-id :uri b-uri :label "B"
@@ -56,39 +63,40 @@
 ;; Cycle 1 — re-landing the SAME triple merges (never appends)
 ;; =============================================================================
 
-(deftest re-landed-relationship-projects-once-with-unioned-metadata
-  (testing "Landing the same [source predicate target] twice (the retry shape —
-            each landing mints a fresh :relationship-id) projects exactly ONE
-            relationship record; the second landing's evidence/properties UNION
-            in (the concepts* precedent), never a duplicate record."
+(deftest duplicate-semantic-relationship-is-rejected-without-changing-the-projection
+  (testing "A fresh command for an existing [source predicate target] identity is
+            rejected at the command boundary. The projection stays unchanged;
+            historical duplicate events are still merged by the projection test
+            below."
     (h/with-test-context [ctx]
       (seed-pair! ctx "ex:A" "ex:B")
-      (create-relationship!
-       ctx {:ontology-id ontology-id
-            :source-uri "ex:A" :target-uri "ex:B" :predicate "owl:causes"
-            :confidence-class :extracted
-            :evidence [{:source "doc:1" :quote "first landing"}]
-            :properties {:first "landing"}})
-      ;; the retry — same triple, new relationship-id, new metadata
-      (create-relationship!
-       ctx {:ontology-id ontology-id
-            :source-uri "ex:A" :target-uri "ex:B" :predicate "owl:causes"
-            :confidence-class :extracted
-            :evidence [{:source "doc:2" :quote "second landing"}]
-            :properties {:second "landing"}})
-      (let [rels (filterv #(and (= "ex:A" (:source-uri %))
+      (let [_first (create-relationship!
+                    ctx {:ontology-id ontology-id
+                         :source-uri "ex:A" :target-uri "ex:B" :predicate "owl:causes"
+                         :confidence-class :extracted
+                         :evidence [{:source "doc:1" :quote "first landing"}]
+                         :properties {:first "landing"}})
+            duplicate (create-relationship!
+                       ctx {:ontology-id ontology-id
+                            :source-uri "ex:A" :target-uri "ex:B" :predicate "owl:causes"
+                            :confidence-class :extracted
+                            :evidence [{:source "doc:2" :quote "second landing"}]
+                            :properties {:second "landing"}})
+            rels (filterv #(and (= "ex:A" (:source-uri %))
                                 (= "ex:B" (:target-uri %))
                                 (= "owl:causes" (:predicate %)))
                           (rm/get-relationships ctx))]
+        (is (= :cognitect.anomalies/conflict
+               (:cognitect.anomalies/category duplicate))
+            "a fresh command cannot mutate an existing semantic identity")
         (is (= 1 (count rels))
-            "the identity triple projects exactly ONCE (retry merges, never appends)")
+            "the rejected duplicate emits no second projected record")
         (let [rel (first rels)]
-          (is (= #{{:source "doc:1" :quote "first landing"}
-                   {:source "doc:2" :quote "second landing"}}
-                 (set (:evidence rel)))
-              "evidence from BOTH landings unions in (nothing dropped)")
-          (is (= {:first "landing" :second "landing"} (:properties rel))
-              "properties from both landings merge")
+          (is (= [{:source "doc:1" :quote "first landing"}]
+                 (:evidence rel))
+              "the rejected command does not mutate evidence")
+          (is (= {:first "landing"} (:properties rel))
+              "the rejected command does not mutate properties")
           (is (= ontology-id (:ontology-id rel)))
           (is (some? (:relationship-id rel))
               "the record still carries a relationship-id"))))))
@@ -194,6 +202,7 @@
     (h/with-test-context [ctx*]
       (let [ctx (assoc ctx* :command-registry (cp/global-command-registry))
             oid (random-uuid)
+            _ontology (ensure-ontology! ctx oid)
             first-stub (ontology/compile-discovery-source! ctx oid discovery-output)
             ;; the retry — the exact same drafts land again
             second-stub (ontology/compile-discovery-source! ctx oid discovery-output)]
@@ -216,6 +225,7 @@
     (h/with-test-context [ctx*]
       (let [ctx (assoc ctx* :command-registry (cp/global-command-registry))
             oid (random-uuid)
+            _ontology (ensure-ontology! ctx oid)
             _ (ontology/compile-discovery-source! ctx oid discovery-output)
             enriched (update discovery-output :emitted-relationships conj
                              {:source-uri "ex:Occupation" :target-uri "ex:Program"

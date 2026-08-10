@@ -68,12 +68,14 @@
                                :scope :custom))))))
 
 (defn- seed-relationship!
-  [ctx source-uri predicate target-uri]
+  [ctx source-ontology-id source-uri predicate target-ontology-id target-uri]
   (h/run-and-apply! ctx
                     (fn [c]
                       (cmd/ontology-create-relationship
                        (assoc c :command
-                              {:source-uri source-uri
+                              {:source-ontology-id source-ontology-id
+                               :source-uri source-uri
+                               :target-ontology-id target-ontology-id
                                :target-uri target-uri
                                :predicate predicate
                                :properties {}})))))
@@ -97,9 +99,12 @@
                        ["concept:engagement" "Engagement"]]]
     (seed-concept! ctx ontology-a-id uri label))
   ;; Section A internal hierarchy
-  (seed-relationship! ctx "concept:term" "skos:broader" "concept:lexicon")
-  (seed-relationship! ctx "concept:rule" "skos:broader" "concept:lexicon")
-  (seed-relationship! ctx "concept:correction" "skos:related" "concept:term")
+  (seed-relationship! ctx ontology-a-id "concept:term" "skos:broader"
+                      ontology-a-id "concept:lexicon")
+  (seed-relationship! ctx ontology-a-id "concept:rule" "skos:broader"
+                      ontology-a-id "concept:lexicon")
+  (seed-relationship! ctx ontology-a-id "concept:correction" "skos:related"
+                      ontology-a-id "concept:term")
 
   ;; Section B — note B writes concept:rule SECOND so it wins the
   ;; URI-keyed projection. This is the silent-collision shape the
@@ -114,13 +119,16 @@
                        ["concept:outcome" "Outcome"]]]
     (seed-concept! ctx ontology-b-id uri label))
   ;; Section B internal hierarchy
-  (seed-relationship! ctx "concept:program" "skos:broader" "concept:taxonomy")
-  (seed-relationship! ctx "concept:rule" "skos:broader" "concept:taxonomy")
+  (seed-relationship! ctx ontology-b-id "concept:program" "skos:broader"
+                      ontology-b-id "concept:taxonomy")
+  (seed-relationship! ctx ontology-b-id "concept:rule" "skos:broader"
+                      ontology-b-id "concept:taxonomy")
 
   ;; THE cross-section :related edge — A's :lexicon related to B's
   ;; :taxonomy. Today, this is what makes scoped BFS leak across
   ;; sections.
-  (seed-relationship! ctx "concept:lexicon" "skos:related" "concept:taxonomy"))
+  (seed-relationship! ctx ontology-a-id "concept:lexicon" "skos:related"
+                      ontology-b-id "concept:taxonomy"))
 
 ;; =============================================================================
 ;; Acceptance test 1 — adversarial BFS leak (scoped never returns

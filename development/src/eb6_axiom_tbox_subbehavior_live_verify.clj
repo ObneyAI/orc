@@ -115,7 +115,7 @@
                   :cache cache
                   :tenant-id (random-uuid)
                   :provider :openrouter
-                  :dscloj-provider :openrouter
+                  :llm-provider :openrouter
                   :command-registry (cp/global-command-registry)
                   :query-registry (qp/global-query-registry)
                   :event-pubsub ps
@@ -221,7 +221,7 @@
   (let [sub-id (eb6/register-axiom-tbox-subbehavior! ctx {})
         registry-match? (= sub-id (eb6/axiom-tbox-sheet-id-for))
         central-def (dsl/workflow "eb6/central-axiom-tbox@v1"
-                      (dsl/blackboard {:ontology-id :any
+                      (dsl/blackboard {:ontology-id :uuid
                                        :candidate-axioms [:map {:closed false}]
                                        :model-spec [:maybe [:map {:closed false}]]
                                        :axiom-report eb6/axiom-report-schema})
@@ -257,6 +257,11 @@
 (defn run-once! [ctx {:keys [model]}]
   (let [model (or model default-model)
         ontology-id (random-uuid)
+        _ (ontology/create-ontology!
+           ctx {:command/id ontology-id
+                :name "EB6 live verification ontology"
+                :description "Axiom/TBox harness working graph"
+                :scope :custom})
         _ (println "\n--- Stage 1: EB4 extract over the REAL CSV → land the graph ---")
         stage1 (extract-and-land! ctx {:model model :ontology-id ontology-id
                                        :source csv-source :model-spec csv-model-spec})

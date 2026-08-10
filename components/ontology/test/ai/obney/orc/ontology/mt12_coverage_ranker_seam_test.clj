@@ -13,7 +13,7 @@
        `:llm` executor renders + parses it into real Clojure data across `:delegate`
        rather than a raw string. Asserted via `executor/malli-schema->description`
        rendering the enum as \"one of: high, medium, low\" and `:serves-cqs` as
-       \"list of integer\" — the exact concrete rendering that makes DSCloj parse.
+       \"list of integer\" — the exact concrete rendering that makes SIO parse.
      - The delegate seam THREADS the runtime `:competency-questions` into the ranker
        sheet inputs (+ `:reads` + `:bb-schema`), reads back the coverage MAP
        (`:container-coverage`, NOT the old flat name vector), and passes `:cqs` to
@@ -38,7 +38,7 @@
   (testing "MT-11 lesson: executor/malli-schema->description renders the coverage
             schema's :relevance enum as the EXACT allowed strings (\"one of: high,
             medium, low\") — NOT \"any value\" — the concrete rendering that tells the
-            model what to emit and is what fixes the DSCloj parse (a bare keyword /
+            model what to emit and is what fixes the SIO parse (a bare keyword /
             :any would render \"any value\" and the field would arrive as raw text)."
     (let [rendered (executor/malli-schema->description ce/container-coverage-schema)]
       (is (str/includes? rendered "one of: high, medium, low")

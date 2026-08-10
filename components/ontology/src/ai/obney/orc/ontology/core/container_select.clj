@@ -182,12 +182,14 @@
    selection seam to the Extract orchestrator. Each entry is the ORIGINAL container
    map (carrying the medium-specific `:name`/`:path`/`:sheet` addressing the
    per-container child tick needs) MERGED with MT-1's `:shape` + `:roles` tags
-   (carried forward for MT-3). `{:closed false}` + `:any` leaves tolerate the
-   per-medium container shape."
+   (carried forward for MT-3). `{:closed false}` tolerates extra per-medium
+   addressing fields while the shared fields remain concrete."
   [:vector [:map {:closed false}
-            [:name {:optional true} :any]
-            [:shape {:optional true} :any]
-            [:roles {:optional true} :any]]])
+            [:name {:optional true} :string]
+            [:shape {:optional true} :keyword]
+            [:roles {:optional true}
+             [:map {:closed false}
+              [:key {:optional true} :string]]]]])
 
 ;; ---------------------------------------------------------------------------
 ;; The INJECTED capabilities — default to the uniform container contract, faked in

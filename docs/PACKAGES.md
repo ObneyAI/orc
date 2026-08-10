@@ -52,7 +52,7 @@ The Layer-0 engine. Behavior-tree DSL (`workflow`, `sequence`, `parallel`,
 synchronous + streaming execution, idempotent recovery of abandoned leaf
 frontiers, bounded failure-isolated telemetry export, event-sourced sheets,
 versioning, and the generic file-store contract. Its runtime dependencies include the LLM-call
-layer (DSCloj), structured logging (mulog), a safe Clojure interpreter (sci),
+layer (ORC's SIO-backed `llm` component), structured logging (mulog), a safe Clojure interpreter (sci),
 and Nippy value encoding. No model loading.
 
 Canonical values remain inline by default. The engine includes the generic
@@ -96,15 +96,19 @@ obneyai/orc-gepa {:git/url "https://github.com/ObneyAI/orc.git"
 
 The engine plus the general-purpose ontology: an event-sourced concept graph,
 DJL embeddings (in-JVM, `all-MiniLM-L6-v2` by default, any HuggingFace
-sentence-transformer via `:model-id`), the evolutionary builder (ingest
-CSV/JSON/SQL/text), and the self-improving loop's write-side (consolidator,
-Living Descriptions, classifier). Retrieval runs on **graph BFS + DJL
+sentence-transformer via `:model-id`), a supported custom graph lifecycle, the
+evolutionary builder (ingest CSV/JSON/SQL/text or deterministic N-Triples RDF),
+and the self-improving loop's write-side (consolidator, Living Descriptions,
+classifier). Retrieval runs on **graph BFS + DJL
 embeddings**. ColBERT is resolved lazily; add `orc-colbert` for the
 third signal.
 
 Every evolutionary public read is tenant-scoped through the caller context,
 including source/concept/history/statistics queries. Learned descriptions and
 source extractions retain model provenance when model evidence is available.
+The public lifecycle API creates empty ontologies, validates concept/update/relationship
+mutations, returns stable identities, and supports command-ID retry reconciliation.
+`evolve` can add registered sources to those manually created ontologies.
 
 ```clojure
 obneyai/orc-ontology {:git/url "https://github.com/ObneyAI/orc.git"

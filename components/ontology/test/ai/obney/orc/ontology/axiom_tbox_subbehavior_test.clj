@@ -58,7 +58,8 @@
 
 (defn- create-relationship! [ctx s p t]
   (h/run-and-apply! ctx (fn [c] (cmd/ontology-create-relationship
-                                 (assoc c :command {:source-uri s :target-uri t
+                                 (assoc c :command {:ontology-id ontology-id
+                                                    :source-uri s :target-uri t
                                                     :predicate p :properties {}})))))
 
 (defn- seed-graph! [ctx]

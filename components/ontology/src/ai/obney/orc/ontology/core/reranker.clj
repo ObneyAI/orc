@@ -111,6 +111,26 @@ per input candidate.")
    This default is about correctness/determinism/decoupling, not speed."
   "qwen/qwen3.5-flash-02-23")
 
+(def ^:private candidate-schema
+  [:map
+   [:content :string]
+   ;; ColBERT implementations may surface any JVM Number subtype. This is an
+   ;; input contract, not a demand that retrieval coerce every score to Double.
+   [:score number?]
+   [:document-id :string]
+   ;; RR-3 deliberately sends capped child candidates with only
+   ;; content/score/document-id. Metadata is therefore optional at this
+   ;; provider boundary even though full parent candidates retain it.
+   [:document-metadata {:optional true}
+    [:map
+     [:granularity :keyword]
+     [:target-id [:or :string :uuid]]
+     [:confidence {:optional true} number?]
+     [:last-update {:optional true} :string]]]
+   [:avoid-when {:optional true} [:vector :string]]
+   [:strengths {:optional true} [:vector ontology-schemas/principle-entry]]
+   [:weaknesses {:optional true} [:vector ontology-schemas/principle-entry]]])
+
 (defn- reranker-workflow-name
   "The workflow's sheet-identity is deterministic from its NAME
    (orc-service `build-workflow!` derives a v5-UUID sheet-id from the
@@ -148,7 +168,7 @@ per input candidate.")
     (orc/blackboard
       {:query         :string
        :intent        :string
-       :candidates    [:vector :map]
+       :candidates    [:vector candidate-schema]
        :reranked-json :string})
 
     (orc/llm "rerank"
@@ -164,7 +184,7 @@ per input candidate.")
       ;; Empirically with gemini-3-flash-preview: a single-:writes
       ;; string output asking for a free-form JSON payload triggers
       ;; the LLM to skip the [[ ## reranked-json ## ]] marker and emit
-      ;; bare JSON. dscloj's marker-parser then returns nil, the
+      ;; bare JSON. llm's marker-parser then returns nil, the
       ;; executor's outputs-have-nil retry path exhausts, and the
       ;; workflow succeeds with nil outputs. Function-calling tools
       ;; avoid that brittleness — the model is structurally compelled
@@ -299,7 +319,7 @@ per input candidate.")
    :timeout-fallback stamp).
 
    Args:
-     ctx        — context with :event-store / :dscloj-provider
+     ctx        — context with :event-store / :llm-provider
      opts       — {:query :intent :candidates :model}
        :query       — original NL query string
        :intent      — caller's goal/context string

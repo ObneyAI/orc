@@ -86,7 +86,7 @@
                   :cache cache
                   :tenant-id (random-uuid)
                   :provider :openrouter
-                  :dscloj-provider :openrouter
+                  :llm-provider :openrouter
                   :command-registry (cp/global-command-registry)
                   :query-registry (qp/global-query-registry)
                   :event-pubsub ps
@@ -477,7 +477,7 @@
             ;; shared vocabulary so each source's Model names its types FREELY — the
             ;; pre-GC-6 fragmentation. Threaded vocab is the GC-6 GREEN path.
             vocab (when-not no-vocab? (:vocabulary synth-r))
-            ;; TOLERANT read of the model-spec's :entity-types. The :llm-node DSCloj
+            ;; TOLERANT read of the model-spec's :entity-types. The :llm-node ORC LLM
             ;; parse of a [:vector [:map …]] flattened field is INTERMITTENT for this
             ;; model — the SAME spec may arrive as parsed Clojure data OR as an
             ;; un-parsed EDN STRING (a pre-existing C1-class behavior the model-spec

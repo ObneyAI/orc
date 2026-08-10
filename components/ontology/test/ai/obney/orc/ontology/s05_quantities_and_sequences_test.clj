@@ -56,7 +56,8 @@
                     (fn [c]
                       (cmd/ontology-create-relationship
                        (assoc c :command
-                              {:source-uri source-uri
+                              {:ontology-id ontology-id
+                               :source-uri source-uri
                                :target-uri target-uri
                                :predicate predicate
                                :properties {}})))))

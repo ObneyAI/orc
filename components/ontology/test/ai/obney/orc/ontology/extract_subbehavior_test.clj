@@ -1098,6 +1098,19 @@
   `(let [~sym (make-grain-ctx)]
      (try ~@body (finally (stop-grain-ctx ~sym)))))
 
+(defn- create-test-ontology! [ctx]
+  (:ontology-id
+   (ontology/create-ontology!
+    ctx {:name (str "Extract fixture " (random-uuid))
+         :scope :custom})))
+
+(defn- lifecycle-ready-drafts [drafts]
+  (mapv (fn [draft]
+          (cond-> draft
+            (not (:description draft))
+            (assoc :description (str (:label draft) " fixture concept"))))
+        drafts))
+
 ;; ---- The cross-container edges LAND as graph edges (read the projection back) ----
 
 (deftest cross-container-edges-land-and-read-back-from-projection-test
@@ -1105,7 +1118,7 @@
             LAND as graph edges read back from the projection (#7) — within-source
             multi-hop path: A → B → C joined by a shared key across 3 containers"
     (with-grain-ctx [ctx]
-      (let [oid (random-uuid)
+      (let [oid (create-test-ontology! ctx)
             ;; 3 containers, DIFFERENT-typed entities sharing a join key "K1".
             ;; A→B→C is the within-source multi-hop traversal.
             a [{:container "ca" :concept-drafts
@@ -1121,7 +1134,8 @@
                        "cb" [{:from "cb.link" :to "cc.link" :via "link"}]
                        []))
             out (extract/cross-container-relationship-drafts (concat a b c) rel-fn)
-            concept-drafts (vec (mapcat :concept-drafts (concat a b c)))
+            concept-drafts (lifecycle-ready-drafts
+                            (vec (mapcat :concept-drafts (concat a b c))))
             rel-drafts (:relationship-drafts out)]
         (is (>= (count rel-drafts) 2)
             "≥2 cross-container edges authored (ca→cb and cb→cc) for the multi-hop chain")
@@ -1218,10 +1232,11 @@
       (with-grain-ctx [ctx]
         (let [{:keys [results relations-fn a-table b-table via a-count b-count]}
               (sqlite-uri-from-attr-concepts ipeds-db)
-              oid (random-uuid)
+              oid (create-test-ontology! ctx)
               out (extract/cross-container-relationship-drafts results relations-fn)
               rel-drafts (:relationship-drafts out)
-              concept-drafts (vec (mapcat :concept-drafts results))]
+              concept-drafts (lifecycle-ready-drafts
+                              (vec (mapcat :concept-drafts results)))]
           (println "[MC-6] live IPEDS relating" a-table "->" b-table "via" via
                    "| A-entities:" a-count "B-entities:" b-count
                    "| cross-container edges authored:" (count rel-drafts))

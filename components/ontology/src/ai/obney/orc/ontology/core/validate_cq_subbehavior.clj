@@ -56,7 +56,7 @@
    failure mode is node-type-specific to the AI executor's schema-coercion path,
    which a `:code` write does not traverse). The `:llm` DERIVE node's
    `:competency-questions` write is a CONCRETE `[:vector :string]` (the C1
-   per-field-type fix — a concrete collection spec makes DSCloj parse the field
+   per-field-type fix — a concrete collection spec makes SIO parse the field
    into real Clojure data rather than returning raw text); `:rationale` likewise.
    The verdict/graph-health writes declare STRUCTURED schemas (defense-in-depth).
 
@@ -76,6 +76,7 @@
             [ai.obney.orc.ontology.core.discovery-tree :as dt]
             [ai.obney.orc.ontology.core.cq-runner :as cqr]
             [ai.obney.orc.ontology.core.resilience :as res]
+            [ai.obney.orc.ontology.core.survey-subbehavior :as survey]
             [clojure.string :as str]))
 
 ;; =============================================================================
@@ -102,7 +103,7 @@
 (def rationale-schema
   "C1 — the CONCRETE `[:vector :string]` schema for the `:rationale` write (the
    per-CQ HITL-review rationale, parallel to `:competency-questions`). Concrete so
-   DSCloj parses it into a real vector; not gated on (surfaced for review)."
+   SIO parses it into a real vector; not gated on (surfaced for review)."
   [:vector :string])
 
 ;; =============================================================================
@@ -137,20 +138,20 @@
    across `:delegate`. `{:closed false}` + `:any` leaf values tolerate the rich
    verdict shape (evidence-uris, gaps, layer)."
   [:vector [:map {:closed false}
-            [:cq-index {:optional true} :any]
-            [:cq-text {:optional true} :any]
-            [:verdict {:optional true} :any]]])
+            [:cq-index {:optional true} :int]
+            [:cq-text {:optional true} :string]
+            [:verdict {:optional true} [:enum :pass :fail :unknown]]]])
 
 (def graph-health-schema
   "STRUCTURED Malli schema for the `:graph-health` write — the S15 graph-health
    metric map (or nil when no CQs were evaluated). `{:closed false}` + `:any` leaf
    values tolerate the metric's rich shape; `:maybe` allows the honest-nil case."
   [:maybe [:map {:closed false}
-           [:total-cqs {:optional true} :any]
-           [:pass-count {:optional true} :any]
-           [:unknown-count {:optional true} :any]
-           [:fail-count {:optional true} :any]
-           [:unknown-rate {:optional true} :any]]])
+           [:total-cqs {:optional true} :int]
+           [:pass-count {:optional true} :int]
+           [:unknown-count {:optional true} :int]
+           [:fail-count {:optional true} :int]
+           [:unknown-rate {:optional true} :double]]])
 
 (def consumer-cqs-schema
   "Schema for the optional `:consumer-cqs` override read — a vector of strings (the
@@ -162,9 +163,9 @@
   "Schema for the `:profile` read — the EB2 Survey profile(s) the CQs are grounded
    in. A SINGLE profile map OR a VECTOR of per-source profile maps (read tolerantly
    — `normalize-profiles` coerces either to a vector). `{:closed false}` + `:any`
-   leaves tolerate the DT2 value-shape variance (a profile field may be prose or a
-   structured map/vector)."
-  [:maybe :any])
+   declared Survey contract keeps either cardinality concrete."
+  [:maybe [:or survey/profile-contract-schema
+           [:vector survey/profile-contract-schema]]])
 
 ;; =============================================================================
 ;; Profile normalization — accept one profile map OR a vector of profile maps
@@ -426,17 +427,19 @@
 
 (defn gate-code
   "The GATE `:code` node `:fn`. Receives the code-node calling convention
-   (`{:inputs {:ontology-id … :judge-fn <optional>}}`). Reuses `run-gate!` (the S15
+   (`{:inputs {:ontology-id …}}`). Reuses `run-gate!` (the S15
    `evaluate-cqs!` retrieve-then-judge runner) and writes the public `:cq-verdict`
    (per-CQ latest verdicts, read back from the projection — #7) + `:graph-health`
    (the S15 metric). Both are native Clojure (a `:code`-node output) → they cross
    `:delegate` PARSED.
 
-   A production caller wires the real LLM judge by passing `:judge-fn` on the
-   blackboard (rendered from `cq-runner-judge-prompt-template` — the SAME
-   production prompt the S15 live verify uses)."
+   A production caller may inject the real LLM judge as a top-level execution
+   capability. Function values are deliberately excluded from the event-sourced
+   blackboard; the normal delegated path therefore surfaces the honest no-judge
+   result and the in-process production gate supplies the capability directly."
   [{:keys [inputs] :as ctx}]
-  (let [{:keys [ontology-id judge-fn]} inputs
+  (let [{:keys [ontology-id]} inputs
+        judge-fn (:judge-fn ctx)
         result (run-gate!
                 (dissoc ctx :inputs :execution-context)
                 {:ontology-id ontology-id
@@ -497,16 +500,16 @@
      3. `:code` gate    — REUSE `evaluate-cqs!` (S15 retrieve-then-judge)
 
    Contract (the public `:reads`/`:writes`):
-     :reads  [:ontology-id :goal :profile (:consumer-cqs) (:judge-fn)]
+     :reads  [:ontology-id :goal :profile (:consumer-cqs)]
      :writes [:competency-questions :cq-verdict :graph-health]
    The internal inter-node keys (`:reasoning`, `:rationale`, `:persist-result`)
    live on the sheet blackboard between nodes. The CQ-derivation writes declare
    CONCRETE `[:vector :string]` schemas (the `:llm`-node C1 per-field-type fix);
    the verdict/graph-health writes declare STRUCTURED schemas (defense-in-depth).
 
-   `:consumer-cqs` (optional read) OVERRIDES derivation when supplied. `:judge-fn`
-   (optional read) is the real LLM judge a production caller wires into the S15
-   gate; when omitted, the S15 runner surfaces non-Layer-1 gaps honestly.
+   `:consumer-cqs` (optional read) OVERRIDES derivation when supplied. A judge
+   function is an injected execution capability, never blackboard data; when it
+   is absent, the S15 runner surfaces non-Layer-1 gaps honestly.
 
    `resilient?` (EB9, optional) wraps the failure-prone DERIVE `:llm` step in a
    `with-resilience` sub-tree: the PRIMARY derivation is gated by a SEMANTIC
@@ -561,16 +564,16 @@
       (dsl/blackboard
        (merge
         {;; public :reads — the granted scope + goal + profile(s)
-         :ontology-id :any
+         :ontology-id :uuid
          :goal :string
          :profile profile-read-schema
-         ;; optional override + judge wiring
+         ;; optional override
          :consumer-cqs consumer-cqs-schema
-         :judge-fn :any
          ;; internal inter-node keys
          :reasoning :string
          :rationale rationale-schema
-         :persist-result [:map {:closed false}]
+         :persist-result [:map {:closed false}
+                          [:status {:optional true} :keyword]]
          ;; public :writes — the derived CQs (HITL) + the gate verdict
          competency-questions-key competency-questions-schema
          cq-verdict-key cq-verdict-schema
@@ -590,7 +593,7 @@
         ;; Node 3 — GATE (REUSE evaluate-cqs! — S15 retrieve-then-judge).
         (dsl/code "gate"
           :fn "ai.obney.orc.ontology.core.validate-cq-subbehavior/gate-code"
-          :reads [:ontology-id :judge-fn]
+          :reads [:ontology-id]
           :writes [cq-verdict-key graph-health-key])))))
 
 (defn register-validate-cq-subbehavior!

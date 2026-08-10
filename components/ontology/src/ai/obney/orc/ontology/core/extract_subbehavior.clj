@@ -78,6 +78,8 @@
             [ai.obney.orc.ontology.core.container-aggregate :as cagg]
             [ai.obney.orc.ontology.core.container-shape :as cs]
             [ai.obney.orc.ontology.core.vocabulary-binding :as vb]
+            [ai.obney.orc.ontology.core.model-subbehavior :as model]
+            [ai.obney.orc.ontology.core.survey-subbehavior :as survey]
             [clojure.edn :as edn]
             [clojure.string :as str]))
 
@@ -228,16 +230,17 @@
    keeps the contract robust across `:delegate`. `{:closed false}` + `:any` leaf
    values tolerate the model-variable per-draft shape (attributes/evidence)."
   [:vector [:map {:closed false}
-            [:uri {:optional true} :any]
-            [:label {:optional true} :any]]])
+            [:uri {:optional true} :string]
+            [:label {:optional true} :string]
+            [:description {:optional true} :string]]])
 
 (def relationship-drafts-schema
   "STRUCTURED Malli schema for the `:relationship-drafts` write — a VECTOR of
    edge-draft MAPS (each carries `:source-uri` + `:target-uri` + `:predicate`)."
   [:vector [:map {:closed false}
-            [:source-uri {:optional true} :any]
-            [:target-uri {:optional true} :any]
-            [:predicate {:optional true} :any]]])
+            [:source-uri {:optional true} :string]
+            [:target-uri {:optional true} :string]
+            [:predicate {:optional true} :string]]])
 
 (def extraction-report-schema
   "STRUCTURED Malli schema for the `:extraction-report` write — the V20
@@ -245,44 +248,57 @@
    `apply-extraction-transform!`'s return minus the verbatim draft vectors
    (those are the sibling writes). `{:closed false}` tolerates extra keys."
   [:map {:closed false}
-   [:selector {:optional true} :any]
-   [:rows-streamed {:optional true} :any]
-   [:rows-ok {:optional true} :any]
-   [:rows-errored {:optional true} :any]
-   [:windows {:optional true} :any]
-   [:concept-count {:optional true} :any]
-   [:relationship-count {:optional true} :any]
+   [:selector {:optional true} [:maybe :string]]
+   [:rows-streamed {:optional true} :int]
+   [:rows-ok {:optional true} :int]
+   [:rows-errored {:optional true} :int]
+   [:windows {:optional true} :int]
+   [:concept-count {:optional true} :int]
+   [:relationship-count {:optional true} :int]
    ;; MC-6 — the cross-container relating summary (edge count + honest
    ;; unmaterialized-relation surfacing). `:any` tolerates the nested map shape.
-   [:cross-container-relations {:optional true} :any]
    ;; MT-7a — the vocabulary-binding surface: drafts EXCLUDED for a freelanced
    ;; :entity-type (`{:count n :types [<as-emitted> …]}`, plus
    ;; `:rejected-aggregation-type` when an aggregation-spec's type didn't
    ;; resolve). Present whenever a non-empty vocabulary was enforced — never a
    ;; silently-landed freelanced draft (#5).
-   [:freelanced-drafts {:optional true} :any]
    ;; MT-7b — the PER-CONTAINER vocabulary-proposal admission outcome
    ;; (`{:outcome :admitted/:snapped-to-existing/:rejected :admitted? … …}`,
    ;; the `admit-proposal` return). Present only when the AUTHOR made a
    ;; proposal.
-   [:entity-type-proposal {:optional true} :any]
    ;; MT-7b — the AGGREGATE proposal LEDGER (orchestrator-level reconciliation:
    ;; `{:proposed n :admitted […] :merged n :requires-review […] :rejected […]}`).
    ;; Present only on the aggregate report of a run where ≥1 container proposed.
-   [:vocabulary-proposals {:optional true} :any]
    ;; wide-stats URI-explosion guard — `{:distinct-uris n :distinct-keys n
    ;; :distinct-types n :exploded? bool}`. Present whenever the container's
    ;; MT-1 shape is :wide-stats and the per-row apply ran (an `:exploded? false`
    ;; entry is evidence the check RAN — never a claimed-but-not-run check).
-   [:wide-stats-guard {:optional true} :any]
    ;; W2b observation grain-conformance guard — `{:distinct-uris n
    ;; :distinct-grain-tuples n :distinct-types n :exploded? bool
    ;; :grain-equals-row? bool}`. Present whenever the container produced
    ;; observation-typed drafts and the per-row apply ran (an `:exploded? false`
    ;; entry is evidence the check RAN). `:grain-equals-row?` is a modeling-
    ;; judgment ADVISORY (observability only — never gates).
-   [:grain-guard {:optional true} :any]
-   [:errors-sample {:optional true} :any]])
+   ])
+
+(def container-schema
+  [:map {:closed false}
+   [:name {:optional true} :string]
+   [:shape {:optional true} [:or :keyword :string]]])
+
+(def source-row-schema
+  [:map-of [:or :string :keyword]
+   [:or :nil :string :boolean :int :double [:vector :string]]])
+
+(def aggregation-spec-schema
+  [:map {:closed false}
+   [:operation {:optional true} [:or :keyword :string]]])
+
+(def entity-type-proposal-schema
+  [:map {:closed false}
+   [:type {:optional true} :string]
+   [:uri-keying-fields {:optional true} [:vector :string]]
+   [:description {:optional true} :string]])
 
 ;; =============================================================================
 ;; Node 1 (`:code`) — SAMPLE real rows + their EXACT key-shape (REUSE DT4-grounding
@@ -1255,14 +1271,14 @@
       (dsl/blackboard
        (merge
         {;; :reads — the EB3 model-spec + the source descriptor + the ONE container
-         :model-spec [:map {:closed false}]
-         :source [:map {:closed false}]
-         :container [:map {:closed false}]
+         :model-spec model/model-spec-contract-schema
+         :source survey/source-descriptor-schema
+         :container container-schema
          ;; GC-9 — optional per-container window cap (the orchestrator forwards it;
          ;; absent → the APPLY :fn falls back to default-max-extract-windows).
          :max-windows [:maybe :int]
          ;; internal inter-node keys
-         :sample-rows [:vector [:map {:closed false}]]
+         :sample-rows [:vector source-row-schema]
          :reasoning :string
          :transform-source :string
          :selector [:maybe :string]
@@ -1270,13 +1286,13 @@
          ;; aggregating-transform). [:maybe …] so the per-row path (no spec) is
          ;; unchanged; {:closed false} + tolerant leaves for the model-variable shape.
          ;; A C1 string-form arrival is coerced back in the APPLY :fn (parse-aggregation-spec).
-         :aggregation-spec [:maybe [:map {:closed false}]]
+         :aggregation-spec [:maybe aggregation-spec-schema]
          ;; MT-7b — the OPTIONAL explicit vocabulary proposal ({:type …
          ;; :uri-keying-fields … :description …}). [:maybe …] so the common
          ;; no-proposal path is unchanged; a C1 string-form arrival is coerced
          ;; back in the APPLY :fn (parse-entity-type-proposal, mirroring
          ;; parse-aggregation-spec).
-         :entity-type-proposal [:maybe [:map {:closed false}]]
+         :entity-type-proposal [:maybe entity-type-proposal-schema]
          ;; EB9 — the flat intermediate-state count (observability; the gate
          ;; formerly checked it directly).
          :concept-count :int
@@ -1456,7 +1472,7 @@
   "GC-10 Fix A — coerce whatever the `:llm` Model node emitted for the model-spec's
    `:entity-types` into a clean vector of entity-type maps (MIRROR GC-6's
    `normalize-vocabulary` in `synthesize_vocab_subbehavior.clj`). The `:llm`-node
-   DSCloj parse of the `[:vector [:map …]]` `:entity-types` field is INTERMITTENT
+   SIO parse of the `[:vector [:map …]]` `:entity-types` field is INTERMITTENT
    for this model (the same C1-class fragility GC-6 defends): the SAME write may
    arrive as parsed Clojure data OR as an un-parsed EDN STRING. When it arrives as a
    STRING, the downstream `(reduce … (or (:entity-types model-spec) []))` runs over
@@ -2679,8 +2695,8 @@
     (dsl/workflow nm
       (dsl/blackboard
        {;; public :reads — the EB3 model-spec + the source descriptor
-        :model-spec [:map {:closed false}]
-        :source [:map {:closed false}]
+        :model-spec model/model-spec-contract-schema
+        :source survey/source-descriptor-schema
         ;; optional bound on how many containers to traverse (default ceiling
         ;; applies when unset). Declared so a caller can pass it in via :reads.
         :max-containers [:maybe :int]

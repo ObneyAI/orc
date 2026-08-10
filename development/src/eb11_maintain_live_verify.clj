@@ -44,7 +44,7 @@
             [ai.obney.grain.kv-store-lmdb.interface :as lmdb]
             [ai.obney.grain.read-model-processor-v2.interface :as rmp]
             [ai.obney.grain.todo-processor-v2.interface :as tp]
-            [dscloj.core :as dscloj]
+            [ai.obney.orc.llm.interface :as llm]
             [litellm.router :as litellm-router]
             [clojure.java.io :as io]
             [clojure.pprint :as pp]
@@ -81,7 +81,7 @@
              "CERT-PMP,\"Project Management Professional\",11-1021,\"General and Operations Managers\"\n")))
 
 ;; ---------------------------------------------------------------------------
-;; The real LLM judge (production S15 prompt + dscloj) — runs the gate in-process.
+;; The real LLM judge (production S15 prompt + ORC LLM) — runs the gate in-process.
 ;; ---------------------------------------------------------------------------
 
 (defn register-openrouter! [model]
@@ -99,7 +99,7 @@
                           {:name :evidence-uris :spec [:vector :string] :description "URIs used"}
                           {:name :gaps :spec [:vector :string] :description "Missing fact-kinds on unknown"}]
                 :instructions prompt}
-        result (dscloj/predict :openrouter module
+        result (llm/predict :openrouter module
                                {:request "Evaluate per the rubric above."}
                                {:validate? false :with-metadata? false})
         outputs (or (:outputs result) result)

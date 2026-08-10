@@ -66,7 +66,9 @@
    ctx {:command-result/events
         [(->event {:type :ontology/concept-updated
                    :tags #{[:ontology ontology-id] [:concept concept-id]}
-                   :body {:concept-id concept-id
+                   :body {:update-id (random-uuid)
+                          :ontology-id ontology-id
+                          :concept-id concept-id
                           :changes {:label new-label}
                           :updated-at "2026-07-17T00:00:00Z"}})]}))
 

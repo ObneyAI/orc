@@ -367,12 +367,28 @@
     ;; QUDT export branch, presence of :datatype alone (no :unit)
     ;; triggers the typed-literal branch, otherwise plain literal.
     [:attributes     {:optional true} [:map-of :keyword :any]]
+    ;; MERGE(sweep-6): ADDITIVE UNION — main's field(s) and ours were
+    ;; inserted at the same point in the same map. Neither replaces the other.
+    [:provenance {:optional true}
+     [:map
+      [:kind [:enum :human-authored :agent-authored :source-extracted :imported :system-static]]
+      [:source-reference {:optional true} :string]
+      [:created-by {:optional true} :string]
+      [:trace-id {:optional true} :uuid]]]
     [:created-at :string]]
 
    :ontology/concept-updated
    [:map
+    [:update-id :uuid]
+    [:ontology-id :uuid]
     [:concept-id :uuid]
-    [:changes [:map-of :keyword :any]]
+    [:changes
+     [:map
+      [:label {:optional true} :string]
+      [:description {:optional true} :string]
+      [:broader {:optional true} [:vector :string]]
+      [:indicators {:optional true} [:vector :string]]
+      [:attributes {:optional true} [:map-of :keyword :any]]]]
     [:updated-at :string]]
 
    ;; S04 — Ontology-level metadata for the export header.
@@ -494,6 +510,12 @@
     [:valid-to   {:optional true} :string]  ;; xsd:dateTime literal
     [:superseded-by {:optional true} :uuid] ;; relationship-id of superseding edge
     [:properties {:optional true} [:map-of :keyword :any]]
+    ;; MERGE(sweep-6): ADDITIVE UNION — main's field(s) and ours were
+    ;; inserted at the same point in the same map. Neither replaces the other.
+    [:metadata {:optional true}
+     [:map
+      [:source-reference {:optional true} :string]
+      [:trace-id {:optional true} :uuid]]]
     [:created-at :string]]
 
    ;; -------------------------------------------------------------------------
@@ -1328,7 +1350,15 @@
     [:see-also       {:optional true} [:vector :string]]
     [:is-defined-by  {:optional true} :string]
     [:model-guidance {:optional true} :string]
-    [:attributes     {:optional true} [:map-of :keyword :any]]]
+    [:attributes     {:optional true} [:map-of :keyword :any]]
+    ;; MERGE(sweep-6): ADDITIVE UNION — main's field(s) and ours were
+    ;; inserted at the same point in the same map. Neither replaces the other.
+    [:provenance {:optional true}
+     [:map
+      [:kind [:enum :human-authored :agent-authored :source-extracted :imported :system-static]]
+      [:source-reference {:optional true} :string]
+      [:created-by {:optional true} :string]
+      [:trace-id {:optional true} :uuid]]]]
 
    ;; S04 — record (or replace) the ontology-level metadata header.
    ;; Each invocation REPLACES the prior metadata (latest-wins); no
@@ -1401,6 +1431,19 @@
     [:header          {:optional true} [:vector :any]]
     [:stats           {:optional true} [:vector :any]]]
 
+
+   :ontology/update-concept
+   [:map
+    [:ontology-id :uuid]
+    [:concept-id :uuid]
+    [:changes
+     [:map
+      [:label {:optional true} :string]
+      [:description {:optional true} :string]
+      [:broader {:optional true} [:vector :string]]
+      [:indicators {:optional true} [:vector :string]]
+      [:attributes {:optional true} [:map-of :keyword :any]]]]]
+
    :ontology/create-relationship
    [:map
     ;; S06 — `:ontology-id` is recommended on new writes (the section-
@@ -1429,7 +1472,13 @@
     [:valid-from {:optional true} :string]
     [:valid-to   {:optional true} :string]
     [:superseded-by {:optional true} :uuid]
-    [:properties {:optional true} [:map-of :keyword :any]]]
+    [:properties {:optional true} [:map-of :keyword :any]]
+    ;; MERGE(sweep-6): ADDITIVE UNION — main's field(s) and ours were
+    ;; inserted at the same point in the same map. Neither replaces the other.
+    [:metadata {:optional true}
+     [:map
+      [:source-reference {:optional true} :string]
+      [:trace-id {:optional true} :uuid]]]]
 
    :ontology/initialize-static-ontology
    [:map
@@ -2106,7 +2155,13 @@
 ;; =============================================================================
 
 (defschemas queries
-  {:ontology/get-concepts
+  {:ontology/get-ontology
+   [:map [:ontology-id :uuid]]
+
+   :ontology/list-ontologies
+   [:map]
+
+   :ontology/get-concepts
    [:map
     [:ontology-id {:optional true} [:or :uuid :string]]
     [:scope {:optional true} ontology-scope]

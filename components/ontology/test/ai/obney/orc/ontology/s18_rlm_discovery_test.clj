@@ -67,6 +67,13 @@
   `(let [~sym (make-ctx)]
      (try ~@body (finally (stop-ctx ~sym)))))
 
+(defn- create-test-ontology!
+  [ctx]
+  (:ontology-id
+   (ontology/create-ontology!
+    ctx {:name (str "S18 fixture " (random-uuid))
+         :scope :custom})))
+
 ;; =============================================================================
 ;; Seed corpus mechanics
 ;; =============================================================================
@@ -251,7 +258,7 @@
             :ontology/create-concept and returns a source stub the
             S17 build! can ingest as a parse-stage no-op."
     (with-ctx [ctx]
-      (let [oid (random-uuid)
+      (let [oid (create-test-ontology! ctx)
             stub (ontology/compile-discovery-source!
                    ctx oid sample-discovery-output)]
         (is (= :inline-concepts (:type stub))
@@ -275,7 +282,7 @@
             failing the create-concept command — the S18 live-verify ingest
             finding."
     (with-ctx [ctx]
-      (let [oid (random-uuid)
+      (let [oid (create-test-ontology! ctx)
             out {:status :emitted-drafts
                  :emitted-concepts
                  [{:uri "concept:policy/employee" :label "Employee"
@@ -316,7 +323,7 @@
             This is the V02 acceptance-critical earnings carrier — the prior
             draft->command path dropped :attributes entirely."
     (with-ctx [ctx]
-      (let [oid (random-uuid)
+      (let [oid (create-test-ontology! ctx)
             out {:status :emitted-drafts
                  :emitted-concepts
                  [{:uri "cip:42.0101" :label "Psychology, General."
@@ -357,7 +364,7 @@
   (testing "The adapter emits relationship events through
             :ontology/create-relationship with evidence preserved."
     (with-ctx [ctx]
-      (let [oid (random-uuid)
+      (let [oid (create-test-ontology! ctx)
             _ (ontology/compile-discovery-source!
                 ctx oid sample-discovery-output)
             relationships (filter #(= oid (:ontology-id %))
@@ -373,7 +380,7 @@
             skip, and NO whole-source abort (one bad draft among 256k must
             not zero the landing) (Disciplines #5)."
     (with-ctx [ctx]
-      (let [oid (random-uuid)
+      (let [oid (create-test-ontology! ctx)
             bad {:status :emitted-drafts
                  :emitted-concepts [{:uri nil :label "missing uri"}]
                  :emitted-relationships []
@@ -392,7 +399,7 @@
             EXCLUDED from landing but COUNTED + SAMPLED — no silent skip,
             no whole-source abort."
     (with-ctx [ctx]
-      (let [oid (random-uuid)
+      (let [oid (create-test-ontology! ctx)
             bad {:status :emitted-drafts
                  :emitted-concepts []
                  :emitted-relationships [{:source-uri "x"
@@ -413,7 +420,7 @@
             The adapter raises explicitly so callers don't pass an
             empty / failed result through silently."
     (with-ctx [ctx]
-      (let [oid (random-uuid)
+      (let [oid (create-test-ontology! ctx)
             failed {:status :failed-at-session
                     :error "session crashed"}]
         (is (thrown-with-msg?
@@ -442,7 +449,7 @@
   (testing "A :disjointness axiom-draft routes to :ontology/assert-disjointness
             and lands in the :ontology/axioms projection (NOT skipped)."
     (with-ctx [ctx]
-      (let [oid (random-uuid)
+      (let [oid (create-test-ontology! ctx)
             out (assoc sample-discovery-output
                        :emitted-axioms
                        [{:axiom-type :disjointness
@@ -466,7 +473,7 @@
             :ontology/assert-property-characteristic and lands in the
             projection."
     (with-ctx [ctx]
-      (let [oid (random-uuid)
+      (let [oid (create-test-ontology! ctx)
             out (assoc sample-discovery-output
                        :emitted-axioms
                        [{:axiom-type :property-characteristic
@@ -485,7 +492,7 @@
 (deftest compile-discovery-source-ingests-sub-property-axiom
   (testing "A :sub-property axiom-draft routes to :ontology/assert-sub-property."
     (with-ctx [ctx]
-      (let [oid (random-uuid)
+      (let [oid (create-test-ontology! ctx)
             out (assoc sample-discovery-output
                        :emitted-axioms
                        [{:axiom-type :sub-property
@@ -501,7 +508,7 @@
 (deftest compile-discovery-source-ingests-chain-axiom
   (testing "A :chain axiom-draft routes to :ontology/assert-chain-axiom."
     (with-ctx [ctx]
-      (let [oid (random-uuid)
+      (let [oid (create-test-ontology! ctx)
             out (assoc sample-discovery-output
                        :emitted-axioms
                        [{:axiom-type :chain
@@ -520,7 +527,7 @@
             as STRINGS. Both must coerce to the keyword enums (same discipline
             as scope / confidence-class)."
     (with-ctx [ctx]
-      (let [oid (random-uuid)
+      (let [oid (create-test-ontology! ctx)
             out (assoc sample-discovery-output
                        :emitted-axioms
                        [{:axiom-type "property-characteristic"  ;; STRING type
@@ -550,7 +557,7 @@
             explicit :characteristic (the flag is encoded in the term).
             Both must route + land."
     (with-ctx [ctx]
-      (let [oid (random-uuid)
+      (let [oid (create-test-ontology! ctx)
             out (assoc sample-discovery-output
                        :emitted-axioms
                        [{:axiom-type "disjointClasses"
@@ -575,7 +582,7 @@
   (testing "OWL-standard subPropertyOf + propertyChainAxiom term names
             and their body-field synonyms route correctly."
     (with-ctx [ctx]
-      (let [oid (random-uuid)
+      (let [oid (create-test-ontology! ctx)
             out (assoc sample-discovery-output
                        :emitted-axioms
                        [{:axiom-type "subPropertyOf"
@@ -597,7 +604,7 @@
             must fail LOUDLY — no silent drop, no fabricated axiom
             (Disciplines #5)."
     (with-ctx [ctx]
-      (let [oid (random-uuid)
+      (let [oid (create-test-ontology! ctx)
             out (assoc sample-discovery-output
                        :emitted-axioms
                        [{:axiom-type :closure          ;; not a real axiom family
@@ -616,7 +623,7 @@
             [:functional :transitive :symmetric] enum must fail LOUDLY —
             never coerced to a default, never dropped."
     (with-ctx [ctx]
-      (let [oid (random-uuid)
+      (let [oid (create-test-ontology! ctx)
             out (assoc sample-discovery-output
                        :emitted-axioms
                        [{:axiom-type :property-characteristic
@@ -632,7 +639,7 @@
   (testing "Adversarial: an axiom-draft missing :axiom-type or :body raises
             ex-info — NO silent skip (Disciplines #5)."
     (with-ctx [ctx]
-      (let [oid (random-uuid)
+      (let [oid (create-test-ontology! ctx)
             no-type (assoc sample-discovery-output
                            :emitted-axioms
                            [{:body {:class-uris ["a" "b"]}}])
@@ -653,7 +660,7 @@
             (e.g. a singleton class-uris set the Malli gate refuses), the
             adapter raises rather than swallowing — root cause visible."
     (with-ctx [ctx]
-      (let [oid (random-uuid)
+      (let [oid (create-test-ontology! ctx)
             out (assoc sample-discovery-output
                        :emitted-axioms
                        [{:axiom-type :disjointness
@@ -668,7 +675,7 @@
   (testing "With no axiom-drafts, provenance reports zero emitted (and the
             old :axioms-skipped key is gone)."
     (with-ctx [ctx]
-      (let [oid (random-uuid)
+      (let [oid (create-test-ontology! ctx)
             stub (ontology/compile-discovery-source! ctx oid sample-discovery-output)]
         (is (= 0 (get-in stub [:discovery-provenance :axioms-emitted])))
         (is (not (contains? (:discovery-provenance stub) :axioms-skipped)))))))

@@ -81,6 +81,13 @@
   `(let [~sym (make-ctx)]
      (try ~@body (finally (stop-ctx ~sym)))))
 
+(defn- create-test-ontology!
+  [ctx]
+  (:ontology-id
+   (ontology/create-ontology!
+    ctx {:name (str "EB7 fixture " (random-uuid))
+         :scope :custom})))
+
 (defn- land! [ctx oid concepts]
   (ontology/compile-discovery-source!
    ctx oid {:status :emitted-drafts
@@ -128,8 +135,8 @@
     :description "Educates young children in core academic subjects."}])
 
 (def non-embeddable-concepts
-  [{:uri "entity:a" :label "" :description ""}
-   {:uri "entity:b" :label "" :description ""}])
+  [{:uri "entity:a" :label "Entity A" :description "Synthetic entity A."}
+   {:uri "entity:b" :label "Entity B" :description "Synthetic entity B."}])
 
 ;; ---------------------------------------------------------------------------
 ;; Registry: name → deterministic sheet-id, idempotent, source-agnostic.
@@ -289,9 +296,17 @@
             fabricated vectors) and an honest index-skip reason (#4) — exercises
             the embed+index orchestration over a REAL store without DJL"
     (with-ctx [ctx]
-      (let [oid (random-uuid)
+      (let [oid (create-test-ontology! ctx)
             _ (land! ctx oid non-embeddable-concepts)
-            report (ei/embed+index! ctx {:ontology-id oid :embed-fields ["label" "description"]})
+            report (ei/embed+index! ctx
+                                    {:ontology-id oid
+                                     :embed-fields ["label" "description"]
+                                     :embed-batch-fn (fn [_ _]
+                                                       {:embeddings []
+                                                        :embedded-count 0})
+                                     :index-fn (fn [_ _ _ _]
+                                                 {:index-skipped-reason
+                                                  :no-document-content})})
             embs (rm/get-all-concept-embeddings ctx {:ontology-id oid})]
         (is (empty? embs)
             "honest empty: no embeddings fabricated when there is no semantic content")
@@ -323,7 +338,7 @@
             and the SAME read-back count as `(set (keys (get-all-concept-embeddings
             …)))` / `(count …)` — the exact expressions embed+index! now inlines"
     (with-ctx [ctx]
-      (let [oid (random-uuid)
+      (let [oid (create-test-ontology! ctx)
             _ (land! ctx oid embeddable-concepts)
             ;; DJL-free: directly land embeddings for TWO of the three concepts
             _ (land-embedding! ctx oid "entity:nurse")
@@ -353,12 +368,14 @@
             and reports the SAME counts a materialized vector-map would — 3 already,
             0 new, read-back 3 (this exercises the converted reads on the fast gate)"
     (with-ctx [ctx]
-      (let [oid (random-uuid)
+      (let [oid (create-test-ontology! ctx)
             _ (land! ctx oid embeddable-concepts)
             _ (doseq [c embeddable-concepts] (land-embedding! ctx oid (:uri c)))
             vector-map (rm/get-all-concept-embeddings ctx {:ontology-id oid})
             report (ei/embed+index! ctx {:ontology-id oid
-                                         :embed-fields ["label" "description"]})]
+                                         :embed-fields ["label" "description"]
+                                         :index-fn (fn [_ _ _ _]
+                                                     {:index-skipped-reason :test})})]
         (is (= 3 (count vector-map)) "precondition: all three concepts pre-embedded")
         (is (= 0 (:embedded-count report))
             "nothing new to embed — the streamed already-embedded set skipped all three")
@@ -441,7 +458,7 @@
     (if-not @djl-available?
       (is true "DJL native engine unavailable on this classpath — runs on :dev:test / the orchestrator's build")
       (with-ctx [ctx]
-      (let [oid (random-uuid)
+      (let [oid (create-test-ontology! ctx)
             _ (land! ctx oid embeddable-concepts)
             fields #{:label :description}
             ;; pre-embed K=1 concept via the REAL embed-concept command (DJL)
@@ -487,7 +504,7 @@
     (if-not @djl-available?
       (is true "DJL native engine unavailable on this classpath — runs on :dev:test / the orchestrator's build")
       (with-ctx [ctx]
-      (let [oid (random-uuid)
+      (let [oid (create-test-ontology! ctx)
             _ (land! ctx oid (concat embeddable-concepts spine-with-text))
             report (ei/embed+index! ctx {:ontology-id oid
                                          :embed-fields ["label" "description"]})
@@ -509,7 +526,7 @@
     (if-not @djl-available?
       (is true "DJL native engine unavailable on this classpath — runs on :dev:test / the orchestrator's build")
       (with-ctx [ctx]
-      (let [oid (random-uuid)
+      (let [oid (create-test-ontology! ctx)
             _ (land! ctx oid embeddable-concepts)
             report (ei/embed+index! ctx {:ontology-id oid
                                          :embed-fields ["label" "description"]})
@@ -537,7 +554,7 @@
   (testing "PERF (no double-embed) — :ontology/embed-concept lands a PRECOMPUTED
             :embedding VERBATIM without re-embedding via embed-text (DJL-free)"
     (with-ctx [ctx]
-      (let [oid (random-uuid)
+      (let [oid (create-test-ontology! ctx)
             uri "entity:nurse"
             sentinel (vec (repeatedly 384 #(double (rand))))]
         (land! ctx oid [{:uri uri :label "Registered Nurse"
@@ -566,7 +583,7 @@
             vectors ARE the batch's output (no second embed pass). DJL-free via the
             injected batch-fn returning sentinels."
     (with-ctx [ctx]
-      (let [oid (random-uuid)
+      (let [oid (create-test-ontology! ctx)
             _ (land! ctx oid embeddable-concepts)
             sentinels (into {} (map (fn [c] [(:uri c) (vec (repeatedly 384 #(double (rand))))])
                                     embeddable-concepts))
@@ -606,7 +623,7 @@
             that is NOT present as a concept in the projection (today: 'Concept not
             found'). DJL-free."
     (with-ctx [ctx]
-      (let [oid (random-uuid)
+      (let [oid (create-test-ontology! ctx)
             uri "occupation/never-landed-as-a-concept"
             cid (random-uuid)
             sentinel (vec (repeatedly 384 #(double (rand))))

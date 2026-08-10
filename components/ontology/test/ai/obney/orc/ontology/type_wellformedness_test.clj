@@ -80,9 +80,20 @@
         (filter #(= oid (:ontology-id %)) (rm/get-concepts ctx {}))))
 
 (defn- land! [ctx oid concepts relationships]
+  (ontology/create-ontology!
+   ctx {:command/id oid
+        :name (str "Type well-formedness fixture " oid)
+        :scope :custom})
   (ontology/compile-discovery-source!
    ctx oid {:status :emitted-drafts
-            :emitted-concepts concepts
+            :emitted-concepts
+            (mapv (fn [concept]
+                    (cond-> concept
+                      (and (map? concept)
+                           (:label concept)
+                           (not (:description concept)))
+                      (assoc :description (str (:label concept) " fixture"))))
+                  concepts)
             :emitted-relationships relationships
             :emitted-axioms []
             :rlm-trace []}))

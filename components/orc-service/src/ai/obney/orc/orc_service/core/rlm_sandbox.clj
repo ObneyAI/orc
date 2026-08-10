@@ -25,7 +25,7 @@
   (:require [sci.core :as sci]
             [clojure.string :as str]
             [clojure.set]
-            [dscloj.core :as dscloj]
+            [ai.obney.orc.llm.interface :as llm]
             [malli.core :as m]
             [ai.obney.grain.event-store-v3.interface :as es]
             [ai.obney.grain.command-processor-v2.interface :as cp]
@@ -156,13 +156,13 @@
    LLM to understand variable shapes - actual data processing uses full values.
 
    U5: For inputs whose blackboard schema carries :field-type :image (or any
-   other field-type), the dscloj module's input field is given :type so that
-   dscloj's build-message-content routes the value as a multimodal content
+   other field-type), the llm module's input field is given :type so that
+   llm's build-message-content routes the value as a multimodal content
    block rather than as inline text. This is the Phase-1 mirror of
    executor.clj's build-field behavior for Phase-2 leaf nodes."
   [name opts context]
   (let [{:keys [instruction writes model reads]} opts
-        {:keys [provider blackboard sandbox-vars usage-tracker]} context
+        {:keys [provider blackboard sandbox-vars usage-tracker reserve-llm-call!]} context
         ;; Build inputs from reads - pass FULL values (no truncation)
         ;; The generated code manages chunk sizes; we don't second-guess it
         inputs (reduce (fn [acc k]
@@ -173,7 +173,7 @@
                              acc)))
                        {}
                        (or reads []))
-        ;; Build DSCloj module — U5: propagate :field-type from the blackboard
+        ;; Build ORC LLM module — U5: propagate :field-type from the blackboard
         ;; schema for each read key so vision/audio/etc. inputs get routed
         ;; as proper multimodal content blocks, not as inline text.
         module {:inputs (mapv (fn [[k _v]]
@@ -190,20 +190,25 @@
                                   :description (str "Output: " (clojure.core/name k))})
                                writes)
                 :instructions instruction}
-        ;; The :model rides through dscloj into the litellm router as a
+        ;; The :model rides through llm into the litellm router as a
         ;; per-request override.
-        dscloj-options (cond-> {:validate? false :with-metadata? true}
+        llm-options (cond-> {:validate? false :with-metadata? true}
                          model (assoc :model model))]
 
     (u/trace ::rlm-llm-primitive
       {:name name :writes writes :model model}
       (try
-        ;; :with-metadata? true ensures dscloj returns {:outputs ... :usage ...} instead of just outputs
-        (let [result (dscloj/predict provider module inputs dscloj-options)
+        (when-let [exceeded (and reserve-llm-call! (reserve-llm-call!))]
+          (throw (ex-info
+                  (str "LLM call budget exceeded: "
+                       (:current exceeded) "/" (:budget exceeded))
+                  exceeded)))
+        ;; :with-metadata? true ensures llm returns {:outputs ... :usage ...} instead of just outputs
+        (let [result (llm/predict provider module inputs llm-options)
               outputs (or (:outputs result) result)
               usage (:usage result)
               ;; Aggregate usage into tracker if provided
-              ;; Handle both snake_case (raw API) and kebab-case (dscloj normalized) keys
+              ;; Handle both snake_case (raw API) and kebab-case (llm normalized) keys
               _ (when (and usage-tracker usage)
                   (swap! usage-tracker
                          (fn [u]
@@ -295,7 +300,7 @@
    - inputs - Map of input previews (metadata only)
 
    Options:
-   - :provider - DSCloj provider keyword (e.g., :openrouter)
+   - :provider - ORC LLM provider keyword (e.g., :openrouter)
    - :blackboard - Map of key -> {:key, :schema, :value, :version}
    - :declared-writes - Vector of declared write keys for validation
    - :parent-trace-id - UUID for event tracing
@@ -336,7 +341,11 @@
   [{:keys [provider blackboard declared-writes parent-trace-id
            call-tool-fn mcp-tools browser-tools sandbox-vars usage-tracker
            recursive? event-store tenant-id cache
-           sheet-id tick-id command-registry
+           sheet-id tick-id command-registry reserve-llm-call!
+           ;; UNION, not a choice: main added `reserve-llm-call!` (the LLM
+           ;; call-budget reservation); ours are the ontology brick's granted
+           ;; capability seams. Dropping either silently disables a feature —
+           ;; main's budget accounting, or our source-access grants.
            granted-ontology-id granted-ontology-ids
            granted-source] :as context}]
   (let [;; Atom to capture final! output
@@ -354,7 +363,8 @@
         exec-context {:provider provider
                       :blackboard blackboard
                       :parent-trace-id parent-trace-id
-                      :usage-tracker usage-tracker}
+                      :usage-tracker usage-tracker
+                      :reserve-llm-call! reserve-llm-call!}
 
         ;; Build input previews for token space
         inputs-preview (build-inputs-preview blackboard)

@@ -176,7 +176,7 @@
                          {:storage-dir dir :db-name "eb9-live"
                           :map-size (* 1024 1024 1024)}))
         base-ctx {:event-store store :cache cache :tenant-id (random-uuid)
-                  :provider :openrouter :dscloj-provider :openrouter
+                  :provider :openrouter :llm-provider :openrouter
                   :command-registry (cp/global-command-registry)
                   :query-registry (qp/global-query-registry)
                   :event-pubsub ps ::cache-dir dir}

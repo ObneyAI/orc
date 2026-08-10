@@ -54,7 +54,7 @@
             [ai.obney.grain.kv-store-lmdb.interface :as lmdb]
             [ai.obney.grain.read-model-processor-v2.interface :as rmp]
             [ai.obney.grain.todo-processor-v2.interface :as tp]
-            [dscloj.core :as dscloj]
+            [ai.obney.orc.llm.interface :as llm]
             [litellm.router :as litellm-router]
             [clojure.java.io :as io]
             [clojure.edn :as edn]
@@ -132,14 +132,14 @@
                           {:name :evidence-uris :spec [:vector :string] :description "URIs used"}
                           {:name :gaps :spec [:vector :string] :description "Missing fact-kinds on unknown"}]
                 :instructions prompt}
-        result (dscloj/predict :openrouter module
+        result (llm/predict :openrouter module
                                {:request "Evaluate per the rubric above."}
                                {:validate? false :with-metadata? false})
         outputs (or (:outputs result) result)
         raw (str/trim (str/lower-case (or (:verdict outputs) "")))
         ;; ROBUST verdict parse (the harness judge is a MEASUREMENT tool, not a
         ;; production gate): the LLM may return the :verdict field with extra text
-        ;; ("pass — the evidence shows …") or dscloj's multi-field parse may drop
+        ;; ("pass — the evidence shows …") or ORC LLM's multi-field parse may drop
         ;; the marker (blank). Prefer the leading token, then a token scan; degrade
         ;; a genuinely-unmappable verdict to :unknown (the open-world-safe default)
         ;; with a VISIBLE warning + the raw outputs (never a silent swallow, never
@@ -242,7 +242,7 @@
                            ;; INC-1: reuse the RECORDED tenant so the reopened
                            ;; store projects the same tenant's events.
                            :tenant-id (or (:tenant-id reuse) (random-uuid))
-                           :provider :openrouter :dscloj-provider :openrouter
+                           :provider :openrouter :llm-provider :openrouter
                            :command-registry (cp/global-command-registry)
                            :query-registry (qp/global-query-registry)
                            :event-pubsub ps ::cache-dir dir ::store store}

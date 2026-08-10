@@ -24,7 +24,7 @@
        per-CQ :pass/:fail/:unknown (read back via `get-cq-evaluation-latest`) +
        graph-health (unknown-rate first-class).
 
-   The judge-fn is a Clojure FN VALUE (it closes over dscloj/OpenRouter), so it is
+   The judge-fn is a Clojure FN VALUE (it closes over ORC LLM/OpenRouter), so it is
    NOT routed across the `:delegate` blackboard (which is event-sourced). Two
    captures: (A) the DELEGATED sheet path (DERIVE + PERSIST cross `:delegate`; the
    gate runs with no LLM judge so it surfaces the Layer-1 + honest-no-judge
@@ -61,7 +61,7 @@
             [ai.obney.grain.read-model-processor-v2.interface :as rmp]
             [ai.obney.grain.todo-processor-v2.interface :as tp]
             [ai.obney.grain.time.interface :as time]
-            [dscloj.core :as dscloj]
+            [ai.obney.orc.llm.interface :as llm]
             [litellm.router :as litellm-router]
             [clojure.java.io :as io]
             [clojure.pprint :as pp]
@@ -125,7 +125,7 @@
    "What occupation does a given program prepare students for?"])
 
 ;; ---------------------------------------------------------------------------
-;; The real LLM judge — wires the production S15 prompt template + dscloj (the
+;; The real LLM judge — wires the production S15 prompt template + ORC LLM (the
 ;; SAME judge a production consumer wires; identical to the S15 live verify).
 ;; ---------------------------------------------------------------------------
 
@@ -150,7 +150,7 @@
                           {:name :gaps :spec [:vector :string]
                            :description "Missing fact-kinds on :unknown; empty on :pass/:fail"}]
                 :instructions prompt}
-        result (dscloj/predict :openrouter module
+        result (llm/predict :openrouter module
                                {:request "Evaluate per the rubric above."}
                                {:validate? false :with-metadata? false})
         outputs (or (:outputs result) result)
@@ -204,6 +204,10 @@
         (.delete f)))))
 
 (defn- land-graph! [ctx oid]
+  (ontology/create-ontology!
+   ctx {:command/id oid
+        :name (str "EB8 live-verify " oid)
+        :scope :custom})
   (ontology/compile-discovery-source!
    ctx oid {:status :emitted-drafts
             :emitted-concepts graph-concepts
@@ -223,18 +227,17 @@
         registry-match? (= sub-id looked-up)
         central-name "eb8/central-validate-cq@v1"
         central-def (dsl/workflow central-name
-                      (dsl/blackboard {:ontology-id :any
+                      (dsl/blackboard {:ontology-id :uuid
                                        :goal :string
                                        :profile vcq/profile-read-schema
                                        :consumer-cqs vcq/consumer-cqs-schema
-                                       :judge-fn :any
                                        vcq/competency-questions-key vcq/competency-questions-schema
                                        vcq/cq-verdict-key vcq/cq-verdict-schema
                                        vcq/graph-health-key vcq/graph-health-schema})
                       (dsl/sequence "central-root"
                         (dsl/delegate "to-validate-cq"
                           :target-sheet-id (vcq/validate-cq-sheet-id-for)
-                          :reads [:ontology-id :goal :profile :consumer-cqs :judge-fn]
+                          :reads [:ontology-id :goal :profile :consumer-cqs]
                           :writes [vcq/competency-questions-key vcq/cq-verdict-key vcq/graph-health-key]
                           :timeout-ms 180000)))
         central-id (dsl/build-workflow! ctx central-def)
@@ -378,7 +381,7 @@
                "(`cq-node-prompt` derivation body, `record-competency-questions!` "
                "persist, `evaluate-cqs!` gate).\n\n"
                "## The fn-value boundary (honest split, not a mock)\n\n"
-               "The S15 judge is a Clojure FN VALUE (it closes over dscloj/OpenRouter), "
+               "The S15 judge is a Clojure FN VALUE (it closes over ORC LLM/OpenRouter), "
                "so it is NOT routed across the `:delegate` blackboard (which is "
                "event-sourced). Two real captures: **[A]** the DELEGATED sheet path "
                "(DERIVE + PERSIST cross `:delegate` end-to-end; the gate runs there "

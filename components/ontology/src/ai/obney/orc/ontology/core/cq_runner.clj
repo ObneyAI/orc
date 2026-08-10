@@ -56,7 +56,7 @@
    CQ, returns the per-CQ verdicts plus the derived graph-health
    summary. Layer-1 verdicts go through the projection; Layer-2/3
    verdicts call the supplied `:judge-fn` (default: a real LLM call
-   via dscloj/predict against the runner's configured provider).
+   via llm/predict against the runner's configured provider).
 
    The judge-fn protocol — `(fn [{:keys [question evidence]}]
    {:verdict :reasoning :evidence-uris :gaps})` — is INJECTABLE so

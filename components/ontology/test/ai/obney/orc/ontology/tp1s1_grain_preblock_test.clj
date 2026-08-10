@@ -180,6 +180,10 @@
      (try ~@body (finally (stop-ctx ~sym)))))
 
 (defn- land! [ctx oid concepts]
+  (ontology/create-ontology!
+   ctx {:command/id oid
+        :name (str "TP1-S1 fixture " oid)
+        :scope :custom})
   (ontology/compile-discovery-source!
    ctx oid {:status :emitted-drafts
             :emitted-concepts concepts :emitted-relationships []}))

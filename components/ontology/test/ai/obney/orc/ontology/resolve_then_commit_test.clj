@@ -71,6 +71,12 @@
   `(let [~sym (make-ctx)]
      (try ~@body (finally (stop-ctx ~sym)))))
 
+(defn- new-ontology! [ctx]
+  (:ontology-id
+   (ontology/create-ontology!
+    ctx {:name (str "Resolve-then-commit fixture " (random-uuid))
+         :scope :custom})))
+
 (defn- land! [ctx oid concepts rels]
   (ontology/compile-discovery-source!
    ctx oid {:status :emitted-drafts
@@ -105,7 +111,7 @@
             merges into the right target; a distinct draft mints; a same-scheme
             different-key draft mints (key IS identity — T-identity never merges)"
     (with-ctx [ctx]
-      (let [oid (random-uuid)
+      (let [oid (new-ontology! ctx)
             index (build-index ctx oid
                                [{:uri "occupation/registered-nurses" :label "Registered Nurses"
                                  :description "Nursing occupation"}])
@@ -135,7 +141,7 @@
             the second merges into the first's URI (blocked against the batch, not
             just the store)"
     (with-ctx [ctx]
-      (let [oid (random-uuid)
+      (let [oid (new-ontology! ctx)
             index (build-index ctx oid [])
             drafts [{:uri "srcA/data-scientist" :label "Data Scientist" :description "Analyzes data"}
                     {:uri "srcB/data-scientists" :label "Data Scientists" :description "Analyzes data"}]
@@ -158,7 +164,7 @@
             the resolver must never compare it against. Proves the intra-batch
             bucketing preserves the in-batch merge while dropping the O(n^2) scan."
     (with-ctx [ctx]
-      (let [oid (random-uuid)
+      (let [oid (new-ontology! ctx)
             index (build-index ctx oid [])
             ;; band-DISJOINT noise (distinct multi-word labels) sorted around the
             ;; near-match pair so a flat scan would compare the pair against all of
@@ -245,7 +251,7 @@
 
 (def batch-relationships
   [{:source-uri "src2/registered-nurse" :target-uri "program/nursing-bsn"
-    :predicate "qualified-by"}])
+    :predicate "skos:related"}])
 
 (def source-uri-sets
   [{:source :a :uris #{"occupation/registered-nurses" "occupation/civil-engineers"}}
@@ -256,16 +262,17 @@
    given `window-size` (nil → the default = one window for these small batches),
    then read the normalized final graph state back. The SL-B2 chunk-invariance
    differential compares this across window sizes."
-  ([oid seed batch rels suris window-size]
+  ([_requested-oid seed batch rels suris window-size]
    (with-ctx [ctx]
-     (land! ctx oid seed [])
-     (recon/resolve-then-commit!
-      ctx (cond-> {:ontology-id oid
-                   :concept-drafts batch
-                   :relationship-drafts rels
-                   :source-uri-sets suris}
-            window-size (assoc :window-size window-size)))
-     (graph-state ctx oid))))
+     (let [oid (new-ontology! ctx)]
+       (land! ctx oid seed [])
+       (recon/resolve-then-commit!
+        ctx (cond-> {:ontology-id oid
+                     :concept-drafts batch
+                     :relationship-drafts rels
+                     :source-uri-sets suris}
+              window-size (assoc :window-size window-size)))
+       (graph-state ctx oid)))))
 
 ;; ===========================================================================
 ;; Cycle 1 + 3 — CHUNK-INVARIANCE: a WINDOWED run is BYTE-IDENTICAL to the
@@ -305,7 +312,7 @@
             later near-match draft must merge with the EARLIER committed concept
             through the index-folded commit — an equivalence, not a duplicate."
     (with-ctx [ctx]
-      (let [oid (random-uuid)
+      (let [oid (new-ontology! ctx)
             _ (land! ctx oid seed-concepts [])
             _ (recon/resolve-then-commit!
                ctx {:ontology-id oid
@@ -337,7 +344,8 @@
           no-fail (run-rtc oid seed-concepts batch-concepts batch-relationships
                            source-uri-sets 1)]
       (with-ctx [ctx]
-        (land! ctx oid seed-concepts [])
+        (let [oid (new-ontology! ctx)]
+          (land! ctx oid seed-concepts [])
         ;; ---- crash AFTER window 1's watermark commits ----
         (let [crashed?
               (try
@@ -369,7 +377,7 @@
             (is (= (:equivalences no-fail) (:equivalences resumed))
                 "EQUIVALENCES byte-identical after resume (no lost/duplicated merges)")
             (is (= no-fail resumed)
-                "the ENTIRE normalized graph state is byte-identical to the no-failure run")))))))
+                "the ENTIRE normalized graph state is byte-identical to the no-failure run"))))))))
 
 ;; ===========================================================================
 ;; Cycle 5 — RESUME skips already-committed windows (watermark honored; no
@@ -381,7 +389,7 @@
             NOTHING — the watermark skips every committed window (+ the terminal
             commit)"
     (with-ctx [ctx]
-      (let [oid (random-uuid)
+      (let [oid (new-ontology! ctx)
             _ (land! ctx oid seed-concepts [])
             _ (recon/resolve-then-commit!
                ctx {:ontology-id oid :concept-drafts batch-concepts
@@ -411,11 +419,14 @@
             through the WINDOWED resolve-then-commit! (SL-B3 composes — each window
             lands via compile-discovery-source!), while the well-formed drafts land"
     (with-ctx [ctx]
-      (let [oid (random-uuid)
-            drafts [{:uri "occupation/151234" :label "Software Developers" :scope :custom}
+      (let [oid (new-ontology! ctx)
+            drafts [{:uri "occupation/151234" :label "Software Developers"
+                     :description "Software development occupation" :scope :custom}
                     ;; malformed — single-letter code-column type used verbatim
-                    {:uri "h/151234" :label "Bogus H artifact" :scope :custom}
-                    {:uri "program/010000" :label "Agriculture" :scope :custom}]
+                    {:uri "h/151234" :label "Bogus H artifact"
+                     :description "Malformed fixture" :scope :custom}
+                    {:uri "program/010000" :label "Agriculture"
+                     :description "Agriculture program" :scope :custom}]
             _ (recon/resolve-then-commit!
                ctx {:ontology-id oid :concept-drafts drafts
                     :relationship-drafts [] :window-size 1})
@@ -455,7 +466,7 @@
 
 (def rich-batch-rels
   [{:source-uri "src2/registered-nurse" :target-uri "skill/critical-thinking"
-    :predicate "requires"}
+    :predicate "skos:related"}
    ;; an in-batch skos:broader edge whose target is an EXISTING seed concept
    {:source-uri "occupation/data-scientists" :target-uri "skill/critical-thinking"
     :predicate "skos:broader"}])
@@ -493,7 +504,7 @@
             near-match different-URI draft is kept as its own node PLUS an S08
             equivalence — matching land-then-reconcile"
     (with-ctx [ctx]
-      (let [oid (random-uuid)
+      (let [oid (new-ontology! ctx)
             _ (land! ctx oid seed-concepts [])
             before (count (rm/get-concepts ctx {:ontology-id oid}))
             report (recon/resolve-then-commit!
@@ -530,7 +541,7 @@
             is never dirtied with un-reconciled concepts (the ADR-0005 hazard the
             inversion removes)"
     (with-ctx [ctx]
-      (let [oid (random-uuid)
+      (let [oid (new-ontology! ctx)
             _ (land! ctx oid seed-concepts [])
             before-uris (set (map :uri (rm/get-concepts ctx {:ontology-id oid})))
             ;; force a RESOLVE-phase failure by making the resolver throw (a bad
@@ -561,7 +572,7 @@
   (testing "on a successful pass the fully-resolved batch IS committed (the new
             URIs appear only AFTER commit) — the positive of the same invariant"
     (with-ctx [ctx]
-      (let [oid (random-uuid)
+      (let [oid (new-ontology! ctx)
             _ (land! ctx oid seed-concepts [])
             report (recon/resolve-then-commit!
                     ctx {:ontology-id oid
@@ -583,7 +594,7 @@
   (testing "a commit-phase error (landing anomaly) surfaces LOUDLY (throws) rather
             than reporting a false :success"
     (with-ctx [ctx]
-      (let [oid (random-uuid)
+      (let [oid (new-ontology! ctx)
             _ (land! ctx oid seed-concepts [])]
         (is (thrown? clojure.lang.ExceptionInfo
                      (with-redefs [ontology/compile-discovery-source!
@@ -613,7 +624,7 @@
             commit — keyed by the node's tick-id — matching the durable watermark
             commits one-for-one (the PW-1 watchdog's progress signal)"
     (with-ctx [ctx]
-      (let [oid (random-uuid)
+      (let [oid (new-ontology! ctx)
             tick-id (random-uuid)
             emits (atom [])
             _ (land! ctx oid seed-concepts [])]
@@ -650,8 +661,9 @@
           baseline (run-rtc oid seed-concepts batch-concepts batch-relationships
                             source-uri-sets 1)]
       (with-ctx [ctx]
-        (land! ctx oid seed-concepts [])
-        (let [emits (atom 0)]
+        (let [oid (new-ontology! ctx)
+              _ (land! ctx oid seed-concepts [])
+              emits (atom 0)]
           (with-redefs [dsl/emit-stream! (fn [& _] (swap! emits inc))]
             ;; NO :tick-id on ctx — the degrade path
             (recon/resolve-then-commit!
@@ -681,7 +693,7 @@
             exact shape the mock WOULD have merged) is KEPT at budget 0: no
             equivalence, both concepts distinct, surfaced :requires-review"
     (with-ctx [ctx]
-      (let [oid (random-uuid)
+      (let [oid (new-ontology! ctx)
             ;; camelCase word-token blocking gets the pair past T7; JW lands in
             ;; the ambiguity band → T9 (the ONLY LLM tier). Different URI schemes
             ;; (src-a / src-b) so T-identity does not fire; no numbers/negation.
@@ -773,7 +785,7 @@
             twice) — emission-level idempotency, one window. Asserted via DECODED
             store events; the DISTINCT projection set is unchanged."
     (with-ctx [ctx]
-      (let [oid (random-uuid)
+      (let [oid (new-ontology! ctx)
             _ (land! ctx oid k3-seed [])
             ;; the SAME near-match draft URI, twice, in ONE source draft set.
             _ (recon/resolve-then-commit!
@@ -799,7 +811,7 @@
             by window 0 is still 'new' to window 1). The threaded recorded? set —
             NOT the projection re-read — carries the pair across the window boundary."
     (with-ctx [ctx]
-      (let [oid (random-uuid)
+      (let [oid (new-ontology! ctx)
             _ (land! ctx oid k3-seed [])
             report (recon/resolve-then-commit!
                     ctx {:ontology-id oid
@@ -840,7 +852,7 @@
             lost, NO pair added — and the emitted EVENT count now EQUALS the
             distinct-pair count (each distinct pair recorded exactly once)."
     (with-ctx [ctx]
-      (let [oid (random-uuid)
+      (let [oid (new-ontology! ctx)
             _ (land! ctx oid k3-multi-seed [])
             _ (recon/resolve-then-commit!
                ctx {:ontology-id oid
@@ -874,7 +886,7 @@
             The load-bearing K3 fix for the MEASURED within-run mechanism (duplicate
             draft URIs) is the THREADED set (cycles 1-3); this pins resume-safety."
     (with-ctx [ctx]
-      (let [oid (random-uuid)
+      (let [oid (new-ontology! ctx)
             _ (land! ctx oid k3-multi-seed [])
             ;; sorted by :uri → w0=[src2 dup#1], w1=[src2 dup#2], w2=[srcX civil].
             drafts [k3-near-match-draft

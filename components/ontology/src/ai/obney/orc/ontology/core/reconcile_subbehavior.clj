@@ -75,6 +75,7 @@
             [ai.obney.orc.ontology.interface :as ontology]
             [ai.obney.orc.ontology.core.discovery-tree :as dt]
             [ai.obney.orc.ontology.core.identity-resolution :as idres]
+            [ai.obney.orc.ontology.core.extract-subbehavior :as extract]
             [ai.obney.orc.ontology.core.rlm-discovery :as rlm-discovery]
             [ai.obney.orc.ontology.core.deterministic-skeleton :as skeleton]
             [ai.obney.orc.ontology.core.read-models :as rm]
@@ -104,26 +105,27 @@
    contract robust across `:delegate` (the EB2/EB3/EB4 defense-in-depth — for a
    `:code` node the natural parse already crosses the seam, but the structured
    schema documents the contract + stays robust if a later AI path routes it).
-   `{:closed false}` + `:any` leaf values tolerate the reused fns' rich return
-   shapes (the entity-reconcile result, the probe entries, the attribute links)."
+   `{:closed false}` tolerates additional rich return fields while every declared
+   field has a concrete boundary type."
   [:map {:closed false}
-   [:ontology-id {:optional true} :any]
+   [:ontology-id {:optional true} :uuid]
    ;; W4 — the reconcile OUTCOME: `:success` on a landed pass,
    ;; `:failed-unverified-landing` when the landing gate tripped (nothing landed).
    ;; The delegate seam surfaces it so a failed source does not advance the manifest.
-   [:status {:optional true} :any]
+   [:status {:optional true} [:enum :success :failed-unverified-landing]]
    ;; W4 — the count of drafts that reached landing UNVERIFIED (only on the
    ;; gate-failure shape); + the audited override count on an allowed landing.
-   [:unverified {:optional true} :any]
-   [:unverified-landing-allowed {:optional true} :any]
-   [:reason {:optional true} :any]
-   [:mint-probe {:optional true} :any]
-   [:probe-coverage {:optional true} :any]
-   [:entity-reconcile {:optional true} :any]
-   [:attribute-reconcile {:optional true} :any]
-   [:landed {:optional true} :any]
-   [:dangling-edge-count {:optional true} :any]
-   [:ambiguities-surfaced {:optional true} :any]])
+   [:unverified {:optional true} :int]
+   [:unverified-landing-allowed {:optional true} :int]
+   [:reason {:optional true} [:or :keyword :string]]
+   [:dangling-edge-count {:optional true} :int]
+   [:ambiguities-surfaced {:optional true} :int]])
+
+(def source-uri-sets-schema
+  [:maybe
+   [:vector
+    [:map {:closed false}
+     [:uris {:optional true} [:set :string]]]]])
 
 ;; =============================================================================
 ;; DEEPENING 1 — CHECK-BEFORE-MINT: probe the CURRENT graph for a match BEFORE a
@@ -1251,10 +1253,10 @@
   (let [nm (reconcile-subbehavior-name)]
     (dsl/workflow nm
       (dsl/blackboard {;; public :reads — the EB4 draft set + the current-graph scope
-                       :ontology-id :any
-                       :concept-drafts [:vector [:map {:closed false}]]
-                       :relationship-drafts [:vector [:map {:closed false}]]
-                       :source-uri-sets [:maybe [:vector [:map {:closed false}]]]
+                       :ontology-id :uuid
+                       :concept-drafts extract/concept-drafts-schema
+                       :relationship-drafts extract/relationship-drafts-schema
+                       :source-uri-sets source-uri-sets-schema
                        ;; public :write — the reconcile report
                        reconcile-report-key reconcile-report-schema})
       (dsl/sequence "reconcile-root"

@@ -24,8 +24,7 @@
      - C1: the reconcile report crosses `:delegate` PARSED (a `:code`-node output);
        read back from the PARENT tick blackboard via the projection (discipline 7).
 
-   USAGE (REPL with :dev:test; the P3 ColBERT probe needs the Python ColBERT
-   bridge up for the ColBERT signal — the embedding signal works without it):
+   USAGE (REPL with :dev:test; ColBERT runs in-process on the JVM):
      (require '[eb5-reconcile-subbehavior-live-verify :as eb5])
      (def r (eb5/run-all! {}))
      (eb5/print-summary! r)
@@ -45,7 +44,6 @@
             [ai.obney.orc.ontology.core.reconcile-subbehavior :as recon]
             [ai.obney.orc.ontology.core.deterministic-skeleton :as sk]
             [ai.obney.orc.ontology.core.read-models :as rm]
-            [ai.obney.orc.colbert.interface :as colbert]
             [ai.obney.grain.command-processor-v2.interface :as cp]
             [ai.obney.grain.event-store-v3.interface :as es]
             [ai.obney.grain.query-processor.interface :as qp]
@@ -153,6 +151,11 @@
 
 (defn run-once! [ctx]
   (let [oid (random-uuid)
+        _ (ontology/create-ontology!
+           ctx {:command/id oid
+                :name "EB5 live verification ontology"
+                :description "Reconciliation harness working graph"
+                :scope :custom})
         ;; --- populate the graph with source A AND build real embeddings +
         ;;     ColBERT index (so the P3 probe has real signals to retrieve) ---
         _ (sk/build! ctx {:ontology-id oid
@@ -160,18 +163,9 @@
         _ (Thread/sleep 1500) ;; let the async embed/index processors settle
         concepts-after-a (count (rm/get-concepts ctx {:ontology-id oid}))
         idx (ontology/get-colbert-index-for-ontology ctx oid)
-        ;; WARM the Python ColBERT bridge so the P3 ColBERT signal can fire — it
-        ;; auto-starts lazily on first use and takes a few seconds. Ping once to
-        ;; trigger the spawn, then wait for it to come up (report honestly if it
-        ;; never does — the embedding signal still fires either way).
-        _ (try (colbert/ping) (catch Throwable _ nil))
-        ;; colbert/ping returns {:status "ok"} — a STRING, not :ok. Compare by name.
-        bridge-up? (loop [tries 0]
-                     (let [up? (try (= "ok" (name (or (:status (colbert/ping)) "")))
-                                    (catch Throwable _ false))]
-                       (cond up? true
-                             (>= tries 20) false
-                             :else (do (Thread/sleep 1000) (recur (inc tries))))))
+        ;; ColBERT is a pure-JVM capability; the resolved index is the readiness
+        ;; proof (there is no external bridge to ping).
+        bridge-up? (some? idx)
 
         ;; --- a STANDALONE check-before-mint probe (so we capture the real probe
         ;;     entries + scores verbatim; this is the same fn the sheet's node
@@ -186,7 +180,7 @@
         registry-match? (= sub-id looked-up)
         central-name "eb5/central-reconcile@v1"
         central-def (dsl/workflow central-name
-                      (dsl/blackboard {:ontology-id :any
+                      (dsl/blackboard {:ontology-id :uuid
                                        :concept-drafts [:vector [:map {:closed false}]]
                                        :relationship-drafts [:vector [:map {:closed false}]]
                                        :source-uri-sets [:maybe [:vector [:map {:closed false}]]]

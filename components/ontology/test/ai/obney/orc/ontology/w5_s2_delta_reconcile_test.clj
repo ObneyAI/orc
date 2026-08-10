@@ -35,6 +35,7 @@
    cls:* / peer:* / src:*)."
   (:require [clojure.test :refer [deftest testing is]]
             [ai.obney.orc.ontology.interface.schemas]
+            [ai.obney.orc.ontology.interface :as ontology]
             [ai.obney.orc.ontology.core.commands]
             [ai.obney.orc.ontology.core.read-models :as rm]
             [ai.obney.orc.ontology.core.discovery-tree :as dt]
@@ -81,6 +82,13 @@
   `(let [~sym (make-ctx)]
      (try ~@body (finally (stop-ctx ~sym)))))
 
+(defn- create-test-ontology!
+  [ctx]
+  (:ontology-id
+   (ontology/create-ontology!
+    ctx {:name (str "W5-S2 fixture " (random-uuid))
+         :scope :custom})))
+
 (defn- mint! [ctx oid {:keys [uri label description broader]
                        :or {broader []}}]
   (cp/process-command
@@ -113,7 +121,7 @@
 ;; verdicts actually matter — order-independent.
 (defn- reconcile-capturing-survivors [seed-fn params]
   (with-ctx [ctx]
-    (let [oid (random-uuid)
+    (let [oid (create-test-ontology! ctx)
           _ (seed-fn ctx oid)
           survivors (atom #{})
           orig dedup/prefilter-verdict
@@ -190,7 +198,7 @@
       (testing "the edge-sourced broader IS in the projection but NOT the index
                 (the precondition that makes hydration load-bearing)"
         (with-ctx [ctx]
-          (let [oid (random-uuid)]
+          (let [oid (create-test-ontology! ctx)]
             (seed-edge-broader-disjoint! ctx oid)
             (is (= #{"cls:x"} (:broader (rm/get-concept-by-uri
                                          ctx "entity:alpha" {:ontology-id oid})))
@@ -236,7 +244,7 @@
             re-block) is called ZERO times — only the index + point-lookup
             hydration run (the keystone O(change) win)"
     (with-ctx [ctx]
-      (let [oid (random-uuid)
+      (let [oid (create-test-ontology! ctx)
             _ (seed-edge-broader-disjoint! ctx oid)
             calls (atom 0)]
         (with-redefs [dedup/lsh-candidate-pairs
@@ -301,7 +309,7 @@
             (`dedup/lsh-candidate-pairs` IS called) — the greenfield/standalone
             contract is backward-compatible"
     (with-ctx [ctx]
-      (let [oid (random-uuid)
+      (let [oid (create-test-ontology! ctx)
             _ (seed-edge-broader-disjoint! ctx oid)
             calls (atom 0)
             orig dedup/lsh-candidate-pairs]

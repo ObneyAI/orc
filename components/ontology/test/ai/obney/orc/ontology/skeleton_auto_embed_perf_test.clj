@@ -46,6 +46,13 @@
 (defmacro with-ctx [[sym] & body]
   `(let [~sym (make-ctx)] (try ~@body (finally (stop-ctx ~sym)))))
 
+(defn- create-test-ontology!
+  [ctx]
+  (:ontology-id
+   (ontology/create-ontology!
+    ctx {:name (str "Auto-embed fixture " (random-uuid))
+         :scope :custom})))
+
 (def ^:private concepts
   [{:uri "occupation/1" :label "Occupation One" :description "Does the first kind of work."}
    {:uri "occupation/2" :label "Occupation Two" :description "Does the second kind of work."}
@@ -76,7 +83,7 @@
             through the command with identity metadata; landed vectors ARE the batch's
             output (no re-embed, no per-concept projection)"
     (with-ctx [ctx]
-      (let [oid (random-uuid)
+      (let [oid (create-test-ontology! ctx)
             _ (ontology/compile-discovery-source!
                ctx oid {:status :emitted-drafts
                         :emitted-concepts concepts :emitted-relationships []})
@@ -107,7 +114,7 @@
             :ontology/concept-embedded projection and embeds only the NEW concepts,
             so it does NOT re-embed what embed+index! already embedded (kills the 2×)"
     (with-ctx [ctx]
-      (let [oid (random-uuid)
+      (let [oid (create-test-ontology! ctx)
             _ (ontology/compile-discovery-source!
                ctx oid {:status :emitted-drafts
                         :emitted-concepts concepts :emitted-relationships []})

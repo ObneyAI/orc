@@ -3,7 +3,7 @@
 
    An output key whose DECLARED schema is a collection (:map / :map-of /
    :vector / :sequential / :set / :tuple) must NEVER land on the blackboard
-   as a raw String. DSCloj's parse-json-value lenient fallback returns the
+   as a raw String. The structured-output parser's lenient fallback returns the
    raw text when the model answers a complex-spec field with non-JSON (the
    live incident: a Clojure map literal with ;; comments — valid EDN). The
    executor now:
@@ -15,7 +15,7 @@
   (:require [ai.obney.orc.orc-service.core.executor :as executor]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
-            [dscloj.core :as dscloj]))
+            [ai.obney.orc.llm.interface :as llm]))
 
 (def test-blackboard
   {:question {:key :question :schema :string :value "Profile the source." :version 1}
@@ -33,7 +33,7 @@
 (def edn-map-response
   "The incident's shape: the model obeyed a 'Return a VALID Clojure map'
    instruction — a Clojure map literal with ;; comments. Valid EDN, not JSON,
-   so DSCloj's parse-json-value returns it as a raw String."
+   so the structured-output boundary returns it as a raw String."
   "{;; source metadata gathered upstream
  :source-name \"onet\" ;; the registered source
  :tables [\"occupation\" \"task\"]
@@ -44,10 +44,10 @@
             ;; comments) lands on the blackboard as the PARSED map — leaf
             :success, single predict call, no retry burn"
     (let [call-count (atom 0)]
-      (with-redefs [dscloj/predict
+      (with-redefs [llm/predict
                     (fn [_provider _module _inputs _options]
                       (swap! call-count inc)
-                      ;; DSCloj complex-spec lenient fallback: JSON parse threw,
+                      ;; Structured-output lenient fallback: JSON parse threw,
                       ;; the RAW STRING comes back as the field value.
                       {:outputs {:profile edn-map-response}
                        :usage {:prompt-tokens 100 :completion-tokens 60 :total-tokens 160}
@@ -69,7 +69,7 @@
             node-level :retry primitive's job)"
     (let [call-count (atom 0)
           raw "I could not build the profile map; here is a prose summary instead."]
-      (with-redefs [dscloj/predict
+      (with-redefs [llm/predict
                     (fn [_provider _module _inputs _options]
                       (swap! call-count inc)
                       {:outputs {:profile raw}
@@ -99,7 +99,7 @@
                         :instruction "Answer as text.")
             bb (assoc test-blackboard
                       :answer {:key :answer :schema :string :value nil :version 0})]
-        (with-redefs [dscloj/predict
+        (with-redefs [llm/predict
                       (fn [_provider _module _inputs _options]
                         {:outputs {:answer prose}
                          :usage {:prompt-tokens 10 :completion-tokens 5 :total-tokens 15}
@@ -112,11 +112,11 @@
             (is (nil? (:error result)))))))))
 
 (deftest json-parsed-collection-write-suffers-no-double-parse
-  (testing "when DSCloj's own JSON path already parsed the complex field (the
+  (testing "when SIO's JSON path already parsed the complex field (the
             value arrives as a map, today's happy path), the salvage layer does
             not touch it — no double-parse damage"
     (let [parsed {:source-name "onet" :tables ["occupation"] :row-count 7}]
-      (with-redefs [dscloj/predict
+      (with-redefs [llm/predict
                     (fn [_provider _module _inputs _options]
                       {:outputs {:profile parsed}
                        :usage {:prompt-tokens 10 :completion-tokens 5 :total-tokens 15}
@@ -130,7 +130,7 @@
 
 (deftest flattened-nested-collection-field-is-salvaged-in-place
   (testing "the flattening subtlety: a [:map …] write is flattened into per-field
-            DSCloj outputs, so a NESTED [:vector …] field can come back as a raw
+            structured outputs, so a NESTED [:vector …] field can come back as a raw
             String inside the reassembled map — the salvage must address it via
             :original-key + :nested-key, fixing ONLY that nested slot"
     (let [node (assoc base-node
@@ -142,10 +142,10 @@
                                       [:summary :string]
                                       [:evidence [:vector :string]]]
                              :value nil :version 0})
-          ;; DSCloj returns per-FIELD outputs for a flattened map; the vector
+          ;; The public LLM seam returns per-FIELD outputs for a flattened map; the vector
           ;; field came back as an EDN vector literal in a ```edn fence.
           evidence-raw "```edn\n[\"row 1\" ;; first hit\n \"row 2\"]\n```"]
-      (with-redefs [dscloj/predict
+      (with-redefs [llm/predict
                     (fn [_provider _module _inputs _options]
                       {:outputs {:summary "Two supporting rows found."
                                  :evidence evidence-raw}

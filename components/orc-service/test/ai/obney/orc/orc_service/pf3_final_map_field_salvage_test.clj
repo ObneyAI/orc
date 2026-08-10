@@ -29,12 +29,12 @@
    the existing loud-failure path so the node re-asks, never landing a lie.
 
    Structure mirrors `survey_map_final_salvage_test` exactly (same
-   `execute-repl-researcher-rlm` seam, same redefed `dscloj/predict`).
+   `execute-repl-researcher-rlm` seam, same redefed `llm/predict`).
 
    RED BY DESIGN: per-field expansion of a `final!` map write does not exist yet."
   (:require [clojure.test :refer [deftest testing is]]
             [ai.obney.orc.orc-service.core.executor :as executor]
-            [dscloj.core :as dscloj]))
+            [ai.obney.orc.llm.interface :as llm]))
 
 (def ^:private profile-schema
   "A closed map with per-field collection specs — the survey profile's real shape."
@@ -59,7 +59,7 @@
               :writes [:profile]
               :rlm {:recursive? false :allow-emit-tree? false}
               :max-iterations 3}]
-    (with-redefs [dscloj/predict
+    (with-redefs [llm/predict
                   (fn [_provider _module _inputs _opts]
                     {:outputs {:code (final-code profile-map)}
                      :usage {:prompt_tokens 40 :completion_tokens 20 :total_tokens 60}})]
@@ -122,7 +122,7 @@
                 :rlm {:recursive? false :allow-emit-tree? false}
                 :max-iterations 3}
           edn "{:entity-candidates [\"Institution\"] :linking-keys [\"instid\"]}"]
-      (with-redefs [dscloj/predict
+      (with-redefs [llm/predict
                     (fn [_provider _module _inputs _opts]
                       {:outputs {:code (str "(final! {:profile " (pr-str edn) "})")}
                        :usage {:prompt_tokens 40 :completion_tokens 20 :total_tokens 60}})]

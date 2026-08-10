@@ -22,13 +22,13 @@
    be the same false-green disease one level down.
 
    Structure mirrors `executor_complex_write_salvage_test` exactly — same
-   `execute-leaf` seam, same redefed `dscloj/predict`, same assertions on the
+   `execute-leaf` seam, same redefed `llm/predict`, same assertions on the
    resulting blackboard value.
 
    RED BY DESIGN: element-depth salvage does not exist yet."
   (:require [ai.obney.orc.orc-service.core.executor :as executor]
             [clojure.test :refer [deftest is testing]]
-            [dscloj.core :as dscloj]))
+            [ai.obney.orc.llm.interface :as llm]))
 
 (def test-blackboard
   {:question {:key :question :schema :string :value "Profile the source." :version 1}
@@ -55,7 +55,7 @@
 (deftest vector-of-edn-string-elements-is-salvaged-elementwise
   (testing "the incident shape: a genuine vector whose ELEMENTS are EDN text.
             PF-1's top-level check passes, so only depth-aware salvage can save it"
-    (with-redefs [dscloj/predict
+    (with-redefs [llm/predict
                   (predict-returning
                    {:sample ["{\"code\" \"15-1252.00\" \"title\" \"Software Developers\"}"
                              "{\"code\" \"29-1141.00\" \"title\" \"Registered Nurses\"}"]})]
@@ -71,7 +71,7 @@
 (deftest no-element-of-a-declared-collection-lands-as-text
   (testing "the invariant, stated as a property: nothing under a declared
             collection write may remain text once the node reports success"
-    (with-redefs [dscloj/predict
+    (with-redefs [llm/predict
                   (predict-returning
                    {:sample ["{\"a\" 1}" "{\"b\" 2}"]})]
       (let [result (executor/execute-leaf base-node test-blackboard :openrouter)]
@@ -83,7 +83,7 @@
   (testing "SALVAGE IS NOT TOLERANCE — an element that cannot be parsed into its
             declared shape must take the loud-failure path, never be silently
             dropped. Dropping is the same false-green disease one level down"
-    (with-redefs [dscloj/predict
+    (with-redefs [llm/predict
                   (predict-returning
                    {:sample ["{\"a\" 1}" "this is not a map at all"]})]
       (let [result (executor/execute-leaf base-node test-blackboard :openrouter)]
@@ -97,7 +97,7 @@
 (deftest whole-value-string-salvage-still-works
   (testing "REGRESSION GUARD — PF-1's original case (the ENTIRE value is text)
             must keep working exactly as before"
-    (with-redefs [dscloj/predict
+    (with-redefs [llm/predict
                   (predict-returning {:sample "[{\"a\" 1} {\"b\" 2}]"})]
       (let [result (executor/execute-leaf base-node test-blackboard :openrouter)
             sample (get-in result [:outputs :sample])]
@@ -108,7 +108,7 @@
 (deftest already-correct-elements-are-untouched
   (testing "REGRESSION GUARD — a well-formed answer costs nothing and is not
             re-parsed or reshaped"
-    (with-redefs [dscloj/predict
+    (with-redefs [llm/predict
                   (predict-returning {:sample [{"a" 1} {"b" 2}]})]
       (let [result (executor/execute-leaf base-node test-blackboard :openrouter)]
         (is (= :success (:status result)))

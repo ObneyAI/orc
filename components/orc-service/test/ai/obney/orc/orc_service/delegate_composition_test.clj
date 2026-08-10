@@ -62,10 +62,25 @@
 (def echo-subbehavior-name "eb1-test/echo-contract@v1")
 (def central-name "eb1-test/central-delegator@v1")
 
+(def input-contract-schema
+  [:map
+   [:goal :string]
+   [:source-kind :string]
+   [:payload
+    [:map
+     [:a :int]
+     [:b [:vector :int]]
+     [:c :string]]]])
+
+(def echoed-contract-schema
+  [:map {:closed false}
+   [:echoed-by :string]
+   [:field-count :int]])
+
 (defn- echo-subbehavior-def []
   (dsl/workflow echo-subbehavior-name
-    (dsl/blackboard {:input-contract :map
-                     :echoed-contract :map})
+    (dsl/blackboard {:input-contract input-contract-schema
+                     :echoed-contract echoed-contract-schema})
     (dsl/sequence "echo-root"
       (dsl/code "echo"
         :fn "ai.obney.orc.orc-service.delegate-composition-test/echo-transform"
@@ -74,8 +89,8 @@
 
 (defn- central-def [target-sheet-id]
   (dsl/workflow central-name
-    (dsl/blackboard {:input-contract :map
-                     :echoed-contract :map})
+    (dsl/blackboard {:input-contract input-contract-schema
+                     :echoed-contract echoed-contract-schema})
     (dsl/sequence "central-root"
       (dsl/delegate "to-echo-subbehavior"
         :target-sheet-id target-sheet-id
@@ -165,9 +180,9 @@
       (let [sub-id (dsl/build-workflow! ctx (echo-subbehavior-def))
             ;; central declares an EXTRA parent key the delegate does NOT read.
             central-def* (dsl/workflow central-name
-                           (dsl/blackboard {:input-contract :map
+                           (dsl/blackboard {:input-contract input-contract-schema
                                             :secret :string
-                                            :echoed-contract :map})
+                                            :echoed-contract echoed-contract-schema})
                            (dsl/sequence "central-root"
                              (dsl/delegate "to-echo-subbehavior"
                                :target-sheet-id (dsl/sheet-id-for-name echo-subbehavior-name)
@@ -218,7 +233,9 @@
                             :reads [:shared] :writes [:only-a]))))
             sheet-b (dsl/build-workflow! ctx
                       (dsl/workflow "iso-test/sheet-b@v1"
-                        (dsl/blackboard {:shared [:map {:closed false}] :only-b :boolean})
+                        (dsl/blackboard {:shared [:map {:closed false}
+                                                  [:marker {:optional true} :string]]
+                                         :only-b :boolean})
                         (dsl/sequence "b-root"
                           (dsl/code "b" :fn "clojure.core/identity"
                             :reads [:shared] :writes [:only-b]))))
@@ -233,7 +250,8 @@
         ;; The shared key carries each sheet's OWN schema (not the other's).
         (is (= :string (get-in bb-a [:shared :schema]))
             "sheet A's :shared keeps A's schema")
-        (is (= [:map {:closed false}] (get-in bb-b [:shared :schema]))
+        (is (= [:map {:closed false} [:marker {:optional true} :string]]
+               (get-in bb-b [:shared :schema]))
             "sheet B's :shared keeps B's schema (not poisoned by A)")
         ;; Every entry is correctly attributed to its own sheet.
         (is (= sheet-a (get-in bb-a [:shared :sheet-id])))
@@ -244,10 +262,10 @@
             survives even though the central tree declares the SAME key names —
             so a structured map write can flatten/parse across :delegate"
     (h/with-async-test-context [ctx]
-      (let [structured-schema [:map {:closed false} [:x {:optional true} :any]]
+      (let [structured-schema [:map {:closed false} [:x {:optional true} :string]]
             sub-id (dsl/build-workflow! ctx
                      (dsl/workflow "iso-test/sub@v1"
-                       (dsl/blackboard {:input-contract :map
+                       (dsl/blackboard {:input-contract input-contract-schema
                                         :echoed-contract structured-schema})
                        (dsl/sequence "sub-root"
                          (dsl/code "echo"
@@ -257,7 +275,7 @@
             ;; what poisoned the sub-sheet partition before the fix.
             central-id (dsl/build-workflow! ctx
                          (dsl/workflow "iso-test/central@v1"
-                           (dsl/blackboard {:input-contract :map
+                           (dsl/blackboard {:input-contract input-contract-schema
                                             :echoed-contract structured-schema})
                            (dsl/sequence "c-root"
                              (dsl/delegate "to-sub"
@@ -272,5 +290,5 @@
         (is (= structured-schema (get-in sub-bb [:echoed-contract :schema]))
             "the sub-sheet's structured :echoed-contract schema is intact even though
              the central tree declares the same key name (no partition poisoning)")
-        (is (= :map (get-in sub-bb [:input-contract :schema]))
+        (is (= input-contract-schema (get-in sub-bb [:input-contract :schema]))
             "the sub-sheet's :input-contract schema is intact too")))))

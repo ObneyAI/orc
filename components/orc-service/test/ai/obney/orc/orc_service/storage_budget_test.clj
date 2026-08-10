@@ -125,8 +125,8 @@
   (let [sr (h/run-and-apply! ctx (h/make-create-sheet-command :name "MapEach"))
         sheet-id (-> sr :command-result/events first :sheet-id)]
     (h/run-and-apply! ctx (h/make-declare-key-command sheet-id :items [:vector :int]))
-    (h/run-and-apply! ctx (h/make-declare-key-command sheet-id :current-item :any))
-    (h/run-and-apply! ctx (h/make-declare-key-command sheet-id :results [:vector :any]))
+    (h/run-and-apply! ctx (h/make-declare-key-command sheet-id :current-item [:or :int :string]))
+    (h/run-and-apply! ctx (h/make-declare-key-command sheet-id :results [:vector :string]))
     (let [mr (h/run-and-apply! ctx (h/make-create-node-command sheet-id :map-each))
           me-id (-> mr :command-result/events first :node-id)
           cr (h/run-and-apply! ctx (h/make-create-node-command
@@ -373,7 +373,7 @@
     ;; out. A document that is never read and never written therefore gets
     ;; stored on the way in, on the way out, and twice more inside the
     ;; trace's input/output snapshots.
-    (binding [tp-core/*default-dscloj-provider* nil]
+    (binding [tp-core/*default-llm-provider* nil]
       (h/with-async-test-context [ctx]
         (let [tree (rlm-dsl/rlm-dsl->orc-dsl [:sequence [:final {:keys [:summary]}]])
               big (apply str (repeat 20 payload-unit))

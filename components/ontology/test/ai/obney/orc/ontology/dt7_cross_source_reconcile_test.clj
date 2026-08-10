@@ -28,6 +28,7 @@
    real Grain store so the contract + the idempotency seam are pinned."
   (:require [clojure.test :refer [deftest testing is]]
             [ai.obney.orc.ontology.interface.schemas]
+            [ai.obney.orc.ontology.interface :as ontology]
             [ai.obney.orc.ontology.core.commands]
             [ai.obney.orc.ontology.core.read-models :as rm]
             [ai.obney.orc.ontology.core.discovery-tree :as dt]
@@ -72,6 +73,12 @@
 (defmacro with-ctx [[sym] & body]
   `(let [~sym (make-ctx)]
      (try ~@body (finally (stop-ctx ~sym)))))
+
+(defn- create-test-ontology! [ctx]
+  (:ontology-id
+   (ontology/create-ontology!
+    ctx {:name (str "DT7 fixture " (random-uuid))
+         :scope :custom})))
 
 (defn- mint! [ctx oid {:keys [uri label description]}]
   (cp/process-command
@@ -154,7 +161,7 @@
   (testing "Two sources minting the SAME canonical URI resolve to ONE node, and
             reconcile reports it as a cross-source link contributed by both."
     (with-ctx [ctx]
-      (let [oid (random-uuid)
+      (let [oid (create-test-ontology! ctx)
             {:keys [src-a src-b]} (seed-two-sources! ctx oid)]
         ;; code:100 already collapsed in the projection (one key).
         (is (= 1 (count (filter #(= "code:100" (:uri %))
@@ -178,7 +185,7 @@
             auto-mints the implied endpoint (0 dangling) AND surfaces the
             near-variant as an ambiguity — never silently merged or dropped."
     (with-ctx [ctx]
-      (let [oid (random-uuid)
+      (let [oid (create-test-ontology! ctx)
             {:keys [src-a src-b]} (seed-two-sources! ctx oid)
             r (dt/reconcile-graph! ctx {:ontology-id oid
                                         :source-uri-sets [{:source :a :uris src-a}
@@ -209,7 +216,7 @@
             This is the seam that makes the deferred maintain branch a clean
             later addition (it reads + reconciles against CURRENT graph state)."
     (with-ctx [ctx]
-      (let [oid (random-uuid)
+      (let [oid (create-test-ontology! ctx)
             {:keys [src-a src-b]} (seed-two-sources! ctx oid)
             sets [{:source :a :uris src-a} {:source :b :uris src-b}]
             r1 (dt/reconcile-graph! ctx {:ontology-id oid :source-uri-sets sets})
@@ -237,7 +244,7 @@
             cross-source — the maintain-aware seam proven against a pre-existing
             graph rather than a second pass of the same run."
     (with-ctx [ctx]
-      (let [oid (random-uuid)]
+      (let [oid (create-test-ontology! ctx)]
         ;; PRE-EXISTING graph (an earlier build): code:100 + occ:200 already there.
         (mint! ctx oid {:uri "code:100" :label "Program One (pre-existing)"
                         :description "Already in the graph from an earlier build"})
@@ -275,7 +282,7 @@
             command, not a forked store. The default section is a stable derived
             id, registered under the primary."
     (with-ctx [ctx]
-      (let [oid (random-uuid)]
+      (let [oid (create-test-ontology! ctx)]
         (seed-two-sources! ctx oid)
         (let [r (dt/reconcile-graph! ctx {:ontology-id oid})
               expected-section (dt/default-alignment-section-id oid)]
@@ -305,7 +312,7 @@
             0 ambiguities, 0 dangling — it does NOT fabricate anything. (The
             empty graph is a VALID input; the seam just has nothing to do.)"
     (with-ctx [ctx]
-      (let [oid (random-uuid)
+      (let [oid (create-test-ontology! ctx)
             r (dt/reconcile-graph! ctx {:ontology-id oid})]
         (is (= :ok (:status r)))
         (is (= 0 (:concepts-in-scope r)))

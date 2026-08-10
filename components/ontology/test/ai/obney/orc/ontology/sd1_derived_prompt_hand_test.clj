@@ -54,7 +54,7 @@
   (testing "every medium's prompt carries every declared description — the
             propagated suite only exercises :excel, so a per-medium special case
             would pass it while leaving csv/sql/text hand-maintained"
-    (let [descriptions (declared-descriptions survey/profile-contract-schema)]
+    (let [descriptions (declared-descriptions survey/model-profile-contract-schema)]
       (is (seq descriptions) "fixture sanity")
       (doseq [fmt media
               d descriptions]
@@ -78,23 +78,23 @@
           (is (str/includes? (survey/survey-prompt fmt) sentinel)
               (str "a schema edit does not reach the " fmt " prompt")))))))
 
-(deftest removing-a-declared-field-removes-it-from-the-instruction
+(deftest removing-a-model-authored-field-removes-it-from-the-instruction
   (testing "derivation in the NEGATIVE direction: drop a field from the schema and
             its text must leave the prompt. Hand-maintained text cannot do this —
             it would linger, instructing the model about a key that no longer
             exists"
-    (let [sample-description
+    (let [scope-description
           (->> (drop 2 survey/profile-contract-schema)
-               (filter #(and (vector? %) (= :sample (first %))))
+               (filter #(and (vector? %) (= :scope-fields (first %))))
                (mapcat #(->> (tree-seq coll? seq %) (filter map?) (keep :description)))
                (first))
-          without-sample (vec (remove #(and (vector? %) (= :sample (first %)))
-                                      survey/profile-contract-schema))]
-      (is (string? sample-description) "fixture sanity: :sample declares a description")
-      (is (str/includes? (survey/survey-prompt :csv) sample-description)
+          without-scope (vec (remove #(and (vector? %) (= :scope-fields (first %)))
+                                     survey/profile-contract-schema))]
+      (is (string? scope-description) "fixture sanity: :scope-fields declares a description")
+      (is (str/includes? (survey/survey-prompt :csv) scope-description)
           "baseline: the declared description is present while the field is declared")
-      (with-redefs [survey/profile-contract-schema without-sample]
-        (is (not (str/includes? (survey/survey-prompt :csv) sample-description))
+      (with-redefs [survey/profile-contract-schema without-scope]
+        (is (not (str/includes? (survey/survey-prompt :csv) scope-description))
             "the dropped field's instruction text is gone with it")))))
 
 (deftest the-derived-prompt-stays-a-sane-size

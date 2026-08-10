@@ -1156,11 +1156,11 @@
             light (fn [c] (cond-> (select-keys c [:uri :label :description :type])
                             (seq (:broader c)) (assoc :broader (vec (:broader c)))))]
         ;; seed a single-ontology graph, including a concept WITH :broader.
-        (create-concept! ctx {:ontology-id oid :uri "p:Whale" :label "Whale"
-                              :description "a whale species" :scope :custom
-                              :broader ["bio:Mammal"]})
         (create-concept! ctx {:ontology-id oid :uri "p:Organization" :label "Organization"
                               :description "a structured group" :scope :custom})
+        (create-concept! ctx {:ontology-id oid :uri "p:Whale" :label "Whale"
+                              :description "a whale species" :scope :custom
+                              :broader ["p:Organization"]})
         (create-concept! ctx {:ontology-id oid :uri "p:Organisation" :label "Organisation"
                               :description "a structured group" :scope :custom})
         (let [projected (->> (rm/get-concepts ctx {})

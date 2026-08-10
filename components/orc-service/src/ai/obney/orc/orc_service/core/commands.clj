@@ -6,7 +6,8 @@
    - Return {:command-result/events [...]} on success
    - Return cognitect anomaly on failure
    - Last write wins (no optimistic concurrency)"
-  (:require [ai.obney.orc.orc-service.core.profile :as profile]
+  (:require [ai.obney.orc.orc-service.core.blackboard-schema :as blackboard-schema]
+            [ai.obney.orc.orc-service.core.profile :as profile]
             [ai.obney.orc.orc-service.core.read-models :as rm]
             [ai.obney.orc.orc-service.core.runtime :as runtime]
             [ai.obney.orc.orc-service.core.metadata :as metadata]
@@ -45,6 +46,12 @@
           (when-let [schema (get-in snapshot [:blackboard-entries key :schema])]
             (schema-error key schema value)))
         inputs))
+
+(defn- snapshot-schema-feedback
+  [snapshot]
+  (when-let [violations (seq (blackboard-schema/schema-map-violations
+                              (:blackboard-schema snapshot)))]
+    (blackboard-schema/feedback violations)))
 
 ;; =============================================================================
 ;; Sheet Commands
@@ -436,7 +443,7 @@
 (defcommand :sheet set-node-executor
   {:authorized? authenticated?}
   "Set the executor configuration for a leaf node.
-   - :ai executor uses DSCloj with optional model selection
+   - :ai executor uses ORC LLM with optional model selection
    - :code executor runs a Clojure function
    - :tool executor directly invokes a tool"
   [{{:keys [sheet-id node-id executor model fn tools options tool-caller-fn]} :command
@@ -735,6 +742,12 @@
     (catch Exception _
       false)))
 
+(defn- schema-specificity-feedback
+  [key schema]
+  (when-let [violations (seq (map #(assoc % :key key)
+                                  (blackboard-schema/violations schema)))]
+    (blackboard-schema/feedback violations)))
+
 (defn- validate-against-schema
   "Validate a value against a Malli schema.
    Returns nil if valid, or an error map if invalid."
@@ -755,7 +768,8 @@
   [{{:keys [sheet-id key schema]} :command
     :as ctx}]
   (let [sheet (rm/get-sheet ctx sheet-id)
-        blackboard (rm/get-blackboard-by-key ctx sheet-id)]
+        blackboard (rm/get-blackboard-by-key ctx sheet-id)
+        specificity-feedback (schema-specificity-feedback key schema)]
     (cond
       (not sheet)
       {::anom/category ::anom/not-found
@@ -764,6 +778,11 @@
       (contains? blackboard key)
       {::anom/category ::anom/conflict
        ::anom/message (str "Key '" key "' already declared")}
+
+      specificity-feedback
+      {::anom/category ::anom/incorrect
+       ::anom/message (str "Blackboard key " (pr-str key) " is invalid: "
+                           specificity-feedback)}
 
       (not (valid-malli-schema? schema))
       {::anom/category ::anom/incorrect
@@ -784,11 +803,17 @@
   [{{:keys [sheet-id key schema]} :command
     :as ctx}]
   (let [blackboard (rm/get-blackboard-by-key ctx sheet-id)
-        entry (get blackboard key)]
+        entry (get blackboard key)
+        specificity-feedback (schema-specificity-feedback key schema)]
     (cond
       (not entry)
       {::anom/category ::anom/not-found
        ::anom/message (str "Key '" key "' not declared")}
+
+      specificity-feedback
+      {::anom/category ::anom/incorrect
+       ::anom/message (str "Blackboard key " (pr-str key) " is invalid: "
+                           specificity-feedback)}
 
       (not (valid-malli-schema? schema))
       {::anom/category ::anom/incorrect
@@ -1171,10 +1196,12 @@
    atomically with the completion event to avoid race conditions.
 
    Optional :usage carries per-node token counts from LLM calls."
-  [{{:keys [sheet-id tick-id node-id status writes write-sources write-references? duration-ms error inputs usage model
+  [{{:keys [sheet-id tick-id node-id status writes rejected-writes write-sources write-references? duration-ms error inputs usage model
             node-type completion-kind raw-response block-payload read-sources]} :command
     :as ctx}]
-  (let [;; Gap-7: when the dispatch site didn't explicitly set
+  (if (rm/is-tick-or-ancestor-cancelled? ctx tick-id)
+    {:command-result/events []}
+    (let [;; Gap-7: when the dispatch site didn't explicitly set
         ;; :completion-kind but the node is a recursive repl-researcher,
         ;; derive the kind from :status. :tree-generated marks an
         ;; intermediate Phase 1 emit-tree iteration; :success/:failure
@@ -1258,6 +1285,9 @@
                                     (assoc :write-keys (vec (distinct (concat (keys writes)
                                                                              (keys forwarded-sources))))
                                            :write-profile (profile/profile-values writes))
+                                    (seq rejected-writes)
+                                    (assoc :rejected-write-keys (vec (keys rejected-writes))
+                                           :rejected-write-profile (profile/profile-values rejected-writes))
                                     (seq forwarded-sources)
                                     (assoc :write-sources forwarded-sources)
                                     ;; No write events for this completion =>
@@ -1322,9 +1352,27 @@
                                               ;; just the node — see the schema.
                                               (seq exec-context)
                                               (assoc :exec-context exec-context)))}))
-                                writes))]
-    {:command-result/events
-     (into [] (concat bb-write-events reference-events [completion-event]))}))
+                                writes))
+        ;; Rejected values are durable trace evidence, not blackboard writes.
+        ;; They use the same configured storage policy but have no read-model
+        ;; reducer, so they can never become canonical execution state.
+        rejected-write-events
+        (mapv (fn [[k v]]
+                (->event
+                 {:type :sheet/execution-value-rejected
+                  :tags #{[:sheet sheet-id] [:tick tick-id]}
+                  :body (value-storage/prepare-write
+                         ctx
+                         (cond-> {:tick-id tick-id
+                                  :sheet-id sheet-id
+                                  :key k
+                                  :value v
+                                  :node-id node-id}
+                           (seq exec-context)
+                           (assoc :exec-context exec-context)))}))
+              rejected-writes)]
+      {:command-result/events
+       (into [] (concat bb-write-events rejected-write-events reference-events [completion-event]))})))
 
 (defcommand :sheet record-rlm-tree-node-completion
   {:authorized? authenticated?}
@@ -1390,32 +1438,36 @@
   "Mark a node execution as failed (internal command from todo processor)."
   [{{:keys [sheet-id tick-id node-id error duration-ms]} :command
     :as ctx}]
-  {:command-result/events
-   [(->event
-     {:type :sheet/node-execution-completed
-      :tags #{[:sheet sheet-id]
-              [:node node-id]
-              [:tick tick-id]}
-      :body (cond-> {:sheet-id sheet-id
-                     :tick-id tick-id
-                     :node-id node-id
-                     :status :failure}
-              error (assoc :error error)
-              duration-ms (assoc :duration-ms duration-ms))})]})
+  (if (rm/is-tick-or-ancestor-cancelled? ctx tick-id)
+    {:command-result/events []}
+    {:command-result/events
+     [(->event
+       {:type :sheet/node-execution-completed
+        :tags #{[:sheet sheet-id]
+                [:node node-id]
+                [:tick tick-id]}
+        :body (cond-> {:sheet-id sheet-id
+                       :tick-id tick-id
+                       :node-id node-id
+                       :status :failure}
+                error (assoc :error error)
+                duration-ms (assoc :duration-ms duration-ms))})]}))
 
 (defcommand :sheet cancel-tick
   {:authorized? authenticated?}
   "Cancel a running tick. Prevents further re-ticks."
   [{{:keys [sheet-id tick-id reason]} :command
     :as ctx}]
-  {:command-result/events
-   [(->event
-     {:type :sheet/tick-cancelled
-      :tags #{[:sheet sheet-id]
-              [:tick tick-id]}
-      :body {:sheet-id sheet-id
-             :tick-id tick-id
-             :reason reason}})]})
+  (if (contains? #{:completed :cancelled} (:status (rm/get-tick ctx tick-id)))
+    {:command-result/events []}
+    {:command-result/events
+     [(->event
+       {:type :sheet/tick-cancelled
+        :tags #{[:sheet sheet-id]
+                [:tick tick-id]}
+        :body {:sheet-id sheet-id
+               :tick-id tick-id
+               :reason reason}})]}))
 
 ;; =============================================================================
 ;; System Commands (called internally via cp/process-command, not via HTTP)
@@ -1434,15 +1486,18 @@
 (defcommand :sheet emit-tick-completed
   {:authorized? authenticated?}
   "System command: record that a tree tick execution has completed."
-  [{{:keys [sheet-id tick-id correlation-id root-status]} :command}]
-  {:command-result/events
-   [(->event {:type :sheet/tree-tick-completed
-              :tags (cond-> #{[:sheet sheet-id] [:tick tick-id]}
-                      correlation-id (conj [:correlation correlation-id]))
-              :body (cond-> {:sheet-id sheet-id
-                             :tick-id tick-id
-                             :root-status root-status}
-                      correlation-id (assoc :correlation-id correlation-id))})]})
+  [{{:keys [sheet-id tick-id correlation-id root-status]} :command
+    :as ctx}]
+  (if (contains? #{:completed :cancelled} (:status (rm/get-tick ctx tick-id)))
+    {:command-result/events []}
+    {:command-result/events
+     [(->event {:type :sheet/tree-tick-completed
+                :tags (cond-> #{[:sheet sheet-id] [:tick tick-id]}
+                        correlation-id (conj [:correlation correlation-id]))
+                :body (cond-> {:sheet-id sheet-id
+                               :tick-id tick-id
+                               :root-status root-status}
+                        correlation-id (assoc :correlation-id correlation-id))})]}))
 
 (defcommand :sheet store-execution-trace
   {:authorized? authenticated?}
@@ -1576,7 +1631,8 @@
   [{{:keys [sheet-id version-number]} :command
     :as ctx}]
   (let [sheet (rm/get-sheet ctx sheet-id)
-        version (rm/get-version ctx sheet-id version-number)]
+        version (rm/get-version ctx sheet-id version-number)
+        specificity-feedback (some-> version :snapshot snapshot-schema-feedback)]
     (cond
       (not sheet)
       {::anom/category ::anom/not-found
@@ -1585,6 +1641,10 @@
       (not version)
       {::anom/category ::anom/not-found
        ::anom/message (str "Version " version-number " not found")}
+
+      specificity-feedback
+      {::anom/category ::anom/incorrect
+       ::anom/message (str "Cannot restore version: " specificity-feedback)}
 
       :else
       (let [;; If draft is dirty, stash it first
@@ -1616,7 +1676,8 @@
   [{{:keys [sheet-id]} :command
     :as ctx}]
   (let [sheet (rm/get-sheet ctx sheet-id)
-        stash (rm/get-stash ctx sheet-id)]
+        stash (rm/get-stash ctx sheet-id)
+        specificity-feedback (some-> stash :snapshot snapshot-schema-feedback)]
     (cond
       (not sheet)
       {::anom/category ::anom/not-found
@@ -1625,6 +1686,10 @@
       (not stash)
       {::anom/category ::anom/not-found
        ::anom/message "No stash found"}
+
+      specificity-feedback
+      {::anom/category ::anom/incorrect
+       ::anom/message (str "Cannot restore stash: " specificity-feedback)}
 
       :else
       {:command-result/events

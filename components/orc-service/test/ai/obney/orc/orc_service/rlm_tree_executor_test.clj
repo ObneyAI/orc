@@ -5,10 +5,10 @@
    and returns results via promise. This enables two-phase RLM execution
    where Phase 1 generates the tree and Phase 2 executes it.
 
-   NOTE: Tests use dscloj-provider nil to use the mock executor,
+   NOTE: Tests use llm-provider nil to use the mock executor,
    which proves the execution flow without requiring LLM API keys."
   (:require [clojure.test :refer [deftest testing is use-fixtures]]
-            [dscloj.core :as dscloj]
+            [ai.obney.orc.llm.interface :as llm]
             [ai.obney.orc.orc-service.test-helpers :as h]
             [ai.obney.orc.orc-service.core.rlm-tree-executor :as tree-executor]
             [ai.obney.orc.orc-service.core.rlm-dsl :as rlm-dsl]
@@ -32,12 +32,12 @@
         cache-dir (str "/tmp/tree-executor-test-" (random-uuid))
         cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test"}))
         tenant-id (random-uuid)
-        ;; Use dscloj-provider nil to use mock executor (no LLM API required)
+        ;; Use llm-provider nil to use mock executor (no LLM API required)
         ;; IMPORTANT: Include event-pubsub in base-ctx so processors can publish returned events
         base-ctx {:event-store event-store
                   :cache cache
                   :tenant-id tenant-id
-                  :dscloj-provider nil
+                  :llm-provider nil
                   :event-pubsub ps  ;; Must be in context for processors to publish result events
                   :command-registry (cp/global-command-registry)
                   :query-registry (qp/global-query-registry)
@@ -65,7 +65,7 @@
         (.delete f)))))
 
 (defmacro with-test-context [[ctx-sym] & body]
-  `(binding [tp-core/*default-dscloj-provider* nil]
+  `(binding [tp-core/*default-llm-provider* nil]
      (let [~ctx-sym (create-test-context)]
        (try
          ~@body
@@ -147,14 +147,15 @@
 (deftest emit-tree-triggers-phase2-execution
   (testing "RLM node with emit-tree! returns :success with outputs (not :tree-generated)"
     (with-test-context [ctx]
-      ;; Mock dscloj/predict to return code that calls emit-tree!
-      (with-redefs [dscloj/predict
+      ;; Mock llm/predict to return code that calls emit-tree!
+      (with-redefs [llm/predict
                     (fn [provider module inputs opts]
                       {:outputs {:code "(emit-tree!
                                           [:sequence
                                             [:llm {:instruction \"Extract summary\"
                                                    :reads [:document]
-                                                   :writes [:summary]}]
+                                                   :writes [:summary]
+                                                   :output-schemas {:summary :string}}]
                                             [:final {:keys [:summary]}]])"}
                        :usage {:prompt_tokens 100 :completion_tokens 50 :total_tokens 150}})]
         (let [node {:type :repl-researcher
@@ -183,18 +184,18 @@
 ;; =============================================================================
 
 (defn- create-test-context-with-provider
-  "Create test context with a non-nil dscloj-provider so LLM nodes actually execute."
+  "Create test context with a non-nil llm-provider so LLM nodes actually execute."
   []
   (let [ps (pubsub/start {:type :core-async :topic-fn :event/type})
         event-store (es/start {:conn {:type :in-memory} :event-pubsub ps :logger nil})
         cache-dir (str "/tmp/tree-executor-test-" (random-uuid))
         cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test"}))
         tenant-id (random-uuid)
-        ;; Use a provider keyword so the executor actually calls dscloj/predict
+        ;; Use a provider keyword so the executor actually calls llm/predict
         base-ctx {:event-store event-store
                   :cache cache
                   :tenant-id tenant-id
-                  :dscloj-provider :openrouter  ;; Non-nil provider triggers real execution
+                  :llm-provider :openrouter  ;; Non-nil provider triggers real execution
                   :event-pubsub ps
                   :command-registry (cp/global-command-registry)
                   :query-registry (qp/global-query-registry)
@@ -222,7 +223,7 @@
     (with-provider-context [ctx]
       ;; Track sub-LLM calls to verify they actually happen
       (let [sub-llm-calls (atom [])]
-        (with-redefs [dscloj/predict
+        (with-redefs [llm/predict
                       (fn [provider module inputs opts]
                         ;; Record the call for verification
                         (swap! sub-llm-calls conj {:provider provider
@@ -236,7 +237,8 @@
                        [:sequence
                         [:llm {:instruction "Summarize the document"
                                :reads [:document]
-                               :writes [:summary]}]
+                               :writes [:summary]
+                               :output-schemas {:summary :string}}]
                         [:final {:keys [:summary]}]])
                 blackboard {:document "This is a test document about artificial intelligence."}
                 result (tree-executor/execute-tree tree ctx
@@ -261,7 +263,7 @@
     (with-provider-context [ctx]
       ;; Track sub-LLM calls
       (let [sub-llm-calls (atom [])]
-        (with-redefs [dscloj/predict
+        (with-redefs [llm/predict
                       (fn [provider module inputs opts]
                         (let [chunk-text (get-in inputs [:chunk :value])]
                           ;; Record the call
@@ -275,10 +277,13 @@
           ;; 3. Collects results
           (let [tree (rlm-dsl/rlm-dsl->orc-dsl
                        [:sequence
-                        [:map-each {:from :chunks :as :chunk :into :summaries}
+                        [:map-each {:from :chunks :as :chunk :into :summaries
+                                    :output-schemas {:chunk :string
+                                                     :summaries [:vector :string]}}
                          [:llm {:instruction "Summarize the chunk"
                                 :reads [:chunk]
-                                :writes [:chunk-summary]}]]
+                                :writes [:chunk-summary]
+                                :output-schemas {:chunk-summary :string}}]]
                         [:final {:keys [:summaries]}]])
                 ;; Provide 3 chunks to process
                 blackboard {:chunks ["chunk1 content" "chunk2 content" "chunk3 content"]}
@@ -305,7 +310,7 @@
             not just a single aggregate. This is the universal token-tracking
             piece (extends :sheet/node-execution-completed event with :usage)."
     (with-provider-context [ctx]
-      (with-redefs [dscloj/predict
+      (with-redefs [llm/predict
                     (fn [_provider _module _inputs _opts]
                       ;; Each sub-LLM call returns a deterministic usage map.
                       ;; If 3 chunks → 3 calls → total should sum to 3 × 75 = 225 tokens.
@@ -315,10 +320,13 @@
                                :total_tokens 75}})]
         (let [tree (rlm-dsl/rlm-dsl->orc-dsl
                      [:sequence
-                      [:map-each {:from :chunks :as :chunk :into :summaries}
+                      [:map-each {:from :chunks :as :chunk :into :summaries
+                                  :output-schemas {:chunk :string
+                                                   :summaries [:vector :string]}}
                        [:llm {:instruction "Summarize"
                               :reads [:chunk]
-                              :writes [:chunk-summary]}]]
+                              :writes [:chunk-summary]
+                              :output-schemas {:chunk-summary :string}}]]
                       [:final {:keys [:summaries]}]])
               blackboard {:chunks ["a" "b" "c"]}
               result (tree-executor/execute-tree tree ctx
@@ -357,16 +365,19 @@
             generic node-execution-completed) that future judge/fingerprint
             work will consume."
     (with-provider-context [ctx]
-      (with-redefs [dscloj/predict
+      (with-redefs [llm/predict
                     (fn [_provider _module _inputs _opts]
                       {:outputs {:chunk-summary "ok"}
                        :usage {:prompt_tokens 40 :completion_tokens 20 :total_tokens 60}})]
         (let [tree (rlm-dsl/rlm-dsl->orc-dsl
                      [:sequence
-                      [:map-each {:from :chunks :as :chunk :into :summaries}
+                      [:map-each {:from :chunks :as :chunk :into :summaries
+                                  :output-schemas {:chunk :string
+                                                   :summaries [:vector :string]}}
                        [:llm {:instruction "Summarize"
                               :reads [:chunk]
-                              :writes [:chunk-summary]}]]
+                              :writes [:chunk-summary]
+                              :output-schemas {:chunk-summary :string}}]]
                       [:final {:keys [:summaries]}]])
               blackboard {:chunks ["x" "y" "z"]}
               result (tree-executor/execute-tree tree ctx
@@ -413,16 +424,19 @@
             line-count). This is the per-node signal future judges/pattern
             matchers will correlate to outcomes."
     (with-provider-context [ctx]
-      (with-redefs [dscloj/predict
+      (with-redefs [llm/predict
                     (fn [_provider _module _inputs _opts]
                       {:outputs {:chunk-summary "ok"}
                        :usage {:prompt_tokens 30 :completion_tokens 15 :total_tokens 45}})]
         (let [tree (rlm-dsl/rlm-dsl->orc-dsl
                      [:sequence
-                      [:map-each {:from :chunks :as :chunk :into :summaries}
+                      [:map-each {:from :chunks :as :chunk :into :summaries
+                                  :output-schemas {:chunk :string
+                                                   :summaries [:vector :string]}}
                        [:llm {:instruction "Summarize"
                               :reads [:chunk]
-                              :writes [:chunk-summary]}]]
+                              :writes [:chunk-summary]
+                              :output-schemas {:chunk-summary :string}}]]
                       [:final {:keys [:summaries]}]])
               ;; Use chunks of distinct lengths so we can verify :length tracking
               blackboard {:chunks ["aaa" "longer chunk content" (apply str (repeat 50 "x"))]}
@@ -458,16 +472,19 @@
             :trajectory (full per-event log), :total-usage, and a placeholder
             :task-fingerprint (nil for now)."
     (with-provider-context [ctx]
-      (with-redefs [dscloj/predict
+      (with-redefs [llm/predict
                     (fn [_provider _module _inputs _opts]
                       {:outputs {:chunk-summary "ok"}
                        :usage {:prompt_tokens 25 :completion_tokens 10 :total_tokens 35}})]
         (let [tree (rlm-dsl/rlm-dsl->orc-dsl
                      [:sequence
-                      [:map-each {:from :chunks :as :chunk :into :summaries}
+                      [:map-each {:from :chunks :as :chunk :into :summaries
+                                  :output-schemas {:chunk :string
+                                                   :summaries [:vector :string]}}
                        [:llm {:instruction "Summarize"
                               :reads [:chunk]
-                              :writes [:chunk-summary]}]]
+                              :writes [:chunk-summary]
+                              :output-schemas {:chunk-summary :string}}]]
                       [:final {:keys [:summaries]}]])
               blackboard {:chunks ["c1" "c2"]}
               result (tree-executor/execute-tree tree ctx
@@ -516,7 +533,7 @@
       (let [in-flight (atom 0)
             peak (atom 0)
             call-count (atom 0)]
-        (with-redefs [dscloj/predict
+        (with-redefs [llm/predict
                       (fn [_provider _module inputs _opts]
                         (swap! call-count inc)
                         (let [now-in-flight (swap! in-flight inc)]
@@ -534,10 +551,13 @@
                         [:map-each {:from :chunks
                                     :as :chunk
                                     :into :summaries
-                                    :max-concurrency 3}
+                                    :max-concurrency 3
+                                    :output-schemas {:chunk :string
+                                                     :summaries [:vector :string]}}
                          [:llm {:instruction "Summarize the chunk"
                                 :reads [:chunk]
-                                :writes [:chunk-summary]}]]
+                                :writes [:chunk-summary]
+                                :output-schemas {:chunk-summary :string}}]]
                         [:final {:keys [:summaries]}]])
                 ;; 6 items so we'd expect 2 batches of 3 if parallelism works
                 blackboard {:chunks ["c1" "c2" "c3" "c4" "c5" "c6"]}
@@ -589,7 +609,7 @@
 (deftest tree-with-failing-llm-node-propagates-error
   (testing "When LLM node fails in Phase 2, error propagates back correctly"
     (with-provider-context [ctx]
-      (with-redefs [dscloj/predict
+      (with-redefs [llm/predict
                     (fn [provider module inputs opts]
                       ;; Simulate LLM failure
                       (throw (ex-info "Rate limit exceeded" {:status 429})))]
@@ -597,7 +617,8 @@
                      [:sequence
                       [:llm {:instruction "Analyze document"
                              :reads [:document]
-                             :writes [:analysis]}]
+                             :writes [:analysis]
+                             :output-schemas {:analysis :string}}]
                       [:final {:keys [:analysis]}]])
               blackboard {:document "Test document"}
               result (tree-executor/execute-tree tree ctx
@@ -645,7 +666,7 @@
   (testing "Usage from sub-LLM calls is included in final result"
     (with-provider-context [ctx]
       ;; Track sub-LLM calls with mock usage
-      (with-redefs [dscloj/predict
+      (with-redefs [llm/predict
                     (fn [provider module inputs opts]
                       ;; Return mock output with usage
                       {:outputs {:summary "Test summary"}
@@ -654,7 +675,8 @@
                      [:sequence
                       [:llm {:instruction "Summarize"
                              :reads [:document]
-                             :writes [:summary]}]
+                             :writes [:summary]
+                             :output-schemas {:summary :string}}]
                       [:final {:keys [:summary]}]])
               blackboard {:document "Test document content"}
               result (tree-executor/execute-tree tree ctx
@@ -675,7 +697,7 @@
   (testing "Usage from multiple sub-LLM calls is aggregated"
     (with-provider-context [ctx]
       (let [call-count (atom 0)]
-        (with-redefs [dscloj/predict
+        (with-redefs [llm/predict
                       (fn [provider module inputs opts]
                         (swap! call-count inc)
                         ;; Each call returns 100 tokens
@@ -683,10 +705,13 @@
                          :usage {:prompt_tokens 50 :completion_tokens 50 :total_tokens 100}})]
           (let [tree (rlm-dsl/rlm-dsl->orc-dsl
                        [:sequence
-                        [:map-each {:from :chunks :as :chunk :into :summaries}
+                        [:map-each {:from :chunks :as :chunk :into :summaries
+                                    :output-schemas {:chunk :string
+                                                     :summaries [:vector :string]}}
                          [:llm {:instruction "Summarize chunk"
                                 :reads [:chunk]
-                                :writes [:chunk-summary]}]]
+                                :writes [:chunk-summary]
+                                :output-schemas {:chunk-summary :string}}]]
                         [:final {:keys [:summaries]}]])
                 ;; 3 chunks = 3 sub-LLM calls = 300 total tokens
                 blackboard {:chunks ["chunk1" "chunk2" "chunk3"]}
@@ -719,7 +744,7 @@
         ;; returns valid emit-tree! code. Any subsequent call would indicate
         ;; Phase 2 sub-LLM was invoked — which should NOT happen here because
         ;; budget is already exhausted.
-        (with-redefs [dscloj/predict
+        (with-redefs [llm/predict
                       (fn [_provider _module _inputs _opts]
                         (let [n (swap! call-count inc)]
                           (if (= 1 n)
@@ -728,7 +753,8 @@
                                                    [:sequence
                                                      [:llm {:instruction \"x\"
                                                             :reads [:doc]
-                                                            :writes [:summary]}]
+                                                            :writes [:summary]
+                                                            :output-schemas {:summary :string}}]
                                                      [:final {:keys [:summary]}]])"}
                                  :usage {:prompt_tokens 100 :completion_tokens 50 :total_tokens 150}})
                             {:outputs {:summary "should not be reached"}
@@ -760,7 +786,7 @@
     (with-provider-context [ctx]
       ;; Phase 1: fast — return valid emit-tree! code immediately.
       ;; Phase 2: each sub-LLM call sleeps long enough to exceed the small budget.
-      (with-redefs [dscloj/predict
+      (with-redefs [llm/predict
                     (let [call-count (atom 0)]
                       (fn [_provider _module _inputs _opts]
                         (let [n (swap! call-count inc)]
@@ -770,7 +796,8 @@
                                                [:sequence
                                                  [:llm {:instruction \"slow-summarize\"
                                                         :reads [:doc]
-                                                        :writes [:summary]}]
+                                                        :writes [:summary]
+                                                        :output-schemas {:summary :string}}]
                                                  [:final {:keys [:summary]}]])"}
                              :usage {:prompt_tokens 50 :completion_tokens 25 :total_tokens 75}}
                             ;; Phase 2 sub-LLM — slow, sleeps past the budget
@@ -812,7 +839,7 @@
 (deftest happy-path-response-includes-elapsed-ms-fields
   (testing "Normal Phase 1 + Phase 2 success carries :phase1-elapsed-ms + :phase2-elapsed-ms"
     (with-provider-context [ctx]
-      (with-redefs [dscloj/predict
+      (with-redefs [llm/predict
                     (let [call-count (atom 0)]
                       (fn [_provider _module _inputs _opts]
                         (let [n (swap! call-count inc)]
@@ -822,7 +849,8 @@
                                                [:sequence
                                                  [:llm {:instruction \"summarize\"
                                                         :reads [:doc]
-                                                        :writes [:summary]}]
+                                                        :writes [:summary]
+                                                        :output-schemas {:summary :string}}]
                                                  [:final {:keys [:summary]}]])"}
                              :usage {:prompt_tokens 50 :completion_tokens 25 :total_tokens 75}}
                             ;; Phase 2 sub-LLM
@@ -889,7 +917,8 @@
                     [:code {:fn (fn [{:keys [inputs]}]
                                   {:upper (clojure.string/upper-case (:text inputs))})
                             :reads [:text]
-                            :writes [:upper]}]
+                            :writes [:upper]
+                            :output-schemas {:upper :string}}]
                     [:final {:keys [:upper]}]])
             blackboard {:text "hello"}
             result (tree-executor/execute-tree tree ctx
@@ -930,7 +959,8 @@
                                   ;; Returns a scalar string, NOT a map
                                   (clojure.string/upper-case (:text inputs)))
                             :reads [:text]
-                            :writes [:upper]}]
+                            :writes [:upper]
+                            :output-schemas {:upper :string}}]
                     [:final {:keys [:upper]}]])
             blackboard {:text "hello"}
             result (tree-executor/execute-tree tree ctx
@@ -998,7 +1028,7 @@
             running children to completion. Without U13, this fails with
             'Unknown tree node type: sheet/parallel'."
     (with-provider-context [ctx]
-      (with-redefs [dscloj/predict
+      (with-redefs [llm/predict
                     (let [c (atom 0)]
                       (fn [_provider _module _inputs _opts]
                         (let [n (swap! c inc)]
@@ -1007,8 +1037,10 @@
         (let [tree (rlm-dsl/rlm-dsl->orc-dsl
                      [:sequence
                       [:parallel
-                       [:llm {:instruction "left" :reads [:input] :writes [:left-result]}]
-                       [:llm {:instruction "right" :reads [:input] :writes [:right-result]}]]
+                       [:llm {:instruction "left" :reads [:input] :writes [:left-result]
+                              :output-schemas {:left-result :string}}]
+                       [:llm {:instruction "right" :reads [:input] :writes [:right-result]
+                              :output-schemas {:right-result :string}}]]
                       [:final {:keys [:left-result :right-result]}]])
               blackboard {:input "hello"}
               result (tree-executor/execute-tree tree ctx
@@ -1121,7 +1153,10 @@
                                  :error/explain {:body {:strengths ["..."]} :path [:body :strengths 0]}}
                                 (original-process-command ctx*)))
             tree '(sheet/sequence
-                    (sheet/code :fn identity :reads [:input] :writes [:output]))
+                    (sheet/code :fn identity
+                                :reads [:input]
+                                :writes [:output]
+                                :output-schemas {:output :string}))
             ;; Use a SHORT timeout — if the fix is missing this test will hang
             ;; for the full timeout duration instead of failing quickly.
             ;; 3000ms gives plenty of headroom for any real cleanup work

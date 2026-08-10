@@ -153,6 +153,12 @@
   `(let [~sym (make-ctx)]
      (try ~@body (finally (stop-ctx ~sym)))))
 
+(defn- new-ontology! [ctx]
+  (:ontology-id
+   (ontology/create-ontology!
+    ctx {:name (str "URI-S2b fixture " (random-uuid))
+         :scope :custom})))
+
 (defn- land! [ctx oid concepts rels]
   (ontology/compile-discovery-source!
    ctx oid {:status :emitted-drafts
@@ -182,14 +188,18 @@
             the entity keeps its :type/:kind; a novel degraded concept is not
             fabricated a target"
     (with-ctx [ctx]
-      (let [oid (random-uuid)
+      (let [oid (new-ontology! ctx)
             _ (land! ctx oid
                      [{:uri "institution/u1" :label "Real University"
                        :description "A rich institution profile."
                        :kind "entity" :type "institution"
                        :attributes {"unitid" "u1"}}
-                      {:uri "inst:u1" :label "u1 stub" :attributes {"unitid" "u1"}}
-                      {:uri "inst:u999" :label "u999 stub" :attributes {"unitid" "u999"}}]
+                      {:uri "inst:u1" :label "u1 stub"
+                       :description "A degraded institution reference."
+                       :attributes {"unitid" "u1"}}
+                      {:uri "inst:u999" :label "u999 stub"
+                       :description "A novel degraded institution reference."
+                       :attributes {"unitid" "u999"}}]
                      [])
             concepts (rm/get-concepts ctx {:ontology-id oid})
             {:keys [equivalences]}
@@ -230,11 +240,14 @@
   (testing "recording the same recovery equivalence twice emits the event ONCE
             (K3 emission-idempotency via the equivalences projection seed)"
     (with-ctx [ctx]
-      (let [oid (random-uuid)
+      (let [oid (new-ontology! ctx)
             _ (land! ctx oid
-                     [{:uri "institution/u1" :label "Real University" :kind "entity"
+                     [{:uri "institution/u1" :label "Real University"
+                       :description "A rich institution profile." :kind "entity"
                        :type "institution" :attributes {"unitid" "u1"}}
-                      {:uri "inst:u1" :label "u1 stub" :attributes {"unitid" "u1"}}]
+                      {:uri "inst:u1" :label "u1 stub"
+                       :description "A degraded institution reference."
+                       :attributes {"unitid" "u1"}}]
                      [])
             concepts (rm/get-concepts ctx {:ontology-id oid})
             {:keys [equivalences]} (extract/value-recovery-equivalence-drafts concepts idx)

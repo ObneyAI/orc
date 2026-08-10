@@ -20,7 +20,7 @@
             [ai.obney.orc.gepa.interface :as gepa]
             [ai.obney.orc.gepa.interface.schemas]
             [ai.obney.grain.time.interface :as time]
-            [dscloj.core :as dscloj]))
+            [ai.obney.orc.llm.interface :as llm]))
 
 ;; =============================================================================
 ;; Integration Test Gate
@@ -31,7 +31,7 @@
 
 ;; Register OpenRouter provider from OPENROUTER_API_KEY env var
 (when run-integration-tests?
-  (dscloj/quick-setup!))
+  (llm/quick-setup!))
 
 ;; =============================================================================
 ;; Instrumentation
@@ -276,10 +276,16 @@
        :sentiment         :string
        :category          :string
        :sub-issues        [:vector [:map [:text :string]]]
-       :sub-issue-results [:vector :map]
+       :sub-issue-results [:vector [:map
+                                    [:text :string]
+                                    [:sub-issue-summary :string]]]
        :current-issue     [:map [:text :string]]
        :sub-issue-summary :string
-       :routing-decision  :map})
+       :routing-decision  [:map
+                           [:urgency [:enum "high" "normal"]]
+                           [:sentiment :string]
+                           [:category :string]
+                           [:routed-to [:enum "tier-1" "tier-2"]]]})
 
     (sheet/judges
       {:grounding-judge    {:type :grounding

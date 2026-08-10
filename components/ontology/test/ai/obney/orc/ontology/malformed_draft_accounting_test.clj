@@ -66,6 +66,12 @@
   (into {} (map (juxt :uri identity))
         (filter #(= oid (:ontology-id %)) (rm/get-concepts ctx {}))))
 
+(defn- create-test-ontology! [ctx]
+  (:ontology-id
+   (ontology/create-ontology!
+    ctx {:name (str "Malformed draft fixture " (random-uuid))
+         :scope :custom})))
+
 (defn- land! [ctx oid concepts relationships]
   (ontology/compile-discovery-source!
    ctx oid {:status :emitted-drafts
@@ -85,14 +91,14 @@
             :malformed-concepts-skipped 1 plus a non-empty :malformed-samples
             (the raw offending draft, pr-str form)."
     (with-ctx [ctx]
-      (let [oid (random-uuid)
+      (let [oid (create-test-ontology! ctx)
             stub (land! ctx oid
-                        [{:uri "ent/1" :label "Alpha Entity" :scope :custom
+                        [{:uri "ent/1" :label "Alpha Entity" :description "Alpha fixture" :scope :custom
                           :attributes {:code "1"}}
                          ;; malformed: no :label and no :name/:title synonym
                          {:uri "ent/broken" :scope :custom
                           :attributes {:code "?"}}
-                         {:uri "ent/2" :label "Beta Entity" :scope :custom
+                         {:uri "ent/2" :label "Beta Entity" :description "Beta fixture" :scope :custom
                           :attributes {:code "2"}}]
                         [])
             prov (:discovery-provenance stub)
@@ -123,10 +129,10 @@
             relationship lands, and provenance carries
             :malformed-relationships-skipped 1 + a sample."
     (with-ctx [ctx]
-      (let [oid (random-uuid)
+      (let [oid (create-test-ontology! ctx)
             stub (land! ctx oid
-                        [{:uri "ent/1" :label "Alpha Entity" :scope :custom}
-                         {:uri "ent/2" :label "Beta Entity" :scope :custom}]
+                        [{:uri "ent/1" :label "Alpha Entity" :description "Alpha fixture" :scope :custom}
+                         {:uri "ent/2" :label "Beta Entity" :description "Beta fixture" :scope :custom}]
                         [{:source-uri "ent/1" :target-uri "ent/2"
                           :predicate "relates-to"}
                          ;; malformed: no :predicate, no :via/:type/:relation
@@ -154,7 +160,7 @@
             zero-landing shape) COMPLETES: zero concepts/relationships land,
             the skip counts equal the totals, and the samples cap at 3."
     (with-ctx [ctx]
-      (let [oid (random-uuid)
+      (let [oid (create-test-ontology! ctx)
             stub (land! ctx oid
                         [{:uri "ent/a" :scope :custom}          ; no :label
                          {:uri "ent/b" :scope :custom}          ; no :label
@@ -185,9 +191,9 @@
   (testing "When every draft is valid the counters read 0 and the
             :malformed-samples key is ABSENT."
     (with-ctx [ctx]
-      (let [oid (random-uuid)
+      (let [oid (create-test-ontology! ctx)
             stub (land! ctx oid
-                        [{:uri "ent/1" :label "Alpha Entity" :scope :custom}]
+                        [{:uri "ent/1" :label "Alpha Entity" :description "Alpha fixture" :scope :custom}]
                         [])
             prov (:discovery-provenance stub)]
         (is (= 1 (:concepts-emitted prov)))

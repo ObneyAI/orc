@@ -42,7 +42,7 @@
        hands back a JSON STRING — which then crosses `:delegate` verbatim as a
        string (the C1 failure mode). The fix is to declare a STRUCTURED Malli
        `[:map …]` schema for every map write: the executor flattens the structured
-       fields into DSCloj output fields and REASSEMBLES them into a nested PARSED
+       fields into SIO output fields and REASSEMBLES them into a nested PARSED
        MAP (`build-module` / `flatten-output-schema` / `reassemble-flattened-
        outputs`). So for an `:llm` node the structured `[:map …]`/`[:map-of …]`
        schema is the LOAD-BEARING mechanism, not defense-in-depth.
@@ -73,6 +73,7 @@
             [ai.obney.orc.ontology.core.resilience :as res]
             [ai.obney.orc.ontology.core.synthesize-vocab-subbehavior :as synth]
             [ai.obney.orc.ontology.core.graph-context-snapshot :as gcs]
+            [ai.obney.orc.ontology.core.survey-subbehavior :as survey]
             [clojure.string :as str]))
 
 ;; =============================================================================
@@ -129,7 +130,7 @@
    the EB3 prototype:
 
      1. OUTER STRUCTURE — declared as the `:model-spec` write's blackboard schema,
-        the AI executor FLATTENS the `[:map …]` fields into separate DSCloj output
+        the AI executor FLATTENS the `[:map …]` fields into separate SIO output
         fields and REASSEMBLES them into a nested map. A bare `:map` has no fields
         to flatten, so the `:llm` executor returns the whole map as a JSON STRING
         (the C1 failure mode).
@@ -137,8 +138,8 @@
      2. PER-FIELD TYPE — each flattened field must carry a CONCRETE structural
         spec (`[:vector …]` / `[:map …]` / `[:maybe …]`), NOT `:any`. The
         prototype proved that an `:any`-typed flattened field is NOT parsed by
-        DSCloj — it comes back as the raw EDN/JSON TEXT (`:entity-types` arrived as
-        the STRING \"[{:type …}]\"). A concrete collection spec makes DSCloj parse
+        SIO — it comes back as the raw EDN/JSON TEXT (`:entity-types` arrived as
+        the STRING \"[{:type …}]\"). A concrete collection spec makes SIO parse
         the field's text into real Clojure data. So each field is typed to its
         collection SHAPE while its LEAF values stay `:any` (the DT3 model-variance
         tolerance: grain-strategy may be a keyword or a `\":canonical-row-filter\"`
@@ -149,7 +150,7 @@
    reads each field TOLERANTLY (the DT3/DT5 carry-forward; grain-strategy via
    `discovery-tree/normalize-grain-strategy`)."
   [:map {:closed false}
-   ;; concrete VECTOR-OF-MAPS so DSCloj parses it (not :any → raw string)
+   ;; concrete VECTOR-OF-MAPS so SIO parses it (not :any → raw string)
    [:entity-types {:optional true}
     [:vector {:description "The entity types discovered in this source"}
      [:map {:closed false}
@@ -172,7 +173,7 @@
    ;; a MAP or nil — :maybe keeps the structural parse while allowing no-scope.
    ;; MT-11 — concrete leaf types + descriptions (not :any): an :any leaf comes
    ;; back as raw EDN/JSON TEXT (the same parse root the :entity-types prototype
-   ;; fixed), so DSCloj must be told the field is a string / a vector of strings.
+   ;; fixed), so SIO must be told the field is a string / a vector of strings.
    [:scope-filter {:optional true}
     [:maybe [:map {:closed false}
              [:field {:optional true}
@@ -196,7 +197,7 @@
    ;; the `:llm` executor parses it into real Clojure data, not raw text (the C1
    ;; per-field fix). Domain-agnostic: the column NAMES are the survey's runtime
    ;; discovery — no field baked here.
-   [linking-keys-key {:optional true} [:maybe [:vector :any]]]])
+   [linking-keys-key {:optional true} [:maybe [:vector :string]]]])
 
 (def candidate-axioms-schema
   "C1 — the STRUCTURED Malli schema for the `:candidate-axioms` write (the EB6
@@ -204,15 +205,15 @@
    one-key structured map `{:axioms [...]}` — the `[:map …]` wrapper is what makes
    the `:llm` executor FLATTEN + reassemble the write rather than return a JSON
    string (the C1 outer-structure fix). The `:axioms` field is typed
-   `[:vector [:map …]]` (NOT `:any`) so DSCloj parses the vector into real Clojure
+   `[:vector [:map …]]` (NOT `:any`) so SIO parses the vector into real Clojure
    data (the C1 per-field-type fix the prototype proved). `{:closed false}` + `:any`
    leaf values keep it tolerant of whatever axiom shapes the model proposes (EB6
    reads them tolerantly and maps onto the S07 axiom commands)."
   [:map {:closed false}
    [:axioms {:optional true}
     [:vector [:map {:closed false}
-              [:kind {:optional true} :any]
-              [:rationale {:optional true} :any]]]]])
+              [:kind {:optional true} [:or :keyword :string]]
+              [:rationale {:optional true} :string]]]]])
 
 ;; =============================================================================
 ;; The Model prompt — re-housed DT3 grain/scope body + the EB3 additions
@@ -732,7 +733,7 @@
         {:goal :string
          ;; the profile is read tolerantly; declare it structured so
          ;; it can also be delegated IN as a parsed map.
-         :profile [:map {:closed false}]
+         :profile survey/profile-contract-schema
          ;; GC-6 — the shared DISCOVERED vocabulary (optional; threaded in by the
          ;; central evolver after synthesize-vocab). STRUCTURED so it can be
          ;; delegated IN as a parsed map; [:maybe …] tolerates the no-vocab path.
@@ -745,7 +746,9 @@
          ;; + optional grain-floor feedback), threaded IN by the central evolver.
          ;; STRUCTURED so it crosses :delegate parsed; [:maybe …] tolerates the
          ;; no-evidence path (behavior-preserving).
-         subordination-evidence-key [:maybe [:map {:closed false}]]
+         subordination-evidence-key
+         [:maybe [:map {:closed false}
+                  [:grain-floor-feedback {:optional true} :string]]]
          ;; IK-3a — the identity-KEYING re-ask reason, threaded IN by the central
          ;; evolver's keying gate. [:maybe :string] — absent on the first attempt and
          ;; on every conforming path (behavior-preserving).

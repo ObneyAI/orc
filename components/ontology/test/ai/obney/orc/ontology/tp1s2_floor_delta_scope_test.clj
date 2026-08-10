@@ -77,6 +77,12 @@
   `(let [~sym (make-ctx)]
      (try ~@body (finally (stop-ctx ~sym)))))
 
+(defn- new-ontology! [ctx]
+  (:ontology-id
+   (ontology/create-ontology!
+    ctx {:name (str "TP1-S2 fixture " (random-uuid))
+         :scope :custom})))
+
 (defn- land! [ctx oid concepts rels]
   (ontology/compile-discovery-source!
    ctx oid {:status :emitted-drafts
@@ -115,7 +121,7 @@
             whole-graph occurrence-merge read filtered to the touched URIs —
             for a touched set mixing existing + non-existing URIs"
     (with-ctx [ctx]
-      (let [oid (random-uuid)
+      (let [oid (new-ontology! ctx)
             _ (land! ctx oid seam1-seed [])
             touched #{"occupation/registered-nurses"      ; exists
                       "occupation/software-developers"    ; exists
@@ -131,7 +137,7 @@
 (deftest seam1-empty-touched-and-fresh-graph-test
   (testing "edge cases: empty touched set → {}, and a fresh (empty) graph → {}"
     (with-ctx [ctx]
-      (let [oid (random-uuid)]
+      (let [oid (new-ontology! ctx)]
         (is (= {} (rm/get-concepts-by-uris ctx oid #{}))
             "empty touched set yields {}")
         (land! ctx oid seam1-seed [])
@@ -160,7 +166,7 @@
             scoping) and zero get-relationships — yet lands the SAME concepts as a
             run WITHOUT the spy (byte-parity)"
     (with-ctx [ctx]
-      (let [oid (random-uuid)
+      (let [oid (new-ontology! ctx)
             _ (land! ctx oid seam1-seed [])
             gc (atom 0)
             gr (atom 0)
@@ -191,7 +197,7 @@
             relationship whose endpoint is unminted STILL auto-mints the implied
             endpoint (referential integrity preserved when rels ARE present)"
     (with-ctx [ctx]
-      (let [oid (random-uuid)
+      (let [oid (new-ontology! ctx)
             _ (land! ctx oid [{:uri "occupation/data-scientists" :label "Data Scientists"
                                :description "Analyzes data"}] [])
             _ (ontology/compile-discovery-source!
@@ -200,7 +206,7 @@
                         :emitted-relationships
                         [{:source-uri "occupation/data-scientists"
                           :target-uri "skill/statistics"   ; unminted endpoint
-                          :predicate "requires"}]})
+                          :predicate "skos:related"}]})
             by-uri (into {} (map (juxt :uri identity))
                          (rm/get-concepts ctx {:ontology-id oid}))]
         (is (some? (get by-uri "skill/statistics"))
@@ -229,7 +235,7 @@
             the same window — the delta-fold reuses the read model, so it cannot
             drift"
     (with-ctx [ctx]
-      (let [oid (random-uuid)
+      (let [oid (new-ontology! ctx)
             _ (land! ctx oid idx-seed [])
             seed-index (rmp/project ctx :ontology/blocking-index)
             ;; land the window, capture its concept-created event bodies from the
@@ -251,7 +257,7 @@
    times :ontology/blocking-index is PROJECTED (a full es/read scan)."
   [drafts wsize]
   (with-ctx [ctx]
-    (let [oid (random-uuid)
+    (let [oid (new-ontology! ctx)
           bi-projects (atom 0)
           orig-project rmp/project]
       (with-redefs [rmp/project (fn [c rm-name & more]
@@ -297,7 +303,7 @@
             equivalence, not a duplicate) — proving the threaded index reflects
             prior windows exactly as a per-window reprojection did"
     (with-ctx [ctx]
-      (let [oid (random-uuid)
+      (let [oid (new-ontology! ctx)
             ;; uri-sorted: occupation/civil-engineers (w0) BEFORE srcX/civil-engineer
             ;; (a later window at window-size 1).
             drafts [{:uri "occupation/civil-engineers" :label "Civil Engineers"
@@ -347,15 +353,16 @@
             committed concept (cross-window equivalence, no duplicate) AND the
             final blocking index is byte-identical to a no-crash run"
     ;; ---- baseline: no-crash run ----
-    (let [oid-base (random-uuid)
-          base-index
+    (let [base-index
           (with-ctx [ctx]
+            (let [oid-base (new-ontology! ctx)]
             (recon/resolve-then-commit!
              ctx {:ontology-id oid-base :concept-drafts resume-drafts
                   :relationship-drafts [] :source-uri-sets resume-suris :window-size 1})
-            (blocking-index-fingerprint (rmp/project ctx :ontology/blocking-index) oid-base))]
+            (blocking-index-fingerprint
+             (rmp/project ctx :ontology/blocking-index) oid-base)))]
       (with-ctx [ctx]
-        (let [oid (random-uuid)
+        (let [oid (new-ontology! ctx)
               ;; ---- crash right after window 0's watermark commits ----
               crashed?
               (try

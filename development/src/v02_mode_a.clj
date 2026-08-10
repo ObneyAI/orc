@@ -55,7 +55,7 @@
             [litellm.router :as litellm-router]
             [clojure.string :as str]
             [clojure.pprint :as pp]
-            [dscloj.core :as dscloj]))
+            [ai.obney.orc.llm.interface :as llm]))
 
 (def ttl-path
   "/Users/darylroberts/Desktop/Code/area_51/ontology_exploration/output/louisiana_programs_full.ttl")
@@ -88,7 +88,7 @@
         base-ctx {:event-store store
                   :cache cache
                   :tenant-id (random-uuid)
-                  :dscloj-provider :openrouter
+                  :llm-provider :openrouter
                   :command-registry (cp/global-command-registry)
                   :query-registry (qp/global-query-registry)
                   :event-pubsub ps
@@ -422,7 +422,7 @@
               module {:inputs [{:name :prompt :spec :any :description "Task"}]
                       :outputs [{:name :code :spec :any :description "next form"}]
                       :instructions prompt}
-              code-resp (dscloj/predict (keyword "openrouter" model)
+              code-resp (llm/predict (keyword "openrouter" model)
                                         module {:prompt prompt}
                                         {:validate? false :with-metadata? true})
               code (or (:code (:outputs code-resp)) (:code code-resp))

@@ -51,6 +51,8 @@
             ;; upgrade) — no direct compile-time require (see main's packaging).
             [ai.obney.orc.ontology.interface.schemas :as ontology-schemas]
             [ai.obney.grain.event-store-v3.interface :as event-store]
+            [ai.obney.grain.command-processor-v2.interface :as cp]
+            [ai.obney.grain.time.interface :as time]
             [ai.obney.grain.read-model-processor-v2.interface :as rmp]
             [com.brunobonacci.mulog :as u]))
 
@@ -98,6 +100,51 @@
 ;; =============================================================================
 ;; Concept Graph Queries (Event-Sourced)
 ;; =============================================================================
+
+(defn get-ontology [ctx ontology-id]
+  (rm/get-ontology ctx ontology-id))
+
+(defn list-ontologies
+  ([ctx] (rm/list-ontologies ctx))
+  ([ctx _opts] (rm/list-ontologies ctx)))
+
+(defn ontology-exists? [ctx ontology-id]
+  (rm/ontology-exists? ctx ontology-id))
+
+(defn- process-ontology-command [ctx command-name params]
+  (let [command-id (or (:command/id params) (random-uuid))
+        result (cp/process-command
+                (assoc ctx
+                       :ontology/public-api? true
+                       :command
+                       (merge {:command/id command-id
+                               :command/timestamp (or (:command/timestamp params) (time/now))
+                               :command/name command-name}
+                              (dissoc params :command/id :command/timestamp))))]
+    (if (:cognitect.anomalies/category result)
+      result
+      (merge (:command-result/data result)
+             {:events (:command-result/events result)}))))
+
+(defn create-ontology! [ctx params]
+  (process-ontology-command ctx :ontology/create-ontology params))
+
+(defn create-concept! [ctx ontology-id concept]
+  (process-ontology-command ctx :ontology/create-concept
+                            (assoc concept :ontology-id ontology-id)))
+
+(defn update-concept!
+  ([ctx ontology-id concept-id changes]
+   (update-concept! ctx ontology-id concept-id changes nil))
+  ([ctx ontology-id concept-id changes command-meta]
+   (process-ontology-command ctx :ontology/update-concept
+                             (merge {:ontology-id ontology-id
+                                     :concept-id concept-id
+                                     :changes changes}
+                                    command-meta))))
+
+(defn create-relationship! [ctx relationship]
+  (process-ontology-command ctx :ontology/create-relationship relationship))
 
 (defn get-concepts
   "Get concepts from the event-sourced concept graph.
@@ -384,7 +431,7 @@
                           :evidence-uris <vector of str>
                           :gaps <vector of str>})
                      Production wires a real LLM judge via
-                     dscloj/predict (callers should render
+                     llm/predict (callers should render
                      `cq-runner/judge-prompt-template`); tests inject
                      a controlled judge.
      :ctx          — REQUIRED. Grain context with :event-store +
@@ -418,7 +465,7 @@
 
 (def cq-runner-judge-prompt-template
   "S15: the production three-way (`:pass` / `:fail` / `:unknown`) judge
-   prompt template. Callers wiring a real LLM call (`dscloj/predict`)
+   prompt template. Callers wiring a real LLM call (`llm/predict`)
    render this against `{question}` + `{evidence}` placeholders via
    `cq-runner/render-judge-prompt`. Exposing this string here lets
    downstream callers re-use the EXACT production prompt without
@@ -2657,7 +2704,7 @@
      - \"text\" - Text documents (provide :domain in config)
      - \"sql\"/\"sqlite\"/\"db\" - SQLite databases
      - \"json\" - JSON files/data (provide :domain in config for better extraction)
-     - \"rdf\" - RDF/OWL imports (planned)
+     - \"rdf\" - Deterministic N-Triples RDF imports
 
    Returns:
      {:ontology-id uuid
@@ -2785,7 +2832,7 @@
      - .db/.sqlite → SQL extraction
      - .txt/.md → Text extraction
      - .json → JSON extraction (planned)
-     - .ttl/.rdf/.owl → RDF import (planned)
+     - RDF content with :type \"rdf\" → deterministic N-Triples import
 
    Returns:
      {:status :success/:failed/:not-implemented

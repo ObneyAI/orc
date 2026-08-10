@@ -54,6 +54,7 @@ that verifies the stated observable results.
 - [x] **DET-E2E-033 — Nil output failure.** A nil declared code output fails the node and prevents downstream execution.
 - [x] **DET-E2E-034 — Partial nil output.** Any nil declared write rejects the complete write and identifies the missing key.
 - [x] **DET-E2E-035 — Exception sanitization.** Verify stable serializable public errors without implementation leakage.
+- [x] **DET-E2E-110 — Terminal cancellation fence.** Release an in-flight leaf after cancellation and verify that it emits no value or node/tree completion after the cancellation event.
 
 ## P1 — Workflow lifecycle and versioning
 
@@ -83,6 +84,14 @@ that verifies the stated observable results.
 - [x] **DET-E2E-056 — Transitive reference resolution.** A large structured value crosses parent → middle → child using external storage and lightweight references without leaking descriptors through public output.
 - [x] **DET-E2E-057 — Concurrent value isolation.** Ten synchronized executions preserve exact input/output alignment and produce ten distinct externally stored output references whose resolved value set matches exactly.
 - [x] **DET-E2E-058 — Inline versus file-store equivalence.** Clean inline and file-store contexts produce identical public status/output and normalized durable trace semantics; only storage placement differs.
+- [x] **DET-E2E-124 — Provider output normalization and rejection evidence.** A model-backed leaf presents keyword enum choices using canonical JSON spellings, decodes schema-equivalent JSON keyword and numeric representations before canonical blackboard validation, rejects noncanonical enum spellings and numeric strings without writing them, and exposes the exact rejected value through node trace detail under both inline and referenced value storage.
+- [x] **DET-E2E-125 — Provider schema failure consumes the default retry.** A first schema-invalid structured response followed by a valid response succeeds after exactly two provider calls, while two invalid responses exhaust the default retry, persist only the final rejected output, and account for both attempts' usage.
+- [x] **DET-E2E-126 — Unconstrained blackboard schemas are rejected atomically.** Workflow construction rejects top-level and nested `:any` schemas before authoring state changes, identifies every offending blackboard key, and directs the consumer to use the most specific schema that expresses the value's intent.
+- [x] **DET-E2E-127 — Structurally unconstrained blackboard schemas are rejected.** Workflow construction and direct commands recursively reject `:some`, standalone or fieldless maps, and collections with missing or unconstrained item/value schemas; feedback identifies each key and exact schema path while fully specified structured schemas remain valid.
+- [x] **DET-E2E-128 — Referenced blackboard schemas participate in workflow identity.** Building a workflow captures its recursively resolved blackboard schemas; changing a direct or transitive registry dependency rebuilds the same sheet with the new schema, an unrelated registry change remains a zero-event no-op, and execution validates against the captured schema.
+- [x] **DET-E2E-129 — ORC-owned LLM provider boundary.** A model-backed leaf executes through `:llm-provider`, preserves structured outputs and model-call evidence through the public result and trace projection, and the removed `:dscloj-provider` key cannot select the provider value supplied under that key.
+- [x] **DET-E2E-130 — Repl-researcher outputs obey declared write schemas.** A terminal repl-researcher that returns a schema-invalid declared write fails at that node, persists the rejected value as evidence, writes no invalid value to the execution blackboard, and never allows a downstream node to observe it.
+- [x] **DET-E2E-131 — Survey samples are read from the registered source.** A Survey execution replaces any model-authored sample with representative rows read through the source's uniform container contract, normalizes row keys to the declared string-key contract, and exposes the same rows through the durable child and parent execution projections.
 
 ## P1 — Observability and streaming
 
@@ -254,6 +263,18 @@ Record unexpected outcomes even when the final returned status is successful.
 - [x] **DET-E2E-120 — REAL-LLM: Tenant isolation across the adaptive stack.**
   - **Purpose:** Prove that tenant identity scopes every adaptive artifact and access path, including real model-derived data with colliding human-readable identifiers.
   - **Falsifiable predictions:** Every command/event/model trace includes the initiating tenant and `google/gemini-3.6-flash` where applicable; tenant-A public queries, retrieval results, injected guidance, GEPA population, streams, exports, and value resolution contain zero tenant-B stable IDs or unique sentinel values, and vice versa; tenant-scoped identities differ where required, while a deliberately colliding deterministic workflow ID resolves to each tenant's own distinct content hash; direct lookup returns no foreign artifact (an absent ID is empty and a colliding ID resolves only tenant-local state); replay and index rebuild preserve the same isolation; per-tenant event/projection counts equal independent control runs.
+
+- [x] **DET-E2E-121 — Custom ontology lifecycle, retry, and projection replay.**
+  - **Purpose:** Prove that a consumer can create an empty ontology, add and update concepts, link valid endpoints, retry safely, and reconstruct identical public state from events.
+  - **Falsifiable predictions:** Creation returns stable ontology, concept, and relationship identities; command-ID retry appends no duplicate mutation; duplicate semantic identities are rejected; invalid ontology, broader URI, endpoint, predicate, self-link, and empty update are rejected; typed provenance survives projection; clearing and rebuilding projections returns identical lifecycle and graph state.
+
+- [x] **DET-E2E-122 — Custom ontology tenant isolation under colliding identities.**
+  - **Purpose:** Prove every lifecycle mutation and lookup remains tenant-scoped even when ontology UUIDs, names, base URIs, and concept URIs collide.
+  - **Falsifiable predictions:** Each tenant reads only its own ontology and concept state; a foreign ontology cannot be used for create, update, or relationship endpoints; a relationship cannot bridge tenant state; scoped URI lookup is deterministic; unscoped collision lookup returns no concept; replay preserves isolation.
+
+- [x] **DET-E2E-123 — Manual ontology evolves through the unified graph lifecycle.**
+  - **Purpose:** Prove an initially empty manually created ontology can be evolved from sources without losing or duplicating manually authored concepts.
+  - **Falsifiable predictions:** Evolve recognizes lifecycle-only ontology state; manual concepts participate in URI deduplication and are preferred as existing canonical identities; extracted concepts and relationships join the same public graph; origin metadata distinguishes manual and extracted concepts; replay reconstructs the same unified graph.
 
 ## Recommended complex tranche
 

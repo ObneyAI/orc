@@ -20,7 +20,7 @@
   (:require [ai.obney.orc.orc-service.core.executor :as executor]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
-            [dscloj.core :as dscloj]))
+            [ai.obney.orc.llm.interface :as llm]))
 
 (def base-node
   {:id #uuid "00000000-0000-0000-0000-00000000f003"
@@ -48,7 +48,7 @@
      :raw-response (pr-str outputs)}))
 
 (deftest depth-composes-with-the-flattened-nested-key-path
-  (testing "a [:map …] write is flattened into one DSCloj field per nested field,
+  (testing "a [:map …] write is flattened into one ORC LLM field per nested field,
             each carrying its own declared spec — so a nested [:vector [:map-of …]]
             whose ELEMENTS arrive as text is salvaged in its nested slot, and the
             sibling scalar field is untouched"
@@ -56,7 +56,7 @@
           board (bb :report [:map
                              [:summary :string]
                              [:sample [:vector [:map-of :string :any]]]])]
-      (with-redefs [dscloj/predict
+      (with-redefs [llm/predict
                     (predict-returning
                      {:summary "Two rows sampled."
                       :sample ["{\"code\" \"15-1252.00\"}" "{\"code\" \"29-1141.00\"}"]})]
@@ -73,7 +73,7 @@
   (testing "PF-1 and PF-2 run on the same pass: a whole-value String that parses
             into a VECTOR OF STRINGS must not stop half-salvaged — the invariant
             is that NOTHING under a declared collection write remains text"
-    (with-redefs [dscloj/predict
+    (with-redefs [llm/predict
                   (predict-returning {:sample "[\"{\\\"a\\\" 1}\" \"{\\\"b\\\" 2}\"]"})]
       (let [result (executor/execute-leaf base-node
                                           (bb :sample [:vector [:map-of :string :any]])
@@ -87,7 +87,7 @@
   (testing "a [:map-of :string [:vector :any]] declares its VALUE spec as a
             collection, so a value that arrives as text is salvaged. The keys are
             never parsed — they are declared scalars"
-    (with-redefs [dscloj/predict
+    (with-redefs [llm/predict
                   (predict-returning {:sample {"cols" "[1 2 3]" "rows" "[\"a\" \"b\"]"}})]
       (let [result (executor/execute-leaf base-node
                                           (bb :sample [:map-of :string [:vector :any]])
@@ -100,7 +100,7 @@
 (deftest an-unsalvageable-map-of-value-also-fails-loudly
   (testing "the map-of path obeys the same rule as the vector path — no dropping,
             no coercion, loud failure so the node re-asks"
-    (with-redefs [dscloj/predict
+    (with-redefs [llm/predict
                   (predict-returning {:sample {"cols" "[1 2 3]" "rows" "I could not build this"}})]
       (let [result (executor/execute-leaf base-node
                                           (bb :sample [:map-of :string [:vector :any]])
@@ -112,7 +112,7 @@
 (deftest empty-collection-is-untouched
   (testing "an empty declared collection has no elements to salvage and must not
             be mistaken for an unsalvageable one"
-    (with-redefs [dscloj/predict (predict-returning {:sample []})]
+    (with-redefs [llm/predict (predict-returning {:sample []})]
       (let [result (executor/execute-leaf base-node
                                           (bb :sample [:vector [:map-of :string :any]])
                                           :openrouter)]
@@ -129,7 +129,7 @@
             never named as an unsalvageable collection write"
     (doseq [schema [[:map-of :string [:vector :any]]  ;; PF-2 could fire here
                     [:map-of :string :string]]]       ;; …and cannot fire here
-      (with-redefs [dscloj/predict (predict-returning {:sample {}})]
+      (with-redefs [llm/predict (predict-returning {:sample {}})]
         (let [result (executor/execute-leaf base-node (bb :sample schema) :openrouter)]
           (is (= {} (get-in result [:outputs :sample]))
               "the empty map is passed through untouched by salvage")
@@ -145,7 +145,7 @@
       (let [text-elements (if (= :map-of (first schema))
                             {"a" "{\"nested\" 1}"}
                             ["{\"nested\" 1}" "plain prose"])]
-        (with-redefs [dscloj/predict (predict-returning {:sample text-elements})]
+        (with-redefs [llm/predict (predict-returning {:sample text-elements})]
           (let [result (executor/execute-leaf base-node (bb :sample schema) :openrouter)]
             (is (= :success (:status result)) (str "untouched under " (pr-str schema)))
             (is (= text-elements (get-in result [:outputs :sample]))

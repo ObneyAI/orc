@@ -77,7 +77,15 @@
 (def ^:private test-ontology-id #uuid "5e0e5e0e-5e0e-5e0e-5e0e-5e0e5e0e5e0e")
 (def ^:private alt-ontology-id #uuid "aa1aa1aa-1aa1-1aa1-1aa1-aa1aa1aa1aa1")
 
+(defn- ensure-test-ontology! [ctx ontology-id]
+  (when-not (ontology/ontology-exists? ctx ontology-id)
+    (ontology/create-ontology!
+     ctx {:command/id ontology-id
+          :name (str "S15 fixture " ontology-id)
+          :scope :custom})))
+
 (defn- create-concept! [ctx ontology-id uri label]
+  (ensure-test-ontology! ctx ontology-id)
   (cp/process-command
    (assoc ctx :command
           {:command/name :ontology/create-concept

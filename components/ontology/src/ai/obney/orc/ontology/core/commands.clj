@@ -26,7 +26,8 @@
             [ai.obney.grain.command-processor-v2.interface :as cp :refer [defcommand]]
             [ai.obney.grain.read-model-processor-v2.interface :as rmp]
             [ai.obney.grain.time.interface :as time]
-            [cognitect.anomalies :as anom]))
+            [cognitect.anomalies :as anom]
+            [clojure.string :as str]))
 
 ;; =============================================================================
 ;; Helper Functions
@@ -38,9 +39,62 @@
 (defn- generate-uuid []
   (random-uuid))
 
+(defn- nonblank? [value]
+  (and (string? value) (not (str/blank? value))))
+
+(defn- anomaly [category message]
+  {::anom/category category ::anom/message message})
+
+(defn tenant-scoped? [ctx]
+  (some? (:tenant-id ctx)))
+
+(def supported-relationship-predicates
+  #{"skos:broader" "skos:narrower" "skos:related" "behavior:composes-into"})
+
+(defn- concept-by-id [ctx ontology-id concept-id]
+  (rm/get-concept-by-id ctx ontology-id concept-id))
+
+(defn- missing-broader-uri [ctx ontology-id broader]
+  (some #(when-not (rm/get-concept-by-uri ctx ontology-id %) %) broader))
+
+(defn- broader-reaches?
+  [ctx ontology-id start-uri target-uri]
+  (loop [pending [start-uri] seen #{}]
+    (if-let [uri (peek pending)]
+      (cond
+        (= uri target-uri) true
+        (contains? seen uri) (recur (pop pending) seen)
+        :else (let [parents (:broader (rm/get-concept-by-uri ctx ontology-id uri))]
+                (recur (into (pop pending) parents) (conj seen uri))))
+      false)))
+
 ;; =============================================================================
 ;; Static Ontology Initialization
 ;; =============================================================================
+
+(defcommand :ontology create-ontology
+  "Create an initially empty custom ontology."
+  {:authorized? tenant-scoped?}
+  [{{:keys [name scope description base-uri] command-id :command/id} :command
+    :as ctx}]
+  (if-let [existing (and command-id (rm/get-ontology ctx command-id))]
+    {:command-result/events []
+     :command-result/data {:ontology-id (:ontology-id existing)}}
+    (if-not (nonblank? name)
+    (anomaly ::anom/incorrect "Ontology name must be nonblank")
+    (let [ontology-id (or command-id (generate-uuid))
+          now (now-str)]
+      {:command-result/events
+       [(->event
+         {:type :ontology/ontology-created
+          :tags #{[:ontology ontology-id]}
+          :body (cond-> {:ontology-id ontology-id
+                         :name name
+                         :scope scope
+                         :created-at now}
+                  description (assoc :description description)
+                  base-uri (assoc :base-uri base-uri))})]
+       :command-result/data {:ontology-id ontology-id}}))))
 
 (defcommand :ontology initialize-static-ontology
   "Initialize the static ontology by emitting concept-created events.
@@ -318,51 +372,144 @@
    single-value path stays the back-compat default; the structured
    forms enrich the concept when present.
 
-   S05 — `:attributes` values may carry the new quantity+unit shape
+   Public authoring requires a nonblank description. The deterministic TTL
+   importer marks its internal context with `:ontology/import?` so a source that
+   carries no definition can remain semantically faithful instead of inventing
+   one; URI and label remain mandatory on that path.
+
+   S05 — `:attributes` values may carry the quantity+unit shape
    `{:value v :unit \"u\"}` (with optional `:datatype dt` riding
-   alongside). The presence of `:unit` on an attribute value selects
-   the QUDT-style serialization path on export. Bare scalars and
-   S04 `{:value :datatype}` typed values continue to flow through
-   unchanged."
-  [{{:keys [ontology-id uri label description scope broader indicators
+   alongside). Presence of `:unit` selects the QUDT-style serialization
+   path on export.
+
+   MERGE(sweep-6): main's guards + command-id idempotency + :provenance
+   are ADOPTED; our S04/K2 additive body fields are PRESERVED. Neither
+   side's behaviour is dropped — main owns the control flow, we own the
+   optional enrichment."
+  {:authorized? tenant-scoped?}
+  [{{:keys [ontology-id uri label description scope broader indicators provenance
             ;; S04 representation bundle additions
             labels comments comment see-also is-defined-by model-guidance
             attributes
             ;; K2 — the DECLARED :kind + canonical :type (both optional/additive).
             kind]
-     concept-type :type} :command
-    :keys [event-store]}]
-  (let [concept-id (generate-uuid)
-        now (now-str)
-        scope-kw (if (keyword? scope) scope (keyword scope))]
-    {:command-result/events
-     [(->event
-       {:type :ontology/concept-created
-        :tags #{[:ontology ontology-id]
-                [:concept concept-id]}  ;; Only UUID-based tags allowed
-        :body (cond-> {:ontology-id ontology-id
-                       :concept-id concept-id
-                       :uri uri
-                       :label label
-                       :description description
-                       :scope scope-kw
-                       :broader (vec (or broader []))
-                       :indicators (vec (or indicators []))
-                       :created-at now}
-                ;; Only attach the S04 fields when supplied — preserves
-                ;; today's emitted event-body shape for callers that
-                ;; don't use the bundle.
-                (seq labels)        (assoc :labels (vec labels))
-                (seq comments)      (assoc :comments (vec comments))
-                comment             (assoc :comment comment)
-                (seq see-also)      (assoc :see-also (vec see-also))
-                is-defined-by       (assoc :is-defined-by is-defined-by)
-                model-guidance      (assoc :model-guidance model-guidance)
-                (seq attributes)    (assoc :attributes attributes)
-                ;; K2 — persist the declared kind + canonical type so the concept
-                ;; (graph + blocking index) self-describes. Optional/additive.
-                kind                (assoc :kind kind)
-                concept-type        (assoc :type concept-type))})]}))
+     concept-type :type
+     command-name :command/name command-id :command/id} :command
+    import? :ontology/import? :as ctx}]
+  (cond
+    (and command-id (concept-by-id ctx ontology-id command-id))
+    {:command-result/events []
+     :command-result/data {:ontology-id ontology-id :concept-id command-id :uri uri}}
+
+    (and command-name (not (rm/ontology-exists? ctx ontology-id)))
+    (anomaly ::anom/not-found (str "Ontology not found: " ontology-id))
+
+    (or (not-every? nonblank? [uri label])
+        (and (not import?) (not (nonblank? description))))
+    (anomaly ::anom/incorrect "Concept URI, label, and description must be nonblank")
+
+    (rm/get-concept-by-uri ctx ontology-id uri)
+    (anomaly ::anom/conflict (str "Concept URI already exists in ontology: " uri))
+
+    (missing-broader-uri ctx ontology-id (or broader []))
+    (anomaly ::anom/not-found "Every broader URI must exist in the same ontology")
+
+    :else
+    (let [concept-id (or command-id (generate-uuid))
+          now (now-str)
+          scope-kw (if (keyword? scope) scope (keyword scope))
+          provenance (or provenance {:kind :human-authored})]
+      {:command-result/events
+       [(->event
+         {:type :ontology/concept-created
+          :tags #{[:ontology ontology-id]
+                  [:concept concept-id]}  ;; Only UUID-based tags allowed
+          :body (cond-> {:ontology-id ontology-id
+                         :concept-id concept-id
+                         :uri uri
+                         :label label
+                         :description description
+                         :scope scope-kw
+                         :broader (vec (or broader []))
+                         :indicators (vec (or indicators []))
+                         :provenance provenance
+                         :created-at now}
+                  ;; PRESERVE-OURS — only attach the S04 fields when supplied, so
+                  ;; the emitted event body is unchanged for callers that do not
+                  ;; use the bundle (the suite asserts nil on legacy fixtures).
+                  (seq labels)        (assoc :labels (vec labels))
+                  (seq comments)      (assoc :comments (vec comments))
+                  comment             (assoc :comment comment)
+                  (seq see-also)      (assoc :see-also (vec see-also))
+                  is-defined-by       (assoc :is-defined-by is-defined-by)
+                  model-guidance      (assoc :model-guidance model-guidance)
+                  (seq attributes)    (assoc :attributes attributes)
+                  ;; K2 — persist the declared kind + canonical type so the
+                  ;; concept (graph + blocking index) self-describes.
+                  kind                (assoc :kind kind)
+                  concept-type        (assoc :type concept-type))})]
+       :command-result/data {:ontology-id ontology-id
+                             :concept-id concept-id
+                             :uri uri}})))
+
+
+(defcommand :ontology update-concept
+  "Update the mutable descriptive fields of an existing concept."
+  {:authorized? tenant-scoped?}
+  [{{:keys [ontology-id concept-id changes] command-id :command/id} :command
+    :keys [event-store tenant-id] :as ctx}]
+  (let [concept (concept-by-id ctx ontology-id concept-id)
+        retried (some #(when (= command-id (:update-id %)) %)
+                      (into [] (es/read event-store
+                                       (cond-> {:types #{:ontology/concept-updated}}
+                                         tenant-id (assoc :tenant-id tenant-id)))))
+        changed (select-keys changes [:label :description :broader :indicators :attributes])]
+    (cond
+      retried
+      {:command-result/events []
+       :command-result/data {:ontology-id ontology-id
+                             :concept-id concept-id
+                             :uri (:uri concept)}}
+
+      (not (rm/ontology-exists? ctx ontology-id))
+      (anomaly ::anom/not-found (str "Ontology not found: " ontology-id))
+
+      (nil? concept)
+      (anomaly ::anom/not-found (str "Concept not found: " concept-id))
+
+      (empty? changed)
+      (anomaly ::anom/incorrect "At least one permitted field must change")
+
+      (or (and (contains? changed :label) (not (nonblank? (:label changed))))
+          (and (contains? changed :description) (not (nonblank? (:description changed)))))
+      (anomaly ::anom/incorrect "Updated label and description must be nonblank")
+
+      (and (:broader changed)
+           (missing-broader-uri ctx ontology-id (:broader changed)))
+      (anomaly ::anom/not-found "Every broader URI must exist in the same ontology")
+
+      (and (:broader changed)
+           (some #(broader-reaches? ctx ontology-id % (:uri concept))
+                 (:broader changed)))
+      (anomaly ::anom/incorrect "The update would create a broader-concept cycle")
+
+      (= changed (select-keys concept (keys changed)))
+      (anomaly ::anom/conflict "The requested update does not change the concept")
+
+      :else
+      (let [now (now-str)]
+        {:command-result/events
+         [(->event {:type :ontology/concept-updated
+                    :tags #{[:ontology ontology-id] [:concept concept-id]}
+                    :body {:update-id command-id
+                           :ontology-id ontology-id
+                           :concept-id concept-id
+                           :changes changed
+                           :updated-at now}})]
+         :command-result/data {:ontology-id ontology-id
+                               :concept-id concept-id
+                               :uri (:uri concept)}}))))
+
 
 ;; S14 — record an ORSD spec revision for an ontology-id. Append-only,
 ;; mirroring the descriptions-event pattern:
@@ -539,67 +686,151 @@
 (defcommand :ontology create-relationship
   "Create a relationship between two concepts.
 
-   The `:predicate` is an open string — standard SKOS predicates
-   (`\"skos:broader\"` / `\"skos:narrower\"` / `\"skos:related\"`)
-   take the typed-edge paths in the projections; behavioral predicates
-   (`\"behavior:composes-into\"`) take the bridge path; ANY OTHER
-   predicate is stored as a `:related`-shaped edge on the source side
-   and bidirectionally followed by the graph builder at expansion
-   time.
+   MERGE(sweep-6) — main's control flow is ADOPTED WHOLESALE: auth,
+   command-id retry idempotency, endpoint/ontology existence checks,
+   self-relationship + cycle rejection, duplicate detection, and the
+   `supported-relationship-predicates` gate. Our S06 named-metadata body
+   fields are PRESERVED as optional attachments.
 
-   S05 — ordered-sequence convention. Order-dependent knowledge
-   (recipe steps, procedure stages, narrative arcs) is encoded by
-   emitting one `:ontology/create-relationship` per consecutive pair
-   with predicate `\"immediately-follows\"`. Multi-hop \"X follows Y\"
-   answers via the standard BFS expansion: an `immediately-follows`
-   chain of length N is traversable from the head at BFS depth N.
-   The transitive `\"follows\"` predicate is the planned extension
-   (S07 will add the transitive-marker auto-closure mechanism); S05
-   establishes only the convention so callers can start writing
-   sequences today.
-
-   SWEEP-4 (main's DET-120 isolation contract, UNIONED with S06): a
-   relationship may SPAN ontologies — `:source-ontology-id` /
-   `:target-ontology-id` scope each endpoint independently (the
-   behavioral-subtree ↔ tree-class bridge). Same-ontology callers keep
-   using the single `:ontology-id`; all three are optional + additive."
+   ⚠ KNOWN BREAKING DIVERGENCE — tracked as SIO-3, NOT silently accepted.
+   Our docstring previously documented `:predicate` as an OPEN string
+   (\"ANY OTHER predicate is stored as a :related-shaped edge\"), and the
+   projection still implements exactly that. Main now gates the predicate
+   against a 4-value set. MEASURED: five dispatch sites pass whitelisted
+   constants, but `rlm-discovery/relationship-draft->command` passes the
+   MODEL-authored `(:predicate draft)`, `deterministic-skeleton`
+   :inline-relationships merges SOURCE-authored maps wholesale, and
+   `ttl-ingest` emits whatever the TTL contains — all unbounded. Because
+   `cp/process-command` RETURNS anomalies rather than throwing, a rejected
+   predicate does not crash; the edge simply never lands. The set cannot
+   be extended (it is unbounded) and the call sites cannot be trivially
+   fixed (values are model-authored), so the reconciliation is a
+   normalization seam at the dispatch boundary — its own slice, not an
+   invention inside a merge resolution."
+  {:authorized? tenant-scoped?}
   [{{:keys [ontology-id source-ontology-id target-ontology-id
-            source-uri target-uri predicate properties
-            confidence-class evidence valid-from valid-to superseded-by]} :command
-    :keys [event-store]}]
-  (let [relationship-id (generate-uuid)
-        now (now-str)]
-    {:command-result/events
-     [(->event
-       {:type :ontology/relationship-created
-        ;; S06 — when an `:ontology-id` is supplied, ALSO tag the event
-        ;; by it so per-ontology event queries can locate relationships
-        ;; without scanning (tag values are UUIDs). When not supplied
-        ;; (legacy callers), only the [:relationship id] tag is emitted —
-        ;; the projection still works via the endpoints fallback.
-        :tags (cond-> #{[:relationship relationship-id]}
-                ontology-id (conj [:ontology ontology-id]))
-        :body (cond-> {:relationship-id relationship-id
-                       :source-uri source-uri
-                       :target-uri target-uri
-                       :predicate predicate
-                       :created-at now}
-                ;; S06 — only include each metadata field when supplied.
-                ;; Absent fields stay absent — the projection can
-                ;; distinguish "no metadata" from "metadata was empty",
-                ;; and the serializer skips reified emission entirely
-                ;; for bare edges (reify-on-demand).
-                ontology-id        (assoc :ontology-id ontology-id)
-                ;; SWEEP-4 union — main's per-endpoint ontology scoping
-                ;; (cross-ontology bridges / DET-120 isolation).
-                source-ontology-id (assoc :source-ontology-id source-ontology-id)
-                target-ontology-id (assoc :target-ontology-id target-ontology-id)
-                confidence-class (assoc :confidence-class confidence-class)
-                (seq evidence)   (assoc :evidence (vec evidence))
-                valid-from       (assoc :valid-from valid-from)
-                valid-to         (assoc :valid-to valid-to)
-                superseded-by    (assoc :superseded-by superseded-by)
-                (seq properties) (assoc :properties properties))})]}))
+            source-uri target-uri predicate metadata properties
+            confidence-class evidence valid-from valid-to superseded-by]
+     command-id :command/id} :command
+    :keys [event-store tenant-id] public-api? :ontology/public-api? :as ctx}]
+  (let [source-ontology-id (or source-ontology-id ontology-id)
+        target-ontology-id (or target-ontology-id ontology-id)
+        source (rm/get-concept-by-uri ctx source-ontology-id source-uri)
+        target (rm/get-concept-by-uri ctx target-ontology-id target-uri)
+        relationship-events (into []
+                                  (es/read event-store
+                                           (cond-> {:types #{:ontology/relationship-created}}
+                                             tenant-id (assoc :tenant-id tenant-id))))
+        retried (some #(when (= command-id (:relationship-id %)) %) relationship-events)
+        explicit-endpoint-pair?
+        (some #(or (and (= source-ontology-id (:source-ontology-id %))
+                        (= target-ontology-id (:target-ontology-id %))
+                        (= source-uri (:source-uri %))
+                        (= target-uri (:target-uri %)))
+                   ;; :related-shaped concept projections are symmetric, so an
+                   ;; explicit reverse edge makes the fallback equally lossy.
+                   (and (= source-ontology-id (:target-ontology-id %))
+                        (= target-ontology-id (:source-ontology-id %))
+                        (= source-uri (:target-uri %))
+                        (= target-uri (:source-uri %))))
+              relationship-events)
+        ;; The concept projection folds every open predicate into :related, so it
+        ;; cannot distinguish e.g. owl:causes from skos:related. Use that lossy
+        ;; legacy/static fallback only when no explicit relationship event exists
+        ;; for the endpoint pair; explicit events are compared by exact identity
+        ;; below.
+        projected-duplicate? (and (not explicit-endpoint-pair?)
+                                  (contains? (get source
+                                                  (case predicate
+                                                    "skos:broader" :broader
+                                                    "skos:narrower" :narrower
+                                                    "skos:related" :related
+                                                    "behavior:composes-into" :composes-into
+                                                    :related)
+                                                  #{})
+                                             target-uri))
+        duplicate? (some #(and (= source-ontology-id (:source-ontology-id %))
+                               (= target-ontology-id (:target-ontology-id %))
+                               (= source-uri (:source-uri %))
+                               (= target-uri (:target-uri %))
+                               (= predicate (:predicate %)))
+                         relationship-events)]
+    (cond
+      retried
+      {:command-result/events []
+       :command-result/data {:relationship-id command-id
+                             :source-ontology-id (:source-ontology-id retried)
+                             :target-ontology-id (:target-ontology-id retried)
+                             :source-uri (:source-uri retried)
+                             :target-uri (:target-uri retried)
+                             :predicate (:predicate retried)}}
+
+      (and public-api? (not (rm/ontology-exists? ctx source-ontology-id)))
+      (anomaly ::anom/not-found (str "Source ontology not found: " source-ontology-id))
+      (and public-api? (not (rm/ontology-exists? ctx target-ontology-id)))
+      (anomaly ::anom/not-found (str "Target ontology not found: " target-ontology-id))
+      (and public-api? (nil? source))
+      (anomaly ::anom/not-found (str "Source concept not found: " source-uri))
+      (and public-api? (nil? target))
+      (anomaly ::anom/not-found (str "Target concept not found: " target-uri))
+      (not (nonblank? predicate)) (anomaly ::anom/incorrect "Relationship predicate must be nonblank")
+      (and public-api?
+           (not (contains? supported-relationship-predicates predicate)))
+      (anomaly ::anom/incorrect (str "Unsupported relationship predicate: " predicate))
+      (and public-api?
+           (not= source-ontology-id target-ontology-id)
+           (not= "behavior:composes-into" predicate))
+      (anomaly ::anom/incorrect "Cross-ontology relationships require an explicitly supported predicate")
+      (and (= source-ontology-id target-ontology-id) (= source-uri target-uri))
+      (anomaly ::anom/incorrect "Self relationships are not supported")
+      (and (= source-ontology-id target-ontology-id)
+           (= predicate "skos:broader")
+           (broader-reaches? ctx source-ontology-id target-uri source-uri))
+      (anomaly ::anom/incorrect "The relationship would create a broader-concept cycle")
+      (and (= source-ontology-id target-ontology-id)
+           (= predicate "skos:narrower")
+           (broader-reaches? ctx source-ontology-id source-uri target-uri))
+      (anomaly ::anom/incorrect "The relationship would create a broader-concept cycle")
+      (or duplicate? projected-duplicate?)
+      (anomaly ::anom/conflict "Relationship already exists")
+      :else
+      (let [relationship-id (or command-id (generate-uuid))
+            now (now-str)]
+        {:command-result/events
+         [(->event
+           {:type :ontology/relationship-created
+            :tags (cond-> #{[:relationship relationship-id]
+                            [:ontology source-ontology-id]}
+                    (not= source-ontology-id target-ontology-id)
+                    (conj [:ontology target-ontology-id])
+                    ;; PRESERVE-OURS (S06): the single-ontology tag, so
+                    ;; per-ontology event queries locate relationships without
+                    ;; scanning when a legacy caller supplies :ontology-id only.
+                    ontology-id (conj [:ontology ontology-id]))
+            :body (cond-> {:relationship-id relationship-id
+                           :source-ontology-id source-ontology-id
+                           :target-ontology-id target-ontology-id
+                           :source-uri source-uri
+                           :target-uri target-uri
+                           :predicate predicate
+                           :created-at now}
+                    metadata         (assoc :metadata metadata)
+                    ;; PRESERVE-OURS — S06 named metadata, attached only when
+                    ;; supplied so bare edges stay bare (reify-on-demand).
+                    ontology-id      (assoc :ontology-id ontology-id)
+                    confidence-class (assoc :confidence-class confidence-class)
+                    (seq evidence)   (assoc :evidence (vec evidence))
+                    valid-from       (assoc :valid-from valid-from)
+                    valid-to         (assoc :valid-to valid-to)
+                    superseded-by    (assoc :superseded-by superseded-by)
+                    (seq properties) (assoc :properties properties))})]
+         :command-result/data {:relationship-id relationship-id
+                               :source-ontology-id source-ontology-id
+                               :target-ontology-id target-ontology-id
+                               :source-uri source-uri
+                               :target-uri target-uri
+                               :predicate predicate}}))))
+
 
 ;; =============================================================================
 ;; Discovery Commands

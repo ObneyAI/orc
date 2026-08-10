@@ -28,8 +28,15 @@
 (defn- land-one! [ctx oid uri label]
   (ontology/compile-discovery-source!
    ctx oid {:status :emitted-drafts
-            :emitted-concepts [{:uri uri :label label}]
+            :emitted-concepts [{:uri uri :label label
+                                :description (str label " fixture concept")}]
             :emitted-relationships []}))
+
+(defn- create-test-ontology! [ctx]
+  (:ontology-id
+   (ontology/create-ontology!
+    ctx {:name (str "CQ-1 fixture " (random-uuid))
+         :scope :custom})))
 
 ;; =============================================================================
 ;; Cycle 1 — a near-total RE-MINT focal :extract close (0 new distinct URIs) SKIPS
@@ -114,7 +121,7 @@
             reconcile is NEVER called and the loop does NOT re-gate — it terminates
             :all-remaining-unanswerable in one iteration, not a budget spin"
     (h/with-async-test-context [ctx]
-      (let [oid (random-uuid)
+      (let [oid (create-test-ontology! ctx)
             close-calls (atom 0)
             gate-calls (atom 0)
             reconcile-calls (atom 0)]

@@ -46,7 +46,8 @@
                     (fn [c]
                       (cmd/ontology-create-relationship
                        (assoc c :command
-                              {:source-uri source-uri
+                              {:ontology-id ontology-id
+                               :source-uri source-uri
                                :target-uri target-uri
                                :predicate predicate
                                :properties {}})))))
@@ -498,7 +499,16 @@
             a reasoner. Lint slices (S11) catch this AT VALIDATION TIME;
             that's a separate concern."
     (h/with-test-context [ctx]
-      ;; Seed C under both X and Y
+      ;; The public lifecycle requires every broader URI to exist before the
+      ;; child is created, so seed the two classes before C.
+      (doseq [uri ["ex:X" "ex:Y"]]
+        (create-concept! ctx
+                         {:ontology-id ontology-id
+                          :uri uri
+                          :label uri
+                          :description (str "Synthetic class " uri ".")
+                          :scope :custom}))
+      ;; Seed C under both X and Y.
       (create-concept! ctx
                        {:ontology-id ontology-id
                         :uri "ex:C"

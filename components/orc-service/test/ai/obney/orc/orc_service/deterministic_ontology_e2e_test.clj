@@ -2,7 +2,7 @@
   "Deterministic end-to-end coverage for ontology and self-learning flows."
   (:require [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
-            [dscloj.core :as dscloj]
+            [ai.obney.orc.llm.interface :as llm]
             [ai.obney.grain.command-processor-v2.interface :as cp]
             [ai.obney.grain.event-store-v3.interface :as es]
             [ai.obney.grain.time.interface :as time]
@@ -31,6 +31,17 @@
 (defn- events-of-type [ctx event-type]
   (into [] (es/read (:event-store ctx)
                     {:tenant-id (:tenant-id ctx) :types #{event-type}})))
+
+(defn- create-test-ontology!
+  ([ctx ontology-id]
+   (create-test-ontology! ctx ontology-id (str "Deterministic fixture " ontology-id)))
+  ([ctx ontology-id name]
+   (ontology/create-ontology!
+    ctx {:command/id ontology-id
+         :name name
+         :description "Ontology lifecycle for a deterministic end-to-end fixture"
+         :scope :custom})
+   ontology-id))
 
 (defn- derived-mint-id [name parent]
   (java.util.UUID/nameUUIDFromBytes
@@ -223,6 +234,8 @@
             ontology-b (random-uuid)
             uri "concept:SharedName"
             parent-uri "concept:SharedParent"]
+        (create-test-ontology! ctx ontology-a "Isolation ontology A")
+        (create-test-ontology! ctx ontology-b "Isolation ontology B")
         (command! ctx :ontology/create-concept
                   {:ontology-id ontology-a :uri uri :label "A"
                    :description "belongs to A" :scope :problem})
@@ -265,6 +278,7 @@
     (h/with-async-test-context [ctx]
       (let [string-id "det-e2e-085"
             canonical (java.util.UUID/nameUUIDFromBytes (.getBytes string-id "UTF-8"))]
+        (create-test-ontology! ctx canonical "Canonical identifier ontology")
         (command! ctx :ontology/create-concept
                   {:ontology-id canonical :uri "concept:Canonical"
                    :label "canonical" :description "one identity" :scope :problem})
@@ -277,6 +291,7 @@
   (testing "a seeded and extended graph exports stable valid Turtle relationships"
     (h/with-async-test-context [ctx]
       (let [ontology-id (random-uuid)]
+        (create-test-ontology! ctx ontology-id "Turtle export ontology")
         (command! ctx :ontology/create-concept
                   {:ontology-id ontology-id :uri "problem:Parent"
                    :label "Parent" :description "root" :scope :problem})
@@ -341,7 +356,7 @@
             captured (atom [])]
         (record-description! ctx :code prior)
         (is (h/settle-until! #(= prior (ontology/get-description ctx :node-type :code))))
-        (with-redefs [dscloj/predict
+        (with-redefs [llm/predict
                       (fn [_ _ inputs _]
                         (swap! captured conj inputs)
                         {:outputs (select-keys reflected

@@ -50,6 +50,13 @@
    {:source-uri "widget/2" :target-uri "gadget/a" :predicate "made-of"}
    {:source-uri "widget/1" :target-uri "gadget/b" :predicate "relates-to"}])
 
+(defn- create-test-ontology!
+  [ctx]
+  (:ontology-id
+   (ontology/create-ontology!
+    ctx {:name (str "GM-1 fixture " (random-uuid))
+         :scope :custom})))
+
 (deftest cycle1-snapshot-lists-entity-types-with-keying-and-predicates-test
   (testing "the snapshot lists existing entity TYPES (by URI scheme) with a
             keying-sample + attribute-fields, plus predicate usage + a content sample"
@@ -130,7 +137,7 @@
             into EVERY per-source model-extract-fn call as PARSED data (C1 — a map,
             not a string)"
     (h/with-async-test-context [ctx]
-      (let [oid (random-uuid)
+      (let [oid (create-test-ontology! ctx)
             captured-gc (atom [])
             the-snapshot {:entity-types [{:type "thing" :count 2
                                           :uri-keying-sample ["thing/1"]
@@ -145,7 +152,9 @@
                                (swap! captured-gc conj graph-context)
                                (ontology/compile-discovery-source!
                                 c oid {:status :emitted-drafts
-                                       :emitted-concepts [{:uri "concept:x" :label "X"}]
+                                       :emitted-concepts [{:uri "concept:x"
+                                                           :label "X"
+                                                           :description "Synthetic concept."}]
                                        :emitted-relationships []})
                                {:status :success :concept-drafts [{:uri "concept:x"}]
                                 :relationship-drafts [] :embed-fields [] :model-spec {}
@@ -180,7 +189,7 @@
   (testing "when the graph-context step yields the empty/degraded snapshot (the first
             source, empty graph), the pipeline STILL runs (the [:maybe …] path)"
     (h/with-async-test-context [ctx]
-      (let [oid (random-uuid)
+      (let [oid (create-test-ontology! ctx)
             got (atom nil)
             result (ce/run-central-evolver!
                     ctx {:ontology-id oid
@@ -194,7 +203,9 @@
                                              (reset! got graph-context)
                                              (ontology/compile-discovery-source!
                                               c oid {:status :emitted-drafts
-                                                     :emitted-concepts [{:uri "concept:x" :label "X"}]
+                                                     :emitted-concepts [{:uri "concept:x"
+                                                                         :label "X"
+                                                                         :description "Synthetic concept."}]
                                                      :emitted-relationships []})
                                              {:status :success :concept-drafts [{:uri "concept:x"}]
                                               :relationship-drafts [] :embed-fields [] :model-spec {}

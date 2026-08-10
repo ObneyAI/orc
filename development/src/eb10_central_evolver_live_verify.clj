@@ -16,7 +16,7 @@
        graph-health, any route + focused re-invoke, the terminate reason;
      - the loop ALWAYS terminates with a surfaced `:termination-reason`.
 
-   The judge-fn is a Clojure FN VALUE (it closes over dscloj/OpenRouter), so it is
+   The judge-fn is a Clojure FN VALUE (it closes over ORC LLM/OpenRouter), so it is
    NOT routed across `:delegate` — the CQ gate runs IN-PROCESS with it (the EB8/EB9
    fn-value boundary), while Survey/Model/Extract/Reconcile/Axiom/Embed/derive all
    cross `:delegate` for real.
@@ -45,7 +45,7 @@
             [ai.obney.grain.kv-store-lmdb.interface :as lmdb]
             [ai.obney.grain.read-model-processor-v2.interface :as rmp]
             [ai.obney.grain.todo-processor-v2.interface :as tp]
-            [dscloj.core :as dscloj]
+            [ai.obney.orc.llm.interface :as llm]
             [litellm.router :as litellm-router]
             [clojure.java.io :as io]
             [clojure.pprint :as pp]
@@ -70,7 +70,7 @@
              "14.0801,\"Civil Engineering\",17-2051,\"Civil Engineers\"\n")))
 
 ;; ---------------------------------------------------------------------------
-;; The real LLM judge (the production S15 prompt + dscloj — same as the EB8/S15
+;; The real LLM judge (the production S15 prompt + ORC LLM — same as the EB8/S15
 ;; live verify). It is a Clojure fn value, so it runs the gate IN-PROCESS.
 ;; ---------------------------------------------------------------------------
 
@@ -89,7 +89,7 @@
                           {:name :evidence-uris :spec [:vector :string] :description "URIs used"}
                           {:name :gaps :spec [:vector :string] :description "Missing fact-kinds on unknown"}]
                 :instructions prompt}
-        result (dscloj/predict :openrouter module
+        result (llm/predict :openrouter module
                                {:request "Evaluate per the rubric above."}
                                {:validate? false :with-metadata? false})
         outputs (or (:outputs result) result)

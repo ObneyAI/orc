@@ -95,7 +95,7 @@
 (deftest synth-vocabulary-leaves-are-concretely-typed-not-any-test
   (testing "MT-11 (the twin): the :canonical-entity-types LEAVES are concrete
             types (string / [:vector :string]), NOT :any — an :any leaf comes back
-            from DSCloj as raw text (the intermittent parse this twin shares with
+            from SIO as raw text (the intermittent parse this twin shares with
             the model-spec path)"
     (let [cet-field (->> (rest synth/vocabulary-schema)
                          (filter #(and (vector? %) (= :canonical-entity-types (first %))))
@@ -193,7 +193,10 @@
             the surveys, consuming the SAME profiles vector, and threads the
             discovered :vocabulary into EVERY per-source model-extract-fn call"
     (h/with-async-test-context [ctx]
-      (let [oid (random-uuid)
+      (let [oid (:ontology-id
+                 (ontology/create-ontology!
+                  ctx {:name (str "GC-6 fixture " (random-uuid))
+                       :scope :custom}))
             survey-order (atom [])
             synth-calls (atom [])
             captured-vocab (atom [])
@@ -213,7 +216,9 @@
                                (swap! captured-vocab conj vocabulary)
                                (ontology/compile-discovery-source!
                                 c oid {:status :emitted-drafts
-                                       :emitted-concepts [{:uri "concept:x" :label "X"}]
+                                       :emitted-concepts [{:uri "concept:x"
+                                                           :label "X"
+                                                           :description "A GC-6 fixture concept"}]
                                        :emitted-relationships []})
                                {:status :success :concept-drafts [{:uri "concept:x"}]
                                 :relationship-drafts [] :embed-fields [] :model-spec {}

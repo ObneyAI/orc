@@ -45,13 +45,19 @@
                  "The real execution produced a non-empty answer."
                  "The real execution did not produce an answer.")}))
 
+(def ^:private host-io-schema
+  [:map [:answer {:optional true} :string]])
+
+(def ^:private host-trace-schema
+  [:map [:node-id {:optional true} :uuid]])
+
 (defn- attach-output-judge! [ctx sheet-id node-id]
   (let [eval-sheet-id
         (sheet/build-workflow!
          ctx
          (sheet/workflow "det-e2e-101-output-evaluator"
-           (sheet/blackboard {:host-inputs :any :host-outputs :any
-                              :host-instruction :any :host-trace :any
+           (sheet/blackboard {:host-inputs host-io-schema :host-outputs host-io-schema
+                              :host-instruction :string :host-trace host-trace-schema
                               :score :double :feedback :string})
            (sheet/code "evaluate-real-output"
              :fn "ai.obney.orc.orc-service.real-llm-adaptive-loop-e2e-test/evaluate-real-output"
@@ -89,7 +95,7 @@
     (live/with-real-openrouter
       (live/register-openrouter!)
       (h/with-async-test-context
-        [ctx {:context {:dscloj-provider :openrouter
+        [ctx {:context {:llm-provider :openrouter
                         :model live/openrouter-model
                         :ontology-consolidator-model live/openrouter-model}}]
         (command! ctx {:command/name :ontology/record-node-type-description
@@ -202,7 +208,7 @@
     (live/with-real-openrouter
       (live/register-openrouter-model! live/openrouter-strong-model)
       (h/with-async-test-context
-        [ctx {:context {:dscloj-provider :openrouter
+        [ctx {:context {:llm-provider :openrouter
                         :model live/openrouter-strong-model}}]
         (let [signature (str mint-sentinel " independently verified claims")
               before (ontology/classify-behaviors

@@ -4,7 +4,7 @@
             [ai.obney.orc.orc-service.interface :as sheet]
             [ai.obney.orc.orc-service.test-helpers :as h]
             [clojure.test :refer [deftest is testing]]
-            [dscloj.core :as dscloj]))
+            [ai.obney.orc.llm.interface :as llm]))
 
 (def test-blackboard
   {:question {:key :question
@@ -44,7 +44,7 @@
         (is (= {:use-function-calling? true} (:options llm-node)))))))
 
 (deftest execute-ai-preserves-explicit-function-calling-option
-  (testing "node options override tick options and are passed to DSCloj"
+  (testing "node options override tick options and are passed to ORC LLM"
     (let [captured-options (atom nil)
           node {:type :leaf
                 :executor :ai
@@ -53,10 +53,11 @@
                 :reads [:question]
                 :writes [:answer]
                 :options {:use-function-calling? true}}]
-      (with-redefs [dscloj/predict
+      (with-redefs [llm/predict
                     (fn [_provider _module _inputs options]
                       (reset! captured-options options)
                       {:outputs {:answer "4"}
+                       :raw-response "verbatim provider response"
                        :usage {:prompt_tokens 10
                                :completion_tokens 2
                                :total_tokens 12}})]
@@ -65,6 +66,7 @@
                        :options {:use-function-calling? false})]
           (is (= :success (:status result)))
           (is (= "4" (get-in result [:outputs :answer])))
+          (is (= "verbatim provider response" (:raw-response result)))
           (is (= false (:validate? @captured-options)))
           (is (= true (:with-metadata? @captured-options)))
           (is (= true (:use-function-calling? @captured-options)))))))
@@ -77,7 +79,7 @@
                 :instruction "Answer the question."
                 :reads [:question]
                 :writes [:answer]}]
-      (with-redefs [dscloj/predict
+      (with-redefs [llm/predict
                     (fn [_provider _module _inputs options]
                       (reset! captured-options options)
                       {:outputs {:answer "4"}})]
@@ -88,14 +90,14 @@
 ;; =============================================================================
 ;; MC-0 fix #1 — :llm-condition MUST request :with-metadata? true
 ;; =============================================================================
-;; REGRESSION: dscloj/predict returns TWO shapes depending on :with-metadata?:
+;; REGRESSION: llm/predict returns TWO shapes depending on :with-metadata?:
 ;;   - with :with-metadata? true  → {:outputs {:result true} :usage … :model …}
 ;;   - WITHOUT it                 → the bare parsed map {:result true}
 ;; execute-llm-condition reads (get-in response [:outputs :result]). Without the
-;; :with-metadata? true flag, dscloj returns the BARE map, so [:outputs :result]
+;; :with-metadata? true flag, ORC LLM returns the BARE map, so [:outputs :result]
 ;; is nil → (boolean nil) → the condition ALWAYS evaluates false (every
 ;; :llm-condition silently failed; this killed all EB9 resilience). This test
-;; simulates dscloj's REAL dual-shape behavior and asserts the node returns true.
+;; simulates the public ORC LLM boundary's dual-shape behavior and asserts true.
 
 (def condition-blackboard
   {:claim {:key :claim
@@ -105,7 +107,7 @@
 
 (deftest llm-condition-requests-metadata-and-parses-result
   (testing "execute-llm-condition returns the LLM's true answer because it calls
-            dscloj/predict with :with-metadata? true (so the {:outputs {:result …}}
+            llm/predict with :with-metadata? true (so the {:outputs {:result …}}
             envelope is returned, not the bare parsed map). RED without the flag:
             the bare map yields nil at [:outputs :result] → boolean false."
     (let [captured-options (atom nil)
@@ -114,10 +116,10 @@
                 :model "google/gemini-3-flash-preview"
                 :instruction "Is the claim true?"
                 :reads [:claim]}]
-      (with-redefs [dscloj/predict
+      (with-redefs [llm/predict
                     (fn [_provider _module _inputs options]
                       (reset! captured-options options)
-                      ;; Simulate dscloj's REAL dual-shape contract: the metadata
+                      ;; Simulate the public ORC LLM boundary's dual-shape contract:
                       ;; envelope ONLY when :with-metadata? true; otherwise bare.
                       (if (:with-metadata? options)
                         {:outputs {:result true}
@@ -130,11 +132,11 @@
           (is (= true (:result result))
               "a clear 'yes' must surface as true — NOT silently false")
           (is (= true (:with-metadata? @captured-options))
-              "the executor must request the metadata envelope dscloj returns :result in")))))
+              "the executor must request the metadata envelope ORC LLM returns :result in")))))
 
   (testing "a clear 'no' surfaces as false (the boolean is genuinely parsed, not
             constant-false)"
-    (with-redefs [dscloj/predict
+    (with-redefs [llm/predict
                   (fn [_provider _module _inputs options]
                     (if (:with-metadata? options)
                       {:outputs {:result false}
@@ -150,7 +152,7 @@
         (is (= false (:result result)))))))
 
 (deftest repl-researcher-preserves-node-options
-  (testing "repl-researcher node options are passed to its DSCloj call"
+  (testing "repl-researcher node options are passed to its ORC LLM call"
     (let [captured-options (atom nil)
           node {:type :repl-researcher
                 :name "research"
@@ -160,7 +162,7 @@
                 :writes [:answer]
                 :max-iterations 1
                 :options {:use-function-calling? true}}]
-      (with-redefs [dscloj/predict
+      (with-redefs [llm/predict
                     (fn [_provider _module _inputs options]
                       (reset! captured-options options)
                       {:outputs {:code "(println \"FINAL_ANSWER: 4\")"}})]

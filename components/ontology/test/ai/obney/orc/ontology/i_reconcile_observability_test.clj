@@ -60,6 +60,13 @@
   `(let [~sym (make-ctx)]
      (try ~@body (finally (stop-ctx ~sym)))))
 
+(defn- create-test-ontology!
+  [ctx]
+  (:ontology-id
+   (ontology/create-ontology!
+    ctx {:name (str "Slice I fixture " (random-uuid))
+         :scope :custom})))
+
 (defn- land! [ctx oid concepts rels]
   (ontology/compile-discovery-source!
    ctx oid {:status :emitted-drafts
@@ -122,7 +129,7 @@
             :kind, and a structured :evidence MAP explaining WHY it merged — no
             replay needed (the pseo empty-evidence root cause is fixed)"
     (with-ctx [ctx]
-      (let [oid (random-uuid)
+      (let [oid (create-test-ontology! ctx)
             align-oid (dt/default-alignment-section-id oid)
             _ (run-reconcile! ctx oid 1)
             equivs (events-of-type ctx [:ontology align-oid]
@@ -159,7 +166,7 @@
             sum to the total drafts landed and the per-window equivalence counts
             sum to the recorded equivalence-event count (projected deltas)"
     (with-ctx [ctx]
-      (let [oid (random-uuid)
+      (let [oid (create-test-ontology! ctx)
             align-oid (dt/default-alignment-section-id oid)
             _ (run-reconcile! ctx oid 1)
             wc-events (events-of-type ctx [:ontology oid]
@@ -193,9 +200,11 @@
 ;; ===========================================================================
 
 (def non-embeddable-concepts
-  ;; blank text → the embed orchestration runs (markers fire) WITHOUT DJL.
-  [{:uri "entity:a" :label "" :description ""}
-   {:uri "entity:b" :label "" :description ""}])
+  ;; The concepts satisfy the public lifecycle, while the explicitly selected
+  ;; absent field yields blank embedding/index content. The orchestration and
+  ;; markers therefore run without invoking DJL.
+  [{:uri "entity:a" :label "Entity A" :description "Synthetic entity A."}
+   {:uri "entity:b" :label "Entity B" :description "Synthetic entity B."}])
 
 (defn- phase-markers [ctx oid]
   (events-of-type ctx [:ontology oid] :ontology/phase-marker))
@@ -208,10 +217,15 @@
             started+completed markers (each with a label + timestamp), in order,
             readable off the store"
     (with-ctx [ctx]
-      (let [oid (random-uuid)
+      (let [oid (create-test-ontology! ctx)
             _ (land! ctx oid non-embeddable-concepts [])
             _ (ei/embed+index! ctx {:ontology-id oid
-                                    :embed-fields ["label" "description"]})
+                                    :embed-fields ["label" "description"]
+                                    :embed-batch-fn (fn [_ _]
+                                                      {:embeddings []
+                                                       :embedded-count 0})
+                                    :index-fn (fn [_ _ _ _]
+                                                {:index-skipped-reason :test})})
             markers (phase-markers ctx oid)]
         (is (= [:started :completed] (states-for markers :embed))
             "embed phase emits a start THEN a done marker")
@@ -268,7 +282,7 @@
             :container-profiling started+completed pair (the pseo forensic's
             10.5-min uninstrumented gap is now bounded in the store)"
     (with-ctx [ctx]
-      (let [oid (random-uuid)]
+      (let [oid (create-test-ontology! ctx)]
         ;; stub the OUTER LLM rank delegate so the wiring stays offline; the
         ;; classification + phase markers run regardless.
         (with-redefs [ce/delegate-subbehavior!

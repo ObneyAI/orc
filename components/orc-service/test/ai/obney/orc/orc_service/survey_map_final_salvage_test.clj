@@ -15,7 +15,7 @@
    Grain (no Phase-2 dispatch), so a minimal context suffices."
   (:require [clojure.test :refer [deftest testing is]]
             [clojure.string :as str]
-            [dscloj.core :as dscloj]
+            [ai.obney.orc.llm.interface :as llm]
             [ai.obney.orc.orc-service.core.executor :as executor]))
 
 (defn- profile-blackboard [schema]
@@ -35,7 +35,7 @@
               :writes [:profile]
               :rlm {:recursive? false :allow-emit-tree? false}
               :max-iterations 3}]
-    (with-redefs [dscloj/predict
+    (with-redefs [llm/predict
                   (fn [_provider _module _inputs _opts]
                     {:outputs {:code (final-code profile-string)}
                      :usage {:prompt_tokens 40 :completion_tokens 20 :total_tokens 60}})]
@@ -90,7 +90,7 @@
                 :rlm {:recursive? false :allow-emit-tree? false}
                 :max-iterations 3}
           bb {:answer {:key :answer :schema :string :value nil :version 0}}]
-      (with-redefs [dscloj/predict
+      (with-redefs [llm/predict
                     (fn [_provider _module _inputs _opts]
                       {:outputs {:code "(final! {:answer \"just prose {not a map}\"})"}
                        :usage {:prompt_tokens 10 :completion_tokens 5 :total_tokens 15}})]

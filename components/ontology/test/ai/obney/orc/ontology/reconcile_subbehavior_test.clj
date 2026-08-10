@@ -82,6 +82,12 @@
   `(let [~sym (make-ctx)]
      (try ~@body (finally (stop-ctx ~sym)))))
 
+(defn- new-ontology! [ctx]
+  (:ontology-id
+   (ontology/create-ontology!
+    ctx {:name (str "Reconcile fixture " (random-uuid))
+         :scope :custom})))
+
 (defn- land! [ctx oid concepts relationships]
   (ontology/compile-discovery-source!
    ctx oid {:status :emitted-drafts
@@ -464,7 +470,7 @@
             URI → :exact-uri? true; a genuinely-new URI → :exact-uri? false), (c)
             does NOT echo a draft's own URI back as a match"
     (with-ctx [ctx]
-      (let [oid (random-uuid)
+      (let [oid (new-ontology! ctx)
             _ (land! ctx oid src-a-concepts [])
             ;; probe source-B drafts BEFORE landing them. HERMETIC: restrict to
             ;; the deterministic #{:graph :lexical} signals (no embedding model /
@@ -494,7 +500,7 @@
             skip — Discipline 5); and the strongest signal (:exact-uri?) is computed
             for EVERY draft regardless of the cap (reconcile-not-duplicate preserved)"
     (with-ctx [ctx]
-      (let [oid (random-uuid)
+      (let [oid (new-ontology! ctx)
             ;; pre-populate the graph so an exact-uri? hit exists past the cap
             _ (land! ctx oid src-a-concepts [])
             ;; 50 synthetic drafts; one of them re-mints a pre-existing URI placed
@@ -529,7 +535,7 @@
   (testing ":max-probe nil/:all disables the cap — every draft gets the full probe
             (the original behavior is preserved for callers that want it)"
     (with-ctx [ctx]
-      (let [oid (random-uuid)
+      (let [oid (new-ontology! ctx)
             _ (land! ctx oid src-a-concepts [])
             drafts (vec (for [i (range 30)]
                           {:uri (str "d:" i) :label (str "D" i) :description "d"}))
@@ -559,7 +565,7 @@
             :exact-uri? true, does NOT consume the :max-probe cap (the cap is spent
             on genuinely-new drafts), and the split is reported in :probe-coverage"
     (with-ctx [ctx]
-      (let [oid (random-uuid)
+      (let [oid (new-ontology! ctx)
             calls (atom [])
             ;; the 2 exact-uri drafts come FIRST — under position-only cap gating
             ;; they would burn the whole cap; under the fast path they must not.
@@ -610,7 +616,7 @@
             precomputed :query-embedding, and a text that embeds to nil falls
             back to per-call behavior (no :query-embedding passed)"
     (with-ctx [ctx]
-      (let [oid (random-uuid)
+      (let [oid (new-ontology! ctx)
             batch-calls (atom [])
             search-opts (atom [])
             drafts [{:uri "new:1" :label "N1" :description "new"}
@@ -655,7 +661,7 @@
     (is (= 600000 recon/default-probe-budget-ms)
         "the default probe budget is a named def (10 min)")
     (with-ctx [ctx]
-      (let [oid (random-uuid)
+      (let [oid (new-ontology! ctx)
             drafts [{:uri "pre:1" :label "P1" :description "pre"}
                     {:uri "new:1" :label "N1" :description "new"}
                     {:uri "new:2" :label "N2" :description "new"}]
@@ -715,7 +721,7 @@
             over ALL non-exact drafts to completion (the unbounded default): every
             non-exact draft is hybrid-probed and :unprobed is 0"
     (with-ctx [ctx]
-      (let [oid (random-uuid)
+      (let [oid (new-ontology! ctx)
             ;; pre-populate so 2 drafts are exact-uri (skip the probe by definition)
             _ (land! ctx oid src-a-concepts [])
             drafts (vec (concat
@@ -753,7 +759,7 @@
             the remainder UNPROBED (:unprobed > 0) — the drafts are UNVERIFIED, NOT
             silently degraded to an exact-uri-only landing"
     (with-ctx [ctx]
-      (let [oid (random-uuid)
+      (let [oid (new-ontology! ctx)
             drafts (vec (for [i (range 5)]
                           {:uri (str "w4:cap:" i) :label (str "C" i) :description "c"}))
             probe (recon/check-before-mint-probe
@@ -822,7 +828,7 @@
             them and lands BOTH distinct — the cross-kind guard keeps them, NOT a
             T6 merge (which would fire on the equal labels without the guard)."
     (with-ctx [ctx]
-      (let [oid (random-uuid)]
+      (let [oid (new-ontology! ctx)]
         (recon/resolve-then-commit!
          ctx {:ontology-id oid
               :concept-drafts [k2-entity-draft k2-observation-draft]
@@ -855,7 +861,7 @@
             cross-kind guard fires off the INDEX candidate's :kind; ZERO
             equivalence; the observation lands distinct."
     (with-ctx [ctx]
-      (let [oid (random-uuid)]
+      (let [oid (new-ontology! ctx)]
         ;; invocation 1: land the ENTITY only (populates the blocking index).
         (recon/resolve-then-commit!
          ctx {:ontology-id oid :concept-drafts [k2-entity-draft]

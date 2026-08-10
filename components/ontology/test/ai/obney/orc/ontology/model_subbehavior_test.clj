@@ -166,7 +166,7 @@
                              (if (map? (first r)) (second r) (first r))))]
       ;; entity-types / edges / embed-fields are vectors; scope-filter is :maybe map
       (is (= :vector (first (spec-for :entity-types)))
-          "entity-types is a concrete [:vector …] so DSCloj parses it (not raw text)")
+          "entity-types is a concrete [:vector …] so SIO parses it (not raw text)")
       (is (= :vector (first (spec-for :edges)))
           "edges is a concrete [:vector …]")
       (is (= :vector (first (spec-for model/embed-fields-key)))

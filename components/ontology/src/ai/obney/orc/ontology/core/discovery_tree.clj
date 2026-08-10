@@ -237,10 +237,13 @@
    17) but the node does NOT decide scope here.
 
    `fmt` is the source format (`:csv` / `:sql` / `:excel` / `:text`) used only to
-   bind the focused tool catalog. Orchestration unchanged — this body is returned
-   through the same seam the thin DT1 body was."
-  [goal fmt]
-  (str "You are the PROFILE step of an ontology-discovery pipeline. Your ONE job "
+   bind the focused tool catalog. `:include-sample-output? false` preserves source
+   sampling for reasoning while omitting model-authored evidence from the output
+   contract; the default remains the frozen DT2 contract."
+  ([goal fmt] (profile-node-prompt goal fmt nil))
+  ([goal fmt {:keys [include-sample-output?]
+              :or {include-sample-output? true}}]
+   (str "You are the PROFILE step of an ontology-discovery pipeline. Your ONE job "
        "is to CHARACTERIZE what this source is ABOUT — not to model it, design a "
        "transform, or decide what to keep. Later steps do that; do NOT do their "
        "work.\n\n"
@@ -270,11 +273,16 @@
        "column whose repeats split one entity across many rows (a breakdown / "
        "category / demographic / sub-measure / year dimension), or a "
        "total/summary marker. Note the column(s) responsible.\n"
-       "  - SAMPLE: keep a few representative row maps verbatim (as you read them) "
-       "so the next step sees real values."
+       (when include-sample-output?
+         (str "  - SAMPLE: keep a few representative row maps verbatim (as you read them) "
+              "so the next step sees real values."))
        (contract-block
-        profile-contract-keys
-        "  :entity-candidates  — vector of candidate entity-type descriptions (strings)\n  :identifying-keys   — map of entity-candidate (string) -> vector of field(s) that identify it\n  :scope-fields       — vector of field names that COULD scope the source (no value chosen)\n  :linking-keys       — vector of code/key field names that likely link to other sources\n  :grain-signals      — vector of strings noting where rows are finer-grained than entities\n  :sample             — vector of a few representative row maps read from the source")))
+        (if include-sample-output?
+          profile-contract-keys
+          (vec (remove #{:sample} profile-contract-keys)))
+        (str "  :entity-candidates  — vector of candidate entity-type descriptions (strings)\n  :identifying-keys   — map of entity-candidate (string) -> vector of field(s) that identify it\n  :scope-fields       — vector of field names that COULD scope the source (no value chosen)\n  :linking-keys       — vector of code/key field names that likely link to other sources\n  :grain-signals      — vector of strings noting where rows are finer-grained than entities"
+             (when include-sample-output?
+               "\n  :sample             — vector of a few representative row maps read from the source"))))))
 
 (defn model-node-prompt
   "PROMOTION SEAM (PRD M6) for the Model node. DT3 FOCUSED body: a small,
@@ -983,9 +991,11 @@
 
    An unknown node-kind throws (Discipline #5 — a routing bug surfaces loudly,
    never a silent/wrong prompt)."
-  [node-kind {:keys [goal fmt key-shape]}]
+  [node-kind {:keys [goal fmt key-shape include-sample-output?]}]
   (case node-kind
-    :profile      (profile-node-prompt goal fmt)
+    :profile      (profile-node-prompt goal fmt
+                                      (when (some? include-sample-output?)
+                                        {:include-sample-output? include-sample-output?}))
     :model        (model-node-prompt goal)
     :transform    (transform-node-prompt goal key-shape)
     :requirements (cq-node-prompt goal)

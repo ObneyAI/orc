@@ -6,7 +6,7 @@
    recurs after Phase 2 in recursive mode and preserves terminal behavior in
    non-recursive mode."
   (:require [clojure.test :refer [deftest testing is]]
-            [dscloj.core :as dscloj]
+            [ai.obney.orc.llm.interface :as llm]
             ;; Loading interface.schemas registers the malli command schemas
             ;; (:sheet/create-sheet, :sheet/tick-tree, etc.) that the command
             ;; processor uses during Phase 2 execution. Without this, the tree
@@ -28,8 +28,8 @@
 ;; =============================================================================
 
 (defn- create-test-context-with-provider
-  "Create test context with a non-nil dscloj-provider so LLM nodes actually execute
-   (we replace dscloj/predict with mocks per-test via with-redefs)."
+  "Create test context with a non-nil llm-provider so LLM nodes actually execute
+   (we replace llm/predict with mocks per-test via with-redefs)."
   []
   (let [ps (pubsub/start {:type :core-async :topic-fn :event/type})
         event-store (es/start {:conn {:type :in-memory} :event-pubsub ps :logger nil})
@@ -39,7 +39,7 @@
         base-ctx {:event-store event-store
                   :cache cache
                   :tenant-id tenant-id
-                  :dscloj-provider :openrouter
+                  :llm-provider :openrouter
                   :event-pubsub ps
                   :command-registry (cp/global-command-registry)
                   :query-registry (qp/global-query-registry)
@@ -650,6 +650,17 @@
       (is (= "kept" (:unrelated new-vars))
           "other unrelated keys are preserved"))))
 
+(deftest merge-does-not-erase-preserved-value-with-nil-recovery-output
+  (testing "a focused recovery tree cannot erase successful work from an earlier tree"
+    (let [new-vars (executor/merge-tree-result-into-sandbox
+                    {:preserved-value "PRESERVED"}
+                    {:status :success
+                     :outputs {:answer "RECOVERED" :preserved-value nil}}
+                    [:answer :preserved-value]
+                    {:status :success})]
+      (is (= "RECOVERED" (:answer new-vars)))
+      (is (= "PRESERVED" (:preserved-value new-vars))))))
+
 (deftest merge-appends-to-tree-results-history
   (testing "first merge: :tree-results nil → [summary1]; second merge appends summary2"
     (let [sandbox-vars-0 {}
@@ -690,7 +701,7 @@
         ;; First Phase 1 call returns an emit-tree! that produces a :summary.
         ;; Phase 2 sub-LLM call gets a stub :summary response.
         ;; Second Phase 1 call (after recur) calls (final! ...) to terminate.
-        (with-redefs [dscloj/predict
+        (with-redefs [llm/predict
                       (fn [_provider module inputs _opts]
                         (cond
                           (phase1-module? module)
@@ -704,7 +715,8 @@
                                                   [:sequence
                                                     [:llm {:instruction \"summarize\"
                                                            :reads [:document]
-                                                           :writes [:summary]}]
+                                                           :writes [:summary]
+                                                           :output-schemas {:summary :string}}]
                                                     [:final {:keys [:summary]}]])"}
                                :usage {:prompt_tokens 50 :completion_tokens 25 :total_tokens 75}}
                               ;; Second outer iteration: must see :tree-results in
@@ -754,14 +766,15 @@
       (let [call-count (atom 0)]
         ;; Mock predict to ALWAYS return emit-tree! (never final!). Loop must
         ;; exhaust :max-iterations and return :failure with a clear message.
-        (with-redefs [dscloj/predict
+        (with-redefs [llm/predict
                       (fn [_provider _module _inputs _opts]
                         (swap! call-count inc)
                         {:outputs {:code "(emit-tree!
                                             [:sequence
                                               [:llm {:instruction \"x\"
                                                      :reads [:document]
-                                                     :writes [:summary]}]
+                                                     :writes [:summary]
+                                                     :output-schemas {:summary :string}}]
                                               [:final {:keys [:summary]}]])"}
                          :usage {:prompt_tokens 50 :completion_tokens 25 :total_tokens 75}})]
           (let [node {:type :repl-researcher
@@ -784,7 +797,7 @@
   (testing "Successful recursive run carries :cumulative-thinking-ms and :cumulative-tree-ms separately"
     (with-test-ctx [ctx]
       (let [call-count (atom 0)]
-        (with-redefs [dscloj/predict
+        (with-redefs [llm/predict
                       (fn [_provider _module _inputs _opts]
                         (let [n (swap! call-count inc)]
                           (if (= 1 n)
@@ -792,7 +805,8 @@
                                                 [:sequence
                                                   [:llm {:instruction \"go\"
                                                          :reads [:document]
-                                                         :writes [:summary]}]
+                                                         :writes [:summary]
+                                                         :output-schemas {:summary :string}}]
                                                   [:final {:keys [:summary]}]])"}
                              :usage {:prompt_tokens 50 :completion_tokens 25 :total_tokens 75}}
                             {:outputs {:code "(final! {:summary \"done\"})"}
@@ -826,7 +840,7 @@
       (let [outer-call-count (atom 0)
             phase1-module? (fn [module]
                              (boolean (some #(= :code (:name %)) (:outputs module))))]
-        (with-redefs [dscloj/predict
+        (with-redefs [llm/predict
                       (fn [_provider module _inputs _opts]
                         (cond
                           (phase1-module? module)
@@ -837,7 +851,8 @@
                                                   [:sequence
                                                     [:llm {:instruction \"summarize\"
                                                            :reads [:document]
-                                                           :writes [:summary]}]
+                                                           :writes [:summary]
+                                                           :output-schemas {:summary :string}}]
                                                     [:final {:keys [:summary]}]])"}
                                :usage {:prompt_tokens 50 :completion_tokens 25 :total_tokens 75}}
                               ;; Iter 2: call EACH drill-down primitive, fold into final!.
@@ -901,7 +916,7 @@
       (let [outer-call-count (atom 0)
             phase1-module? (fn [module]
                              (boolean (some #(= :code (:name %)) (:outputs module))))]
-        (with-redefs [dscloj/predict
+        (with-redefs [llm/predict
                       (fn [_provider module _inputs _opts]
                         (cond
                           (phase1-module? module)
@@ -916,7 +931,8 @@
                                                     [:code {:fn (fn [_]
                                                                   (throw (ex-info \"intentional fault\" {})))
                                                             :reads []
-                                                            :writes [:produced]}]
+                                                            :writes [:produced]
+                                                            :output-schemas {:produced :string}}]
                                                     [:final {:keys [:produced]}]])"}
                                :usage {:prompt_tokens 50 :completion_tokens 25 :total_tokens 75}}
                               ;; Iter 2: read :tree-results, project its

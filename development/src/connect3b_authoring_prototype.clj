@@ -7,12 +7,12 @@
 
    Faithful to the pipeline: SAME sampling (mechanical-sample-rows, first-n), SAME
    author-prompt shape (transform-author-prompt + guidance + vocab guidance), SAME
-   dscloj/predict call the :llm node makes. NO domain names fed (no 'skill'/'requires'
+   llm/predict call the :llm node makes. NO domain names fed (no 'skill'/'requires'
    in the guidance); the model-spec carries NO occupation->element edge — the
    association decision + predicate must be the model's OWN discovery (#9).
 
    USAGE: OPENROUTER_API_KEY=... clj -M:dev -m connect3b-authoring-prototype [N]"
-  (:require [dscloj.core :as dscloj]
+  (:require [ai.obney.orc.llm.interface :as llm]
             [litellm.router :as litellm-router]
             [ai.obney.orc.ontology.core.discovery-tree :as dt]
             [ai.obney.orc.ontology.core.container-aggregate :as ca]
@@ -155,7 +155,7 @@
         inputs {:model-spec (json/generate-string model-spec)
                 :sample-rows (json/generate-string rows)
                 :container (json/generate-string container)}
-        result (dscloj/predict :openrouter module inputs {:validate? false :with-metadata? false})
+        result (llm/predict :openrouter module inputs {:validate? false :with-metadata? false})
         outputs (or (:outputs result) result)
         raw-agg (:aggregation-spec outputs)
         spec (ca/parse-aggregation-spec raw-agg)]

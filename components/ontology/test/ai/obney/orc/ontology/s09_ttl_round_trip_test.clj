@@ -342,6 +342,13 @@
       (let [oid (random-uuid)
             result (ttli/ingest-ttl! ctx bundle-ttl {:ontology-id oid})]
         (is (:ingested? result) "ingestion succeeds")
+        (is (= 1 (get-in result [:counts :ontology-created]))
+            "the import creates its ontology lifecycle exactly once")
+        (is (rm/ontology-exists? ctx oid)
+            "the supplied ontology id exists in the lifecycle projection")
+        (is (every? #(= :imported (get-in % [:provenance :kind]))
+                    (rm/get-concepts ctx {:ontology-id oid}))
+            "every imported concept carries typed import provenance")
         ;; Explicit debug instrumentation per the disciplines: emit
         ;; per-feature event counts so a future investigator sees
         ;; ingestion coverage from the test output.

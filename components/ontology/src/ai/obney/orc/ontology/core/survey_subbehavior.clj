@@ -16,11 +16,12 @@
    (`discovery-tree/profile-node-prompt` + the focused per-medium tool catalog),
    adding only the embed-field signal.
 
-   ## The ONE subbehavior that warrants a repl-researcher (TERMINAL mode)
+   ## The reasoning step warrants a repl-researcher (TERMINAL mode)
 
    Survey genuinely needs an iterative tool-using session (look at the shape,
-   sample some rows, characterize) — so its body is a single `:repl-researcher`.
-   But it is TERMINAL, not recursive: a few tool calls then `(final! …)`. The
+   sample some rows, characterize), followed by a deterministic code step that
+   re-reads representative rows from the registered source. The researcher is
+   TERMINAL, not recursive: a few tool calls then `(final! …)`. The
    executor defaults a `:repl-researcher` to RECURSIVE
    (`recursive-mode? (not= false (get-in node [:rlm :recursive?]))`), so terminal
    mode is the EXPLICIT opt-out `:rlm {:recursive? false …}`. Terminal means the
@@ -33,15 +34,11 @@
    central tree. Two mechanisms keep it a PARSED MAP (and the EB2 live verify
    confirmed it arrives parsed, not as a JSON string):
 
-     1. PRIMARY (the actual mechanism for a repl-researcher body): a TERMINAL
-        repl-researcher's `(final! {:profile <map>})` captures a real Clojure map
-        in the SCI sandbox, the `complete-node-execution` write persists it
-        verbatim, and `execute-delegate-node` maps the child's `:outputs` to the
-        parent blackboard VERBATIM (no stringify). The load-bearing enabler is
-        therefore the PROMPT: it forbids `emit-tree!` and requires real Clojure
-        (EDN) data, NOT a JSON string — because routing the profile through an
-        emitted tree's `:llm` leaf is what turns it into JSON text (the failure
-        mode the EB2 prototype hit and the prompt fixed).
+     1. PRIMARY: the terminal repl-researcher emits a schema-validated
+        `:profile-draft` without evidence. A deterministic code node reads rows
+        through the registered source contract, attaches them as `:sample`, and
+        writes the public `:profile`. `execute-delegate-node` maps that child's
+        output to the parent blackboard verbatim.
      2. DEFENSE-IN-DEPTH: the `:profile` write declares a STRUCTURED Malli
         `[:map …]` schema (`profile-contract-schema`), NEVER a bare `:map`. EB1's
         `/inspect-orc` proved a bare `:map` write arrives across `:delegate` as a
@@ -80,10 +77,26 @@
    from `discovery-tree/profile-contract-keys`."
   (conj (vec dt/profile-contract-keys) embed-field-signal-key))
 
+(def source-value-schema
+  "Finite value contract for rows returned by tabular source tools. Row keys are
+   normalized separately; values retain their native scalar type."
+  [:or :nil :string :int :double :boolean])
+
+(def source-descriptor-schema
+  "Specific source descriptor passed to Survey's deterministic sampling step.
+   Structured sources carry a path; inline text carries content instead."
+  [:map {:closed false}
+   [:name {:optional true} [:or :keyword :string :uuid]]
+   [:type [:enum :csv :sql :excel :text]]
+   [:format {:optional true} [:enum :csv :sql :excel :text]]
+   [:path {:optional true} :string]
+   [:content {:optional true} :string]
+   [:selector {:optional true} [:maybe :string]]])
+
 (def profile-contract-schema
   "C1 + SURVEY-MAP(A) — the STRUCTURED, DESCRIBED Malli `[:map …]` schema for the
    Survey profile contract. This is the load-bearing C1 fix: declared as the
-   `:profile` write's blackboard schema (on BOTH the Survey sheet and the central
+   deterministic `:profile` write's blackboard schema (on BOTH the Survey sheet and the central
    tree), it makes the contract cross the `:delegate` seam as a PARSED MAP rather
    than a JSON string.
 
@@ -97,9 +110,8 @@
    real collection types let the PF-1 String→collection salvage trigger if a
    profile field ever arrives as JSON/EDN text.
 
-   Every entry stays `{:optional true}` and the value schemas stay PERMISSIVE at
-   the leaf (`:string` / `:any`): the DT2 live verify documented that profile
-   field VALUES are model-variable. The contract freezes the KEY SET + the
+   Every entry stays `{:optional true}` while leaf values use explicit finite
+   scalar/string shapes. The contract freezes the KEY SET + the
    structured-map SHAPE + the per-key COLLECTION type (what C1 + the salvage
    need), NOT the exact leaf value-shape — a consumer reads each field tolerantly.
    `{:closed false}` tolerates extra keys the model may add."
@@ -126,7 +138,7 @@
                    "by matching each candidate to the id/code column(s) that make a "
                    "row unique. Example: {\"product\" [\"product-code\"] "
                    "\"task\" [\"task-id\"]}.")}
-     :string :any]]
+     :string [:or :string [:vector :string]]]]
    [:scope-fields {:optional true}
     [:vector {:description
               (str "Field names whose values COULD SCOPE / partition the source (a "
@@ -154,7 +166,7 @@
                    "each entry a real map of column-name -> value (NOT a string). "
                    "Build by copying 2-3 rows you sampled. Example: "
                    "[{\"product-code\" \"PRD-4417\" \"title\" \"Left-hand sprocket\"}].")}
-     [:map-of :string :any]]]
+     [:map-of :string source-value-schema]]]
    [embed-field-signal-key {:optional true}
     [:vector {:description
               (str "Field name(s) whose VALUES are FREE-TEXT worth embedding for "
@@ -163,6 +175,31 @@
                    "the source is all codes/ids. Judge by the sampled VALUE, not the "
                    "column name. Example: [\"title\" \"task-description\"].")}
      :string]]])
+
+(defn- without-sample-field
+  "Derive the model-authored profile contract from the public contract. Sample
+   rows are deliberately absent: they are read from the source after reasoning."
+  [schema]
+  (into (subvec schema 0 2)
+        (remove #(= :sample (first %)) (subvec schema 2))))
+
+(def model-profile-contract-schema
+  (without-sample-field profile-contract-schema))
+
+(defn- normalize-row-key [key]
+  (if (keyword? key) (name key) (str key)))
+
+(defn- normalize-sample-row [row]
+  (into {} (map (fn [[key value]] [(normalize-row-key key) value])) row))
+
+(defn attach-mechanical-sample-code
+  "Survey's deterministic final step. Replace any model-authored evidence with
+   representative rows read through the existing uniform source contract."
+  [{:keys [inputs]}]
+  (let [{:keys [source profile-draft]} inputs
+        rows (dt/mechanical-sample-rows source (:selector source))]
+    {:profile (assoc (or profile-draft {})
+                     :sample (mapv normalize-sample-row rows))}))
 
 ;; =============================================================================
 ;; The Survey prompt — re-housed DT2 Profile body + the embed-field instruction
@@ -278,7 +315,7 @@
    "calls then (final! …) — that is the whole loop.\n\n"
    "*** EMIT REAL CLOJURE DATA, NOT JSON TEXT ***\n"
    "Build the profile as a real Clojure MAP whose values are real Clojure data "
-   "(vectors, maps, strings) and pass it DIRECTLY to (final! {:profile {…}}). Do "
+   "(vectors, maps, strings) and pass it DIRECTLY to (final! {:profile-draft {…}}). Do "
    "NOT serialize it to a JSON string; do NOT wrap it in quotes; do NOT return a "
    "string that looks like JSON. The downstream consumer reads it as a parsed "
    "Clojure map — a JSON/prose STRING is unusable and will be rejected.\n\n"
@@ -288,7 +325,9 @@
    ;; page the whole source, do NOT mint" guidance, the six frozen contract
    ;; fields, and the (final! …) contract block for those six keys. The goal
    ;; slot gets the runtime-read sentinel (the real goal is read above).
-   (dt/assemble-node-prompt :profile {:goal runtime-goal-sentinel :fmt fmt})
+   (dt/assemble-node-prompt :profile {:goal runtime-goal-sentinel
+                                      :fmt fmt
+                                      :include-sample-output? false})
    ;; The EB2 addition: also surface the embed-worthy-field signal.
    "\n\nADDITIONALLY characterize:"
    (embed-field-block)
@@ -296,37 +335,42 @@
    ;; declared write is :profile, so the WHOLE contract is ONE map nested under
    ;; :profile. (The DT2 body above lists the per-key contract for the SHAPE of
    ;; the fields; here we say how to package them for final!.)
-   "\n\n*** FINAL OUTPUT — the WHOLE contract goes under ONE key, :profile ***\n"
-   "Your node's only declared write is :profile. Call (final! {…}) with EXACTLY "
-   "one key, :profile, whose value is a MAP containing ALL of these fields (a "
+   "\n\n*** FINAL OUTPUT — the MODEL-AUTHORED contract goes under ONE key, :profile-draft ***\n"
+   "Your node's only declared write is :profile-draft. Call (final! {…}) with EXACTLY "
+   "one key, :profile-draft, whose value is a MAP containing these fields (a "
    "real Clojure map, NOT a JSON string):\n"
-   "  (final! {:profile {" (str/join " " (map (fn [k] (str k " …")) profile-contract-keys)) "}})\n"
-   ;; SD-1 — RENDERED from `profile-contract-schema`, the very schema this write
+   "  (final! {:profile-draft {" (str/join " " (map (fn [k] (str k " …"))
+                                                       (remove #{:sample} profile-contract-keys))) "}})\n"
+   "Do NOT emit :sample; ORC reads representative rows directly from the source "
+   "after this reasoning step and attaches them to the public :profile.\n"
+   ;; SD-1 — RENDERED from the sample-free draft derived from
+   ;; `profile-contract-schema`, the very schema this write
    ;; is validated against, by orc-service's existing schema describer. Do NOT
    ;; hand-write shape text here and do NOT write a second renderer: change the
    ;; schema and this instruction changes with it, which is what makes drift
    ;; impossible.
-   "where the :profile map is DECLARED as follows — this is the contract your "
+   "where the :profile-draft map is DECLARED as follows — this is the contract your "
    "answer is validated against, so build each value exactly as its entry says "
    "(a trailing ? marks an optional key; each entry's text after the em-dash is "
    "the key's meaning, how to build it, and a worked example):\n"
-   (schema-derived-shape-text profile-contract-schema)
+   (schema-derived-shape-text (without-sample-field profile-contract-schema))
    "\nDo NOT put these keys at the top level of (final! …); they all live INSIDE "
-   "the :profile map."))
+   "the :profile-draft map."))
 
 ;; =============================================================================
 ;; The delegatable Survey sheet — built on the EB1 registry pattern
 ;; =============================================================================
 
 (defn source-descriptor-string
-  "The blackboard descriptor string handed to the Survey node for a STRUCTURED
-   source — the same shape `rlm-discovery/sources->blackboard` uses: the content
-   is NOT inline, the node explores via the granted per-medium tools. For a
-   `:text` source the content rides inline (handed by the caller as the value)."
-  [{:keys [type path]}]
-  (str "RAW STRUCTURED SOURCE — format " (name type) ", path " path
-       ". This source is NOT provided inline; explore it via the granted "
-       "source-access tools (sample, never dump)."))
+  "The declared blackboard input handed to Survey. Structured source content is
+   addressed by path and explored with granted tools; text content rides inline
+   because that medium intentionally has no source-access tools."
+  [{:keys [type path content]}]
+  (if (= :text type)
+    (str "RAW TEXT SOURCE — content follows inline:\n" (or content ""))
+    (str "RAW STRUCTURED SOURCE — format " (name type) ", path " path
+         ". This source is NOT provided inline; explore it via the granted "
+         "source-access tools (sample, never dump).")))
 
 (defn survey-subbehavior-name
   "Canonical registry name for the Survey subbehavior, specialized per medium so
@@ -349,21 +393,23 @@
 (defn survey-subbehavior-def
   "The Survey subbehavior workflow definition for ONE structured source.
 
-   Body: a single `:repl-researcher` in TERMINAL mode
-   (`:rlm {:recursive? false :granted-source {:format … :path …}}`) — it explores
-   the source via the medium's granted specialist tools, then `(final! …)` the
-   profile contract. The `:granted-source` is baked in at build time (it carries
+   Body: a `:repl-researcher` in TERMINAL mode
+   (`:rlm {:recursive? false :granted-source {:format … :path …}}`) followed by
+   deterministic sample attachment. It explores via the medium's granted tools,
+   then `(final! …)` the profile draft. The `:granted-source` is baked in at build time (it carries
    the source path), which is why the registry name is per-source.
 
-   Contract (the public `:reads`/`:writes`):
-     :reads  [:goal :source-descriptor]
-     :writes [:profile]   ← STRUCTURED `[:map …]` schema (C1)"
+   Contract: the researcher reads goal + source descriptor and writes
+   `:profile-draft`; the deterministic step reads source + draft and writes the
+   structured public `:profile`."
   [{:keys [source model]}]
   (let [{:keys [type path]} source
         nm (survey-subbehavior-name source)]
     (dsl/workflow nm
       (dsl/blackboard {:goal :string
                        :source-descriptor :string
+                       :source source-descriptor-schema
+                       :profile-draft model-profile-contract-schema
                        ;; C1 — STRUCTURED schema for the map contract that
                        ;; crosses :delegate; NEVER a bare :map.
                        :profile profile-contract-schema})
@@ -375,7 +421,7 @@
           ;; body + the per-medium tool catalog for this format.
           :instruction (survey-prompt type)
           :reads [:goal :source-descriptor]
-          :writes [:profile]
+          :writes [:profile-draft]
           ;; A single-file csv/sql/excel source profiles in 2-3 iterations, but a
           ;; DIRECTORY-of-workbooks source (e.g. O*NET's db_30_1_excel, ~50 sheets)
           ;; needs to enumerate + sample across files — 8 was too tight and the
@@ -393,7 +439,11 @@
           ;; never a dispatch — the profile is built by direct tool calls + final!.
           :rlm {:recursive? false
                 :allow-emit-tree? false
-                :granted-source {:format type :path path}})))))
+                :granted-source {:format type :path path}})
+        (dsl/code "attach-mechanical-sample"
+          :fn "ai.obney.orc.ontology.core.survey-subbehavior/attach-mechanical-sample-code"
+          :reads [:source :profile-draft]
+          :writes [:profile])))))
 
 (defn register-survey-subbehavior!
   "REGISTER (build, idempotent) the Survey subbehavior sheet for a source and

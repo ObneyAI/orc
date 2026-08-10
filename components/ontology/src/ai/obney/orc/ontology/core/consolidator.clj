@@ -115,10 +115,38 @@
        "   :version 1\n"
        "   :consolidated-from-event-count 10}"))
 
+(def ^:private current-description-schema
+  [:map
+   [:summary {:optional true} :string]
+   [:capabilities {:optional true} [:vector :string]]
+   [:version {:optional true} :int]])
+
+(def ^:private recent-event-schema
+  [:map
+   [:event/type {:optional true} :keyword]
+   [:status {:optional true} :keyword]
+   [:confidence {:optional true} :double]])
+
+(def ^:private aggregate-metrics-schema
+  [:map
+   [:success-count {:optional true} :int]
+   [:failure-count {:optional true} :int]
+   [:total-count {:optional true} :int]
+   [:success-rate {:optional true} :double]])
+
+(def ^:private history-delta-schema
+  [:map
+   [:recent-success-rate :double]
+   [:historical-success-rate :double]
+   [:delta :double]])
+
+(def ^:private target-identity-schema
+  [:or :keyword [:tuple :uuid :uuid] :uuid :string])
+
 (defn- reflection-workflow
   "Single-:llm-node ORC workflow for the consolidator's reflection call.
 
-   The blackboard schemas for each :writes key drive dscloj's structured-
+   The blackboard schemas for each :writes key drive llm's structured-
    output spec — that's how the LLM is told the per-field types. Each of
    the six top-level description-body fields is its own :writes slot with
    a precise schema; in particular :strengths/:weaknesses use the rich
@@ -129,12 +157,15 @@
   (orc/workflow "ontology-consolidator-reflection"
     (orc/blackboard
       {:target-type [:enum :node-type :node-instance :tree-fingerprint :tree-class]
-       :target-id :any
-       :current-description [:maybe :map]
-       :recent-events [:vector :map]
-       :aggregate-metrics [:maybe :map]
-       :recent-vs-historical-delta [:maybe :map]
-       :structural-context :any
+       ;; Target identity is intentionally polymorphic by granularity:
+       ;; node types are keywords, node instances are [sheet-id node-id]
+       ;; tuples, and tree targets are UUIDs or strings.
+       :target-id target-identity-schema
+       :current-description [:maybe current-description-schema]
+       :recent-events [:vector recent-event-schema]
+       :aggregate-metrics [:maybe aggregate-metrics-schema]
+       :recent-vs-historical-delta [:maybe history-delta-schema]
+       :structural-context [:maybe target-identity-schema]
        :capabilities [:vector :string]
        :strengths [:vector ontology-schemas/principle-entry]
        :weaknesses [:vector ontology-schemas/principle-entry]
@@ -150,7 +181,7 @@
                 :recent-vs-historical-delta :structural-context]
         :writes [:capabilities :strengths :weaknesses
                  :representative-uses :avoid-when :summary]
-        ;; Use the existing ORC/dscloj retry primitive — the executor's
+        ;; Use the existing ORC/llm retry primitive — the executor's
         ;; :llm handler already retries on transient errors AND nil
         ;; outputs (executor.clj `outputs-have-nil?`). Lifting the budget
         ;; from the default 1 retry to 3 covers the LLM-flakiness we see
@@ -410,7 +441,7 @@
 ;; =============================================================================
 
 (defn- parse-vector-of-maps
-  "dscloj returns simple-typed vector fields as native Clojure data, but
+  "llm returns simple-typed vector fields as native Clojure data, but
    vector-of-map fields (like :strengths / :weaknesses with their rich
    per-entry schema) sometimes arrive as EDN-or-JSON-encoded strings.
    Parse those back into native data. Pass already-parsed vectors through."
@@ -708,6 +739,18 @@
                                   (.getBytes "tree-class-ontology" "UTF-8"))
           shell-uri (str "tree-class:" shell-id)
           concepts (rmp/project context :ontology/concepts)]
+      (when-not (ontology/ontology-exists? context behavioral-ontology-id)
+        (ontology/create-ontology! context
+                                   {:command/id behavioral-ontology-id
+                                    :name "Behavioral subtree ontology"
+                                    :scope :behavioral-subtree
+                                    :base-uri "behavioral-subtree:"}))
+      (when-not (ontology/ontology-exists? context tree-class-ontology-id)
+        (ontology/create-ontology! context
+                                   {:command/id tree-class-ontology-id
+                                    :name "Tree class ontology"
+                                    :scope :tree-class
+                                    :base-uri "tree-class:"}))
       (doseq [behavior-id behavior-ids]
         (let [behavior-uri (str "behavioral-subtree:" behavior-id)
               already-linked? (contains? (get-in concepts [behavior-uri :composes-into])
@@ -722,8 +765,7 @@
                       :target-ontology-id tree-class-ontology-id
                       :source-uri behavior-uri
                       :target-uri shell-uri
-                      :predicate "behavior:composes-into"
-                      :properties {}}))))))))
+                      :predicate "behavior:composes-into"}))))))))
 
 (defn maybe-hydrate-parent-tree-id
   "Return `body` possibly with :parent-tree-id assoc'ed per the C-2d-2
@@ -808,7 +850,7 @@
                             :usage (:usage model-completion)})
         outputs (:outputs exec-result)
         ;; Assemble the description-body from the six separate :writes
-        ;; produced by the LLM. dscloj returns simple-vector fields
+        ;; produced by the LLM. llm returns simple-vector fields
         ;; (:capabilities, :representative-uses, :avoid-when) as native
         ;; Clojure data, but complex vector-of-map fields (:strengths,
         ;; :weaknesses) sometimes arrive as EDN/JSON-encoded strings —

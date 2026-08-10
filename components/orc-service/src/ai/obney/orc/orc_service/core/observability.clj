@@ -240,8 +240,8 @@
          :trace-id trace-id))
 
 (defn log-edn-salvage!
-  "PF-1 — log a collection-schema write whose raw-String value (DSCloj's
-   lenient JSON-parse fallback) was salvaged by the executor's safe EDN
+  "PF-1 — log a collection-schema write whose raw-String value (preserved by
+   lenient structured-output parsing) was salvaged by the executor's safe EDN
    parse. Visible so a model that keeps answering complex fields with
    EDN/Clojure literals instead of JSON is diagnosable from the trace."
   [{:keys [node-id node-name model salvaged-paths trace-id]}]

@@ -96,6 +96,13 @@
 (def ^:private the-vocabulary
   {:canonical-entity-types [{:type "Thing" :uri-keying-fields ["thing id"]}]})
 
+(defn- create-test-ontology!
+  [ctx]
+  (:ontology-id
+   (ontology/create-ontology!
+    ctx {:name (str "IK-4 fixture " (random-uuid))
+         :scope :custom})))
+
 (defn- fake-model
   "The injected Model seam: returns `spec` for every attempt (so a re-ask that
    changes nothing exhausts the bound, exactly like a Model that will not budge)."
@@ -105,7 +112,10 @@
      :tick-id (random-uuid)
      :outputs {:model-spec spec
                :candidate-axioms {:axioms []}
-               :concept-drafts [{:uri "thing/1" :label "T1" :entity-type "Thing"}]
+               :concept-drafts [{:uri "thing/1"
+                                 :label "T1"
+                                 :description "Synthetic thing."
+                                 :entity-type "Thing"}]
                :relationship-drafts []
                :extraction-report {}}}))
 
@@ -141,7 +151,9 @@
 (defn- land-drafts! [c oid drafts]
   (ontology/compile-discovery-source!
    c oid {:status :emitted-drafts
-          :emitted-concepts (mapv (fn [d] {:uri (:uri d) :label (:label d)}) drafts)
+          :emitted-concepts (mapv (fn [d]
+                                    (select-keys d [:uri :label :description]))
+                                  drafts)
           :emitted-relationships []}))
 
 (deftest first-pass-records-the-accepted-model-spec-revision-test
@@ -149,7 +161,7 @@
             revision. Without this write the landed keying is nil forever and the
             refusal, however correct, can never fire on a real build"
     (h/with-async-test-context [ctx]
-      (let [oid (random-uuid)
+      (let [oid (create-test-ontology! ctx)
             captured (atom [])
             result (run-pass! ctx oid accepted-spec captured land-drafts!)]
         (is (= :complete (:status result)) "the greenfield pass completed")
@@ -173,7 +185,7 @@
             Model faked. If the caller ever stops threading the landed keying or the
             landed types, this refusal silently disappears and this test fails"
     (h/with-async-test-context [ctx]
-      (let [oid (random-uuid)
+      (let [oid (create-test-ontology! ctx)
             captured (atom [])]
         ;; --- pass 1: accepted, recorded, landed ---
         (is (= :complete (:status (run-pass! ctx oid accepted-spec captured land-drafts!))))
@@ -214,7 +226,7 @@
             vector, and a KEYWORD type must all still record, and the recorded
             keying must still be readable"
     (h/with-async-test-context [ctx]
-      (let [oid (random-uuid)
+      (let [oid (create-test-ontology! ctx)
             awkward {:entity-types [{:type :Thing :kind "entity"
                                      :uri-keying-fields '("thing id")}
                                     {:type "Unkeyed" :kind "entity"}]
@@ -238,7 +250,7 @@
   (testing "immutability is not a freeze on re-processing: a second pass that keeps
             the landed keying passes the gate and completes"
     (h/with-async-test-context [ctx]
-      (let [oid (random-uuid)
+      (let [oid (create-test-ontology! ctx)
             captured (atom [])]
         (is (= :complete (:status (run-pass! ctx oid accepted-spec captured land-drafts!))))
         (reset! captured [])

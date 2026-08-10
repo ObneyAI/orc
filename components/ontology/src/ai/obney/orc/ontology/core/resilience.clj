@@ -109,16 +109,19 @@
    JSON string; a structured map is flattened + reassembled into a parsed map).
    Mirrors the Investigation corpus output shape (`:root-cause` +
    `:recommended-fix`) PLUS the Validation check verdict + the per-issue
-   `{:rule :reason}` entries the corpus prescribes. `{:closed false}` + `:any`
-   leaves tolerate the model-variable per-field shape."
+   `{:rule :reason}` entries the corpus prescribes. `{:closed false}` tolerates
+   additional fields while the declared leaves remain concrete."
   [:map {:closed false}
-   [:symptom {:optional true} :any]
-   [:root-cause {:optional true} :any]
-   [:ruled-out {:optional true} :any]
-   [:check-failed {:optional true} :any]
-   [:issues {:optional true} :any]
-   [:recommended-fix {:optional true} :any]
-   [:recoverable? {:optional true} :any]])
+   [:symptom {:optional true} :string]
+   [:root-cause {:optional true} :string]
+   [:ruled-out {:optional true} [:vector :string]]
+   [:check-failed {:optional true} :string]
+   [:issues {:optional true}
+    [:vector [:map {:closed false}
+              [:rule {:optional true} :string]
+              [:reason {:optional true} :string]]]]
+   [:recommended-fix {:optional true} :string]
+   [:recoverable? {:optional true} :boolean]])
 
 (defn troubleshoot-prompt
   "The troubleshoot node prompt: composes Investigation (root-cause) + Validation

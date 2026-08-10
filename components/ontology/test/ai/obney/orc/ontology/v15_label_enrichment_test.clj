@@ -49,7 +49,8 @@
   (h/run-and-apply! ctx
     (fn [c]
       (cmd/ontology-create-relationship
-       (assoc c :command {:source-uri "concept:dir/ava"
+       (assoc c :command {:ontology-id section-a
+                          :source-uri "concept:dir/ava"
                           :predicate "directed"
                           :target-uri "concept:film/selma"
                           :properties {}})))))

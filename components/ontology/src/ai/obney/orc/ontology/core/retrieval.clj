@@ -72,35 +72,56 @@
                      ontology-ids (set ontology-ids)
                      ontology-id #{ontology-id}
                      :else nil)
-         concepts (cond
-                    ;; Scoped + event-store: per-section projection union
-                    (and event-store scope-set)
-                    (let [by-section (rmp/project ctx :ontology/concepts-by-section)]
-                      ;; Merge the requested sections into a single
-                      ;; {uri -> concept} map. URI collisions across
-                      ;; included sections do collapse here — but the
-                      ;; caller asked for those sections together, so
-                      ;; the collapse is intentional (multi-section
-                      ;; widening). If they wanted them separated they
-                      ;; would have made independent scoped calls.
-                      (reduce merge {} (vals (select-keys by-section scope-set))))
+         raw-concepts (cond
+                        ;; Scoped + event-store: per-section projection union
+                        (and event-store scope-set)
+                        (let [by-section (rmp/project ctx :ontology/concepts-by-section)]
+                          ;; Merge the requested sections into a single
+                          ;; {uri -> concept} map. URI collisions across
+                          ;; included sections do collapse here — but the
+                          ;; caller asked for those sections together, so
+                          ;; the collapse is intentional (multi-section
+                          ;; widening). If they wanted them separated they
+                          ;; would have made independent scoped calls.
+                          (reduce merge {} (vals (select-keys by-section scope-set))))
 
-                    ;; Unscoped + event-store: today's URI-keyed view
-                    event-store
-                    (rmp/project ctx :ontology/concepts)
+                        ;; Unscoped + event-store: today's URI-keyed view
+                        event-store
+                        (rmp/project ctx :ontology/concepts)
 
-                    ;; No event-store: static corpus fallback (unchanged)
-                    :else
-                    (reduce (fn [acc concept]
-                              (assoc acc (:uri concept)
-                                     {:uri (:uri concept)
-                                      :label (:label concept)
-                                      :scope (:scope concept)
-                                      :broader (set (or (:broader concept) []))
-                                      :narrower #{}
-                                      :related #{}}))
-                            {}
-                            (static/get-all-static-concepts)))]
+                        ;; No event-store: static corpus fallback (unchanged)
+                        :else
+                        (reduce (fn [acc concept]
+                                  (assoc acc (:uri concept)
+                                         {:uri (:uri concept)
+                                          :label (:label concept)
+                                          :scope (:scope concept)
+                                          :broader (set (or (:broader concept) []))
+                                          :narrower #{}
+                                          :related #{}}))
+                                {}
+                                (static/get-all-static-concepts)))
+         ;; A source-side cross-section edge is intentionally present in the
+         ;; section projection. Keep it only when its target is also in the
+         ;; requested section union; otherwise concepts->graph would reintroduce
+         ;; the missing target as an out-of-scope node.
+         concepts (if-not scope-set
+                    raw-concepts
+                    (let [allowed-uris (set (keys raw-concepts))]
+                      (into {}
+                            (map (fn [[uri concept]]
+                                   [uri (-> concept
+                                            (update :broader #(into #{} (filter allowed-uris) %))
+                                            (update :narrower #(into #{} (filter allowed-uris) %))
+                                            (update :related #(into #{} (filter allowed-uris) %))
+                                            (update :typed-edges
+                                                    (fn [edges]
+                                                      (into {}
+                                                            (keep (fn [[predicate targets]]
+                                                                    (when-let [kept (seq (filter allowed-uris targets))]
+                                                                      [predicate (set kept)])))
+                                                            edges))))]))
+                            raw-concepts)))]
      (graph/concepts->graph concepts))))
 
 (defn build-static-concept-graph

@@ -66,6 +66,12 @@
   `(let [~sym (make-ctx)]
      (try ~@body (finally (stop-ctx ~sym)))))
 
+(defn- new-ontology! [ctx]
+  (:ontology-id
+   (ontology/create-ontology!
+    ctx {:name (str "TP1-S2b fixture " (random-uuid))
+         :scope :custom})))
+
 (defn- land!
   ([ctx oid concepts rels]
    (ontology/compile-discovery-source!
@@ -101,7 +107,7 @@
             reprojection after landing the same window — the delta-fold reuses the
             read model, so it cannot drift from the projection"
     (with-ctx [ctx]
-      (let [oid (random-uuid)
+      (let [oid (new-ontology! ctx)
             _ (land! ctx oid c1-seed [])
             seed-view (rmp/project ctx :ontology/concepts-by-section)
             ;; land the window; the return MUST carry the landed concept-created
@@ -129,7 +135,7 @@
    times :ontology/concepts-by-section is PROJECTED (a full store scan)."
   [drafts wsize]
   (with-ctx [ctx]
-    (let [oid (random-uuid)
+    (let [oid (new-ontology! ctx)
           cbs-projects (atom 0)
           orig-project rmp/project]
       (with-redefs [rmp/project (fn [c rm-name & more]
@@ -192,7 +198,7 @@
                    :description "Nursing occupation" :attributes {:soc "29-1141"}}]
           ;; many-windows (wsize 1): the duplicate URI spans two windows.
           many-attrs (with-ctx [ctx]
-                       (let [oid (random-uuid)]
+                       (let [oid (new-ontology! ctx)]
                          (recon/resolve-then-commit!
                           ctx {:ontology-id oid :concept-drafts drafts
                                :relationship-drafts [] :source-uri-sets [] :window-size 1})
@@ -201,7 +207,7 @@
                           :n (count (rm/get-concepts ctx {:ontology-id oid}))}))
           ;; one-window (wsize big): intra-batch union — the byte-parity baseline.
           one-attrs (with-ctx [ctx]
-                      (let [oid (random-uuid)]
+                      (let [oid (new-ontology! ctx)]
                         (recon/resolve-then-commit!
                          ctx {:ontology-id oid :concept-drafts drafts
                               :relationship-drafts [] :source-uri-sets [] :window-size 12})
@@ -247,14 +253,14 @@
     ;; ---- baseline: no-crash run ----
     (let [baseline
           (with-ctx [ctx]
-            (let [oid (random-uuid)]
+            (let [oid (new-ontology! ctx)]
               (recon/resolve-then-commit!
                ctx {:ontology-id oid :concept-drafts c4-drafts
                     :relationship-drafts [] :source-uri-sets [] :window-size 1})
               {:ds (attrs-of ctx oid "occupation/data-scientists")
                :uris (set (map :uri (rm/get-concepts ctx {:ontology-id oid})))}))]
       (with-ctx [ctx]
-        (let [oid (random-uuid)
+        (let [oid (new-ontology! ctx)
               crashed?
               (try
                 (recon/resolve-then-commit!

@@ -77,6 +77,13 @@
   `(let [~sym (make-ctx)]
      (try ~@body (finally (stop-ctx ~sym)))))
 
+(defn- create-test-ontology!
+  [ctx]
+  (:ontology-id
+   (ontology/create-ontology!
+    ctx {:name (str "V18 fixture " (random-uuid))
+         :scope :custom})))
+
 (defn- concepts-by-uri [ctx oid]
   (into {} (map (juxt :uri identity))
         (filter #(= oid (:ontology-id %)) (rm/get-concepts ctx {}))))
@@ -117,7 +124,7 @@
             implied concepts. This is the V17 condition: NO supplied
             shapes, yet referential integrity holds."
     (with-ctx [ctx]
-      (let [oid (random-uuid)
+      (let [oid (create-test-ontology! ctx)
             stub (ontology/compile-discovery-source! ctx oid dangling-output)
             by-uri (concepts-by-uri ctx oid)]
         ;; The one explicit concept + two implied concepts = 3.
@@ -150,7 +157,7 @@
             enrichment-pending marker, and their label is derived
             GENERICALLY from the URI id segment (not a domain label)."
     (with-ctx [ctx]
-      (let [oid (random-uuid)
+      (let [oid (create-test-ontology! ctx)
             _ (ontology/compile-discovery-source! ctx oid dangling-output)
             by-uri (concepts-by-uri ctx oid)
             beta (get by-uri "entity:beta")
@@ -184,7 +191,7 @@
             hardcoded code-format/truncation rule — the fixture uses
             structurally-similar generic URIs."
     (with-ctx [ctx]
-      (let [oid (random-uuid)
+      (let [oid (create-test-ontology! ctx)
             ;; The minted concept uses "record:identifier-000123456" and a
             ;; relationship dangles to "record:identifier-0123456" — a
             ;; near-variant by an extra/dropped digit (an encoding variant),
@@ -242,7 +249,7 @@
             surfaced and every-edge-endpoint-resolves? is false. No false
             green (Disciplines #5)."
     (with-ctx [ctx]
-      (let [oid (random-uuid)
+      (let [oid (create-test-ontology! ctx)
             ;; A relationship-draft is well-formed enough to pass the
             ;; relationship validator (non-blank source/target/predicate),
             ;; but the target URI is whitespace-only after trim — there is
@@ -287,7 +294,7 @@
             is flagged, and the existing provenance counts are unchanged.
             Referential integrity holds trivially."
     (with-ctx [ctx]
-      (let [oid (random-uuid)
+      (let [oid (create-test-ontology! ctx)
             clean {:status :emitted-drafts
                    :emitted-concepts
                    [{:uri "entity:alpha" :label "Alpha" :description "a"
@@ -326,7 +333,7 @@
             implied twin. Referential integrity is graph-wide, not just
             within-batch."
     (with-ctx [ctx]
-      (let [oid (random-uuid)
+      (let [oid (create-test-ontology! ctx)
             ;; First compile mints entity:beta as an explicit concept.
             _ (ontology/compile-discovery-source!
                 ctx oid

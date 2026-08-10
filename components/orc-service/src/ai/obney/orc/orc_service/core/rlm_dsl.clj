@@ -93,10 +93,11 @@
         (list 'sheet/code
               :reads [from]
               :writes [output-key]
+              :output-schemas {output-key [:vector :string]}
               :fn chunk-fn))
 
       :aggregate
-      (let [{:keys [from writes]} (first args)
+      (let [{:keys [from writes output-schemas]} (first args)
             ;; Aggregate flattens results from map-each into distinct collections
             ;; If a single write key is declared, wrap the merged result under that key
             ;; Otherwise, use the original keys from the map-each results
@@ -117,10 +118,11 @@
                                {(first writes) merged}
                                ;; Otherwise return merged as-is (keys match)
                                merged)))]
-        (list 'sheet/code
-              :reads [from]
-              :writes writes
-              :fn aggregate-fn))
+        (cond-> (list 'sheet/code
+                      :reads [from]
+                      :writes writes
+                      :fn aggregate-fn)
+          output-schemas (concat (list :output-schemas output-schemas))))
 
       :parallel
       (let [children (vec args)]
@@ -141,7 +143,7 @@
       ;;       — resolved at execution time via ns-resolve.
       ;; Code nodes let the model design transforms (counts, joins, simple
       ;; reductions) without spending sub-LLM tokens on deterministic work.
-      (let [{:keys [reads writes tool-caller-fn] :as opts} (first args)
+      (let [{:keys [reads writes tool-caller-fn output-schemas] :as opts} (first args)
             fn-ref (:fn opts)]
         (when-not (or (and (string? fn-ref) (seq fn-ref))
                       (fn? fn-ref))
@@ -154,7 +156,8 @@
                       :fn fn-ref
                       :reads reads
                       :writes writes)
-          tool-caller-fn (concat (list :tool-caller-fn tool-caller-fn))))
+          tool-caller-fn (concat (list :tool-caller-fn tool-caller-fn))
+          output-schemas (concat (list :output-schemas output-schemas))))
 
       ;; Default: unknown node type
       (throw (ex-info (str "Unknown node type: " node-type)

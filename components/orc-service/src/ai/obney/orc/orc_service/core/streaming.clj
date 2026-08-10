@@ -511,7 +511,7 @@
                         marker; raw values are in the event store)
      :llm-deltas?     - opt into live LLM output (:llm-fields progressive
                         field snapshots) from :ai leaves (default false;
-                        requires a DSCloj with predict-stream-v2, otherwise
+                        requires a ORC LLM with predict-stream-v2, otherwise
                         leaves run blocking as always)
      :raw-deltas?     - additionally receive :llm-raw-delta raw text chunks
                         (debug-grade; default false)
@@ -638,7 +638,15 @@
                   duration-ms (- (System/currentTimeMillis) start-time)]
               (runtime/deregister-completion! tick-id)
               (if (= result ::timeout)
-                (do (close-subscription! (:sub-id subscription) :timeout)
+                (do (cp/process-command
+                     (assoc context :command
+                            {:command/id (random-uuid)
+                             :command/timestamp (time/now)
+                             :command/name :sheet/cancel-tick
+                             :sheet-id sheet-id
+                             :tick-id tick-id
+                             :reason "Execution timed out"}))
+                    (close-subscription! (:sub-id subscription) :timeout)
                     (deliver result-promise {:status :timeout
                                              :error "Execution timed out"
                                              :duration-ms duration-ms}))

@@ -91,7 +91,7 @@
                            codenames / SHAs — the model can't dereference them)."
   [:map {:closed false}
    ;; MT-11 — concrete leaf types + descriptions (not :any): an :any leaf comes
-   ;; back from DSCloj as raw EDN/JSON TEXT (the intermittent-parse root this
+   ;; back from SIO as raw EDN/JSON TEXT (the intermittent-parse root this
    ;; twin shares with the model-spec path); a concrete string / vector-of-string
    ;; spec tells the parser to produce real Clojure data.
    [:canonical-entity-types {:optional true}
@@ -107,7 +107,7 @@
 
 (defn normalize-vocabulary
   "GC-6 robustness — coerce whatever the `:llm` node emitted for `:vocabulary` into a
-   clean `{:canonical-entity-types [<map> …]}`. The `:llm`-node DSCloj parse of a
+   clean `{:canonical-entity-types [<map> …]}`. The `:llm`-node SIO parse of a
    `[:vector [:map …]]` field is INTERMITTENT for this model (a pre-existing C1-class
    behavior the model-spec path shares): the SAME write may arrive as parsed Clojure
    data, as an un-parsed EDN STRING, or DOUBLE-NESTED

@@ -67,7 +67,7 @@ JDBC cap. The discovery model never reads a whole source.
 
 Running two heavy live RLM sessions sequentially in a single JVM occasionally
 surfaces a transient empty-completion ("LLM did not generate code") on the
-first request of a cold process (a dscloj/litellm cold-start artifact, NOT a
+first request of a cold process (an LLM-provider cold-start artifact, NOT a
 V06 wiring defect — the same source succeeds cleanly in its own JVM, as the two
 standalone captures above show). The `:failed-at-session` status surfaces this
 honestly (no false green; nothing fabricated). The production build harness

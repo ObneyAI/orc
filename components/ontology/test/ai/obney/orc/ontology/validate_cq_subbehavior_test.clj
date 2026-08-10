@@ -27,7 +27,7 @@
        EB1-EB7 pattern). The Validate+CQ sheet is SOURCE-AGNOSTIC.
      - Node design: `:llm` DERIVE → `:code` PERSIST → `:code` GATE. The DERIVE node
        writes `:reasoning` FIRST (#13) and re-houses DT5's `cq-node-prompt` (#8).
-     - The public contract: [:ontology-id :goal :profile (:consumer-cqs :judge-fn)]
+     - The public contract: [:ontology-id :goal :profile (:consumer-cqs)]
        in, [:competency-questions :cq-verdict :graph-health] out; the verdict/
        graph-health writes declare STRUCTURED schemas, the CQ writes CONCRETE
        `[:vector :string]` (the `:llm`-node C1 per-field-type fix).
@@ -214,7 +214,7 @@
 (deftest persist-and-gate-node-contracts-test
   (testing "the PERSIST node reads [:ontology-id :goal :competency-questions
             :consumer-cqs] + writes [:competency-questions :persist-result]; the
-            GATE node reads [:ontology-id :judge-fn] + writes [:cq-verdict :graph-health]"
+            GATE node reads [:ontology-id] + writes [:cq-verdict :graph-health]"
     (h/with-async-test-context [ctx]
       (let [sid (vcq/register-validate-cq-subbehavior! ctx {})
             code-nodes (filter #(= :code (:executor %)) (vals (orm/get-nodes-by-id ctx sid)))
@@ -225,7 +225,7 @@
         (is (some? gate) "the GATE node's :fn is gate-code")
         (is (= [:ontology-id :goal :competency-questions :consumer-cqs] (vec (:reads persist))))
         (is (= [:competency-questions :persist-result] (vec (:writes persist))))
-        (is (= [:ontology-id :judge-fn] (vec (:reads gate))))
+        (is (= [:ontology-id] (vec (:reads gate))))
         (is (= [:cq-verdict :graph-health] (vec (:writes gate))))))))
 
 (deftest verdict-and-health-writes-are-structured-not-bare-map-test
@@ -243,7 +243,7 @@
     (is (m/validate vcq/graph-health-schema nil)
         "graph-health tolerates the honest-nil case (:maybe)")
     (is (= [:vector :string] vcq/competency-questions-schema)
-        "the CQ write is a CONCRETE [:vector :string] (DSCloj-parseable, ORSD-shaped)")
+        "the CQ write is a CONCRETE [:vector :string] (SIO-parseable, ORSD-shaped)")
     (is (m/validate vcq/competency-questions-schema ["Q1?" "Q2?"])
         "a vector of question strings validates")
     (is (not (m/validate vcq/competency-questions-schema "a json string"))
@@ -368,6 +368,12 @@
 ;; derived. SEMANTIC validation (CQ/retrieve-grounded), NOT lints (#7/#12).
 ;; ---------------------------------------------------------------------------
 
+(defn- create-test-ontology! [ctx]
+  (:ontology-id
+   (ontology/create-ontology!
+    ctx {:name (str "Validate CQ fixture " (random-uuid))
+         :scope :custom})))
+
 (defn- seed-graph! [ctx oid]
   ;; A small real graph: a Director ROLE concept (so the Layer-1 "Is there a
   ;; Director concept?" existence CQ resolves :pass against a real concept whose
@@ -398,7 +404,7 @@
             verdict + graph-health, READ BACK from the projection (#7); the
             three-way distinction (incl. first-class :unknown) holds; SEMANTIC"
     (with-ctx [ctx]
-      (let [oid (random-uuid)
+      (let [oid (create-test-ontology! ctx)
             _ (seed-graph! ctx oid)
             ;; persist a spec with a Layer-1 existence CQ (deterministic :pass),
             ;; a positive-evidence CQ (:pass via the judge), and a gap CQ (:unknown).
@@ -441,7 +447,7 @@
   (testing "a spec of ONLY Layer-1 (structural existence) CQs is gated WITHOUT a
             judge-fn — deterministic zero-LLM; no NPE, real verdicts read back (#7)"
     (with-ctx [ctx]
-      (let [oid (random-uuid)
+      (let [oid (create-test-ontology! ctx)
             _ (seed-graph! ctx oid)
             _ (vcq/persist-cqs! ctx {:ontology-id oid :goal the-goal
                                      :derived-cqs ["Is there a Director concept?"
@@ -458,7 +464,7 @@
             (the judge fn-value can't cross :delegate) — it surfaces the no-judge
             boundary honestly (:no-judge-non-layer1), no fabricated verdict (#4/#5)"
     (with-ctx [ctx]
-      (let [oid (random-uuid)
+      (let [oid (create-test-ontology! ctx)
             _ (seed-graph! ctx oid)
             _ (vcq/persist-cqs! ctx {:ontology-id oid :goal the-goal
                                      :derived-cqs ["Which directors won an Oscar?"]})

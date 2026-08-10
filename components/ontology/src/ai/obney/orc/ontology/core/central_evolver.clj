@@ -189,7 +189,7 @@
         ;; the Survey sheet's DESCRIBED contract so the Model node sees the same
         ;; per-key build guidance and the profile stays a parsed MAP across :delegate.
         :profile survey/profile-contract-schema
-        :source [:map {:closed false}]
+        :source survey/source-descriptor-schema
         ;; GC-6 — the shared discovered vocabulary, delegated IN to the Model so the
         ;; same real entity gets the same canonical type/key across sources. Optional
         ;; ([:maybe …]) so the pre-GC-6 / no-vocab path still runs.
@@ -202,7 +202,9 @@
         ;; proposal + optional grain-floor feedback), delegated IN to the Model so
         ;; it models subordinate containers at a non-row grain. Optional ([:maybe …])
         ;; so the no-evidence path is behavior-preserving.
-        model/subordination-evidence-key [:maybe [:map {:closed false}]]
+        model/subordination-evidence-key
+        [:maybe [:map {:closed false}
+                 [:grain-floor-feedback {:optional true} :string]]]
         ;; IK-3a — the identity-KEYING re-ask reason, delegated IN to the Model so its
         ;; ONE re-ask is informed rather than blind. Optional ([:maybe …]) — absent on
         ;; the first attempt and on every conforming path.
@@ -375,7 +377,7 @@
   (let [mdl (or model "google/gemini-3-flash-preview")]
     (dsl/workflow route-node-name
       (dsl/blackboard {:failing-cq :string
-                       :graph-health [:maybe [:map {:closed false}]]
+                       :graph-health vcq/graph-health-schema
                        :reasoning :string
                        :route route-decision-schema})
       (dsl/sequence "route-root"
@@ -691,11 +693,13 @@
                 :timeout-ms default-llm-delegate-timeout-ms  ;; MS-5 — not the flat 180s
                 :bb-schema {:goal :string
                             :source-descriptor :string
+                            :source survey/source-descriptor-schema
                             :profile survey/profile-contract-schema}
-                :reads [:goal :source-descriptor]
+                :reads [:goal :source-descriptor :source]
                 :writes [:profile]
                 :inputs {"goal" goal
-                         "source-descriptor" (survey/source-descriptor-string source)}})]
+                         "source-descriptor" (survey/source-descriptor-string source)
+                         "source" source}})]
     {:status (:status r)
      :profile (get-in r [:outputs :profile])
      :tick-id (:tick-id r)
@@ -762,7 +766,7 @@
    to fire and recover, but the per-attempt C1 loss rate is high (~0.4–0.6), so a
    double loss at bound=1 killed ~1-in-3 comprehensive runs at
    `:failed-at-model-extract`; 4 attempts drop the all-empty rate to ~6–13%. This
-   is the interim reliability lever while the durable dscloj `[:vector [:map]]`
+   is the interim reliability lever while the durable SIO `[:vector [:map]]`
    parse root fix is queued.
 
    After N empty-vocabulary failures the HONEST failure is returned — the MT-7a
@@ -1081,7 +1085,7 @@
    (0..`max-vocabulary-recovery-retries`),
    and a retried call also carries `:degraded-model-spec-raw` — the FIRST
    attempt's raw PRE-normalize `:model-spec` output VERBATIM (never truncated,
-   #11: the dossier for the deeper dscloj parse root-cause fix). A failure whose
+   #11: the dossier for the deeper SIO parse root-cause fix). A failure whose
    read-back vocabulary is NON-empty (a genuine extract-stage failure) never
    retries — behavior-preserving apart from the surfaced `:vocabulary-retries 0`.
 
@@ -1124,7 +1128,7 @@
                 :bb-schema {:goal :string
                             ;; SURVEY-MAP(A) C1-mirror — see model-extract-pipeline-def.
                             :profile survey/profile-contract-schema
-                            :source [:map {:closed false}]
+                            :source survey/source-descriptor-schema
                             ;; GC-6 — the shared discovered vocabulary (optional;
                             ;; [:maybe …] tolerates the no-vocab path). STRUCTURED so
                             ;; it crosses :delegate parsed into the Model.
@@ -1145,7 +1149,9 @@
                             ;; SL-A2 — the subordination evidence (reference signal +
                             ;; treatment proposal + optional grain-floor feedback),
                             ;; optional so the no-evidence path is behavior-preserving.
-                            model/subordination-evidence-key [:maybe [:map {:closed false}]]
+                            model/subordination-evidence-key
+                            [:maybe [:map {:closed false}
+                                     [:grain-floor-feedback {:optional true} :string]]]
                             ;; IK-3a — the identity-KEYING re-ask reason (present ONLY
                             ;; on a re-ask; [:maybe …] so the first attempt and every
                             ;; conforming path are behavior-preserving).
@@ -1493,10 +1499,10 @@
                 ;; MS-2 — size the deref-timeout to the ACTUAL probe work (the
                 ;; concept-draft count is what check-before-mint probes).
                 :timeout-ms (reconcile-timeout-ms {:draft-count (count concept-drafts)})
-                :bb-schema {:ontology-id :any
-                            :concept-drafts [:vector [:map {:closed false}]]
-                            :relationship-drafts [:vector [:map {:closed false}]]
-                            :source-uri-sets [:maybe [:vector [:map {:closed false}]]]
+                :bb-schema {:ontology-id :uuid
+                            :concept-drafts extract/concept-drafts-schema
+                            :relationship-drafts extract/relationship-drafts-schema
+                            :source-uri-sets reconcile/source-uri-sets-schema
                             reconcile/reconcile-report-key reconcile/reconcile-report-schema}
                 :reads [:ontology-id :concept-drafts :relationship-drafts :source-uri-sets]
                 :writes [reconcile/reconcile-report-key]
@@ -1681,9 +1687,9 @@
            ctx {:central-name "ontology-central/axiom-tbox@v1"
                 :target-sheet-id sub-id
                 :timeout-ms default-llm-delegate-timeout-ms  ;; MS-5 — not the flat 180s
-                :bb-schema {:ontology-id :any
-                            :candidate-axioms [:map {:closed false}]
-                            :model-spec [:maybe [:map {:closed false}]]
+                :bb-schema {:ontology-id :uuid
+                            :candidate-axioms model/candidate-axioms-schema
+                            :model-spec [:maybe model/model-spec-contract-schema]
                             axiom/axiom-report-key axiom/axiom-report-schema}
                 :reads [:ontology-id :candidate-axioms :model-spec]
                 :writes [axiom/axiom-report-key]
@@ -1703,7 +1709,7 @@
            ctx {:central-name "ontology-central/embed-index@v1"
                 :target-sheet-id sub-id
                 :timeout-ms default-llm-delegate-timeout-ms  ;; MS-5 — not the flat 180s
-                :bb-schema {:ontology-id :any
+                :bb-schema {:ontology-id :uuid
                             :embed-fields [:maybe [:vector :string]]
                             embed/embed-index-report-key embed/embed-index-report-schema}
                 :reads [:ontology-id :embed-fields]
@@ -1726,11 +1732,10 @@
            ctx {:central-name "ontology-central/derive-cqs@v1"
                 :target-sheet-id sub-id
                 :timeout-ms default-llm-delegate-timeout-ms  ;; MS-5 — not the flat 180s
-                :bb-schema {:ontology-id :any
+                :bb-schema {:ontology-id :uuid
                             :goal :string
                             :profile vcq/profile-read-schema
                             :consumer-cqs vcq/consumer-cqs-schema
-                            :judge-fn :any
                             vcq/competency-questions-key vcq/competency-questions-schema
                             vcq/cq-verdict-key vcq/cq-verdict-schema
                             vcq/graph-health-key vcq/graph-health-schema}
@@ -1830,12 +1835,12 @@
   "The rank node's READ input — a vector of container SUMMARIES (name + structural
    shape + columns + approx-row-count). The model sees the REAL column headers to
    judge relevance, but CODE names none (#12) — every summary is discovered from the
-   source at runtime. `{:closed false}` + `:any` leaves tolerate per-medium shape."
+   source at runtime. `{:closed false}` tolerates extra per-medium addressing."
   [:vector [:map {:closed false}
-            [:name {:optional true} :any]
-            [:shape {:optional true} :any]
-            [:columns {:optional true} [:vector :any]]
-            [:approx-row-count {:optional true} :any]]])
+            [:name {:optional true} :string]
+            [:shape {:optional true} :keyword]
+            [:columns {:optional true} [:vector :string]]
+            [:approx-row-count {:optional true} :int]]])
 
 (defn select-rank-prompt
   "MT-12 — the COVERAGE-AWARE relevance-rank node prompt: given the GOAL, a NUMBERED

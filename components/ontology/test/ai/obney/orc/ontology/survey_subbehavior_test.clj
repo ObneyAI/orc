@@ -26,9 +26,13 @@
   (:require [clojure.test :refer [deftest testing is]]
             [ai.obney.orc.orc-service.test-helpers :as h]
             [ai.obney.orc.orc-service.core.dsl :as dsl]
+            [ai.obney.orc.orc-service.core.blackboard-schema :as blackboard-schema]
             [ai.obney.orc.orc-service.core.read-models :as rm]
+            [ai.obney.orc.orc-service.core.value-log :as value-log]
             [ai.obney.orc.ontology.core.survey-subbehavior :as survey]
             [ai.obney.orc.ontology.core.discovery-tree :as dt]
+            [ai.obney.orc.ontology.core.central-evolver :as central]
+            [ai.obney.orc.llm.interface :as llm]
             [clojure.string :as str]
             [malli.core :as m]))
 
@@ -113,6 +117,103 @@
     (is (not (m/validate survey/profile-contract-schema "a json string"))
         "a STRING (the C1 failure mode) does NOT validate the structured map schema")))
 
+(deftest profile-contract-is-specific-and-mechanical-sample-compatible-test
+  (testing "the profile contract passes the recursive blackboard-specificity policy"
+    (is (empty? (blackboard-schema/violations survey/profile-contract-schema))))
+  (testing "mechanical rows use normalized string keys and finite source values"
+    (is (m/validate survey/profile-contract-schema
+                    (assoc sample-profile
+                           :sample [{"code" "A-1"
+                                     "count" 3
+                                     "ratio" 0.5
+                                     "active" true
+                                     "missing" nil}]))))
+  (testing "the source descriptor remains specific across structured and inline-text sources"
+    (is (m/validate survey/source-descriptor-schema csv-source))
+    (is (m/validate survey/source-descriptor-schema
+                    {:name :document :type :text :content "inline source"}))
+    (is (str/includes? (survey/source-descriptor-string
+                        {:name :document :type :text :content "inline source"})
+                       "inline source")
+        "the model receives inline text through its declared descriptor input")))
+
+(deftest mechanical-sample-replaces-model-authored-envelope-test
+  (testing "Survey's deterministic post-step replaces a tool envelope with real source rows"
+    (let [source {:name :fixture :type :csv :path "/tmp/source.csv"}
+          bad-profile (assoc sample-profile
+                             :sample [[:exhausted? false]
+                                      [:next-offset 11]
+                                      [:column-count 48]])]
+      (with-redefs [dt/mechanical-sample-rows
+                    (fn [actual-source selector]
+                      (is (= source actual-source))
+                      (is (nil? selector))
+                      [{:code "A-1" :count 3}])]
+        (is (= [{"code" "A-1" "count" 3}]
+               (get-in (survey/attach-mechanical-sample-code
+                        {:inputs {:source source :profile-draft bad-profile}})
+                       [:profile :sample])))))))
+
+(deftest survey-workflow-reads-source-and-postfills-profile-sample-test
+  (testing "the durable Survey tree runs research before deterministic sample attachment"
+    (h/with-async-test-context [ctx]
+      (let [sid (survey/register-survey-subbehavior! ctx {:source csv-source})
+            nodes (vals (rm/get-nodes-by-id ctx sid))
+            rr (first (filter #(= :repl-researcher (:type %)) nodes))
+            postfill (first (filter #(= "attach-mechanical-sample" (:name %)) nodes))]
+        (is (= [:goal :source-descriptor] (vec (:reads rr)))
+            "the model does not receive or author the structured source descriptor")
+        (is (= :code (:executor postfill)))
+        (is (= "ai.obney.orc.ontology.core.survey-subbehavior/attach-mechanical-sample-code"
+               (:fn postfill)))
+        (is (= [:source :profile-draft] (vec (:reads postfill))))
+        (is (= [:profile] (vec (:writes postfill))))))))
+
+(deftest det-e2e-131-survey-sample-comes-from-registered-source-test
+  (testing "real Grain child + parent projections contain mechanically read rows, not model evidence"
+    (h/with-async-test-context [ctx]
+      (let [source {:name :fixture :type :csv :path "/tmp/det-e2e-131.csv"}
+            draft (dissoc sample-profile :sample)
+            mechanical-rows [{:CIP_Code "99.9999" :CIP_Title "Mechanical truth"}]
+            expected-profile (assoc draft :sample [{"CIP_Code" "99.9999"
+                                                     "CIP_Title" "Mechanical truth"}])]
+        (with-redefs [llm/predict
+                      (fn [_provider _module _inputs _options]
+                        {:outputs {:code (str "(final! {:profile-draft "
+                                              (pr-str draft) "})")}
+                         :usage {:prompt_tokens 1
+                                 :completion_tokens 1
+                                 :total_tokens 2}})
+                      dt/mechanical-sample-rows
+                      (fn [actual-source selector]
+                        (is (= source actual-source)
+                            "the deterministic step reads the registered descriptor")
+                        (is (nil? selector))
+                        mechanical-rows)]
+          (let [result (central/delegate-survey!
+                        ctx {:source source :goal "Characterize the fixture"})
+                parent-tick-id (:tick-id result)
+                child-sheet-id (survey/survey-sheet-id-for source)
+                child-tick (->> (rm/get-ticks-for-sheet ctx child-sheet-id)
+                                (filter #(= parent-tick-id (:parent-tick-id %)))
+                                first)
+                resolve-tick (fn [tick-id keys]
+                               (value-log/resolve-values
+                                (:event-store ctx) (:tenant-id ctx) tick-id
+                                (rm/get-tick-blackboard ctx tick-id) keys))
+                parent-values (resolve-tick parent-tick-id [:profile])
+                child-values (resolve-tick (:id child-tick)
+                                           [:profile-draft :profile])]
+            (is (= :success (:status result)))
+            (is (some? child-tick) "the delegate created a real child tick")
+            (is (= draft (:profile-draft child-values))
+                "the child projection preserves the model-authored reasoning only")
+            (is (= expected-profile (:profile child-values))
+                "the child projection carries mechanically attached evidence")
+            (is (= expected-profile (:profile parent-values))
+                "the delegated write landed on the parent projection")
+            (is (= expected-profile (:profile result)))))))))
+
 ;; ---------------------------------------------------------------------------
 ;; Contract keys: DT2 frozen six + the embed-worthy-field signal.
 ;; ---------------------------------------------------------------------------
@@ -156,15 +257,19 @@
             "sql source binds the sql specialist tools by format + path")))))
 
 (deftest survey-contract-is-goal-and-descriptor-in-profile-out-test
-  (testing "the public contract: [:goal :source-descriptor] in, [:profile] out"
+  (testing "the model reasons from goal + descriptor into a draft; deterministic sampling publishes :profile"
     (h/with-async-test-context [ctx]
       (let [sid (survey/register-survey-subbehavior! ctx {:source csv-source})
             nodes (rm/get-nodes-by-id ctx sid)
-            rr (first (filter #(= :repl-researcher (:type %)) (vals nodes)))]
+            rr (first (filter #(= :repl-researcher (:type %)) (vals nodes)))
+            sampler (first (filter #(= "attach-mechanical-sample" (:name %)) (vals nodes)))]
         (is (= [:goal :source-descriptor] (vec (:reads rr)))
             "the node reads the goal + the source descriptor")
-        (is (= [:profile] (vec (:writes rr)))
-            "the node's sole declared write is the :profile contract")))))
+        (is (= [:profile-draft] (vec (:writes rr)))
+            "the model cannot author source evidence")
+        (is (= [:source :profile-draft] (vec (:reads sampler))))
+        (is (= [:profile] (vec (:writes sampler)))
+            "the deterministic step publishes the public profile contract")))))
 
 ;; =============================================================================
 ;; MC-0 fix #5 — the survey :repl-researcher carries enough :max-iterations

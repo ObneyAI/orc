@@ -40,6 +40,6 @@
         (println "per-call retries:" (mapv :retries outcomes))
         (println "\nINTERPRET: within a failing call, compare the [MT9-PROBE] raw-hash across"
                  "\n  its attempts — ALL SAME ⇒ delegate is CACHED (retry re-reads identical"
-                 "\n  degraded output; the bound is irrelevant, need cache-bust or dscloj fix)."
+                 "\n  degraded output; the bound is irrelevant, need cache-bust or ORC LLM fix)."
                  "\n  DIFFERENT ⇒ genuine independent per-attempt loss (a high loss rate)."))
       (finally ((deref #'h/stop-ctx) ctx)))))

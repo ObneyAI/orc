@@ -30,6 +30,13 @@
 (def ^:private the-vocabulary
   {:canonical-entity-types (:entity-types spec-with-types)})
 
+(defn- create-test-ontology!
+  [ctx]
+  (:ontology-id
+   (ontology/create-ontology!
+    ctx {:name (str "REG-2 fixture " (random-uuid))
+         :scope :custom})))
+
 ;; ---------------------------------------------------------------------------
 ;; Pure cycles the propagated set leaves open.
 ;; ---------------------------------------------------------------------------
@@ -85,7 +92,12 @@
 (defn- drafts-for
   "Source A yields a draft; source B yields none — the measured pseo shape."
   [source]
-  (if (= source-a source) [{:uri "thing/1" :label "T1" :entity-type "Thing"}] []))
+  (if (= source-a source)
+    [{:uri "thing/1"
+      :label "T1"
+      :description "Synthetic thing."
+      :entity-type "Thing"}]
+    []))
 
 (deftest an-empty-source-stops-the-run-without-erasing-an-earlier-sources-work-test
   (testing "REACHABILITY + BLAST RADIUS. Source A extracts and lands; source B
@@ -94,7 +106,7 @@
             because a later source's broken transform is no reason to discard work
             that already committed"
     (h/with-async-test-context [ctx]
-      (let [oid (random-uuid)
+      (let [oid (create-test-ontology! ctx)
             reconciled (atom [])
             result
             (ce/run-central-evolver!
@@ -120,7 +132,7 @@
                     (swap! reconciled conj concept-drafts)
                     (ontology/compile-discovery-source!
                      c oid {:status :emitted-drafts
-                            :emitted-concepts (mapv #(select-keys % [:uri :label])
+                            :emitted-concepts (mapv #(select-keys % [:uri :label :description])
                                                     concept-drafts)
                             :emitted-relationships []})
                     {:status :success})

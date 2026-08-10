@@ -42,11 +42,12 @@
                :description (str label " in " ontology-id)
                :scope :custom))))))
 
-(defn- seed-rel! [ctx src pred tgt]
+(defn- seed-rel! [ctx ontology-id src pred tgt]
   (h/run-and-apply! ctx
     (fn [c]
       (cmd/ontology-create-relationship
-       (assoc c :command {:source-uri src :predicate pred :target-uri tgt
+       (assoc c :command {:ontology-id ontology-id
+                          :source-uri src :predicate pred :target-uri tgt
                           :properties {}})))))
 
 (defn- seed! [ctx]
@@ -56,7 +57,7 @@
                        ["concept:role/director" "Director"]
                        ["concept:film/red-dawn" "Red Dawn"]]]
     (seed-concept! ctx section-a uri label))
-  (seed-rel! ctx "concept:dir/jane-roe" "directed" "concept:film/red-dawn")
+  (seed-rel! ctx section-a "concept:dir/jane-roe" "directed" "concept:film/red-dawn")
   ;; Section B — a director-labelled concept that must NEVER surface from an
   ;; A-scoped query (isolation guard).
   (seed-concept! ctx section-b "concept:b/film-director" "Film Director Magazine"))

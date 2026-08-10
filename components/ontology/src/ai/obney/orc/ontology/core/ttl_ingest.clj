@@ -38,6 +38,7 @@
   (:require [clojure.string :as str]
             [ai.obney.orc.ontology.core.ttl-canonicalize :as ttlc]
             [ai.obney.orc.ontology.core.commands :as cmd]
+            [ai.obney.orc.ontology.core.read-models :as rm]
             [ai.obney.grain.event-store-v3.interface :as es]
             [cognitect.anomalies :as anom]))
 
@@ -628,7 +629,8 @@
                                  (first-plain-rdfs-label pmap)
                                  subject-iri)
                       :description (or description "")
-                      :scope (or scope :custom)}
+                      :scope (or scope :custom)
+                      :provenance {:kind :imported}}
                (seq labels)        (assoc :labels labels)
                (seq comments)      (assoc :comments comments)
                comment             (assoc :comment comment)
@@ -637,7 +639,8 @@
                model-guidance      (assoc :model-guidance model-guidance)
                (seq attributes)    (assoc :attributes attributes)
                (seq indicators)    (assoc :indicators indicators))]
-    (cmd/ontology-create-concept (assoc ctx :command body))))
+    (cmd/ontology-create-concept
+     (assoc ctx :ontology/import? true :command body))))
 
 (defn- ingest-disjointness!
   "For every `<a> owl:disjointWith <b>` triple, accumulate connected
@@ -792,7 +795,7 @@
      {:ingested? true
       :ontology-id <uuid>
       :triples-parsed N
-      :counts {:concept N :relationship N :ontology-metadata N
+      :counts {:ontology-created N :concept N :relationship N :ontology-metadata N
                :equivalence N :disjointness N :characteristic N
                :sub-property N :chain-axiom N}
       :commands [<result> ...]}
@@ -857,6 +860,24 @@
             ;; Use the supplied ontology-id, or generate one (every
             ;; concept/relationship/etc. is scoped under the same id).
             oid (or ontology-id (random-uuid))
+            ;; TTL import is itself an ontology-creation boundary. Ensure the
+            ;; generated/supplied scope has a lifecycle aggregate before any
+            ;; public-shaped concept commands run; an existing ontology is left
+            ;; untouched. The command id deliberately equals the ontology id so
+            ;; replay is idempotent.
+            lifecycle-result
+            (when-not (rm/ontology-exists? ctx oid)
+              (apply-events!
+               ctx
+               (cmd/ontology-create-ontology
+                (assoc ctx :command
+                       {:command/id oid
+                        :name (or (some-> ontology-subjects first
+                                          subj->pmap
+                                          (get "dcterms:title")
+                                          first parse-object :value)
+                                  "Imported ontology")
+                        :scope :custom}))))
             ;; First: ontology metadata (header has no dependencies)
             metadata-results (vec (for [s ontology-subjects
                                         :let [r (apply-events!
@@ -940,6 +961,7 @@
          :typed-subjects typed-subjects
          :anomaly anomaly
          :counts {:concept (count concept-results)
+                  :ontology-created (if lifecycle-result 1 0)
                   :ontology-metadata (count metadata-results)
                   :relationship (+ (count reified-results)
                                    (count bare-rel-results))
@@ -948,7 +970,8 @@
                   :characteristic (count char-results)
                   :sub-property (count subp-results)
                   :chain-axiom (count chain-results)}
-         :commands (vec (concat metadata-results
+         :commands (vec (concat (when lifecycle-result [lifecycle-result])
+                                metadata-results
                                 concept-results
                                 reified-results
                                 bare-rel-results

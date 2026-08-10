@@ -27,7 +27,7 @@
   (:require [ai.obney.orc.orc-service.core.source-tools-csv :as csv-tools]
             [ai.obney.orc.orc-service.core.executor :as executor]
             [sci.core :as sci]
-            [dscloj.core :as dscloj]
+            [ai.obney.orc.llm.interface :as llm]
             [clojure.string :as str]
             [clojure.pprint :as pp]))
 
@@ -120,7 +120,7 @@
               ;; the fly), so this verify routes identically.
               effective-provider ((deref #'executor/get-provider-with-model)
                                    :openrouter model)
-              code-resp (dscloj/predict effective-provider
+              code-resp (llm/predict effective-provider
                                         module {:prompt prompt}
                                         {:validate? false :with-metadata? true})
               code (or (:code (:outputs code-resp)) (:code code-resp))

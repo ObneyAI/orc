@@ -33,6 +33,14 @@
   (Thread/sleep 300)
   {:slow-result "late"})
 
+(def cancellation-fence-state
+  (atom {:started (promise) :release (promise)}))
+
+(defn release-after-cancellation [_]
+  (deliver (:started @cancellation-fence-state) true)
+  @(:release @cancellation-fence-state)
+  {:late-result "must-not-land"})
+
 (def cancellation-state (atom {:started [] :completed []}))
 
 (defn cancellable-item [{:keys [inputs]}]
@@ -69,12 +77,54 @@
   (str "ai.obney.orc.orc-service.deterministic-failure-e2e-test/"
        function-name))
 
+(deftest det-e2e-110-terminal-cancellation-fence
+  (testing "an in-flight leaf cannot publish after its tick is cancelled"
+    (h/with-async-test-context [ctx]
+      (reset! cancellation-fence-state
+              {:started (promise) :release (promise)})
+      (let [workflow (sheet/workflow "det-e2e-110-cancellation-fence"
+                       (sheet/blackboard {:late-result :string})
+                       (sheet/code "late" :fn (fq "release-after-cancellation")
+                         :reads [] :writes [:late-result]))
+            sheet-id (sheet/build-workflow! ctx workflow)
+            {:keys [tick-id result]} (sheet/execute-stream
+                                      ctx sheet-id {} :timeout-ms 5000)]
+        (is (true? (deref (:started @cancellation-fence-state) 2000 false)))
+        (is (= [tick-id] (:cancelled (sheet/cancel! ctx tick-id))))
+        (deliver (:release @cancellation-fence-state) true)
+        (is (not= ::timeout (deref result 2000 ::timeout)))
+        (is (h/settle-until!
+             #(some (fn [event]
+                      (= :sheet/tick-cancelled (:event/type event)))
+                    (h/read-tick-events ctx tick-id))
+             :timeout-ms 2000))
+        (Thread/sleep 100)
+        (let [events (h/read-tick-events ctx tick-id)
+              cancellation-index (first
+                                  (keep-indexed
+                                   (fn [idx event]
+                                     (when (= :sheet/tick-cancelled (:event/type event))
+                                       idx))
+                                   events))
+              after-cancellation (drop (inc cancellation-index) events)]
+          (is (not-any? #(contains? #{:sheet/execution-value-written
+                                      :sheet/node-execution-completed
+                                      :sheet/tree-tick-completed}
+                                    (:event/type %))
+                        after-cancellation)))))))
+
+(def ^:private item-schema
+  [:map
+   [:id :int]
+   [:fail? {:optional true} :boolean]
+   [:processed? {:optional true} :boolean]])
+
 (defn- partial-workflow [name executor & {:keys [with-downstream? parallel]
                                           :or {parallel 3}}]
   (sheet/workflow name
-    (sheet/blackboard {:items [:vector :map]
-                       :item :map
-                       :results [:vector :map]
+    (sheet/blackboard {:items [:vector item-schema]
+                       :item item-schema
+                       :results [:vector item-schema]
                        :success-count :int})
     (apply sheet/sequence "main"
            (cond->
@@ -187,9 +237,9 @@
   (testing "parallel map-each with a composite leaf must not misattribute successful items"
     (h/with-async-test-context [ctx]
       (let [workflow (sheet/workflow "det-e2e-025-composite-map-leaf"
-                       (sheet/blackboard {:items [:vector :map]
-                                          :item :map
-                                          :results [:vector :map]})
+                       (sheet/blackboard {:items [:vector item-schema]
+                                          :item item-schema
+                                          :results [:vector item-schema]})
                        (sheet/map-each "process"
                          :from :items :as :item :into :results :parallel 3
                          (sheet/sequence "composite-leaf"

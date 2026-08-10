@@ -67,6 +67,12 @@
   `(let [~sym (make-ctx)]
      (try ~@body (finally (stop-ctx ~sym)))))
 
+(defn- new-ontology! [ctx]
+  (:ontology-id
+   (ontology/create-ontology!
+    ctx {:name (str "MT-4 fixture " (random-uuid))
+         :scope :custom})))
+
 (defn- concepts-by-uri [ctx oid]
   (into {} (map (juxt :uri identity))
         (filter #(= oid (:ontology-id %)) (rm/get-concepts ctx {}))))
@@ -213,7 +219,7 @@
             no dropped attribute, no duplicate node. Provenance surfaces the
             merge count."
     (with-ctx [ctx]
-      (let [oid (random-uuid)
+      (let [oid (new-ontology! ctx)
             stub (ontology/compile-discovery-source! ctx oid landing-output)
             by-uri (concepts-by-uri ctx oid)
             occ1 (get by-uri "occ/1")
@@ -288,7 +294,7 @@
             added) rather than REPLACING it — the 5-source cross-source enrichment
             case. Asserted via the projection read-back."
     (with-ctx [ctx]
-      (let [oid (random-uuid)
+      (let [oid (new-ontology! ctx)
             ;; batch 1 (source A): the entity-defining concept + a summary attribute
             _ (land! ctx oid [{:uri "occ/1" :label "Chief Widgeteer"
                                :description "Determine and formulate policies."

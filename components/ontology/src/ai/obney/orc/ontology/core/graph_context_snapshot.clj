@@ -83,21 +83,21 @@
   [:map {:closed false}
    [:entity-types {:optional true}
     [:vector [:map {:closed false}
-              [:type {:optional true} :any]
-              [:count {:optional true} :any]
-              [:uri-keying-sample {:optional true} [:vector :any]]
-              [:attribute-fields {:optional true} [:vector :any]]]]]
+              [:type {:optional true} :string]
+              [:count {:optional true} :int]
+              [:uri-keying-sample {:optional true} [:vector :string]]
+              [:attribute-fields {:optional true} [:vector :string]]]]]
    [:predicates {:optional true}
     [:vector [:map {:closed false}
-              [:predicate {:optional true} :any]
-              [:count {:optional true} :any]]]]
+              [:predicate {:optional true} :string]
+              [:count {:optional true} :int]]]]
    [:content-sample {:optional true}
     [:vector [:map {:closed false}
-              [:uri {:optional true} :any]
-              [:label {:optional true} :any]
-              [:type {:optional true} :any]]]]
-   [:concept-count {:optional true} :any]
-   [:relationship-count {:optional true} :any]])
+              [:uri {:optional true} :string]
+              [:label {:optional true} :string]
+              [:type {:optional true} :string]]]]
+   [:concept-count {:optional true} :int]
+   [:relationship-count {:optional true} :int]])
 
 ;; =============================================================================
 ;; URI scheme = the existing entity TYPE (mirror the orientation-card's

@@ -21,8 +21,7 @@
      - C1: the embed+index report crosses `:delegate` PARSED (a `:code`-node
        output); read back from the PARENT tick blackboard via the projection.
 
-   USAGE (REPL with :dev:test; the ColBERT signal needs the Python ColBERT bridge
-   up — the embedding signal works without it):
+   USAGE (REPL with :dev:test; ColBERT runs in-process on the JVM):
      (require '[eb7-embed-index-subbehavior-live-verify :as eb7])
      (def r (eb7/run-all! {}))
      (eb7/print-summary! r)
@@ -41,7 +40,6 @@
             [ai.obney.orc.ontology.core.lints.read-models]
             [ai.obney.orc.ontology.core.embed-index-subbehavior :as ei]
             [ai.obney.orc.ontology.core.read-models :as rm]
-            [ai.obney.orc.colbert.interface :as colbert]
             [ai.obney.orc.colbert.interface.schemas]
             [ai.obney.orc.colbert.core.commands]
             [ai.obney.orc.colbert.core.read-models]
@@ -133,6 +131,11 @@
 
 (defn run-once! [ctx]
   (let [oid (random-uuid)
+        _ (ontology/create-ontology!
+           ctx {:command/id oid
+                :name "EB7 live verification ontology"
+                :description "Embed/index harness working graph"
+                :scope :custom})
         ;; --- land the graph WITHOUT embedding/indexing (so EB7 is what fires
         ;;     embed + ColBERT-index, proving GUARANTEED-by-default) ---
         _ (ontology/compile-discovery-source!
@@ -148,7 +151,7 @@
         registry-match? (= sub-id looked-up)
         central-name "eb7/central-embed-index@v1"
         central-def (dsl/workflow central-name
-                      (dsl/blackboard {:ontology-id :any
+                      (dsl/blackboard {:ontology-id :uuid
                                        :embed-fields [:maybe [:vector :string]]
                                        :embed-index-report ei/embed-index-report-schema})
                       (dsl/sequence "central-root"
@@ -183,15 +186,9 @@
                                                 :min-similarity 0.0 :limit 5})
         emb-hits (mapv #(select-keys % [:uri :label :score]) (:results emb-search))
 
-        ;; --- ColBERT bridge warm-up (auto-starts lazily; the brief gotcha:
-        ;;     colbert/ping returns {:status "ok"} — a STRING, not :ok) ---
-        _ (try (colbert/ping) (catch Throwable _ nil))
-        bridge-up? (loop [tries 0]
-                     (let [up? (try (= "ok" (name (or (:status (colbert/ping)) "")))
-                                    (catch Throwable _ false))]
-                       (cond up? true
-                             (>= tries 20) false
-                             :else (do (Thread/sleep 1000) (recur (inc tries))))))
+        ;; ColBERT is a pure-JVM capability. A registered index is the readiness
+        ;; proof; there is no external bridge to warm.
+        bridge-up? (some? (:colbert-index-id registered-idx))
         cb-query "writing and maintaining software programs"
         cb-search (when (and (:colbert-index-id registered-idx) bridge-up?)
                     (ontology/hybrid-search ctx {:query-text cb-query

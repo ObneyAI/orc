@@ -17,7 +17,7 @@
    sub-LLM call count AND event-store read-back."
   (:require [clojure.test :refer [deftest testing is]]
             [clojure.string :as str]
-            [dscloj.core :as dscloj]
+            [ai.obney.orc.llm.interface :as llm]
             [ai.obney.orc.orc-service.interface.schemas]
             [ai.obney.orc.orc-service.core.executor :as executor]
             [ai.obney.orc.orc-service.core.todo-processors]
@@ -38,7 +38,7 @@
         base-ctx {:event-store event-store
                   :cache cache
                   :tenant-id tenant-id
-                  :dscloj-provider :openrouter
+                  :llm-provider :openrouter
                   :event-pubsub ps
                   :command-registry (cp/global-command-registry)
                   :query-registry (qp/global-query-registry)
@@ -98,7 +98,7 @@
     (with-test-ctx [ctx]
       (let [outer-call-count (atom 0)
             phase2-call-count (atom 0)]
-        (with-redefs [dscloj/predict
+        (with-redefs [llm/predict
                       (fn [_provider module _inputs _opts]
                         (if (phase1-module? module)
                           (let [n (swap! outer-call-count inc)]
@@ -138,7 +138,7 @@
             emit-tree! (Phase 2 runs) — the default is ALLOW"
     (with-test-ctx [ctx]
       (let [phase2-call-count (atom 0)]
-        (with-redefs [dscloj/predict
+        (with-redefs [llm/predict
                       (fn [_provider module _inputs _opts]
                         (if (phase1-module? module)
                           {:outputs {:code emit-tree-code}

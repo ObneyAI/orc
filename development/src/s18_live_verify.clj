@@ -46,8 +46,8 @@
             [ai.obney.orc.orc-service.core.todo-processors]
             [ai.obney.grain.todo-processor-v2.interface :as tp]
             ;; The litellm router must have the :openrouter provider registered
-            ;; with the api-key BEFORE the discovery session calls dscloj/predict.
-            ;; Without it dscloj returns no completion and the executor reports
+            ;; with the api-key BEFORE the discovery session calls llm/predict.
+            ;; Without it ORC LLM returns no completion and the executor reports
             ;; "LLM did not generate code" (0 prompt tokens) — the S18-driver
             ;; root cause when run outside the bench runner that registers it.
             [litellm.router :as litellm-router]
@@ -78,7 +78,7 @@
                   :tenant-id (random-uuid)
                   ;; Required so the tick-driving processors can execute the
                   ;; Phase-2 tree's :llm leaves against the real provider.
-                  :dscloj-provider :openrouter
+                  :llm-provider :openrouter
                   :command-registry (cp/global-command-registry)
                   :query-registry (qp/global-query-registry)
                   :event-pubsub ps
@@ -139,7 +139,7 @@
         oid (random-uuid)]
     (try
       ;; Register the OpenRouter provider with the litellm router (key from
-      ;; the env var only). Without this the discovery session's dscloj/predict
+      ;; the env var only). Without this the discovery session's llm/predict
       ;; returns no completion.
       (register-openrouter! model)
       ;; Bootstrap the corpus so classify-behaviors has the 5 discovery

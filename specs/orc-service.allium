@@ -22,6 +22,12 @@ external entity WorkflowConsumer {}
 
 value DataSchema {
     definition: Any
+    is_specific: not contains_unconstrained_type(definition)
+
+    @invariant StructuralSpecificity
+        -- A schema is not specific when it contains :any or :some, uses a
+        -- standalone or fieldless map, or declares a collection without a
+        -- specific item/value schema. Specificity applies recursively.
 }
 
 value BlackboardValue {
@@ -78,6 +84,28 @@ contract LeafExecutor {
         -- A successful leaf supplies a non-null value for every key named by
         -- its write contract, supplies no undeclared keys, and every supplied
         -- value satisfies the key's declared schema.
+
+    @invariant ProviderRetryCoversSchemaFailure
+        -- The default provider retry applies when a returned structured output
+        -- violates its declared schema, as well as when the provider attempt
+        -- fails by exception. Only the final exhausted schema failure becomes
+        -- durable rejected-output evidence.
+
+    @invariant ProviderEnumSpellingsAreJsonCanonical
+        -- Every provider-facing schema representation, including textual
+        -- descriptions and function-calling tool definitions, renders
+        -- keyword-valued enum choices in their canonical JSON spelling without
+        -- an EDN leading colon. A provider's canonical JSON string is decoded
+        -- to the declared keyword; a colon-prefixed EDN spelling remains
+        -- invalid provider output.
+
+    @invariant ProviderStructuredOutputsRemainStructured
+        -- Function-calling tool definitions preserve structured Malli schemas,
+        -- including schema-level properties, nullable wrappers, unions of map
+        -- variants and their discriminators. Adding descriptive or validation
+        -- properties to a schema does not change its provider-facing JSON type.
+        -- Provider objects and collections arrive at leaf validation as parsed
+        -- values, never as JSON encoded inside strings.
 }
 
 contract WorkflowDefinitionConstruction {
@@ -89,7 +117,17 @@ contract WorkflowDefinitionConstruction {
 
     @invariant DeterministicDefinitionIdentity
         -- Rebuilding an unchanged named definition preserves workflow identity
-        -- and produces no effective authoring changes.
+        -- and produces no effective authoring changes. Definition equality uses
+        -- the effective blackboard schemas after resolving referenced schemas
+        -- recursively: changing any referenced schema rebuilds the workflow,
+        -- while changing an unrelated schema does not. A build captures the
+        -- resolved schemas so later registry changes cannot alter that build.
+
+    @invariant ActionableSchemaSpecificityFailure
+        -- A definition containing an unconstrained blackboard type is rejected
+        -- with feedback that identifies the offending key and schema path, and
+        -- directs the consumer to use the most specific schema that expresses
+        -- its intent.
 }
 
 contract ExecutionEventStream {
@@ -230,6 +268,7 @@ entity NodeExecution {
     error: String?
     usage: Usage?
     iteration_index: Integer?
+    rejected_outputs: Any?
 
     transitions status {
         running -> success
@@ -293,6 +332,7 @@ rule AddWorkflowNode {
 rule DeclareBlackboardKey {
     when: DeclareBlackboardKey(consumer, workflow, name, schema)
     requires: not exists BlackboardKey{workflow: workflow, name: name}
+    requires: schema.is_specific
 
     ensures: BlackboardKey.created(
         workflow: workflow,
@@ -302,6 +342,10 @@ rule DeclareBlackboardKey {
         version: 1
     )
     ensures: workflow.draft_dirty = true
+
+    @guidance
+        -- Unconstrained types are forbidden at every depth of a blackboard
+        -- schema, including inside maps, collections, alternatives and tuples.
 }
 
 rule PublishWorkflow {
@@ -322,6 +366,7 @@ rule PublishWorkflow {
 rule RevertDraftToVersion {
     when: RevertDraftToVersion(consumer, workflow, version)
     requires: version.workflow = workflow
+    requires: definition_has_specific_blackboard_schemas(version.definition)
 
     ensures: DraftStash.created(
         workflow: workflow,
@@ -335,6 +380,7 @@ rule RevertDraftToVersion {
 rule RestoreDraftStash {
     when: RestoreDraftStash(consumer, workflow, stash)
     requires: stash.workflow = workflow
+    requires: definition_has_specific_blackboard_schemas(stash.definition)
 
     ensures: ApplyVersionDefinition(workflow: workflow, definition: stash.definition)
     ensures: workflow.draft_dirty = true
@@ -384,7 +430,8 @@ rule StartNodeExecution {
         completed_at: null,
         error: null,
         usage: null,
-        iteration_index: iteration_index
+        iteration_index: iteration_index,
+        rejected_outputs: null
     )
 }
 
@@ -464,6 +511,14 @@ rule NodeFails {
     ensures: node_execution.status = failure
     ensures: node_execution.completed_at = now
     ensures: node_execution.error = error
+    ensures: node_execution.rejected_outputs = rejected_outputs_for(node_execution)
+
+    @guidance
+        -- Provider-originated values are decoded through each declared data
+        -- schema before validation. JSON numeric representations that have the
+        -- same schema meaning are canonicalized, while strings are not treated
+        -- as numbers. Rejected values remain inspection evidence and never
+        -- become execution values or blackboard state.
 }
 
 rule NodePartiallySucceeds {
@@ -691,6 +746,23 @@ surface WorkflowExecutionAccess {
 
     @guarantee ExactNodeExecutionInspection
         -- Each node execution has a unique trace instance identifier, and its
-        -- inputs and outputs can be inspected without ambiguity when the same
-        -- workflow node runs repeatedly or concurrently.
+        -- inputs, accepted outputs, and schema-rejected outputs can be inspected
+        -- without ambiguity when the same workflow node runs repeatedly or
+        -- concurrently.
+
+    @guarantee SingleExecutionDeadline
+        -- The execution option timeout is the authoritative wall-clock budget
+        -- for the workflow and its in-flight leaf work. ORC does not impose an
+        -- independent provider-call deadline that can expire first.
+
+    @guarantee SharedLlmCallBudget
+        -- An execution's LLM-call budget counts every provider invocation in
+        -- its trace family, including recursive researcher iterations, inline
+        -- researcher primitives and descendant generated-tree leaves. Once
+        -- exhausted, no branch can make a further provider call.
+
+    @guarantee TerminalCancellationFence
+        -- Once an execution or any ancestor is cancelled or times out, work
+        -- already in flight cannot create execution values or node/tree
+        -- completions for that terminal execution.
 }

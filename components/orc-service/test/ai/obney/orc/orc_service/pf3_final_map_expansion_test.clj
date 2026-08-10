@@ -20,11 +20,11 @@
      6. an EMPTY final! map is untouched and flags nothing;
      7. a write with NO declared schema is untouched (no expansion, no parse).
 
-   Same `execute-repl-researcher-rlm` seam and redefed `dscloj/predict` as the
+   Same `execute-repl-researcher-rlm` seam and redefed `llm/predict` as the
    propagated namespace."
   (:require [ai.obney.orc.orc-service.core.executor :as executor]
             [clojure.test :refer [deftest is testing]]
-            [dscloj.core :as dscloj]))
+            [ai.obney.orc.llm.interface :as llm]))
 
 (defn- bb
   "A blackboard from {write-key schema} pairs."
@@ -42,7 +42,7 @@
               :writes (vec (keys schemas))
               :rlm {:recursive? false :allow-emit-tree? false}
               :max-iterations 3}]
-    (with-redefs [dscloj/predict
+    (with-redefs [llm/predict
                   (fn [_provider _module _inputs _opts]
                     {:outputs {:code (str "(final! " (pr-str final-map) ")")}
                      :usage {:prompt_tokens 40 :completion_tokens 20 :total_tokens 60}})]

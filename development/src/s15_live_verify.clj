@@ -12,7 +12,7 @@
      3. Records an ORSD spec with the 15 adversarial CQs from S15's
         test corpus
      4. Wires the production cq-runner/judge-prompt-template into a
-        real dscloj/predict call against OpenRouter (default
+        real llm/predict call against OpenRouter (default
         model: google/gemini-3-flash-preview per the project's stated
         preference)
      5. Calls ontology/evaluate-cqs! — the SAME public-interface fn the
@@ -40,7 +40,7 @@
             [ai.obney.orc.ontology.core.commands]
             [ai.obney.orc.ontology.core.read-models]
             [ai.obney.orc.ontology.core.cq-runner :as cqr]
-            [dscloj.core :as dscloj]
+            [ai.obney.orc.llm.interface :as llm]
             [litellm.router :as litellm-router]
             [clojure.string :as str]))
 
@@ -218,11 +218,11 @@
   (Thread/sleep 100))
 
 ;; =============================================================================
-;; The real LLM judge — wires production prompt + dscloj
+;; The real LLM judge — wires production prompt + ORC LLM
 ;; =============================================================================
 
 (defn real-llm-judge
-  "Wire the production prompt template into a REAL dscloj/predict call.
+  "Wire the production prompt template into a REAL llm/predict call.
    This IS the production judge as a downstream consumer would wire it."
   [{:keys [question evidence]}]
   (let [prompt (cqr/render-judge-prompt question evidence)
@@ -242,7 +242,7 @@
                            :spec [:vector :string]
                            :description "Missing fact-kinds on :unknown; empty on :pass/:fail"}]
                 :instructions prompt}
-        result (dscloj/predict :openrouter module
+        result (llm/predict :openrouter module
                                {:request "Evaluate per the rubric above."}
                                {:validate? false :with-metadata? false})
         outputs (or (:outputs result) result)

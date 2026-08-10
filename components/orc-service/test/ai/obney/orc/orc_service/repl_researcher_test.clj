@@ -1,10 +1,10 @@
 (ns ai.obney.orc.orc-service.repl-researcher-test
   "Unit tests for the repl-researcher executor.
-   Mocks dscloj/predict to test the iteration loop without real LLM calls."
+   Mocks llm/predict to test the iteration loop without real LLM calls."
   (:require [clojure.test :refer [deftest testing is]]
             [ai.obney.orc.orc-service.core.executor :as executor]
             [clojure.string :as str]
-            [dscloj.core :as dscloj]))
+            [ai.obney.orc.llm.interface :as llm]))
 
 ;; =============================================================================
 ;; Test Fixtures
@@ -35,7 +35,7 @@
 
 (def test-context
   {:call-tool-fn mock-call-tool
-   :dscloj-provider :test})
+   :llm-provider :test})
 
 ;; =============================================================================
 ;; Tests
@@ -43,7 +43,7 @@
 
 (deftest immediate-final-bang-test
   (testing "model code calls (final! {:answer \"42\"}) → :success with :outputs read off the validated map"
-    (with-redefs [dscloj/predict
+    (with-redefs [llm/predict
                   (fn [_provider _module _inputs _opts]
                     {:outputs {:code "(final! {:answer \"42\"})"}
                      :usage {:prompt_tokens 10 :completion_tokens 5 :total_tokens 15}})]
@@ -55,7 +55,7 @@
 
 (deftest final-bang-extra-key-rejected-test
   (testing "(final! {...}) with a key not in :writes → :failure naming the extra key (validate-final!)"
-    (with-redefs [dscloj/predict
+    (with-redefs [llm/predict
                   (fn [_provider _module _inputs _opts]
                     {:outputs {:code "(final! {:answer \"42\" :bogus \"x\"})"}
                      :usage {:prompt_tokens 10 :completion_tokens 5 :total_tokens 15}})]
@@ -67,7 +67,7 @@
 
 (deftest final-bang-missing-key-rejected-test
   (testing "(final! {}) missing a required :writes key → :failure (validate-final!)"
-    (with-redefs [dscloj/predict
+    (with-redefs [llm/predict
                   (fn [_provider _module _inputs _opts]
                     {:outputs {:code "(final! {})"}
                      :usage {:prompt_tokens 10 :completion_tokens 5 :total_tokens 15}})]
@@ -78,7 +78,7 @@
 
 (deftest final-bang-all-blank-rejected-test
   (testing "(final! {:answer \"\"}) all-blank values → :failure (validate-final!)"
-    (with-redefs [dscloj/predict
+    (with-redefs [llm/predict
                   (fn [_provider _module _inputs _opts]
                     {:outputs {:code "(final! {:answer \"\"})"}
                      :usage {:prompt_tokens 10 :completion_tokens 5 :total_tokens 15}})]
@@ -91,7 +91,7 @@
   (testing "first iteration calls tool, second calls (final! {...}) → :success, exactly one tool call"
     (let [call-count (atom 0)
           tool-calls (atom [])]
-      (with-redefs [dscloj/predict
+      (with-redefs [llm/predict
                     (fn [_provider _module _inputs _opts]
                       (let [n (swap! call-count inc)]
                         (if (= n 1)
@@ -115,7 +115,7 @@
 (deftest max-iterations-test
   (testing "fails when max iterations reached without FINAL_ANSWER"
     (let [call-count (atom 0)]
-      (with-redefs [dscloj/predict
+      (with-redefs [llm/predict
                     (fn [_provider _module _inputs _opts]
                       ;; Different output each time to avoid convergence detection
                       (let [n (swap! call-count inc)]
@@ -129,7 +129,7 @@
 
 (deftest blank-code-test
   (testing "fails when LLM returns blank code"
-    (with-redefs [dscloj/predict
+    (with-redefs [llm/predict
                   (fn [_provider _module _inputs _opts]
                     {:outputs {:code ""}
                      :usage {:prompt_tokens 10 :completion_tokens 0 :total_tokens 10}})]
@@ -141,7 +141,7 @@
 (deftest usage-tracking-test
   (testing "usage accumulates across iterations that end in (final! {...})"
     (let [call-count (atom 0)]
-      (with-redefs [dscloj/predict
+      (with-redefs [llm/predict
                     (fn [_provider _module _inputs _opts]
                       (let [n (swap! call-count inc)]
                         (if (< n 3)
@@ -159,7 +159,7 @@
 
 (deftest nil-call-tool-fn-no-crash-test
   (testing "works without call-tool-fn when code calls (final! {...}) without tools"
-    (with-redefs [dscloj/predict
+    (with-redefs [llm/predict
                   (fn [_provider _module _inputs _opts]
                     {:outputs {:code "(final! {:answer \"42\"})"}
                      :usage {:prompt_tokens 10 :completion_tokens 5 :total_tokens 15}})]
@@ -173,7 +173,7 @@
   (testing "repl-researcher with namespaced MCP tools from multiple servers"
     (let [tool-calls (atom [])
           call-count (atom 0)]
-      (with-redefs [dscloj/predict
+      (with-redefs [llm/predict
                     (fn [_provider _module _inputs _opts]
                       (let [n (swap! call-count inc)]
                         (if (= n 1)
@@ -191,7 +191,7 @@
                                      "linear/list_issues" {"items" ["a" "b" "c"]}
                                      "github/list_pulls"  {"items" ["x" "y"]}
                                      {"error" "unknown"}))
-                   :dscloj-provider :test}
+                   :llm-provider :test}
               result (executor/execute-repl-researcher
                        node test-blackboard :test ctx)]
           (is (= :success (:status result)))

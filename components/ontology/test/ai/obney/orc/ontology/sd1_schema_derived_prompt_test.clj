@@ -44,7 +44,7 @@
             the model receives — otherwise the constraint exists only where the
             model cannot read it"
     (let [prompt (survey/survey-prompt :excel)
-          descriptions (schema-descriptions survey/profile-contract-schema)]
+          descriptions (schema-descriptions survey/model-profile-contract-schema)]
       (is (seq descriptions) "the schema does declare descriptions (fixture sanity)")
       (doseq [d descriptions]
         (is (str/includes? prompt d)
@@ -52,12 +52,13 @@
                  (subs d 0 (min 70 (count d)))))))))
 
 ;; obligation: invariant.NoHandMaintainedShapeInstruction
-(deftest the-critical-not-a-string-warning-reaches-the-model
-  (testing "the specific warning whose absence was measured: the schema says
-            'NOT a string' and the model was never told"
+(deftest mechanical-evidence-is-not-model-authored
+  (testing "Survey still samples for reasoning but cannot emit its own evidence"
     (let [prompt (survey/survey-prompt :excel)]
-      (is (str/includes? prompt "NOT a string")
-          "the model must be told the constraint the write is validated against"))))
+      (is (str/includes? prompt "SAMPLE a few real rows"))
+      (is (str/includes? prompt "Do NOT emit :sample"))
+      (is (not (str/includes? prompt "SAMPLE: keep a few representative"))
+          "the inherited Profile output block must not contradict the mechanical seam"))))
 
 (deftest the-worked-example-reaches-the-model
   (testing "the schema carries a worked example; an example is the single most
@@ -77,9 +78,9 @@
             to contain today's text passes while still being hand-maintained"
     (let [sentinel "SENTINEL-DERIVATION-PROOF-9F3A"
           patched (mapv (fn [entry]
-                          (if (and (vector? entry) (= :sample (first entry)))
-                            [:sample {:optional true}
-                             [:vector {:description sentinel} [:map-of :string :any]]]
+                          (if (and (vector? entry) (= :scope-fields (first entry)))
+                            [:scope-fields {:optional true}
+                             [:vector {:description sentinel} :string]]
                             entry))
                         survey/profile-contract-schema)]
       (with-redefs [survey/profile-contract-schema patched]
@@ -91,7 +92,7 @@
   (testing "no declared field is silently omitted from the instruction — a field
             the model is never told about cannot be filled correctly"
     (let [prompt (survey/survey-prompt :excel)
-          field-keys (->> (drop 2 survey/profile-contract-schema)
+          field-keys (->> (drop 2 survey/model-profile-contract-schema)
                           (keep #(when (vector? %) (first %)))
                           (filter keyword?))]
       (is (seq field-keys) "fixture sanity")

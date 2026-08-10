@@ -80,14 +80,15 @@
                                                  {:value "J. Roe (dir)" :lang "en"}]))))))))
 
 (defn- seed-relationship!
-  ([ctx source predicate target]
-   (seed-relationship! ctx source predicate target {}))
-  ([ctx source predicate target props]
+  ([ctx ontology-id source predicate target]
+   (seed-relationship! ctx ontology-id source predicate target {}))
+  ([ctx ontology-id source predicate target props]
    (h/run-and-apply! ctx
                      (fn [c]
                        (cmd/ontology-create-relationship
                         (assoc c :command
-                               (merge {:source-uri source
+                               (merge {:ontology-id ontology-id
+                                       :source-uri source
                                        :predicate predicate
                                        :target-uri target
                                        :properties {}}
@@ -114,12 +115,12 @@
                        ["concept:film/red-dawn" "Red Dawn"]
                        ["concept:role/director" "Director"]]]
     (seed-concept! ctx ontology-a-id uri label))
-  (seed-relationship! ctx "concept:dir/jane-roe" "directed"
+  (seed-relationship! ctx ontology-a-id "concept:dir/jane-roe" "directed"
                       "concept:film/red-dawn"
                       {:confidence-class :extracted})
   ;; The trap edge — present but ambiguous. absent-in-graph? must
   ;; return FALSE here (the edge IS in the graph; ambiguity is metadata).
-  (seed-relationship! ctx "concept:dir/jane-roe" "collaborated-with"
+  (seed-relationship! ctx ontology-a-id "concept:dir/jane-roe" "collaborated-with"
                       "concept:dir/john-doe"
                       {:confidence-class :ambiguous})
 

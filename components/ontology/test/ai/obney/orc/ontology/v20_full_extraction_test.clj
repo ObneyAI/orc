@@ -71,6 +71,12 @@
   `(let [~sym (make-ctx)]
      (try ~@body (finally (stop-ctx ~sym)))))
 
+(defn- create-test-ontology! [ctx]
+  (:ontology-id
+   (ontology/create-ontology!
+    ctx {:name (str "V20 fixture " (random-uuid))
+         :scope :custom})))
+
 ;; =============================================================================
 ;; Multi-window CSV fixture (domain-agnostic — abstract "entity"/"category")
 ;; =============================================================================
@@ -365,7 +371,7 @@
             V18 referential integrity: every relationship endpoint resolves
             (entity nodes + category nodes were all minted), zero unresolved."
     (with-ctx [ctx]
-      (let [oid (random-uuid)
+      (let [oid (create-test-ontology! ctx)
             path (write-fixture-csv! fixture-row-count)
             descriptor {:name :fixture :type :csv :path path}
             result (rlm-discovery/apply-extraction-transform!
@@ -589,7 +595,7 @@
             their attributes), NOT merely edges between other concepts. Read back
             from the projection."
     (with-ctx [ctx]
-      (let [oid (random-uuid)
+      (let [oid (create-test-ontology! ctx)
             path (write-fixture-csv! fixture-row-count)
             descriptor {:name :fixture :type :csv :path path}
             result (rlm-discovery/apply-extraction-transform!

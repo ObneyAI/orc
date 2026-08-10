@@ -93,7 +93,7 @@
                   :cache cache
                   :tenant-id (random-uuid)
                   :provider :openrouter
-                  :dscloj-provider :openrouter
+                  :llm-provider :openrouter
                   :command-registry (cp/global-command-registry)
                   :query-registry (qp/global-query-registry)
                   :event-pubsub ps

@@ -283,6 +283,13 @@
   `(let [~sym (make-ctx)]
      (try ~@body (finally (stop-ctx ~sym)))))
 
+(defn- create-test-ontology!
+  [ctx]
+  (:ontology-id
+   (ontology/create-ontology!
+    ctx {:name (str "W2c fixture " (random-uuid))
+         :scope :custom})))
+
 (defn- concepts-by-uri [ctx oid]
   (into {} (map (juxt :uri identity))
         (filter #(= oid (:ontology-id %)) (rm/get-concepts ctx {}))))
@@ -293,11 +300,13 @@
             multi-valued attribute with NO review, and provenance carries
             :qualifiers-folded 1"
     (with-ctx [ctx]
-      (let [oid (random-uuid)
-            stamped [{:uri "obs/1" :label "Obs 1" :scope :custom
+      (let [oid (create-test-ontology! ctx)
+            stamped [{:uri "obs/1" :label "Obs 1"
+                      :description "Synthetic observation." :scope :custom
                       :grain/observation? true :grain/fields #{"obsa"}
                       :attributes {"OBS_A" "a" "DIM_X" "xA"}}
-                     {:uri "obs/1" :label "Obs 1" :scope :custom
+                     {:uri "obs/1" :label "Obs 1"
+                      :description "Synthetic observation." :scope :custom
                       :grain/observation? true :grain/fields #{"obsa"}
                       :attributes {"OBS_A" "a" "DIM_X" "xB"}}]
             stub (ontology/compile-discovery-source!
@@ -332,10 +341,11 @@
   (testing "a plain entity landing (no observation markers) reports
             :qualifiers-folded 0 in provenance (behavior-preserving default)"
     (with-ctx [ctx]
-      (let [oid (random-uuid)
+      (let [oid (create-test-ontology! ctx)
             stub (ontology/compile-discovery-source!
                   ctx oid {:status :emitted-drafts
                            :emitted-concepts [{:uri "ent/1" :label "Ent 1"
+                                               :description "Synthetic entity."
                                                :scope :custom
                                                :attributes {"CODE" "1"}}]
                            :emitted-relationships []
