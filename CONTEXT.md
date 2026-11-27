@@ -4,6 +4,12 @@ Behavior-tree workflow execution engine for LLM-powered workflows, built on Grai
 
 ## Language
 
+### Blackboard state
+
+**Durable value**:
+A value that can become draft or execution blackboard state: a built-in serializable scalar, or a finite map, set, vector or list whose keys and members are durable values. A lazy sequence, record, function or live object is not a durable value, nor is any collection holding one.
+_Avoid_: serializable value, plain data
+
 ### Model requests
 
 **Request mode**:

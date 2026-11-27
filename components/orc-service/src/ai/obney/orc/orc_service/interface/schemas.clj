@@ -54,6 +54,11 @@
    [:word-count {:optional true} [:int {:min 0}]]
    [:line-count {:optional true} [:int {:min 0}]]])
 
+(def timeout-attempts
+  "In-memory attempt states of the nodes a timeout cut off, recorded with the
+   terminal fact so every trace publisher reports the same attempt evidence."
+  [:and [:vector [:map [:node-id :uuid] [:exec-context :map]]] logic/durable-value])
+
 (def stored-node-trace
   "Early execution traces identified nodes before per-instance trace IDs existed."
   [:or ::node-trace
@@ -1203,7 +1208,8 @@
     [:sheet-id :uuid]
     [:tick-id :uuid]
     [:correlation-id {:optional true} :uuid]
-    [:root-status :keyword]]
+    [:root-status :keyword]
+    [:timeout-attempts {:optional true} timeout-attempts]]
 
    :sheet/store-execution-trace
    [:map
@@ -1754,7 +1760,8 @@
     [:root-status [:enum :success :failure :running :tree-generated :partial :timeout :blocked]]
     [:output-keys {:optional true} [:vector :keyword]]
     [:block-payload {:optional true} logic/durable-value]
-    [:error {:optional true} :string]]
+    [:error {:optional true} :string]
+    [:timeout-attempts {:optional true} timeout-attempts]]
 
    :sheet/execution-value-written
    [:map

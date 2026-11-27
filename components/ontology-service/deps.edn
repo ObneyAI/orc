@@ -1,17 +1,22 @@
 {:paths ["src" "resources"]
- :deps {orc/integrations {:local/root "../integrations"}
-        ai.djl/api {:mvn/version "0.31.1"}
+ ;; ADD-ON COMPONENT: no :local/root in :deps. An application lists the engine
+ ;; package (projects/orc-service) plus any add-on components, and tools.deps
+ ;; checks each Git coordinate out under its own lib name, so a link to another
+ ;; ORC brick here would resolve that brick twice
+ ;; (scripts/lint_package_disjointness.bb). At run time the engine supplies the
+ ;; bricks this component calls; the :test alias lists them for brick tests.
+ :deps {ai.djl/api {:mvn/version "0.31.1"}
         ai.djl.huggingface/tokenizers {:mvn/version "0.31.1"}
         ai.djl.pytorch/pytorch-engine {:mvn/version "0.31.1"}
         org.clojure/data.csv {:mvn/version "1.1.0"}
         org.clojure/data.json {:mvn/version "2.5.0"}
-        org.xerial/sqlite-jdbc {:mvn/version "3.47.0.0"}
-        ;; ontology runs discovery/builder sheets and the consolidator via the
-        ;; orc-service interface, so declare it explicitly. ColBERT is NOT a
-        ;; dep — it is resolved lazily (optional Layer-5 retrieval upgrade), so
-        ;; ontology builds and runs Python-free on graph + DJL-embedding signals.
-        orc/orc-service {:local/root "../orc-service"}}
+        org.xerial/sqlite-jdbc {:mvn/version "3.47.0.0"}}
  :aliases {:test {:extra-paths ["test"]
+                  ;; The engine bricks ontology calls at run time: the
+                  ;; integrations registry and the orc-service interface (it
+                  ;; runs discovery/builder sheets and the consolidator
+                  ;; through it).
+                  ;;
                   ;; TEST-ONLY: the shipped ontology component has NO ColBERT
                   ;; dependency — the reindex/rerank paths resolve ColBERT
                   ;; lazily (optional Layer-5 retrieval upgrade), so ontology
@@ -25,7 +30,9 @@
                   ;; uses, so the *test* classpath needs evaluation. Neither
                   ;; changes what consumers of orc-ontology pull in (`:deps`):
                   ;; the shipped component resolves both lazily.
-                  :extra-deps {orc/colbert-service {:local/root "../colbert-service"}
+                  :extra-deps {orc/integrations {:local/root "../integrations"}
+                               orc/orc-service {:local/root "../orc-service"}
+                               orc/colbert-service {:local/root "../colbert-service"}
                                orc/evaluation-service {:local/root "../evaluation-service"}
                                obneyai/grain-event-store-sqlite-v3
                                {:git/url "https://github.com/ObneyAI/grain.git"

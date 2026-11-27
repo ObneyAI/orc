@@ -285,6 +285,16 @@
 
 (def export-to-dsl logic/export-to-dsl)
 
+(def sheet-id-for-name logic/sheet-id-for-name)
+
+(def node-id-for-name logic/node-id-for-name)
+
+(def exec-context logic/exec-context)
+
+(def build-module logic/build-module)
+
+(def gather-inputs logic/gather-inputs)
+
 (def save-sheet-as-dsl! commands/save-sheet-as-dsl!)
 
 (def import-sheet commands/import-sheet)

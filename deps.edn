@@ -58,7 +58,8 @@
                               orc/predict-rlm-redaction-tools {:local/root "components/predict-rlm-redaction-tools"}
                               orc/predict-rlm-invoice-tools {:local/root "components/predict-rlm-invoice-tools"}}}
 
-           :test {:extra-paths ["components/llm/test"
+           :test {:extra-paths ["components/integrations/test"
+                                "components/llm/test"
                                 "components/orc-service/test"
                                 "components/gepa-service/test"
                                 "components/colbert-service/test"

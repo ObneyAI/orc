@@ -97,7 +97,7 @@ If both methods fail, the fallback fails. Preserve first/second feedback in the 
 
 Six independent deterministic runs loaded this exact tree and supplied controlled outputs at the public `llm/predict` boundary while running real ORC and Grain. First acceptance and eligible repair acceptance each recorded exactly one proposal; repair consumed the actual first feedback and its check saw the revised artifact. Defer, final rejection, denied save and unavailable provider produced failure with no recorded proposal; denied save ran no revision. This establishes the tested branch/effect contracts, not live semantic quality, provider request construction or SIO parsing.
 
-Use a real ordinary model to verify those remaining model boundaries and observed task performance. Capture actual model inputs, attempt writes, accepted domain events and the exact projected summary. Construction or a scripted verdict proves neither useful live output nor general completion accuracy. Source anchors: `core/dsl.clj` `llm`/`code`/`condition`/`fallback`; `core/executor.clj` `execute-code`; `core/todo_processors.clj` fallback completion. Execute the consuming application's own contract and adverse paths.
+Use a real ordinary model to verify those remaining model boundaries and observed task performance. Capture actual model inputs, attempt writes, accepted domain events and the exact projected summary. Construction or a scripted verdict proves neither useful live output nor general completion accuracy. Source anchors: `core/logic.clj` `llm`/`code`/`condition`/`fallback` and `executor-execute-code`; `core/todo_processors.clj` fallback completion (`execute-composite-node`). Execute the consuming application's own contract and adverse paths.
 
 ## Revision context
 

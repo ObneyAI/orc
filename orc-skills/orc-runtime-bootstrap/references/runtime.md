@@ -2,12 +2,12 @@
 
 Current setup source: ORC at `1851212396cced2fc4533fda30b824bd4b691390`; Grain `origin/main` at `dbf5b5229aad09785e40f71e96adf65c90f971d5`. Recheck these files at the consuming project's revisions:
 
-- ORC `components/orc-service/src/ai/obney/orc/orc_service/interface.clj`, `core/dsl.clj`, `core/runtime.clj`, and `docs/GETTING-STARTED.md`.
+- ORC `components/orc-service/src/ai/obney/orc/orc_service/interface.clj`, `core/logic.clj` (DSL constructors), `core/commands.clj` (`execute` and the run-lifecycle commands), and `docs/GETTING-STARTED.md`.
 - Grain `components/event-store-v3/src/ai/obney/grain/event_store_v3/interface.clj`; `components/event-store-sqlite-v3/.../interface.clj`; `components/event-store-postgres-v3/.../interface/datasource.clj`; `components/periodic-task/src/ai/obney/grain/periodic_task/{core,interface}.clj`; `docs/distributed-coordination.md`.
 
 ## Standalone dependencies
 
-Create an application's own `deps.edn`; the ORC repository's development aliases are not installed application dependencies. This lean package supplies the engine, ordinary LLM integration and file-store protocol. It does not pull in ontology, ColBERT, evaluation or GEPA. Relative `:local/root` entries inside its Git manifest resolve within the downloaded public repository, not a developer's private checkout.
+Create an application's own `deps.edn`; the ORC repository's development aliases are not installed application dependencies. This lean package supplies the engine, ordinary LLM integration, the file-store protocol, the `integrations` registry through which installed optional packages are found, and the Langfuse bridge. It does not pull in ontology, ColBERT, evaluation or GEPA. Relative `:local/root` entries inside its Git manifest resolve within the downloaded public repository, not a developer's private checkout.
 
 ```clojure
 {:paths ["src" "resources"]
@@ -37,7 +37,7 @@ Create an application's own `deps.edn`; the ORC repository's development aliases
 
 Run the application's entry point with `clojure -M:run -m my-app.main`, or open a REPL with `clojure -M:run`. The alias applies the LMDB JVM options; a plain `clojure -M` does not apply them. Earlier independent runs at ORC `4908162` resolved the equivalent dependency graph, loaded the public DSL and started/stopped LMDB. The updated SHA above is source-inspected; execute it in the consuming application rather than treating that older run as proof at this revision. Recheck the pins and package manifests when upgrading and execute the consuming application's own setup.
 
-Fresh standalone researcher applications have also executed this pinned lean runtime through public boundaries. When adding ontology/ColBERT, use the [canonical combined component graph](../../orc-researcher-pattern-reuse/references/corpus-and-controls.md#establish-a-searchable-corpus); separately downloaded project/component aliases can introduce conflicting transitive local roots. Resolve `clojure -Stree` and interface loading before any paid call. For owned JVM PID tracking use `(.pid (java.lang.ProcessHandle/current))`; the newer class is not automatically imported as `ProcessHandle` by Clojure.
+Fresh standalone researcher applications have also executed this pinned lean runtime through public boundaries. When adding ontology/ColBERT, use the [combined project graph](../../orc-researcher-pattern-reuse/references/corpus-and-controls.md#establish-a-searchable-corpus); the engine `projects/orc-service` plus the add-on components `components/ontology-service` and `components/colbert-service` at the same SHA resolve with no extra pin, because add-on components declare no ORC dependency of their own. Do not combine two bundle packages (`projects/orc-ontology`, `projects/orc-evaluation`, `projects/orc-gepa`, `projects/orc-mcp-sheet-builder`, `projects/orc`); both include the engine, which then resolves under two library names. GEPA needs the evaluation add-on at run time. Resolve `clojure -Stree` and interface loading before any paid call. For owned JVM PID tracking use `(.pid (java.lang.ProcessHandle/current))`; the newer class is not automatically imported as `ProcessHandle` by Clojure.
 
 ## Single-process wiring
 
@@ -138,7 +138,7 @@ Every successful resource start registers its stop immediately. If a later start
 
 Inject code-node capabilities into the processor/poller context. Adding arbitrary functions only to the caller's `execute` context does not make them survive ORC's asynchronous event boundary. For example, put `{:app/record-proposal! guarded-record-proposal!}` in `capabilities`; code actions receive that trusted function in their execution context. Keep authentication and capability configuration host-owned. Claims are data: direct `process-command` and `process-query` calls do not evaluate registry `:authorized?` predicates. Enforce authority in the host capability/handler or use an adapter that does, and include a UUID ID plus offset-date-time timestamp in each envelope. See the [complete guarded command-to-query example](../../orc-grain-application/references/contracts.md).
 
-Choose a disposable `projection-dir` for in-memory experiments and a stable one for durable use. The event store remains authoritative if LMDB must rebuild. Register the provider before executing a model node; use a credential supplied by the application, never one hardcoded into a sheet or skill:
+Choose a disposable `projection-dir` for in-memory experiments and a stable one for durable use. Key the stable directory by ORC release (for example `<cache-root>/<orc-sha>/`): ORC's read-model versions are fixed at 1, so the projection cache key cannot tell Grain that a reducer changed, and a cache that survives an ORC upgrade would keep serving state computed by the previous reducer. Each upgrade then starts a fresh cache rebuilt from the event store, and the previous directory stays for rollback; see [ADR 0009](../../../docs/adr/0009-projection-caches-are-invalidated-at-the-deployment-boundary.md). The event store remains authoritative if LMDB must rebuild. Register the provider before executing a model node; use a credential supplied by the application, never one hardcoded into a sheet or skill:
 
 ```clojure
 (require '[litellm.router :as router])
@@ -185,7 +185,7 @@ Historical independent deterministic runs at ORC `4908162` and the cited Grain p
 
 ### Canonical value storage
 
-The default `:event-store` mode stores values inline in canonical `:sheet/execution-value-written` events. Explicit `:orc/value-storage {:type :file-store}` writes **every** value to a configured backend and records references. There is no automatic size threshold or inline fallback. The lean package above supplies only the file-store protocol: add and load a local or S3 implementation if choosing that mode, and carry its capability in the poller context as well. Referenced reads verify length/hash and can fail if the object/backend is unavailable. See the consuming revision's `docs/VALUE-STORAGE.md`; optional backends need their own proof.
+Either mode stores only durable values (strings, keywords, numbers, UUIDs, instants and finite maps, sets, vectors and lists of them; not records, lazy sequences or live objects), because every value must round-trip through ORC's event and file codecs. The default `:event-store` mode stores values inline in canonical `:sheet/execution-value-written` events. Explicit `:orc/value-storage {:type :file-store}` writes **every** value to a configured backend and records references. There is no automatic size threshold or inline fallback. The lean package above supplies only the file-store protocol: add and load a local or S3 implementation (the `components/file-store-local` or `components/file-store-s3` add-on component) if choosing that mode, and carry its capability in the poller context as well. Referenced reads verify length/hash and can fail if the object/backend is unavailable. See the consuming revision's `docs/VALUE-STORAGE.md`; optional backends need their own proof.
 
 ## Durable and distributed modes
 

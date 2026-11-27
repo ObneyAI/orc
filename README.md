@@ -92,6 +92,11 @@ See [runtime setup](docs/GETTING-STARTED.md#wiring-a-context) for multi-instance
 
 ### Upgrading existing installations
 
+There are two ways to depend on ORC: the engine package `projects/orc-service`
+plus any add-on components, or one bundle package (`projects/orc` for everything).
+A bundle may be combined with add-on components; two bundles may not be combined.
+See [docs/PACKAGES.md](docs/PACKAGES.md).
+
 For this layout migration, start the new process with a fresh projection cache
 and the same tenant-scoped event store. Grain keys cached projections by model
 name, version and scope. ORC's read models now use version 1, so reusing an old
@@ -103,6 +108,30 @@ Consumers that require `ai.obney.orc.orc-service.interface.read-models` should
 use `ai.obney.orc.orc-service.interface.projections`. The corresponding replacement
 for `ai.obney.orc.orc-service.interface.todo-processors` is
 `ai.obney.orc.orc-service.interface.processor-registration`.
+
+ORC read-model versions are fixed at 1. Key the projection cache directory by
+ORC release, for example `<cache-root>/<orc-sha>/`. Each upgrade then starts a
+fresh cache rebuilt from the event store, and the previous directory remains
+for rollback. See
+[ADR 0009](docs/adr/0009-projection-caches-are-invalidated-at-the-deployment-boundary.md).
+
+Living Description consolidation now runs in every application that includes
+the ontology package. Before, its handler was never loaded outside tests. On
+first start, ORC answers pending consolidation requests with about one
+reflection call per pending target. To defer this, raise the thresholds first
+with `:ontology/set-consolidation-threshold`.
+
+Consumers that called `core.dsl/sheet-id-for-name`, `core.dsl/node-id-for-name`,
+`core.value-log/exec-context`, `core.executor/build-module` or
+`core.executor/gather-inputs` should use `sheet-id-for-name`,
+`node-id-for-name`, `exec-context`, `build-module` and `gather-inputs` in
+`ai.obney.orc.orc-service.interface`. Consumers that called ColBERT
+`core.encoder`, `core.model-store` or `core.maxsim` functions should use
+`get-encoder`, `encode-doc`, `encode-query`, `resolve-model-dir` and `max-sim`
+in `ai.obney.orc.colbert.interface`.
+
+Authored tool contracts must declare Malli schemas. Omit a side instead of
+writing `:untyped`.
 
 Blackboard values must now round-trip through ORC’s built-in event and file
 codecs, even when a custom Malli predicate accepts a broader type. Convert

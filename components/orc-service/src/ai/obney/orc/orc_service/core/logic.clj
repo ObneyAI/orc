@@ -1960,9 +1960,7 @@
   "The explicitly declared schema for `side` (:arguments / :result) of `tool`,
    or nil when none is declared."
   [contracts tool side]
-  (let [schema (get-in contracts [tool side])]
-    (when (and (some? schema) (not= :untyped schema))
-      schema)))
+  (get-in contracts [tool side]))
 
 (defn- outcome
   ([kind tool message] (outcome kind tool message nil))
@@ -5915,17 +5913,16 @@
 (defn- serialize-node-trace
   "Serialize a node trace for Transit, converting timestamps."
   [nt]
-  (-> nt
-      (update :started-at instant->str)
-      (update :completed-at instant->str)))
+  (cond-> (update nt :started-at instant->str)
+    (contains? nt :completed-at) (update :completed-at instant->str)))
 
 (defn- serialize-node-trace-summary
   "Serialize a node trace summary (without inputs/outputs) for Transit."
   [nt]
-  (-> nt
-      (dissoc :inputs :outputs)
-      (update :started-at instant->str)
-      (update :completed-at instant->str)))
+  (cond-> (-> nt
+              (dissoc :inputs :outputs)
+              (update :started-at instant->str))
+    (contains? nt :completed-at) (update :completed-at instant->str)))
 
 (defn serialize-trace
   "Serialize a full trace for Transit, converting all timestamps.
@@ -7271,9 +7268,9 @@
                     :researcher-iterations (vec (or (:researcher-iterations event) []))
                     :researcher-events (vec (or (:researcher-events event) []))
                     :node-traces (mapv (fn [node-trace]
-                                         (-> node-trace
-                                             (update :started-at canonical-string)
-                                             (update :completed-at canonical-string)))
+                                         (cond-> (update node-trace :started-at canonical-string)
+                                           (contains? node-trace :completed-at)
+                                           (update :completed-at canonical-string)))
                                        (:node-traces event))}
              (nil? (:correlation-id event)) (dissoc :correlation-id)
              (:parent-trace-id event) (assoc :parent-trace-id (:parent-trace-id event))
@@ -11226,6 +11223,18 @@
   (when (and started completed)
     (max 0 (- (timestamp-ms (:event/timestamp completed))
               (timestamp-ms (:event/timestamp started))))))
+
+(defn record-trace-publication-failure!
+  "Record a trace publication that did not land. `publisher` names the
+   publisher (:terminal-assembler or :timeout)."
+  [trace publisher failure]
+  (u/log :ai.obney.orc.orc-service.core.trace/publication-failed
+         :tick-id (:trace-id trace)
+         :publisher publisher
+         :category (when (map? failure) (:cognitect.anomalies/category failure))
+         :message (if (instance? Throwable failure)
+                    (ex-message failure)
+                    (:cognitect.anomalies/message failure))))
 
 (defn trace-node-path [nodes-by-id node-id]
   (loop [current node-id, path (), seen #{}, depth 0]

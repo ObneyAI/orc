@@ -1,3 +1,10 @@
 {:paths ["src" "resources"]
- :deps {orc/file-store {:local/root "../file-store"}
-        com.brunobonacci/mulog {:mvn/version "0.9.0"}}}
+ ;; ADD-ON COMPONENT: no :local/root in :deps. An application lists the engine
+ ;; package (projects/orc-service) plus any add-on components, and tools.deps
+ ;; checks each Git coordinate out under its own lib name, so a link to another
+ ;; ORC brick here would resolve that brick twice
+ ;; (scripts/lint_package_disjointness.bb). At run time the engine supplies the
+ ;; bricks this component calls; the :test alias lists them for brick tests.
+ :deps {com.brunobonacci/mulog {:mvn/version "0.9.0"}}
+ ;; The file-store protocol comes from the engine at run time.
+ :aliases {:test {:extra-deps {orc/file-store {:local/root "../file-store"}}}}}

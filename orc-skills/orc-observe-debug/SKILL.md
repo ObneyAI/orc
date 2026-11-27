@@ -62,6 +62,10 @@ At the merged revision, family budget admission works, but public adverse tests 
 
 For ordinary generation, completion event `:model` is configured/requested rather than provider-resolved; retain actual prediction/response identity separately. Native decision completion identity is resolved. Family usage proves reported usage coverage, not correct model provenance or complete traces.
 
+## A timed-out run's trace
+
+A timed-out execution publishes one trace with status `:timeout`. A node that started and did not finish is recorded as `:timeout`, completed at the trace's terminal instant, with the terminal `:error` (a wedged run keeps its wedge attribution) and the attempt evidence of that node: node attempt, maximum node attempts and remaining execution budget. Provider attempt state is included when a provider call was in flight. The trace is the same whichever publisher saves first, because both build it from the durable terminal event, and string-keyed inputs no longer lose it. A node shown as `:running` without a completion time appears only in a trace whose root did not time out, where it means "unfinished when the run ended".
+
 ## Inspect researcher iterations and repairs
 
 Use [researcher observability](../orc-repl-researcher/references/observability.md) for immutable iteration code/source, resume state, child ticks, effect receipts and actual model bodies. Inspect get-var :tree-results before drill-down; get-input is only for original inputs. Prove real helper invocations/returned values, no replay of successful work, map identity coverage and strict task completion. Use [reuse evidence](../orc-researcher-pattern-reuse/references/evidence-and-promotion.md) to trace selected description/version through the exact sent request to the next executed tree; a changed body alone is insufficient.
