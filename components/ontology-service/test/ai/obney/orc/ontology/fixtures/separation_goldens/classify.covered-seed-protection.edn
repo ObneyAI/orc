@@ -1,0 +1,158 @@
+{:golden :classify/covered-seed-protection,
+ :seam ai.obney.orc.ontology.interface/classify-task,
+ :why
+ "Covered-seed protection: the top-1 class is :partial on the domain axis, but the second candidate is a :covered, family-free leaf at or above the threshold -- it is preferred, nothing is minted, and the merge judge is never asked.",
+ :inputs
+ {:opts {:task-signature "build a 12-week half marathon plan", :threshold 0.7},
+  :vocabulary
+  ["recipe"
+   "scale"
+   "batch"
+   "bake"
+   "cookie"
+   "bread"
+   "marathon"
+   "running"
+   "mileage"
+   "week"
+   "race"
+   "chess"
+   "opening"
+   "study"
+   "document"
+   "extract"
+   "date"
+   "summary"
+   "meal"
+   "keto"
+   "plan"
+   "carb"
+   "shopping"
+   "training"],
+  :seed
+  [{:op :mint-domain-child,
+    :parent-tree-id #uuid "00000000-0000-4000-8000-000000000090",
+    :child-tree-id #uuid "00000000-0000-4000-8000-000000000301",
+    :domain-label "recipe-scaling",
+    :birth-description
+    "Domain family \"recipe-scaling\". Purpose: scale a tested baking recipe to a new batch size."}],
+  :colbert-documents
+  [{:document-id ":tree-class:00000000-0000-4000-8000-000000000100",
+    :granularity :tree-class,
+    :target-id #uuid "00000000-0000-4000-8000-000000000100",
+    :content "SchedulePlan: sequence blocks over weeks.",
+    :score 0.9,
+    :rank 1}
+   {:document-id ":tree-class:00000000-0000-4000-8000-000000000101",
+    :granularity :tree-class,
+    :target-id #uuid "00000000-0000-4000-8000-000000000101",
+    :content "RunningPlan: a weekly running schedule toward a race.",
+    :score 0.85,
+    :rank 2}],
+  :reranker-answers
+  [{:document-id ":tree-class:00000000-0000-4000-8000-000000000100",
+    :fitness-score 0.95,
+    :reasoning "A weekly schedule fits the plan shape.",
+    :domain-coverage :partial,
+    :domain-label "Half Marathon Plan",
+    :domain-reasoning "Partly covers the running domain."}
+   {:document-id ":tree-class:00000000-0000-4000-8000-000000000101",
+    :fitness-score 0.9,
+    :reasoning "The running-plan class covers this task fully.",
+    :domain-coverage :covered,
+    :domain-label "Running Plan",
+    :domain-reasoning "Fully covered by the existing running-plan seed."}],
+  :merge-judge {:kind :new, :reasoning "must never be asked"},
+  :fresh-uuid #uuid "00000000-0000-4000-8000-000000009999"},
+ :output
+ {:result
+  {:assigned-tree-id #uuid "00000000-0000-4000-8000-000000000101",
+   :parent-tree-id nil,
+   :rerank-fallback? false,
+   :reasoning "A weekly schedule fits the plan shape.",
+   :outcome :matched,
+   :domain-verdict
+   {:domain-coverage :partial,
+    :domain-label "Half Marathon Plan",
+    :domain-reasoning "Partly covers the running domain."},
+   :top-candidates
+   [{:rerank-source :reranker,
+     :domain-penalty-sans-content 0.0,
+     :positive-signal :good-when,
+     :document-metadata
+     {:granularity :tree-class,
+      :target-id "00000000-0000-4000-8000-000000000100",
+      :confidence 1.0,
+      :last-update "2026"},
+     :domain-label "Half Marathon Plan",
+     :content "SchedulePlan: sequence blocks over weeks.",
+     :domain-coverage :partial,
+     :rank 1,
+     :reasoning "A weekly schedule fits the plan shape.",
+     :cos-good-with-content 0.8164965809277259,
+     :domain-reasoning "Partly covers the running domain.",
+     :cos-good 0.0,
+     :domain-penalty-with-content 0.0,
+     :cos-avoid-with-content 0.0,
+     :score 0.9,
+     :cos-avoid-sans-content 0.0,
+     :fitness-score 0.95,
+     :document-id ":tree-class:00000000-0000-4000-8000-000000000100",
+     :domain-penalty 0.0,
+     :cos-good-sans-content 0.0,
+     :cos-avoid 0.0}
+    {:rerank-source :reranker,
+     :domain-penalty-sans-content 0.0,
+     :positive-signal :good-when,
+     :document-metadata
+     {:granularity :tree-class,
+      :target-id "00000000-0000-4000-8000-000000000101",
+      :confidence 1.0,
+      :last-update "2026"},
+     :domain-label "Running Plan",
+     :content "RunningPlan: a weekly running schedule toward a race.",
+     :domain-coverage :covered,
+     :rank 2,
+     :reasoning "The running-plan class covers this task fully.",
+     :cos-good-with-content 0.5773502691896258,
+     :domain-reasoning "Fully covered by the existing running-plan seed.",
+     :cos-good 0.0,
+     :domain-penalty-with-content 0.0,
+     :cos-avoid-with-content 0.0,
+     :score 0.85,
+     :cos-avoid-sans-content 0.0,
+     :fitness-score 0.9,
+     :document-id ":tree-class:00000000-0000-4000-8000-000000000101",
+     :domain-penalty 0.0,
+     :cos-good-sans-content 0.0,
+     :cos-avoid 0.0}],
+   :domain-selection
+   {:preferred #uuid "00000000-0000-4000-8000-000000000101",
+    :over #uuid "00000000-0000-4000-8000-000000000100",
+    :reason :covered-leaf-neighbour},
+   :confidence 0.95,
+   :ranked-candidates
+   [{:target-id "00000000-0000-4000-8000-000000000100",
+     :granularity :tree-class,
+     :rerank-source :reranker,
+     :fitness-score 0.95,
+     :score 0.9}
+    {:target-id "00000000-0000-4000-8000-000000000101",
+     :granularity :tree-class,
+     :rerank-source :reranker,
+     :fitness-score 0.9,
+     :score 0.85}],
+   :was-fresh-mint? false,
+   :assigned-via :match},
+  :calls
+  {:colbert [{:query "build a 12-week half marathon plan", :k 60}],
+   :reranker
+   [{:query "build a 12-week half marathon plan",
+     :intent
+     "I'm classifying a task to find the best-matching tree-class. Return the candidate whose recommended pattern best fits the task's structural shape and inputs/outputs. Weight domain / subject-matter fit, not only structural shape: if a candidate's avoid-when matches what the task is doing, down-rank it even if its shape fits. Higher fitness = better tree-class match.",
+     :candidate-ids
+     [":tree-class:00000000-0000-4000-8000-000000000100"
+      ":tree-class:00000000-0000-4000-8000-000000000101"],
+     :existing-domain-labels ["recipe-scaling"],
+     :model nil}],
+   :merge-judge []}}}

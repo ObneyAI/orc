@@ -1,0 +1,169 @@
+{:golden :harvest/harvested-mint,
+ :seam ai.obney.orc.ontology.core.todo-processors/maybe-harvest!,
+ :why
+ "The harvested mint, end to end through maybe-harvest! with the DEFAULT conservative gate: 12 recurring, coherent (one shape), well-scored occurrences of class 100 pass; a class with 2 occurrences is below the gate. The mint is named for the class, parented under the nearest abstract behaviour, fires ONCE (a second call mints nothing), and the stored behaviour carries the transplanted description plus the worked pattern.",
+ :inputs
+ {:vocabulary
+  ["recipe"
+   "scale"
+   "batch"
+   "bake"
+   "cookie"
+   "bread"
+   "marathon"
+   "running"
+   "mileage"
+   "week"
+   "race"
+   "chess"
+   "opening"
+   "study"
+   "document"
+   "extract"
+   "date"
+   "summary"
+   "meal"
+   "keto"
+   "plan"
+   "carb"
+   "shopping"
+   "training"],
+  :class-id #uuid "00000000-0000-4000-8000-000000000100",
+  :below-gate-class-id #uuid "00000000-0000-4000-8000-000000000101",
+  :seed
+  [{:op :seed-abstract-behavior, :behavior-id #uuid "00000000-0000-4000-8000-000000000210"}
+   {:op :record-tree-class-description,
+    :target-id #uuid "00000000-0000-4000-8000-000000000100",
+    :body
+    {:capabilities ["classify a document then extract fields per class"],
+     :strengths
+     [{:trait "route by class before extraction",
+       :good-when "documents fall into a few stable classes",
+       :recommended-pattern "[:llm {:reads [:doc] :writes [:class]}] [:map-each ...]",
+       :confidence 0.9,
+       :evidence-count 12,
+       :first-observed-at "2026-06-01T00:00:00Z",
+       :last-reinforced-at "2026-06-20T00:00:00Z"}],
+     :weaknesses [],
+     :representative-uses ["mixed-format intake pipelines"],
+     :avoid-when ["single-class corpora -- routing is wasted overhead"],
+     :summary "Classify-then-extract routing behavior for mixed document intake.",
+     :version 3,
+     :consolidated-from-event-count 12}}
+   {:op :record-tree-class-description,
+    :target-id #uuid "00000000-0000-4000-8000-000000000101",
+    :body
+    {:capabilities ["x"],
+     :strengths [],
+     :weaknesses [],
+     :representative-uses ["x"],
+     :avoid-when [],
+     :summary "A class below the gate.",
+     :version 1,
+     :consolidated-from-event-count 1}}
+   {:op :class-occurrence,
+    :n 0,
+    :class-id #uuid "00000000-0000-4000-8000-000000000100",
+    :fingerprint "shape-A",
+    :score 0.85,
+    :behavioral-subtrees
+    [{:behavior-id #uuid "00000000-0000-4000-8000-000000000210", :confidence 0.9, :reasoning "x"}]}
+   {:op :class-occurrence,
+    :n 1,
+    :class-id #uuid "00000000-0000-4000-8000-000000000100",
+    :fingerprint "shape-A",
+    :score 0.85}
+   {:op :class-occurrence,
+    :n 2,
+    :class-id #uuid "00000000-0000-4000-8000-000000000100",
+    :fingerprint "shape-A",
+    :score 0.85}
+   {:op :class-occurrence,
+    :n 3,
+    :class-id #uuid "00000000-0000-4000-8000-000000000100",
+    :fingerprint "shape-A",
+    :score 0.85}
+   {:op :class-occurrence,
+    :n 4,
+    :class-id #uuid "00000000-0000-4000-8000-000000000100",
+    :fingerprint "shape-A",
+    :score 0.85}
+   {:op :class-occurrence,
+    :n 5,
+    :class-id #uuid "00000000-0000-4000-8000-000000000100",
+    :fingerprint "shape-A",
+    :score 0.85}
+   {:op :class-occurrence,
+    :n 6,
+    :class-id #uuid "00000000-0000-4000-8000-000000000100",
+    :fingerprint "shape-A",
+    :score 0.85}
+   {:op :class-occurrence,
+    :n 7,
+    :class-id #uuid "00000000-0000-4000-8000-000000000100",
+    :fingerprint "shape-A",
+    :score 0.85}
+   {:op :class-occurrence,
+    :n 8,
+    :class-id #uuid "00000000-0000-4000-8000-000000000100",
+    :fingerprint "shape-A",
+    :score 0.85}
+   {:op :class-occurrence,
+    :n 9,
+    :class-id #uuid "00000000-0000-4000-8000-000000000100",
+    :fingerprint "shape-A",
+    :score 0.85}
+   {:op :class-occurrence,
+    :n 10,
+    :class-id #uuid "00000000-0000-4000-8000-000000000100",
+    :fingerprint "shape-A",
+    :score 0.85}
+   {:op :class-occurrence,
+    :n 11,
+    :class-id #uuid "00000000-0000-4000-8000-000000000100",
+    :fingerprint "shape-A",
+    :score 0.85}
+   {:op :class-occurrence,
+    :n 12,
+    :class-id #uuid "00000000-0000-4000-8000-000000000101",
+    :fingerprint "shape-B",
+    :score 0.85}
+   {:op :class-occurrence,
+    :n 13,
+    :class-id #uuid "00000000-0000-4000-8000-000000000101",
+    :fingerprint "shape-B",
+    :score 0.85}]},
+ :output
+ {:result
+  {:minted-below-gate [],
+   :minted-after-first-call
+   [{:name "harvested-tree-class-00000000-0000-4000-8000-000000000100",
+     :provenance :harvested,
+     :parent-behavior #uuid "00000000-0000-4000-8000-000000000210",
+     :harvested-from-tree-class #uuid "00000000-0000-4000-8000-000000000100",
+     :target-id #uuid "810d75e7-b906-332a-819d-8f22e2716ccb"}],
+   :minted-after-second-call
+   [{:name "harvested-tree-class-00000000-0000-4000-8000-000000000100",
+     :provenance :harvested,
+     :parent-behavior #uuid "00000000-0000-4000-8000-000000000210",
+     :harvested-from-tree-class #uuid "00000000-0000-4000-8000-000000000100",
+     :target-id #uuid "810d75e7-b906-332a-819d-8f22e2716ccb"}],
+   :stored-description
+   {:capabilities ["classify a document then extract fields per class"],
+    :strengths
+    [{:trait "route by class before extraction",
+      :good-when "documents fall into a few stable classes",
+      :recommended-pattern "[:llm {:reads [:doc] :writes [:class]}] [:map-each ...]",
+      :confidence 0.9,
+      :evidence-count 12,
+      :first-observed-at "2026-06-01T00:00:00Z",
+      :last-reinforced-at "2026-06-20T00:00:00Z"}],
+    :avoid-when ["single-class corpora -- routing is wasted overhead"],
+    :weaknesses [],
+    :scope :behavioral-subtree,
+    :summary "Classify-then-extract routing behavior for mixed document intake.",
+    :representative-uses ["mixed-format intake pipelines"],
+    :parent-behavior #uuid "00000000-0000-4000-8000-000000000210",
+    :recommended-pattern "[:llm {:reads [:doc] :writes [:class]}] [:map-each ...]",
+    :consolidated-from-event-count 12}},
+  :calls {:colbert [], :reranker [], :merge-judge []}}}

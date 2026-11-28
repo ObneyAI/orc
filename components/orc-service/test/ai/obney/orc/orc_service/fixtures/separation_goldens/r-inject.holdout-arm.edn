@@ -1,0 +1,185 @@
+{:golden :r-inject/holdout-arm,
+ :seam ai.obney.orc.orc-service.core.todo-processors/apply-r05-classifier-context,
+ :why
+ "(f) The all-or-nothing holdout arm: nothing is prepended and the instruction is returned untouched.",
+ :inputs
+ {:node
+  {:id #uuid "00000000-0000-4000-8000-000000000007",
+   :type :repl-researcher,
+   :name "golden-node",
+   :instruction
+   "Document available: :yyj_rfp (large RFP, ~280K chars). Task: Produce structured extractions including :summary, :key-dates, :entities.",
+   :context
+   {:tree-id #uuid "00000000-0000-4000-8000-000000000100",
+    :r05-classifier
+    {:structural
+     {:assigned-tree-id #uuid "00000000-0000-4000-8000-000000000100",
+      :confidence 0.92,
+      :was-fresh-mint? false,
+      :reasoning
+      "Top-1 because the task explicitly chunks the large RFP and the candidate's pattern matches the per-chunk extraction shape.",
+      :top-candidates
+      [{:content
+        "ChunkedExtraction pattern: per-chunk :llm extraction then aggregate via :map-each / sequential reduce.",
+        :document-id ":tree-fingerprint:00000000-0000-4000-8000-000000000100",
+        :document-metadata
+        {:granularity :tree-fingerprint, :target-id #uuid "00000000-0000-4000-8000-000000000100"},
+        :fitness-score 0.92,
+        :reasoning
+        "Top-1 because the task explicitly chunks the large RFP and the candidate's pattern matches the per-chunk extraction shape.",
+        :rerank-source :reranker}
+       {:content "SequentialPipeline chains :llm calls where each consumes the previous output.",
+        :document-id ":tree-fingerprint:00000000-0000-4000-8000-000000000101",
+        :document-metadata
+        {:granularity :tree-fingerprint, :target-id #uuid "00000000-0000-4000-8000-000000000101"},
+        :fitness-score 0.81,
+        :reasoning "Plausible alternative: the task also has a downstream summary step.",
+        :rerank-source :reranker}
+       {:content "Below the display floor, never shown.",
+        :document-id ":tree-fingerprint:00000000-0000-4000-8000-000000000102",
+        :document-metadata
+        {:granularity :tree-fingerprint, :target-id #uuid "00000000-0000-4000-8000-000000000102"},
+        :fitness-score 0.41,
+        :reasoning "Weak.",
+        :rerank-source :reranker}],
+      :rerank-fallback? false},
+     :behavioral
+     {:behaviors
+      [{:behavior-id #uuid "00000000-0000-4000-8000-000000000200",
+        :confidence 0.95,
+        :was-fresh-mint? false,
+        :reasoning "Extraction is the clearest fit because the task asks for structured fields.",
+        :rerank-source :reranker}
+       {:behavior-id #uuid "00000000-0000-4000-8000-000000000201",
+        :confidence 0.85,
+        :was-fresh-mint? false,
+        :reasoning "Analysis fits as the downstream step over the extracted items.",
+        :rerank-source :reranker}
+       {:behavior-id #uuid "00000000-0000-4000-8000-000000000202",
+        :confidence 0.78,
+        :was-fresh-mint? false,
+        :reasoning "Synthesis is appropriate for the executive-summary output.",
+        :rerank-source :reranker}],
+      :rerank-fallback? false}}}},
+  :ctx
+  {:injection-holdout {:enabled? true, :fraction 1.0, :baseline-policy-id "golden/no-injection"}},
+  :descriptions
+  [{:granularity :tree-class,
+    :target-id #uuid "00000000-0000-4000-8000-000000000100",
+    :body
+    {:capabilities ["bounded-latency extraction over large documents"],
+     :strengths
+     [{:trait "aggregate after the fan-out, never inside it",
+       :good-when "chunks are independent",
+       :recommended-pattern "[:map-each {:reads [:chunks] :writes [:per-chunk]} [:llm ...]]",
+       :confidence 0.88,
+       :evidence-count 9}],
+     :weaknesses
+     [{:trait "chunk boundaries split tables",
+       :avoid-when "tables span page breaks",
+       :recommended-alternative "chunk on layout, not on character count",
+       :confidence 0.7,
+       :evidence-count 3}],
+     :representative-uses ["280K-char RFP extraction"],
+     :avoid-when [],
+     :version 5,
+     :consolidated-from-event-count 9,
+     :summary
+     "ChunkedExtraction pattern: per-chunk :llm extraction then aggregate via :map-each / sequential reduce."}}
+   {:granularity :tree-class,
+    :target-id #uuid "00000000-0000-4000-8000-000000000101",
+    :body
+    {:capabilities [],
+     :strengths [],
+     :weaknesses [],
+     :representative-uses ["multi-stage report generation"],
+     :avoid-when [],
+     :version 1,
+     :consolidated-from-event-count 1,
+     :summary "SequentialPipeline chains :llm calls where each consumes the previous output."}}
+   {:granularity :tree-fingerprint,
+    :target-id #uuid "00000000-0000-4000-8000-000000000200",
+    :body
+    {:capabilities ["extract typed fields from long documents" "chunk then aggregate"],
+     :strengths
+     [{:trait "explicit :output-schemas keep extraction shape-stable",
+       :good-when "the target fields are known up front",
+       :recommended-pattern
+       "[:llm {:reads [:doc] :writes [:items] :output-schemas {:items [:vector :map]}}]",
+       :pattern-reads [:doc],
+       :pattern-writes [:items],
+       :pattern-outputs [:items],
+       :confidence 0.91,
+       :evidence-count 14}
+      {:trait "per-chunk fan-out via :map-each bounds latency",
+       :good-when "documents exceed one context window",
+       :confidence 0.74,
+       :evidence-count 6}
+      {:trait "third strength is capped out of the render",
+       :good-when "never shown",
+       :confidence 0.2,
+       :evidence-count 1}],
+     :weaknesses
+     [{:trait "silently drops fields absent from the schema",
+       :avoid-when "the schema is not exhaustive",
+       :recommended-alternative "add a catch-all :other field",
+       :confidence 0.8,
+       :evidence-count 5}],
+     :representative-uses ["YYJ RFP key-date extraction" "invoice line-item extraction"],
+     :avoid-when ["the input is already structured"],
+     :version 7,
+     :consolidated-from-event-count 14,
+     :summary
+     "Extraction turns raw text into typed structured items. The proven shape uses :llm with explicit :output-schemas as a shape contract. Known weaknesses: drops fields on scanned PDFs; slow on documents above 300K chars. Avoid when: the input is already structured."}}
+   {:granularity :tree-fingerprint,
+    :target-id #uuid "00000000-0000-4000-8000-000000000201",
+    :body
+    {:capabilities ["compare items against criteria"],
+     :strengths
+     [{:trait "criteria-first prompting",
+       :good-when "criteria are explicit",
+       :confidence 0.82,
+       :evidence-count 4}],
+     :weaknesses [],
+     :representative-uses ["contract clause risk scoring"],
+     :avoid-when [],
+     :version 3,
+     :consolidated-from-event-count 4,
+     :summary "Analysis reasons over already-extracted items to produce structured findings."}}
+   {:granularity :tree-fingerprint,
+    :target-id #uuid "00000000-0000-4000-8000-000000000202",
+    :body
+    {:capabilities ["merge findings into an executive summary"],
+     :strengths [],
+     :weaknesses [],
+     :representative-uses ["executive summary drafting"],
+     :avoid-when [],
+     :version 2,
+     :consolidated-from-event-count 3,
+     :summary
+     "Synthesis integrates multiple structured inputs into a single cohesive artifact."}}]},
+ :output
+ {:arm :holdout,
+  :instruction
+  "Document available: :yyj_rfp (large RFP, ~280K chars). Task: Produce structured extractions including :summary, :key-dates, :entities.",
+  :injected-candidates
+  [{:axis :structural,
+    :candidate-id "00000000-0000-4000-8000-000000000100",
+    :version 5,
+    :score 0.92}
+   {:axis :structural,
+    :candidate-id "00000000-0000-4000-8000-000000000101",
+    :version 1,
+    :score 0.81}
+   {:axis :behavioral,
+    :candidate-id "00000000-0000-4000-8000-000000000200",
+    :version 7,
+    :score 0.95}
+   {:axis :behavioral,
+    :candidate-id "00000000-0000-4000-8000-000000000201",
+    :version 3,
+    :score 0.85}
+   {:axis :behavioral,
+    :candidate-id "00000000-0000-4000-8000-000000000202",
+    :version 2,
+    :score 0.78}]}}

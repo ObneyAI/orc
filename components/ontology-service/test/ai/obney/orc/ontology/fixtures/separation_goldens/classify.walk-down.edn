@@ -1,0 +1,138 @@
+{:golden :classify/walk-down,
+ :seam ai.obney.orc.ontology.interface/classify-task,
+ :why
+ "Top-1 (0.85) clears the match threshold (0.7) but not the specificity threshold (0.9), so the walk-down descends the tree-class hierarchy: the best child (0.92) is taken, and the walk stops at a leaf.",
+ :inputs
+ {:opts {:task-signature "extract per-section summaries from a report", :threshold 0.7},
+  :vocabulary
+  ["recipe"
+   "scale"
+   "batch"
+   "bake"
+   "cookie"
+   "bread"
+   "marathon"
+   "running"
+   "mileage"
+   "week"
+   "race"
+   "chess"
+   "opening"
+   "study"
+   "document"
+   "extract"
+   "date"
+   "summary"
+   "meal"
+   "keto"
+   "plan"
+   "carb"
+   "shopping"
+   "training"],
+  :seed
+  [{:op :ensure-narrower,
+    :parent #uuid "00000000-0000-4000-8000-000000000100",
+    :child #uuid "00000000-0000-4000-8000-000000000110"}
+   {:op :ensure-narrower,
+    :parent #uuid "00000000-0000-4000-8000-000000000100",
+    :child #uuid "00000000-0000-4000-8000-000000000111"}
+   {:op :record-tree-class-description,
+    :target-id #uuid "00000000-0000-4000-8000-000000000110",
+    :body
+    {:capabilities ["summarise each section"],
+     :strengths [],
+     :weaknesses [],
+     :representative-uses ["per-section report summaries"],
+     :avoid-when [],
+     :summary "PerSectionSummary: one :llm summary per section, then concatenate.",
+     :version 1,
+     :consolidated-from-event-count 1}}
+   {:op :record-tree-class-description,
+    :target-id #uuid "00000000-0000-4000-8000-000000000111",
+    :body
+    {:capabilities ["one global summary"],
+     :strengths [],
+     :weaknesses [],
+     :representative-uses ["single-pass whole-document summary"],
+     :avoid-when [],
+     :summary "WholeDocSummary: a single :llm call over the entire document.",
+     :version 1,
+     :consolidated-from-event-count 1}}],
+  :colbert-documents
+  [{:document-id ":tree-fingerprint:00000000-0000-4000-8000-000000000100",
+    :granularity :tree-fingerprint,
+    :target-id #uuid "00000000-0000-4000-8000-000000000100",
+    :content "SummaryTrees: a broad family of summarisation shapes.",
+    :score 0.85,
+    :rank 1}],
+  :reranker-answers
+  [{:document-id ":tree-fingerprint:00000000-0000-4000-8000-000000000100",
+    :fitness-score 0.85,
+    :reasoning "Summarisation family fits, but the task is more specific."}
+   {:document-id "00000000-0000-4000-8000-000000000110",
+    :fitness-score 0.92,
+    :reasoning "Per-section summarisation is the tighter fit."}
+   {:document-id "00000000-0000-4000-8000-000000000111",
+    :fitness-score 0.4,
+    :reasoning "A single global summary ignores the per-section requirement."}],
+  :fresh-uuid #uuid "00000000-0000-4000-8000-000000009999"},
+ :output
+ {:result
+  {:assigned-tree-id #uuid "00000000-0000-4000-8000-000000000110",
+   :parent-tree-id #uuid "00000000-0000-4000-8000-000000000100",
+   :rerank-fallback? false,
+   :reasoning "Per-section summarisation is the tighter fit.",
+   :outcome :matched,
+   :top-candidates
+   [{:rerank-source :reranker,
+     :domain-penalty-sans-content 0.0,
+     :positive-signal :good-when,
+     :document-metadata
+     {:granularity :tree-fingerprint,
+      :target-id "00000000-0000-4000-8000-000000000100",
+      :confidence 1.0,
+      :last-update "2026"},
+     :domain-label nil,
+     :content "SummaryTrees: a broad family of summarisation shapes.",
+     :domain-coverage nil,
+     :rank 1,
+     :reasoning "Summarisation family fits, but the task is more specific.",
+     :cos-good-with-content 0.0,
+     :domain-reasoning nil,
+     :cos-good 0.0,
+     :domain-penalty-with-content 0.0,
+     :cos-avoid-with-content 0.0,
+     :score 0.85,
+     :cos-avoid-sans-content 0.0,
+     :fitness-score 0.85,
+     :document-id ":tree-fingerprint:00000000-0000-4000-8000-000000000100",
+     :domain-penalty 0.0,
+     :cos-good-sans-content 0.0,
+     :cos-avoid 0.0}],
+   :confidence 0.92,
+   :ranked-candidates
+   [{:target-id "00000000-0000-4000-8000-000000000100",
+     :granularity :tree-fingerprint,
+     :rerank-source :reranker,
+     :fitness-score 0.85,
+     :score 0.85}],
+   :was-fresh-mint? false,
+   :assigned-via :walk-down},
+  :calls
+  {:colbert [{:query "extract per-section summaries from a report", :k 60}],
+   :reranker
+   [{:query "extract per-section summaries from a report",
+     :intent
+     "I'm classifying a task to find the best-matching tree-class. Return the candidate whose recommended pattern best fits the task's structural shape and inputs/outputs. Weight domain / subject-matter fit, not only structural shape: if a candidate's avoid-when matches what the task is doing, down-rank it even if its shape fits. Higher fitness = better tree-class match.",
+     :candidate-ids [":tree-fingerprint:00000000-0000-4000-8000-000000000100"],
+     :existing-domain-labels [],
+     :model nil}
+    {:query
+     "I'm classifying a task to find the best-matching tree-class. Return the candidate whose recommended pattern best fits the task's structural shape and inputs/outputs. Weight domain / subject-matter fit, not only structural shape: if a candidate's avoid-when matches what the task is doing, down-rank it even if its shape fits. Higher fitness = better tree-class match.",
+     :intent
+     "I'm classifying a task to find the best-matching tree-class. Return the candidate whose recommended pattern best fits the task's structural shape and inputs/outputs. Weight domain / subject-matter fit, not only structural shape: if a candidate's avoid-when matches what the task is doing, down-rank it even if its shape fits. Higher fitness = better tree-class match.",
+     :candidate-ids
+     ["00000000-0000-4000-8000-000000000110" "00000000-0000-4000-8000-000000000111"],
+     :existing-domain-labels nil,
+     :model nil}],
+   :merge-judge []}}}

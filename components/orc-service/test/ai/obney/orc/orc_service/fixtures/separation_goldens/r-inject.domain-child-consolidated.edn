@@ -1,0 +1,74 @@
+{:golden :r-inject/domain-child-consolidated,
+ :seam ai.obney.orc.orc-service.core.todo-processors/apply-r05-classifier-context,
+ :why
+ "(d) A consolidated domain child (event-count >= 1): the child is the primary entry and the parent drops to one shape-context line.",
+ :inputs
+ {:node
+  {:id #uuid "00000000-0000-4000-8000-000000000005",
+   :type :repl-researcher,
+   :name "golden-node",
+   :instruction "Task: build a 7-day keto meal plan.",
+   :context
+   {:tree-id #uuid "00000000-0000-4000-8000-000000000300",
+    :r05-classifier
+    {:structural
+     {:assigned-tree-id #uuid "00000000-0000-4000-8000-000000000300",
+      :confidence 0.88,
+      :was-fresh-mint? false,
+      :reasoning "Top-1 because the task shares the meal-plan shape.",
+      :top-candidates
+      [{:content "MealPlan sequences daily macro targets with a shopping list.",
+        :document-id ":tree-fingerprint:00000000-0000-4000-8000-000000000100",
+        :document-metadata
+        {:granularity :tree-fingerprint, :target-id #uuid "00000000-0000-4000-8000-000000000100"},
+        :fitness-score 0.88,
+        :reasoning "Top-1 because the task shares the meal-plan shape.",
+        :rerank-source :reranker}],
+      :rerank-fallback? false,
+      :domain
+      {:assigned-via :land-on-domain-child,
+       :parent-tree-id #uuid "00000000-0000-4000-8000-000000000100",
+       :child-tree-id #uuid "00000000-0000-4000-8000-000000000300",
+       :domain-label "ketogenic-meal-plan"}},
+     :behavioral {:behaviors [], :rerank-fallback? false}}}},
+  :ctx {},
+  :descriptions
+  [{:granularity :tree-class,
+    :target-id #uuid "00000000-0000-4000-8000-000000000100",
+    :body
+    {:capabilities ["sequence daily macro targets"],
+     :strengths
+     [{:trait "derive the shopping list last",
+       :good-when "targets are fixed",
+       :confidence 0.9,
+       :evidence-count 6}],
+     :weaknesses [],
+     :representative-uses ["7-day maintenance meal plan"],
+     :avoid-when [],
+     :version 5,
+     :consolidated-from-event-count 8,
+     :summary "MealPlan sequences daily macro targets with a shopping list. It ships weekly."}}
+   {:granularity :tree-class,
+    :target-id #uuid "00000000-0000-4000-8000-000000000300",
+    :body
+    {:capabilities [],
+     :strengths
+     [{:trait "pins net-carb targets under 20g/day",
+       :good-when "the diner has an active keto goal",
+       :confidence 0.8,
+       :evidence-count 4}],
+     :weaknesses [],
+     :representative-uses [],
+     :avoid-when [],
+     :version 2,
+     :consolidated-from-event-count 3,
+     :summary "Ketogenic meal plan pins net-carb targets under 20g/day."}}]},
+ :output
+ {:arm :treatment,
+  :instruction
+  "## Suggested patterns from corpus\n\nThese are concrete EXAMPLES retrieved from the seed corpus based on classification of your task. Each example includes:\n  - WHY the candidate fits (reranker reasoning)\n  - The pattern's prose summary (seed `:summary`)\n  - Capabilities it provides\n  - Proven STRENGTHS — traits observed to work, each with a worked-example DSL snippet you can adapt\n  - Observed WEAKNESSES — failure modes others hit, with the recommended fix\n  - Representative uses where this pattern has shipped\n\nYou always have FOUR moves, and the references below are EVIDENCE for choosing — not a mandate:\n  - ADOPT — use a reference as-is when it is an EXACT fit.\n  - ADAPT — keep a reference's pattern, override the specifics, when it mostly fits.\n  - SPECIALIZE — the runtime has already assigned this task to a domain child of the top match (label: ketogenic-meal-plan); design for that domain under the parent's shape, do NOT mint a structural child yourself.\n  - MINT — mint a fresh behavior (`:parent nil`) when the task is genuinely novel and no reference is a true parent.\nA match clearing threshold does NOT mean adopt/adapt is your only option — weigh each reference's strengths AND its `:avoid-when` against THIS task, then pick the right move. Your job is the RIGHT tree for THIS task; the corpus is evidence, not gospel.\n\n### Structural patterns (top 1 from corpus retrieval)\n#### Top match (confidence: 0.88)\nWhy this fits: Top-1 because the task shares the meal-plan shape.\n\nPattern guidance (seed `:summary`):\nKetogenic meal plan pins net-carb targets under 20g/day.\n\nStrengths (proven traits — these patterns have been observed to work; mimic where they fit, adapt as needed):\n  - **Trait:** pins net-carb targets under 20g/day (confidence 0.80, evidence-count 4)\n    - Good when: the diner has an active keto goal\n\n\nShape context — parent 00000000-0000-4000-8000-000000000100: MealPlan sequences daily macro targets with a shopping list. It ships weekly.\n\n\n\n---\nTask: build a 7-day keto meal plan.",
+  :injected-candidates
+  [{:axis :structural,
+    :candidate-id "00000000-0000-4000-8000-000000000300",
+    :version 2,
+    :score 0.88}]}}

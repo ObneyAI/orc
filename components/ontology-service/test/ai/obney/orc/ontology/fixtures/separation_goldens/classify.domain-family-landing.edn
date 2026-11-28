@@ -1,0 +1,189 @@
+{:golden :classify/domain-family-landing,
+ :seam ai.obney.orc.ontology.interface/classify-task,
+ :why
+ "The top-1 shape class is judged :partial on the domain axis. A family with the same canonical label already exists; the family is excluded from the ranking (it appears in ColBERT but never reaches the reranker), proposed to the merge judge, and the judge's :same verdict lands the task on the existing family.",
+ :inputs
+ {:opts {:task-signature "double my sourdough bread recipe for a bakery order", :threshold 0.7},
+  :vocabulary
+  ["recipe"
+   "scale"
+   "batch"
+   "bake"
+   "cookie"
+   "bread"
+   "marathon"
+   "running"
+   "mileage"
+   "week"
+   "race"
+   "chess"
+   "opening"
+   "study"
+   "document"
+   "extract"
+   "date"
+   "summary"
+   "meal"
+   "keto"
+   "plan"
+   "carb"
+   "shopping"
+   "training"],
+  :seed
+  [{:op :mint-domain-child,
+    :parent-tree-id #uuid "00000000-0000-4000-8000-000000000090",
+    :child-tree-id #uuid "00000000-0000-4000-8000-000000000301",
+    :domain-label "recipe-scaling",
+    :birth-description
+    "Domain family \"recipe-scaling\". Purpose: scale a tested baking recipe to a new batch size and flag ingredients that do not scale linearly. Birth task: scale my cookie recipe from 24 to 96 cookies."}
+   {:op :mint-domain-child,
+    :parent-tree-id #uuid "00000000-0000-4000-8000-000000000091",
+    :child-tree-id #uuid "00000000-0000-4000-8000-000000000302",
+    :domain-label "marathon-training-plan",
+    :birth-description
+    "Domain family \"marathon-training-plan\". Purpose: build a weekly running schedule toward a race date from the runner's current mileage. Birth task: a 16-week marathon plan."}],
+  :colbert-documents
+  [{:document-id ":tree-class:00000000-0000-4000-8000-000000000100",
+    :granularity :tree-class,
+    :target-id #uuid "00000000-0000-4000-8000-000000000100",
+    :content "ScalingShape: scale quantities of a fixed formula.",
+    :score 0.9,
+    :rank 1}
+   {:document-id ":tree-class:00000000-0000-4000-8000-000000000301",
+    :granularity :tree-class,
+    :target-id #uuid "00000000-0000-4000-8000-000000000301",
+    :content "Domain family recipe-scaling.",
+    :score 0.88,
+    :rank 2}
+   {:document-id ":tree-class:00000000-0000-4000-8000-000000000101",
+    :granularity :tree-class,
+    :target-id #uuid "00000000-0000-4000-8000-000000000101",
+    :content "SequentialPipeline: chain :llm calls.",
+    :score 0.5,
+    :rank 3}],
+  :reranker-answers
+  [{:document-id ":tree-class:00000000-0000-4000-8000-000000000100",
+    :fitness-score 0.95,
+    :reasoning "Scaling a formula to a new batch size matches the shape.",
+    :domain-coverage :partial,
+    :domain-label "Recipe Scaling",
+    :domain-reasoning
+    "Shares the subject matter (baking recipes) and the output kind (a scaled recipe)."}
+   {:document-id ":tree-class:00000000-0000-4000-8000-000000000101",
+    :fitness-score 0.3,
+    :reasoning "A pipeline does not scale a formula.",
+    :domain-coverage :uncovered,
+    :domain-label "Pipeline",
+    :domain-reasoning "Unrelated."}],
+  :merge-judge
+  {:kind :same,
+   :family #uuid "00000000-0000-4000-8000-000000000301",
+   :reasoning "Same subject matter (baking recipes) and same output kind (a scaled recipe)."},
+  :fresh-uuid #uuid "00000000-0000-4000-8000-000000009999"},
+ :output
+ {:result
+  {:assigned-tree-id #uuid "00000000-0000-4000-8000-000000000301",
+   :merge-verdict
+   {:kind :same,
+    :family #uuid "00000000-0000-4000-8000-000000000301",
+    :reasoning "Same subject matter (baking recipes) and same output kind (a scaled recipe)."},
+   :parent-tree-id #uuid "00000000-0000-4000-8000-000000000090",
+   :domain-label "recipe-scaling",
+   :rerank-fallback? false,
+   :reasoning "Scaling a formula to a new batch size matches the shape.",
+   :outcome :matched,
+   :domain-verdict
+   {:domain-coverage :partial,
+    :domain-label "Recipe Scaling",
+    :domain-reasoning
+    "Shares the subject matter (baking recipes) and the output kind (a scaled recipe)."},
+   :top-candidates
+   [{:rerank-source :reranker,
+     :domain-penalty-sans-content 0.0,
+     :positive-signal :good-when,
+     :document-metadata
+     {:granularity :tree-class,
+      :target-id "00000000-0000-4000-8000-000000000100",
+      :confidence 1.0,
+      :last-update "2026"},
+     :domain-label "Recipe Scaling",
+     :content "ScalingShape: scale quantities of a fixed formula.",
+     :domain-coverage :partial,
+     :rank 1,
+     :reasoning "Scaling a formula to a new batch size matches the shape.",
+     :cos-good-with-content 0.0,
+     :domain-reasoning
+     "Shares the subject matter (baking recipes) and the output kind (a scaled recipe).",
+     :cos-good 0.0,
+     :domain-penalty-with-content 0.0,
+     :cos-avoid-with-content 0.0,
+     :score 0.9,
+     :cos-avoid-sans-content 0.0,
+     :fitness-score 0.95,
+     :document-id ":tree-class:00000000-0000-4000-8000-000000000100",
+     :domain-penalty 0.0,
+     :cos-good-sans-content 0.0,
+     :cos-avoid 0.0}
+    {:rerank-source :reranker,
+     :domain-penalty-sans-content 0.0,
+     :positive-signal :good-when,
+     :document-metadata
+     {:granularity :tree-class,
+      :target-id "00000000-0000-4000-8000-000000000101",
+      :confidence 1.0,
+      :last-update "2026"},
+     :domain-label "Pipeline",
+     :content "SequentialPipeline: chain :llm calls.",
+     :domain-coverage :uncovered,
+     :rank 3,
+     :reasoning "A pipeline does not scale a formula.",
+     :cos-good-with-content 0.0,
+     :domain-reasoning "Unrelated.",
+     :cos-good 0.0,
+     :domain-penalty-with-content 0.0,
+     :cos-avoid-with-content 0.0,
+     :score 0.5,
+     :cos-avoid-sans-content 0.0,
+     :fitness-score 0.3,
+     :document-id ":tree-class:00000000-0000-4000-8000-000000000101",
+     :domain-penalty 0.0,
+     :cos-good-sans-content 0.0,
+     :cos-avoid 0.0}],
+   :confidence 0.95,
+   :ranked-candidates
+   [{:target-id "00000000-0000-4000-8000-000000000100",
+     :granularity :tree-class,
+     :rerank-source :reranker,
+     :fitness-score 0.95,
+     :score 0.9}
+    {:target-id "00000000-0000-4000-8000-000000000101",
+     :granularity :tree-class,
+     :rerank-source :reranker,
+     :fitness-score 0.3,
+     :score 0.5}],
+   :was-fresh-mint? false,
+   :assigned-via :land-on-domain-child},
+  :calls
+  {:colbert [{:query "double my sourdough bread recipe for a bakery order", :k 60}],
+   :reranker
+   [{:query "double my sourdough bread recipe for a bakery order",
+     :intent
+     "I'm classifying a task to find the best-matching tree-class. Return the candidate whose recommended pattern best fits the task's structural shape and inputs/outputs. Weight domain / subject-matter fit, not only structural shape: if a candidate's avoid-when matches what the task is doing, down-rank it even if its shape fits. Higher fitness = better tree-class match.",
+     :candidate-ids
+     [":tree-class:00000000-0000-4000-8000-000000000100"
+      ":tree-class:00000000-0000-4000-8000-000000000101"],
+     :existing-domain-labels ["marathon-training-plan" "recipe-scaling"],
+     :model nil}],
+   :merge-judge
+   [{:signature "double my sourdough bread recipe for a bakery order",
+     :reasoning
+     "Shares the subject matter (baking recipes) and the output kind (a scaled recipe).",
+     :candidates
+     [{:id #uuid "00000000-0000-4000-8000-000000000301",
+       :label "recipe-scaling",
+       :description
+       "Domain family \"recipe-scaling\". Purpose: scale a tested baking recipe to a new batch size and flag ingredients that do not scale linearly. Birth task: scale my cookie recipe from 24 to 96 cookies."}
+      {:id #uuid "00000000-0000-4000-8000-000000000302",
+       :label "marathon-training-plan",
+       :description
+       "Domain family \"marathon-training-plan\". Purpose: build a weekly running schedule toward a race date from the runner's current mileage. Birth task: a 16-week marathon plan."}]}]}}}
