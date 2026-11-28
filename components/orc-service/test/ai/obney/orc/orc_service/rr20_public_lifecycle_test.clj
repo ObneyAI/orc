@@ -78,7 +78,7 @@
 (defn- classify! [ctx source-sheet-id source-tick-id source-node-id class-id]
   (cp/process-command
    (assoc ctx :command
-          {:command/name :ontology/assign-task-class
+          {:command/name :classification/assign-task-class
            :command/id (random-uuid)
            :command/timestamp (time/now)
            :source-sheet-id source-sheet-id
@@ -97,7 +97,7 @@
   [ctx class-id signature]
   (cp/process-command
    (assoc ctx :command
-          {:command/name :ontology/record-claim-deltas
+          {:command/name :living-description/record-claim-deltas
            :command/id (random-uuid)
            :command/timestamp (time/now)
            :granularity :tree-class
@@ -198,7 +198,7 @@
                     "the iteration records carry BOTH shapes"))
 
               (is (h/settle-until!
-                   #(= 1 (count (filter (fn [e] (and (= :ontology/tree-class-occurrence-recorded
+                   #(= 1 (count (filter (fn [e] (and (= :harvest/tree-class-occurrence-recorded
                                                           (:event/type e))
                                                       (= sheet-id (:source-sheet-id e))
                                                       (= tick-id (:source-tick-id e))))
@@ -206,7 +206,7 @@
                                                           {:tenant-id (:tenant-id ctx)})))))
                    :timeout-ms 10000)
                   "exactly one durable campaign verdict for this occurrence")
-              (let [occurrences (filter #(and (= :ontology/tree-class-occurrence-recorded
+              (let [occurrences (filter #(and (= :harvest/tree-class-occurrence-recorded
                                                     (:event/type %))
                                                (= sheet-id (:source-sheet-id %))
                                                (= tick-id (:source-tick-id %)))

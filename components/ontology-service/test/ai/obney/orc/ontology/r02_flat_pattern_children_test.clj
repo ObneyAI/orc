@@ -218,14 +218,14 @@
 
 (defn- run-tree-class-processor!
   "Synchronously invoke the C-2d-1 reactive processor handler over every
-   :ontology/tree-description-updated event currently in the store.
+   :living-description/tree-description-updated event currently in the store.
    Mirrors the pattern from tree-class-hierarchy-test — avoids the
    async tp/start race that produced non-deterministic projection."
   [ctx]
   (let [handler #'logic/on-tree-description-updated-project-concept]
     (doseq [e (into [] (es/read (:event-store ctx)
                                 {:tenant-id (:tenant-id ctx)
-                                 :types #{:ontology/tree-description-updated}}))]
+                                 :types #{:living-description/tree-description-updated}}))]
       (handler (assoc ctx :event e)))))
 
 (defmacro with-test-ctx [[sym] & body]

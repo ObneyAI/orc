@@ -4,7 +4,7 @@
    Asserts:
    - build-rlm-context accepts new :sheet-id / :tick-id / :command-registry
      opts and threads them through to the mint-behavior! primitive.
-   - (mint-behavior! ...) dispatches :ontology/mint-behavioral-subtree
+   - (mint-behavior! ...) dispatches :classification/mint-behavioral-subtree
      with :provenance :agent-minted automatically stamped + :minted-by-*
      populated from the build-rlm-context opts.
    - Returns the new behavior's UUID as a STRING so the agent can
@@ -92,10 +92,10 @@
         (is (string? (:raw-result exec))
             "Primitive returns the new UUID as a STRING for DSL interpolation"))
 
-      (testing "audit-trail :ontology/behavioral-subtree-minted event landed"
+      (testing "audit-trail :classification/behavioral-subtree-minted event landed"
         (let [events (into [] (es/read (:event-store ctx)
                                        {:tenant-id (:tenant-id ctx)
-                                        :types #{:ontology/behavioral-subtree-minted}}))
+                                        :types #{:classification/behavioral-subtree-minted}}))
               event (last events)]
           (is (some? event) "Mint event landed in the store")
           (is (= :agent-minted (:provenance event))
@@ -125,7 +125,7 @@
           returned-str (:raw-result exec)
           audit-event (last (into [] (es/read (:event-store ctx)
                                               {:tenant-id (:tenant-id ctx)
-                                               :types #{:ontology/behavioral-subtree-minted}})))]
+                                               :types #{:classification/behavioral-subtree-minted}})))]
       (testing "string parses back to the same UUID stored on the audit event"
         (is (= (java.util.UUID/fromString returned-str)
                (:target-id audit-event))
@@ -153,7 +153,7 @@
           (str "Expected no error; got: " (:error exec)))
       (let [audit-event (last (into [] (es/read (:event-store ctx)
                                                 {:tenant-id (:tenant-id ctx)
-                                                 :types #{:ontology/behavioral-subtree-minted}})))]
+                                                 :types #{:classification/behavioral-subtree-minted}})))]
         (testing ":parent kwarg becomes :parent-behavior on the audit event"
           (is (= (str parent-id) (str (:parent-behavior audit-event)))
               "Parent ID forwarded — agent can mint under an existing behavior"))))))
@@ -216,7 +216,7 @@
       (testing "no mint event landed in the store"
         (let [events (into [] (es/read (:event-store ctx)
                                        {:tenant-id (:tenant-id ctx)
-                                        :types #{:ontology/behavioral-subtree-minted}}))]
+                                        :types #{:classification/behavioral-subtree-minted}}))]
           (is (zero? (count events))
               "No behavioral-subtree-minted event should land when the body fails schema validation"))))))
 

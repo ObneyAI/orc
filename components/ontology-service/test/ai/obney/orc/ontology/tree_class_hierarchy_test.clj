@@ -63,12 +63,12 @@
      (try ~@body (finally (stop-context ~sym)))))
 
 (defn- emit-tree-description-updated!
-  "Helper: dispatch :ontology/record-tree-description so the event lands
+  "Helper: dispatch :living-description/record-tree-description so the event lands
    in the store. Returns the event after it lands."
   [ctx target-id parent-tree-id]
   (cp/process-command
     (assoc ctx :command
-           {:command/name :ontology/record-tree-description
+           {:command/name :living-description/record-tree-description
             :command/id (random-uuid)
             :command/timestamp (time/now)
             :target-id target-id
@@ -83,13 +83,13 @@
                     parent-tree-id (assoc :parent-tree-id parent-tree-id))})))
 
 (defn- run-tree-class-processor!
-  "Drive the wedge by reading all :ontology/tree-description-updated
+  "Drive the wedge by reading all :living-description/tree-description-updated
    events in the store and invoking the processor handler on each."
   [ctx]
   (let [handler #'logic/on-tree-description-updated-project-concept]
     (doseq [e (into [] (es/read (:event-store ctx)
                                 {:tenant-id (:tenant-id ctx)
-                                 :types #{:ontology/tree-description-updated}}))]
+                                 :types #{:living-description/tree-description-updated}}))]
       (handler (assoc ctx :event e)))))
 
 
@@ -203,7 +203,7 @@
 
 
 (deftest processor-projects-parent-tree-id-into-concept-graph
-  (testing "After :ontology/tree-description-updated with :parent-tree-id lands, the processor ensures concepts exist + emits skos:broader relationship"
+  (testing "After :living-description/tree-description-updated with :parent-tree-id lands, the processor ensures concepts exist + emits skos:broader relationship"
     (with-test-ctx [ctx]
       (let [target-id (random-uuid)
             parent-id (random-uuid)]
@@ -231,7 +231,7 @@
 
 
 (deftest processor-no-op-without-parent-tree-id
-  (testing "When :ontology/tree-description-updated has NO :parent-tree-id (top-level abstract pattern), the processor doesn't create concepts or relationships"
+  (testing "When :living-description/tree-description-updated has NO :parent-tree-id (top-level abstract pattern), the processor doesn't create concepts or relationships"
     (with-test-ctx [ctx]
       (let [target-id (random-uuid)]
         (emit-tree-description-updated! ctx target-id nil)

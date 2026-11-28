@@ -2,8 +2,8 @@
   "Tests for R01: reranker failure surfacing.
 
    Covers:
-   - :rerank-failed? optional on :ontology/task-classified event +
-     :ontology/assign-task-class command schemas
+   - :rerank-failed? optional on :classification/task-classified event +
+     :classification/assign-task-class command schemas
    - apply-rerank stamps :rerank-source :reranker on every result when
      the reranker workflow succeeds
    - apply-rerank stamps :rerank-source :colbert-fallback + :fitness-score
@@ -48,7 +48,7 @@
                  :reasoning         "x"
                  :classified-at     "2026-05-28T00:00:00Z"
                  :was-fresh-mint?   false}
-          schema (get @schema-util/registry* :ontology/task-classified)]
+          schema (get @schema-util/registry* :classification/task-classified)]
       (is (m/validate schema event)
           "Legacy event without :rerank-failed? remains valid")))
 
@@ -63,13 +63,13 @@
                  :classified-at     "2026-05-28T00:00:00Z"
                  :was-fresh-mint?   true
                  :rerank-failed?    true}
-          schema (get @schema-util/registry* :ontology/task-classified)]
+          schema (get @schema-util/registry* :classification/task-classified)]
       (is (m/validate schema event)
           (str "Event with :rerank-failed? should validate. Explain: "
                (pr-str (m/explain schema event))))))
 
   (testing ":rerank-failed? is declared in the schema (not just open-map extra)"
-    (let [schema (get @schema-util/registry* :ontology/task-classified)
+    (let [schema (get @schema-util/registry* :classification/task-classified)
           schema-form (m/form schema)]
       (is (some #{:rerank-failed?} (flatten (vec schema-form)))
           (str ":rerank-failed? should appear in the schema form. Got: "
@@ -85,7 +85,7 @@
                :top-candidates    []
                :reasoning         "x"
                :was-fresh-mint?   false}
-          schema (get @schema-util/registry* :ontology/assign-task-class)]
+          schema (get @schema-util/registry* :classification/assign-task-class)]
       (is (m/validate schema cmd)
           "Legacy command without :rerank-failed? remains valid")))
 
@@ -99,13 +99,13 @@
                :reasoning         "x"
                :was-fresh-mint?   true
                :rerank-failed?    true}
-          schema (get @schema-util/registry* :ontology/assign-task-class)]
+          schema (get @schema-util/registry* :classification/assign-task-class)]
       (is (m/validate schema cmd)
           (str "Command with :rerank-failed? should validate. Explain: "
                (pr-str (m/explain schema cmd))))))
 
   (testing ":rerank-failed? is declared in the assign-task-class schema"
-    (let [schema (get @schema-util/registry* :ontology/assign-task-class)
+    (let [schema (get @schema-util/registry* :classification/assign-task-class)
           schema-form (m/form schema)]
       (is (some #{:rerank-failed?} (flatten (vec schema-form)))
           (str ":rerank-failed? should appear in the schema form. Got: "
@@ -331,7 +331,7 @@
             tick-id  (random-uuid)
             node-id  (random-uuid)
             assigned (random-uuid)
-            cmd {:command/name :ontology/assign-task-class
+            cmd {:command/name :classification/assign-task-class
                  :command/id (random-uuid)
                  :command/timestamp (time/now)
                  :source-sheet-id sheet-id
@@ -346,18 +346,18 @@
         (cp/process-command (assoc ctx :command cmd))
         (let [events (into [] (es/read (:event-store ctx)
                                        {:tenant-id (:tenant-id ctx)
-                                        :types #{:ontology/task-classified}}))
+                                        :types #{:classification/task-classified}}))
               event (first events)]
           (is (= 1 (count events)))
           (is (true? (:rerank-failed? event))
               "Event body carries :rerank-failed? true from the command")
-          (let [schema (get @schema-util/registry* :ontology/task-classified)]
+          (let [schema (get @schema-util/registry* :classification/task-classified)]
             (is (m/validate schema event)
                 "Event with :rerank-failed? still validates"))))))
 
   (testing "Command WITHOUT :rerank-failed? → event omits the field"
     (with-test-ctx [ctx]
-      (let [cmd {:command/name :ontology/assign-task-class
+      (let [cmd {:command/name :classification/assign-task-class
                  :command/id (random-uuid)
                  :command/timestamp (time/now)
                  :source-sheet-id (random-uuid)
@@ -371,7 +371,7 @@
         (cp/process-command (assoc ctx :command cmd))
         (let [events (into [] (es/read (:event-store ctx)
                                        {:tenant-id (:tenant-id ctx)
-                                        :types #{:ontology/task-classified}}))
+                                        :types #{:classification/task-classified}}))
               event (first events)]
           (is (= 1 (count events)))
           (is (not (contains? event :rerank-failed?))
@@ -407,7 +407,7 @@
                 _ (run-wedge! node wedge-ctx)
                 events (into [] (es/read (:event-store ctx)
                                          {:tenant-id (:tenant-id ctx)
-                                          :types #{:ontology/task-classified}}))
+                                          :types #{:classification/task-classified}}))
                 event (first events)]
             (is (= 1 (count events)))
             (is (true? (:rerank-failed? event))
@@ -431,7 +431,7 @@
                 _ (run-wedge! node wedge-ctx)
                 events (into [] (es/read (:event-store ctx)
                                          {:tenant-id (:tenant-id ctx)
-                                          :types #{:ontology/task-classified}}))
+                                          :types #{:classification/task-classified}}))
                 event (first events)]
             (is (= 1 (count events)))
             (is (not (contains? event :rerank-failed?))

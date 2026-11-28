@@ -147,14 +147,14 @@
 
 (defn- drive-behavioral-projector!
   "Synchronously drive the R05a behavioral-subtree concept projector over every
-   :ontology/tree-description-updated event in the store (mirrors the bench
+   :living-description/tree-description-updated event in the store (mirrors the bench
    runner's drive-projectors!), so the skos:broader edges are deterministically
    present without depending on async pubsub timing in the test."
   [ctx]
   (let [r05a #'logic/on-behavioral-subtree-description-updated-project-concept]
     (doseq [e (into [] (es/read (:event-store ctx)
                                 {:tenant-id (:tenant-id ctx)
-                                 :types #{:ontology/tree-description-updated}}))]
+                                 :types #{:living-description/tree-description-updated}}))]
       (r05a (assoc ctx :event e)))))
 
 (deftest e3-children-have-stable-derived-ids-not-random

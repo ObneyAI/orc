@@ -12,7 +12,7 @@
    rather than leaving it implied by an attempt count of 1.\"
 
    THE MEASURED INCIDENT (SIO-4's forensic, not guessed): 12 of 43 durable
-   :ontology/description-consolidation-failed events asserted
+   :living-description/consolidation-failed events asserted
    {:reason :retries-exhausted :attempts 4} on reflections where ZERO
    provider attempts happened. Stopping the harness JVM between batches →
    grain's stop-tenant-poller → ExecutorService.shutdownNow → the
@@ -82,7 +82,7 @@
 
 (defn- failure-events [ctx]
   (into [] (es/read (:event-store ctx)
-                    {:types #{:ontology/description-consolidation-failed}
+                    {:types #{:living-description/consolidation-failed}
                      :tenant-id (:tenant-id ctx)})))
 
 (def ^:private store-derived-terminals

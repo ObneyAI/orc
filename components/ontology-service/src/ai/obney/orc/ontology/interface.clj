@@ -20,10 +20,19 @@
             [ai.obney.orc.integrations.interface :as integrations]
             [ai.obney.orc.ontology.core.commands :as commands]
             [ai.obney.orc.ontology.core.logic :as logic]
+            [ai.obney.orc.orc-service.interface :as names]
             [ai.obney.orc.ontology.core.queries :as queries]
             [ai.obney.orc.ontology.core.read-models :as read-models]
             [ai.obney.orc.ontology.core.todo-processors :as processors]
             [ai.obney.orc.ontology.interface.schemas :as schemas]))
+
+(def name-aliases
+  "ORC's learning names by owning mechanism (D10): `{:commands {legacy new}
+   :events {legacy new} :read-models {legacy new} :schemas {legacy new}}`.
+   New writes use the new names (:living-description/*, :classification/*,
+   :harvest/*). History under the legacy names stays readable permanently and
+   the legacy command names stay registered as aliases."
+  names/name-aliases)
 
 (defn get-static-concepts
   "Get concepts from static ontology definitions.
@@ -135,7 +144,7 @@
    unchanged (`schemas/description-body`), and every existing consumer
    reads it unchanged. What changed is provenance: a target that has
    claims gets an ASSEMBLED body, recomputed from its claim set on every
-   `:ontology/record-claim-deltas` (kind → section; strengths/weaknesses
+   `:living-description/record-claim-deltas` (kind → section; strengths/weaknesses
    principle-shaped; `:confidence` DERIVED from earned support rather
    than asserted by an LLM). A target described the legacy wholesale way
    still returns exactly what was recorded. Both paths write the same
@@ -229,7 +238,7 @@
    it has no claim-delta events yet).
 
    A consolidation reads this BEFORE reasoning and passes it back on
-   :ontology/record-claim-deltas; the append CAS compares it, so a
+   :living-description/record-claim-deltas; the append CAS compares it, so a
    consolidation that reasoned over a stale claim set loses instead of
    overwriting a concurrent one."
   [ctx granularity target-id]
@@ -331,7 +340,7 @@
   "C-2a-3a: return the configured consolidation threshold for a
    target-type keyword. Falls back to the default 10 events when no
    per-target-type override has been set via
-   :ontology/set-consolidation-threshold."
+   :living-description/set-consolidation-threshold."
   [ctx target-type]
   (read-models/get-consolidation-threshold ctx target-type))
 
@@ -368,7 +377,7 @@
 (defn get-consolidation-budget
   "C-2a-3c: return the configured hourly consolidation budget for a
    target-type keyword. Falls back to default 100 when no per-target-type
-   override has been set via :ontology/set-consolidation-budget."
+   override has been set via :living-description/set-consolidation-budget."
   [ctx target-type]
   (read-models/get-consolidation-budget ctx target-type))
 
@@ -377,7 +386,7 @@
    predicted-prompt-token bound the newest-first evidence window selection
    respects. Falls back to the DERIVED default
    (read-models/default-evidence-token-budget) when no override has been
-   set via :ontology/set-evidence-token-budget."
+   set via :living-description/set-evidence-token-budget."
   [ctx]
   (read-models/get-evidence-token-budget ctx))
 
@@ -437,9 +446,9 @@
 (defn get-recent-consolidation-count
   "C-2a-3c: return how many consolidation attempts have fired for the
    given target-type in the rolling last-hour window — successes
-   (:*-description-updated, :ontology/claim-deltas-recorded) and, per
+   (:*-description-updated, :living-description/claim-deltas-recorded) and, per
    CC-28's FailuresConsumeBudget, terminal reflection failures
-   (:ontology/description-consolidation-failed). Used by the
+   (:living-description/consolidation-failed). Used by the
    consolidator's budget gate."
   [ctx target-type]
   (read-models/get-recent-consolidation-count ctx target-type))

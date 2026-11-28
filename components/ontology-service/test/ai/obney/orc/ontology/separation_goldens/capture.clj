@@ -213,7 +213,8 @@
         (let [handler #'logic/on-behavioral-subtree-description-updated-project-concept]
           (doseq [e (into [] (es/read (:event-store ctx)
                                       {:tenant-id (:tenant-id ctx)
-                                       :types #{:ontology/tree-description-updated}}))]
+                                       :types #{:ontology/tree-description-updated
+                                                :living-description/tree-description-updated}}))]
             (handler (assoc ctx :event e)))))
 
     :assign-task-class
@@ -423,7 +424,8 @@
                (let [class-id (:class-id inputs)
                      minted (fn []
                               (->> (into [] (es/read (:event-store ctx)
-                                                     {:types #{:ontology/behavioral-subtree-minted}
+                                                     {:types #{:ontology/behavioral-subtree-minted
+                                                               :classification/behavioral-subtree-minted}
                                                       :tenant-id (:tenant-id ctx)}))
                                    (mapv #(select-keys % [:name :provenance :parent-behavior
                                                           :harvested-from-tree-class :target-id]))))

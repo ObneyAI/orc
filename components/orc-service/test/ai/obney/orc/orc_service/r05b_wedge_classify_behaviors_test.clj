@@ -3,9 +3,9 @@
 
    Asserts the wedge calls BOTH classify-task and classify-behaviors when
    :auto-classify? true is set, and that classify-behaviors's behaviors
-   vector is forwarded onto the dispatched :ontology/assign-task-class
+   vector is forwarded onto the dispatched :classification/assign-task-class
    command body's :behavioral-subtrees field — which the R05b defcommand
-   then propagates onto the emitted :ontology/task-classified event."
+   then propagates onto the emitted :classification/task-classified event."
   (:require [clojure.test :refer [deftest testing is]]
             [ai.obney.orc.orc-service.core.todo-processors :as tp]
             [ai.obney.orc.ontology.interface :as ontology]
@@ -52,7 +52,7 @@
 (defn- read-task-classified [ctx]
   (->> (into [] (es/read (:event-store ctx)
                          {:tenant-id (:tenant-id ctx)
-                          :types #{:ontology/task-classified}}))
+                          :types #{:classification/task-classified}}))
        first))
 
 
@@ -106,7 +106,7 @@
                (-> @classify-behaviors-calls first :structural-context))
             "Wedge forwards the structural tree-id as the behavioral filter context"))
 
-      (testing "emitted :ontology/task-classified event carries :behavioral-subtrees"
+      (testing "emitted :classification/task-classified event carries :behavioral-subtrees"
         (let [event (read-task-classified ctx)]
           (is (some? event) "Event landed")
           (is (= behaviors (:behavioral-subtrees event))

@@ -1,7 +1,7 @@
 (ns ai.obney.orc.ontology.consolidator-test
   "Tests for C-2a-3b: consolidator processor + LLM reflection.
 
-   The consolidator subscribes to :ontology/consolidation-requested
+   The consolidator subscribes to :living-description/consolidation-requested
    events. For each, it pulls the target's current description, recent
    events, accumulated metrics, and structural context, runs a single
    structured-output LLM reflection call, and emits the matching
@@ -150,7 +150,7 @@
         (fn []
           (cp/process-command
             (assoc ctx :command
-                   {:command/name :ontology/request-consolidation
+                   {:command/name :living-description/request-consolidation
                     :command/id (random-uuid)
                     :command/timestamp (time/now)
                     :target-type :node-type
@@ -162,7 +162,7 @@
                              (Thread/sleep 50)
                              (recur (+ waited 50)))))]
             (is (some? body)
-                "Consolidator should have emitted a :ontology/node-type-description-updated event")
+                "Consolidator should have emitted a :living-description/node-type-description-updated event")
             (is (= "Sample LLM-authored description body." (:summary body))
                 "Description body should contain the LLM's summary")))))))
 
@@ -174,7 +174,7 @@
         (fn []
           (cp/process-command
             (assoc ctx :command
-                   {:command/name :ontology/request-consolidation
+                   {:command/name :living-description/request-consolidation
                     :command/id (random-uuid)
                     :command/timestamp (time/now)
                     :target-type :node-type
@@ -190,7 +190,7 @@
     (with-test-ctx [ctx]
       (cp/process-command
         (assoc ctx :command
-               {:command/name :ontology/record-node-type-description
+               {:command/name :living-description/record-node-type-description
                 :command/id (random-uuid)
                 :command/timestamp (time/now)
                 :target-id :map-each
@@ -204,7 +204,7 @@
         (fn []
           (cp/process-command
             (assoc ctx :command
-                   {:command/name :ontology/request-consolidation
+                   {:command/name :living-description/request-consolidation
                     :command/id (random-uuid)
                     :command/timestamp (time/now)
                     :target-type :node-type
@@ -241,7 +241,7 @@
         (fn []
           (cp/process-command
             (assoc ctx :command
-                   {:command/name :ontology/request-consolidation
+                   {:command/name :living-description/request-consolidation
                     :command/id (random-uuid)
                     :command/timestamp (time/now)
                     :target-type :node-type
@@ -267,7 +267,7 @@
         (fn []
           (cp/process-command
             (assoc ctx :command
-                   {:command/name :ontology/request-consolidation
+                   {:command/name :living-description/request-consolidation
                     :command/id (random-uuid)
                     :command/timestamp (time/now)
                     :target-type :node-type
@@ -287,7 +287,7 @@
           (fn []
             (cp/process-command
               (assoc ctx :command
-                     {:command/name :ontology/request-consolidation
+                     {:command/name :living-description/request-consolidation
                       :command/id (random-uuid)
                       :command/timestamp (time/now)
                       :target-type :node-type
@@ -295,7 +295,7 @@
                       :on-demand? true}))
             (cp/process-command
               (assoc ctx :command
-                     {:command/name :ontology/request-consolidation
+                     {:command/name :living-description/request-consolidation
                       :command/id (random-uuid)
                       :command/timestamp (time/now)
                       :target-type :node-instance
@@ -303,7 +303,7 @@
                       :on-demand? true}))
             (cp/process-command
               (assoc ctx :command
-                     {:command/name :ontology/request-consolidation
+                     {:command/name :living-description/request-consolidation
                       :command/id (random-uuid)
                       :command/timestamp (time/now)
                       :target-type :tree-fingerprint
@@ -380,7 +380,7 @@
           (fn []
             (cp/process-command
               (assoc ctx :command
-                     {:command/name :ontology/request-consolidation
+                     {:command/name :living-description/request-consolidation
                       :command/id (random-uuid)
                       :command/timestamp (time/now)
                       :target-type :node-type
@@ -419,7 +419,7 @@
     (with-test-ctx [ctx]
       (cp/process-command
         (assoc ctx :command
-               {:command/name :ontology/set-consolidation-budget
+               {:command/name :living-description/set-consolidation-budget
                 :command/id (random-uuid)
                 :command/timestamp (time/now)
                 :target-type :node-type
@@ -430,7 +430,7 @@
           (dotimes [i 3]
             (cp/process-command
               (assoc ctx :command
-                     {:command/name :ontology/request-consolidation
+                     {:command/name :living-description/request-consolidation
                       :command/id (random-uuid)
                       :command/timestamp (time/now)
                       :target-type :node-type
@@ -469,7 +469,7 @@
           (fn []
             (cp/process-command
               (assoc ctx :command
-                     {:command/name :ontology/request-consolidation
+                     {:command/name :living-description/request-consolidation
                       :command/id (random-uuid)
                       :command/timestamp (time/now)
                       :target-type :node-type
@@ -496,7 +496,7 @@
 (defn- assign-task-class-evidence! [ctx assigned-tree-id]
   (cp/process-command
     (assoc ctx :command
-           {:command/name :ontology/assign-task-class
+           {:command/name :classification/assign-task-class
             :command/id (random-uuid)
             :command/timestamp (time/now)
             :source-sheet-id (random-uuid)
@@ -524,7 +524,7 @@
         node-id (random-uuid)]
     (cp/process-command
       (assoc ctx :command
-             {:command/name :ontology/assign-task-class
+             {:command/name :classification/assign-task-class
               :command/id (random-uuid)
               :command/timestamp (time/now)
               :source-sheet-id sheet-id
@@ -572,7 +572,7 @@
             (grounded-task-class-evidence! ctx tree-class-id)
             (cp/process-command
               (assoc ctx :command
-                     {:command/name :ontology/request-consolidation
+                     {:command/name :living-description/request-consolidation
                       :command/id (random-uuid)
                       :command/timestamp (time/now)
                       :target-type :tree-class
@@ -594,7 +594,7 @@
                      (map :trait (:weaknesses body)))
                   "assembled from the claim, in the claim's own words")
               (is (empty? (into [] (es/read (:event-store ctx)
-                                            {:types #{:ontology/tree-description-updated}
+                                            {:types #{:living-description/tree-description-updated}
                                              :tenant-id (:tenant-id ctx)})))
                   "and NO whole-body description event was written — one writer
                    per :current slot is the point of the claim path")
@@ -653,7 +653,7 @@
                        :consolidated-from-event-count 0}]
         (cp/process-command
           (assoc ctx :command
-                 {:command/name :ontology/record-tree-class-description
+                 {:command/name :living-description/record-tree-class-description
                   :command/id (random-uuid)
                   :command/timestamp (time/now)
                   :target-id tree-class-id
@@ -667,7 +667,7 @@
               "Run-1 bootstrap body has no consolidator-observed evidence yet")
           (cp/process-command
             (assoc ctx :command
-                   {:command/name :ontology/set-consolidation-threshold
+                   {:command/name :living-description/set-consolidation-threshold
                     :command/id (random-uuid)
                     :command/timestamp (time/now)
                     :target-type :tree-class
@@ -708,7 +708,7 @@
 (defn- assign-task-class-to-sheet! [ctx sheet-id tree-class-id]
   (cp/process-command
     (assoc ctx :command
-           {:command/name :ontology/assign-task-class
+           {:command/name :classification/assign-task-class
             :command/id (random-uuid)
             :command/timestamp (time/now)
             :source-sheet-id sheet-id
@@ -772,7 +772,7 @@
           (fn []
             (cp/process-command
               (assoc ctx :command
-                     {:command/name :ontology/request-consolidation
+                     {:command/name :living-description/request-consolidation
                       :command/id (random-uuid)
                       :command/timestamp (time/now)
                       :target-type :tree-class
@@ -818,7 +818,7 @@
           (fn []
             (cp/process-command
               (assoc ctx :command
-                     {:command/name :ontology/request-consolidation
+                     {:command/name :living-description/request-consolidation
                       :command/id (random-uuid)
                       :command/timestamp (time/now)
                       :target-type :tree-class
@@ -879,7 +879,7 @@
             (fn []
               (cp/process-command
                 (assoc ctx :command
-                       {:command/name :ontology/request-consolidation
+                       {:command/name :living-description/request-consolidation
                         :command/id (random-uuid)
                         :command/timestamp (time/now)
                         :target-type :tree-class
@@ -906,7 +906,7 @@
             (fn []
               (cp/process-command
                 (assoc ctx :command
-                       {:command/name :ontology/request-consolidation
+                       {:command/name :living-description/request-consolidation
                         :command/id (random-uuid)
                         :command/timestamp (time/now)
                         :target-type :tree-class
@@ -966,7 +966,7 @@
         (complete-tree-for-sheet! ctx sheet-1 "fp-A" :success)
         (Thread/sleep 100)
         (let [task-classifieds (into [] (es/read (:event-store ctx)
-                                                  {:types #{:ontology/task-classified}
+                                                  {:types #{:classification/task-classified}
                                                    :tenant-id (:tenant-id ctx)}))
               tick-1 (-> task-classifieds first :source-tick-id)]
           (emit-judge-score! ctx sheet-1 tick-1 node-1 "grounding" 0.85 "Well-grounded")
@@ -976,7 +976,7 @@
             (fn []
               (cp/process-command
                 (assoc ctx :command
-                       {:command/name :ontology/request-consolidation
+                       {:command/name :living-description/request-consolidation
                         :command/id (random-uuid)
                         :command/timestamp (time/now)
                         :target-type :tree-class
@@ -1016,7 +1016,7 @@
         (complete-tree-for-sheet! ctx sheet-3 "fp-B" :failure)
         (Thread/sleep 100)
         (let [task-classifieds (into [] (es/read (:event-store ctx)
-                                                  {:types #{:ontology/task-classified}
+                                                  {:types #{:classification/task-classified}
                                                    :tenant-id (:tenant-id ctx)}))
               tick-for-sheet (into {}
                                    (map (fn [tc]
@@ -1032,7 +1032,7 @@
             (fn []
               (cp/process-command
                 (assoc ctx :command
-                       {:command/name :ontology/request-consolidation
+                       {:command/name :living-description/request-consolidation
                         :command/id (random-uuid)
                         :command/timestamp (time/now)
                         :target-type :tree-class
@@ -1076,7 +1076,7 @@
             sheet-2 (random-uuid)
             captured (atom [])
             updates-before (count (into [] (es/read (:event-store ctx)
-                                                     {:types #{:ontology/tree-description-updated}
+                                                     {:types #{:living-description/tree-description-updated}
                                                       :tenant-id (:tenant-id ctx)})))]
         (assign-task-class-to-sheet! ctx sheet-1 tree-class-id)
         (complete-tree-for-sheet! ctx sheet-1 "fp-A" :success)
@@ -1089,7 +1089,7 @@
           (fn []
             (cp/process-command
               (assoc ctx :command
-                     {:command/name :ontology/request-consolidation
+                     {:command/name :living-description/request-consolidation
                       :command/id (random-uuid)
                       :command/timestamp (time/now)
                       :target-type :tree-class
@@ -1114,12 +1114,12 @@
                    (subs agg-text 0 (min 400 (count agg-text))))))
         (Thread/sleep 500)
         (is (empty? (into [] (es/read (:event-store ctx)
-                                      {:types #{:ontology/tree-description-updated}
+                                      {:types #{:living-description/tree-description-updated}
                                        :tenant-id (:tenant-id ctx)})))
             "no whole-body event: the claim path never writes one")
         (is (= updates-before
                (count (into [] (es/read (:event-store ctx)
-                                        {:types #{:ontology/tree-description-updated}
+                                        {:types #{:living-description/tree-description-updated}
                                          :tenant-id (:tenant-id ctx)}))))
             "and the count did not move")
         (is (empty? (ontology/get-claims ctx :tree-class tree-class-id))

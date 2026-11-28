@@ -6,6 +6,7 @@
   (:refer-clojure :exclude [sequence])
   (:require [ai.obney.orc.orc-service.core.commands :as commands]
             [ai.obney.orc.orc-service.core.logic :as logic]
+            [ai.obney.orc.orc-service.core.names :as names]
             [ai.obney.orc.orc-service.core.periodic-tasks :as periodic]
             [ai.obney.orc.orc-service.core.queries :as queries]
             [ai.obney.orc.orc-service.core.read-models :as rm]
@@ -13,6 +14,40 @@
             [ai.obney.orc.orc-service.interface.projections :as projections]
             [ai.obney.orc.orc-service.interface.schemas :as schemas]
             [ai.obney.orc.orc-service.interface.stream-schemas :as stream-schemas]))
+
+;; =============================================================================
+;; D10 Learning Names
+;; =============================================================================
+
+(def name-aliases
+  "ORC's learning names by owning mechanism: `{:commands {legacy new}
+   :events {legacy new} :read-models {legacy new} :schemas {legacy new}}`.
+   New writes use the new names; history under the legacy names stays readable."
+  names/name-aliases)
+
+(def canonical-name
+  "The current name for a name: a mapped legacy name maps to its new name,
+   anything else is returned as is."
+  logic/canonical-name)
+
+(def legacy-name
+  "The legacy name history may carry for a name, or nil when it has none."
+  logic/legacy-name)
+
+(def name-types
+  "`(name-types :classification/task-classified ...)` is the set of every name
+   (new and legacy) the given names may appear under. Use it for every
+   event-type filter."
+  logic/name-types)
+
+(def same-name?
+  "True when two names are the same learning name, whichever generation each is."
+  logic/same-name?)
+
+(def with-legacy-aliases
+  "`(with-legacy-aliases :events m)` adds every mapped legacy name of `kind`
+   to `m` (keyed by new names), against the same value."
+  logic/with-legacy-aliases)
 
 (def max-alert-window
   "The largest trailing window a judge alert may watch (the outcomes a node

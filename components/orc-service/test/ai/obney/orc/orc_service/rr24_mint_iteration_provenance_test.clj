@@ -8,7 +8,7 @@
 
    Contract tests are never weakened to pass. Seams: the real sandbox
    `mint-behavior!` under the landed RR-7 durable-effect options, the real
-   `:ontology/mint-behavioral-subtree` command, the registered forced-reindex
+   `:classification/mint-behavioral-subtree` command, the registered forced-reindex
    processor with `colbert-ops/create-index!` stubbed exactly as
    `deterministic_ontology_e2e_test` does (the colbert interface namespace must be
    loaded or the reindex dispatch skips itself)."
@@ -93,7 +93,7 @@
     (service-logic/execute-rlm-code rlm-ctx code)))
 
 (defn- minted-events [ctx]
-  (into [] (es/read (:event-store ctx) {:tenant-id (:tenant-id ctx) :types #{:ontology/behavioral-subtree-minted}})))
+  (into [] (es/read (:event-store ctx) {:tenant-id (:tenant-id ctx) :types #{:classification/behavioral-subtree-minted}})))
 
 (deftest a-researcher-mint-records-its-iteration-and-attempt
   (testing "the minted event carries the iteration, the attempt ordinal and the ownership epoch that minted it"
@@ -146,7 +146,7 @@
             (Thread/sleep 400)
             (is (= 1 (count (minted-events ctx))) "a replayed iteration does not re-mint")
             (is (= 1 (count (into [] (es/read (:event-store ctx) {:tenant-id (:tenant-id ctx)
-                                                                  :types #{:ontology/tree-description-updated}}))))
+                                                                  :types #{:living-description/tree-description-updated}}))))
                 "…and records no second description")
             (is (= 1 (count @rebuilds)) "…and forces no second reindex")
             (is (= (str (:target-id (first (minted-events ctx)))) (str (:raw-result first-result)) (str (:raw-result replay-result)))

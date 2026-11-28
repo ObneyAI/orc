@@ -79,7 +79,7 @@
      (try ~@body (finally (stop-context ~sym)))))
 
 (defn- mint-command [parent-id child-id label]
-  {:command/name :ontology/mint-domain-child
+  {:command/name :classification/mint-domain-child
    :command/id (random-uuid)
    :command/timestamp (time/now)
    :parent-tree-id parent-id
@@ -98,7 +98,7 @@
   (cp/process-command (assoc ctx :command command)))
 
 (defn- claim-command [ctx child-id content]
-  {:command/name :ontology/record-claim-deltas
+  {:command/name :living-description/record-claim-deltas
    :command/id (random-uuid)
    :command/timestamp (time/now)
    :granularity :tree-class
@@ -148,7 +148,7 @@
 (defn- seed-parent-behavior! [ctx parent-id]
   (cp/process-command
    (assoc ctx :command
-          {:command/name :ontology/record-tree-description
+          {:command/name :living-description/record-tree-description
            :command/id (random-uuid)
            :command/timestamp (time/now)
            :target-id parent-id
@@ -168,7 +168,7 @@
         node-id (random-uuid)]
     (cp/process-command
      (assoc ctx :command
-            (cond-> {:command/name :ontology/assign-task-class
+            (cond-> {:command/name :classification/assign-task-class
                      :command/id (random-uuid)
                      :command/timestamp (time/now)
                      :source-sheet-id sheet-id
@@ -199,7 +199,7 @@
 
 (defn- minted-harvest-events [ctx class-id]
   (->> (into [] (es/read (:event-store ctx)
-                         {:types #{:ontology/behavioral-subtree-minted}
+                         {:types #{:classification/behavioral-subtree-minted}
                           :tenant-id (:tenant-id ctx)}))
        (filter #(and (= :harvested (:provenance %))
                      (= class-id (:harvested-from-tree-class %))))))
@@ -350,14 +350,14 @@
                   :consolidated-from-event-count 0
                   :parent-tree-id "seed-parent"}
             captured (atom nil)]
-        (dispatch! ctx {:command/name :ontology/record-tree-description
+        (dispatch! ctx {:command/name :living-description/record-tree-description
                         :command/id (random-uuid)
                         :command/timestamp (time/now)
                         :target-id child-fp
                         :body body})
         (let [ev (last (into [] (es/read (:event-store ctx)
                                          {:tenant-id (:tenant-id ctx)
-                                          :types #{:ontology/tree-description-updated}})))]
+                                          :types #{:living-description/tree-description-updated}})))]
           (logic/on-tree-description-updated-project-concept (assoc ctx :event ev)))
         (with-redefs [logic/reranker-rerank!
                       (fn [_ opts]

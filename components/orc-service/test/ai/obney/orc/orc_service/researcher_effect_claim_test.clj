@@ -2615,7 +2615,7 @@
                                          (= :behavior-mint (:kind %))
                                          (= tick-id (:tick-id %)))
                                    events))
-              mint-events (filterv #(and (= :ontology/behavioral-subtree-minted
+              mint-events (filterv #(and (= :classification/behavioral-subtree-minted
                                               (:event/type %))
                                            (= "rr7-durable-mint" (:name %)))
                                     events)
@@ -2663,7 +2663,7 @@
                        :consolidated-from-event-count 0}
             mint-command
             (fn [attempt-id]
-              (command :ontology/mint-behavioral-subtree
+              (command :classification/mint-behavioral-subtree
                        {:name "rr7-idempotent-mint"
                         :body mint-body
                         :provenance :agent-minted
@@ -2687,14 +2687,14 @@
                                    (= logical-id
                                       (:logical-action-identity %)))
                              events)
-              mints (filter #(and (= :ontology/behavioral-subtree-minted
+              mints (filter #(and (= :classification/behavioral-subtree-minted
                                       (:event/type %))
                                   (= logical-id
                                      (:logical-action-identity %)))
                             events)
               target-id (:target-id (first mints))
               descriptions
-              (filter #(and (= :ontology/tree-description-updated
+              (filter #(and (= :living-description/tree-description-updated
                                 (:event/type %))
                             (= target-id (:target-id %)))
                       events)]
@@ -2800,13 +2800,13 @@
                 tick-id (:trace-id result)
                 events-before-release (h/read-all-events ctx)
                 mints
-                (filterv #(and (= :ontology/behavioral-subtree-minted
+                (filterv #(and (= :classification/behavioral-subtree-minted
                                    (:event/type %))
                                (= "rr10-recovered-mint" (:name %)))
                          events-before-release)
                 target-id (:target-id (first mints))
                 descriptions
-                (filterv #(and (= :ontology/tree-description-updated
+                (filterv #(and (= :living-description/tree-description-updated
                                    (:event/type %))
                                (= target-id (:target-id %)))
                          events-before-release)

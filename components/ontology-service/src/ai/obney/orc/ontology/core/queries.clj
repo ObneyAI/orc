@@ -1,6 +1,7 @@
 (ns ai.obney.orc.ontology.core.queries
   "Ontology queries and the services that read projected state."
-  (:require [ai.obney.ontology.core.graph :as graph]
+  (:require [ai.obney.orc.orc-service.interface :as names]
+            [ai.obney.ontology.core.graph :as graph]
             [ai.obney.grain.command-processor-v2.interface :as cp]
             [ai.obney.grain.event-store-v3.interface :as es]
             [ai.obney.grain.query-processor.interface]
@@ -30,7 +31,7 @@
    (es/read
     (:event-store ctx)
     {:tenant-id (:tenant-id ctx)
-     :types #{:ontology/behavioral-subtree-minted}
+     :types (names/name-types :classification/behavioral-subtree-minted)
      :tags #{(logic/researcher-logical-action-tag
               logical-action-identity)}})))
 
@@ -56,7 +57,7 @@
               (es/read
                (:event-store ctx)
                {:tenant-id (:tenant-id ctx)
-                :types #{:ontology/behavioral-subtree-minted}
+                :types (names/name-types :classification/behavioral-subtree-minted)
                 :tags #{[:behavioral-subtree-minted target-id]}}))]
     (when (and (some? attempt-ordinal) (some? ownership-epoch))
       {:iteration-index researcher-iteration
@@ -560,7 +561,7 @@
 
 (defn class-occurrences-through
   "RR-21 (finding, inspection); RR-23 (tag-scoped): this class's
-   `:ontology/tree-class-occurrence-recorded` events, in durable order,
+   `:harvest/tree-class-occurrence-recorded` events, in durable order,
    bounded to (and including) the one whose `:event/id` is
    `upper-bound-event-id` — nil bound means unbounded (every occurrence
    recorded so far). PUBLIC: the durable-order 'as of THIS occurrence'
@@ -573,7 +574,7 @@
    occurrence's position).
 
    RR-23: scoped by the `[:description-target class-id]` tag every
-   `:ontology/tree-class-occurrence-recorded` event already carries
+   `:harvest/tree-class-occurrence-recorded` event already carries
    (commands.clj) instead of a type-wide tenant scan — cost no longer
    grows with occurrences belonging to other classes. The `:assigned-
    tree-id` filter stays as a defensive check (tag narrows, filter
@@ -581,7 +582,7 @@
   [ctx class-id upper-bound-event-id]
   (let [this-classes-occurrences
         (->> (es/read (:event-store ctx)
-                      {:types #{:ontology/tree-class-occurrence-recorded}
+                      {:types (names/name-types :harvest/tree-class-occurrence-recorded)
                        :tenant-id (:tenant-id ctx)
                        :tags #{[:description-target class-id]}})
              (into [])
@@ -730,7 +731,7 @@
    (judge x occurrence) matrix that the old single scalar flattened.
 
    RR-23: the occurrence scan is scoped by `[:description-target class-id]`
-   (the tag `:ontology/tree-class-occurrence-recorded` already carries).
+   (the tag `:harvest/tree-class-occurrence-recorded` already carries).
    Judge scores are then read ONCE PER OCCURRENCE, scoped by
    `[:tick tick-id]` (the tag `:judge/score-emitted` already carries), in
    place of one type-wide scan over the tenant's fastest-growing event type
@@ -740,7 +741,7 @@
    decides)."
   [ctx class-id]
   (let [ordered-occurrences (->> (es/read (:event-store ctx)
-                                          {:types #{:ontology/tree-class-occurrence-recorded}
+                                          {:types (names/name-types :harvest/tree-class-occurrence-recorded)
                                            :tenant-id (:tenant-id ctx)
                                            :tags #{[:description-target class-id]}})
                                  (into [])
@@ -767,10 +768,10 @@
    behaviorally classified.
 
    RR-23: scoped by the `[:description-target class-id]` tag
-   `:ontology/task-classified` already carries."
+   `:classification/task-classified` already carries."
   [ctx class-id]
   (->> (es/read (:event-store ctx)
-                {:types #{:ontology/task-classified} :tenant-id (:tenant-id ctx)
+                {:types (names/name-types :classification/task-classified) :tenant-id (:tenant-id ctx)
                  :tags #{[:description-target class-id]}})
        (into [])
        (filter #(and (= class-id (:assigned-tree-id %))
@@ -820,7 +821,7 @@
     (some #(and (= :harvested (:provenance %))
                 (= class-id (:harvested-from-tree-class %)))
           (into [] (es/read (:event-store ctx)
-                            {:types #{:ontology/behavioral-subtree-minted}
+                            {:types (names/name-types :classification/behavioral-subtree-minted)
                              :tenant-id (:tenant-id ctx)
                              :tags #{(logic/harvested-tree-class-tag class-id)}})))))
 
@@ -838,7 +839,7 @@
 
    The discriminator is the lifetime consolidation total on the
    instruction-aware :tree-class axis (the SAME counter the consolidator reads,
-   ticked on every verdict occurrence — :ontology/tree-class-occurrence-recorded,
+   ticked on every verdict occurrence — :harvest/tree-class-occurrence-recorded,
    RR-19 — not on classification; recurrence is counted at outcome, never at
    intent). The filter band is the half-open interval (0, retrieval-gate):
 

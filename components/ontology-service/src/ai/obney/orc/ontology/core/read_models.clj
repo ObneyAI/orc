@@ -1,12 +1,13 @@
 (ns ai.obney.orc.ontology.core.read-models
   "Ontology event projections and tenant-scoped read-model access."
-  (:require [ai.obney.grain.read-model-processor-v2.interface :as rmp]
+  (:require [ai.obney.orc.orc-service.interface :as names]
+            [ai.obney.grain.read-model-processor-v2.interface :as rmp]
             [ai.obney.orc.ontology.core.logic :as logic]
             [clojure.set :as set]))
 
 ;; --- Evidence guard ---
 
-(rmp/defreadmodel :ontology claim-guard
+(rmp/defreadmodel :living-description claim-guard
   {:events logic/guard-events :version 1}
   [state event] (logic/claim-guard* state event))
 
@@ -14,7 +15,7 @@
   "Every delta the evidence guard refused to record for this target,
    oldest first. `[]` when none."
   [ctx granularity target-id]
-  (or (get-in (rmp/project ctx :ontology/claim-guard)
+  (or (get-in (rmp/project ctx :living-description/claim-guard)
               [granularity target-id :excluded-evidence])
       []))
 
@@ -22,11 +23,11 @@
   "Every consolidation refused for this target, oldest first. `[]` when
    none."
   [ctx granularity target-id]
-  (or (get-in (rmp/project ctx :ontology/claim-guard)
+  (or (get-in (rmp/project ctx :living-description/claim-guard)
               [granularity target-id :refusals])
       []))
 
-(rmp/defreadmodel :ontology descriptions
+(rmp/defreadmodel :living-description descriptions
   {:events (set/union logic/description-events logic/claim-events), :version 1}
   [state event] (logic/descriptions* state event))
 
@@ -43,7 +44,7 @@
    from the target's claims — see `assemble-body`. Same slot, same
    shape, same consumers."
   [ctx granularity target-id]
-  (get-in (rmp/project ctx :ontology/descriptions)
+  (get-in (rmp/project ctx :living-description/descriptions)
           [granularity target-id :current]))
 
 (defn get-description-history
@@ -51,7 +52,7 @@
    recorded for the (granularity, target-id) target. Empty vector if
    none recorded."
   [ctx granularity target-id]
-  (or (get-in (rmp/project ctx :ontology/descriptions)
+  (or (get-in (rmp/project ctx :living-description/descriptions)
               [granularity target-id :history])
       []))
 
@@ -66,7 +67,7 @@
    `LivingDescription.claims` relationship. Disjoint targets never share
    claims."
   [ctx granularity target-id]
-  (or (get-in (rmp/project ctx :ontology/descriptions)
+  (or (get-in (rmp/project ctx :living-description/descriptions)
               [granularity target-id :claims])
       []))
 
@@ -81,7 +82,7 @@
    from `get-claims` deliberately: an assembled body must not have to
    filter tombstones."
   [ctx granularity target-id]
-  (or (get-in (rmp/project ctx :ontology/descriptions)
+  (or (get-in (rmp/project ctx :living-description/descriptions)
               [granularity target-id :retired-claims])
       []))
 
@@ -132,44 +133,44 @@
    deltas; the append CAS compares it, so a consolidation that reasoned
    over a stale claim set loses instead of silently overwriting."
   [ctx granularity target-id]
-  (or (get-in (rmp/project ctx :ontology/descriptions)
+  (or (get-in (rmp/project ctx :living-description/descriptions)
               [granularity target-id :claim-set-version])
       0))
 
-(rmp/defreadmodel :ontology consolidation-thresholds
-  {:events #{:ontology/consolidation-threshold-set} :version 1}
+(rmp/defreadmodel :living-description consolidation-thresholds
+  {:events (names/name-types :living-description/consolidation-threshold-set) :version 1}
   [state event] (logic/consolidation-thresholds* state event))
 
 (defn get-consolidation-threshold
   "Return the configured threshold for a target-type, or the default 10."
   [ctx target-type]
-  (or (get (rmp/project ctx :ontology/consolidation-thresholds) target-type)
+  (or (get (rmp/project ctx :living-description/consolidation-thresholds) target-type)
       logic/default-consolidation-threshold))
 
-(rmp/defreadmodel :ontology consolidation-budgets
-  {:events #{:ontology/consolidation-budget-set} :version 1}
+(rmp/defreadmodel :living-description consolidation-budgets
+  {:events (names/name-types :living-description/consolidation-budget-set) :version 1}
   [state event] (logic/consolidation-budgets* state event))
 
 (defn get-consolidation-budget
   "Return the configured hourly budget for a target-type, or the default 100."
   [ctx target-type]
-  (or (get (rmp/project ctx :ontology/consolidation-budgets) target-type)
+  (or (get (rmp/project ctx :living-description/consolidation-budgets) target-type)
       logic/default-consolidation-budget))
 
-(rmp/defreadmodel :ontology evidence-token-budget
-  {:events #{:ontology/evidence-token-budget-set} :version 1}
+(rmp/defreadmodel :living-description evidence-token-budget
+  {:events (names/name-types :living-description/evidence-token-budget-set) :version 1}
   [state event] (logic/evidence-token-budget* state event))
 
 (defn get-evidence-token-budget
   "Return the configured evidence token budget, or the DERIVED default
    (`default-evidence-token-budget`) when no override has been set via
-   :ontology/set-evidence-token-budget."
+   :living-description/set-evidence-token-budget."
   [ctx]
-  (or (:budget-tokens (rmp/project ctx :ontology/evidence-token-budget))
+  (or (:budget-tokens (rmp/project ctx :living-description/evidence-token-budget))
       logic/default-evidence-token-budget))
 
-(rmp/defreadmodel :ontology reflection-evidence-exclusions
-  {:events #{:ontology/reflection-evidence-excluded} :version 1}
+(rmp/defreadmodel :living-description reflection-evidence-exclusions
+  {:events (names/name-types :living-description/reflection-evidence-excluded) :version 1}
   [state event] (logic/reflection-evidence-exclusions* state event))
 
 (defn get-reflection-evidence-exclusions
@@ -177,7 +178,7 @@
    this target, oldest first; [] when none — a zero-exclusion consolidation
    emitted nothing, so nothing is here to mislead."
   [ctx target-type target-id]
-  (or (get (rmp/project ctx :ontology/reflection-evidence-exclusions)
+  (or (get (rmp/project ctx :living-description/reflection-evidence-exclusions)
            [target-type target-id])
       []))
 
@@ -193,11 +194,11 @@
          (rmp/project ctx :ontology/reindex-config)))
 
 (rmp/defreadmodel :ontology reindex-state
-  {:events #{:ontology/node-type-description-updated
-             :ontology/node-instance-description-updated
-             :ontology/tree-description-updated
-             :ontology/claim-deltas-recorded
-             :colbert/index-created}
+  {:events (into (names/name-types :living-description/node-type-description-updated
+                              :living-description/node-instance-description-updated
+                              :living-description/tree-description-updated
+                              :living-description/claim-deltas-recorded)
+                 #{:colbert/index-created})
    :version 1}
   [state event] (logic/reindex-state* state event))
 
@@ -208,34 +209,34 @@
   (merge logic/initial-reindex-state
          (rmp/project ctx :ontology/reindex-state)))
 
-(rmp/defreadmodel :ontology recent-consolidations
-  {:events #{:ontology/node-type-description-updated
-             :ontology/node-instance-description-updated
-             :ontology/tree-description-updated
-             :ontology/claim-deltas-recorded
-             :ontology/description-consolidation-failed}
+(rmp/defreadmodel :living-description recent-consolidations
+  {:events (names/name-types :living-description/node-type-description-updated
+                        :living-description/node-instance-description-updated
+                        :living-description/tree-description-updated
+                        :living-description/claim-deltas-recorded
+                        :living-description/consolidation-failed)
    :version 1}
   [state event] (logic/recent-consolidations* state event))
 
 (defn get-recent-consolidation-count
   "Return how many consolidation attempts — successes (:*-description-updated,
-   :ontology/claim-deltas-recorded) AND terminal failures
-   (:ontology/description-consolidation-failed, CC-28) — have fired for the
+   :living-description/claim-deltas-recorded) AND terminal failures
+   (:living-description/consolidation-failed, CC-28) — have fired for the
    given target-type in the rolling last-hour window. Used by the
    consolidator's budget gate: FailuresConsumeBudget means a dying target
    is throttled exactly as a busy healthy one is, never reported idle."
   [ctx target-type]
   (let [now (java.time.Instant/now)
         cutoff (.minusSeconds now 3600)
-        all (get (rmp/project ctx :ontology/recent-consolidations) target-type [])]
+        all (get (rmp/project ctx :living-description/recent-consolidations) target-type [])]
     (->> all
          (keep logic/ts->instant)
          (filter #(.isAfter ^java.time.Instant % cutoff))
          count)))
 
-(rmp/defreadmodel :ontology consolidation-request-ledger
+(rmp/defreadmodel :living-description consolidation-request-ledger
   {:events (conj logic/consolidation-outcome-event-types
-                 :ontology/consolidation-requested)
+                 :living-description/consolidation-requested)
    :version 1}
   [state event] (logic/consolidation-request-ledger* state event))
 
@@ -246,7 +247,7 @@
    :status is derived from the outcome events' types, one command batch =
    one outcome (a recorded batch's ride-along exclusions do not make it two):
 
-     :deltas-recorded       — :ontology/claim-deltas-recorded present
+     :deltas-recorded       — :living-description/claim-deltas-recorded present
      :description-updated   — a *-description-updated present
      :failed                — a failure record present
      :refused               — the stale-refusal fact present
@@ -255,19 +256,19 @@
                               spec's ClaimSetUnchanged exclusion shape)
      :none                  — NO outcome: the 08-18 defect shape"
   [ctx request-id]
-  (let [events (get-in (rmp/project ctx :ontology/consolidation-request-ledger)
+  (let [events (get-in (rmp/project ctx :living-description/consolidation-request-ledger)
                        [:outcomes request-id]
                        [])
-        types (into #{} (map :event-type) events)
+        types (into #{} (map (comp names/canonical-name :event-type)) events)
         status (cond
                  (empty? events) :none
-                 (types :ontology/claim-deltas-recorded) :deltas-recorded
-                 (some types [:ontology/node-type-description-updated
-                              :ontology/node-instance-description-updated
-                              :ontology/tree-description-updated]) :description-updated
-                 (types :ontology/description-consolidation-failed) :failed
-                 (types :ontology/claim-deltas-refused) :refused
-                 (types :ontology/consolidation-skipped) :skipped
+                 (types :living-description/claim-deltas-recorded) :deltas-recorded
+                 (some types [:living-description/node-type-description-updated
+                              :living-description/node-instance-description-updated
+                              :living-description/tree-description-updated]) :description-updated
+                 (types :living-description/consolidation-failed) :failed
+                 (types :living-description/claim-deltas-refused) :refused
+                 (types :living-description/consolidation-skipped) :skipped
                  :else :claim-set-unchanged)]
     {:status status :events events}))
 
@@ -286,7 +287,7 @@
    Each entry: {:request-id … :target-type … :target-id … :requested-at <str>}."
   [ctx {:keys [older-than-ms target-type target-id]
         :or {older-than-ms 0}}]
-  (let [ledger (rmp/project ctx :ontology/consolidation-request-ledger)
+  (let [ledger (rmp/project ctx :living-description/consolidation-request-ledger)
         cutoff (.minusMillis (java.time.Instant/now) (long older-than-ms))]
     (->> (:requests ledger)
          (remove (fn [[rid _]] (seq (get-in ledger [:outcomes rid]))))
@@ -300,11 +301,10 @@
          (sort-by :requested-at)
          vec)))
 
-(rmp/defreadmodel :ontology consolidation-delta-counters
-  {:events #{:sheet/node-execution-completed
-             :sheet/rlm-tree-execution-completed
-             :ontology/tree-class-occurrence-recorded
-             :ontology/consolidation-requested}
+(rmp/defreadmodel :living-description consolidation-delta-counters
+  {:events (into (names/name-types :harvest/tree-class-occurrence-recorded
+                              :living-description/consolidation-requested)
+                 #{:sheet/node-execution-completed :sheet/rlm-tree-execution-completed})
    :version 1}
   [state event] (logic/consolidation-delta-counters* state event))
 
@@ -313,7 +313,7 @@
    for the (target-type, target-id) target. Returns 0 when no events
    have ticked the counter."
   [ctx target-type target-id]
-  (or (get-in (rmp/project ctx :ontology/consolidation-delta-counters)
+  (or (get-in (rmp/project ctx :living-description/consolidation-delta-counters)
               [target-type target-id :delta])
       0))
 
@@ -330,7 +330,7 @@
    the `consolidation-delta-counters*` multimethod). `:sheet/node-
    execution-completed` and `:sheet/rlm-tree-execution-completed` bump
    `:node-type`/`:node-instance`/`:tree-fingerprint` paths, never
-   `:tree-class`; `:ontology/consolidation-requested` touches only
+   `:tree-class`; `:living-description/consolidation-requested` touches only
    `:delta` at its own target, never `:total`. So querying ONLY that one
    type, scoped by the `[:description-target target-id]` tag it already
    carries, through the read-model's OWN registered reducer (`rmp/project`
@@ -345,17 +345,16 @@
    have no such tag and stay on the general (unscoped) path."
   [ctx target-type target-id]
   (or (get-in (if (= target-type :tree-class)
-                (rmp/project ctx :ontology/consolidation-delta-counters
-                             {:queries [{:types #{:ontology/tree-class-occurrence-recorded}
+                (rmp/project ctx :living-description/consolidation-delta-counters
+                             {:queries [{:types (names/name-types :harvest/tree-class-occurrence-recorded)
                                          :tags #{[:description-target target-id]}}]})
-                (rmp/project ctx :ontology/consolidation-delta-counters))
+                (rmp/project ctx :living-description/consolidation-delta-counters))
               [target-type target-id :total])
       0))
 
-(rmp/defreadmodel :ontology tree-class-judge-averages
-  {:events #{:judge/score-emitted
-             :ontology/task-classified
-             :ontology/tree-class-occurrence-recorded}
+(rmp/defreadmodel :harvest tree-class-judge-averages
+  {:events (into (names/name-types :classification/task-classified :harvest/tree-class-occurrence-recorded)
+                 #{:judge/score-emitted})
    :version 1}
   [state event] (logic/tree-class-judge-averages* state event))
 
@@ -364,13 +363,13 @@
    `source-sheet-id`, or nil when the sheet was never classified.
 
    Reuses the tree-class-judge-averages read-model's :sheet->class map,
-   which the :ontology/task-classified reducer populates UNCONDITIONALLY
+   which the :classification/task-classified reducer populates UNCONDITIONALLY
    (independent of any judge scores) — exactly the sheet->class join the
    EL-4 read-model already performs. The post-emit enrichment processor
    uses this to route an emitted tree's worked-DSL onto the class the task
    was assigned to."
   [ctx source-sheet-id]
-  (get-in (rmp/project ctx :ontology/tree-class-judge-averages)
+  (get-in (rmp/project ctx :harvest/tree-class-judge-averages)
           [:sheet->class source-sheet-id]))
 
 (defn get-tree-class-for-occurrence
@@ -388,7 +387,7 @@
    The post-emit enrichment processor uses this instead of the sheet-only
    join so a bookend can never be attributed to a sibling classification."
   [ctx source-sheet-id source-tick-id]
-  (get-in (rmp/project ctx :ontology/tree-class-judge-averages)
+  (get-in (rmp/project ctx :harvest/tree-class-judge-averages)
           [:occurrence->class [source-sheet-id source-tick-id]]))
 
 (defn get-tree-class-judge-averages
@@ -396,7 +395,7 @@
    or nil when no scores exist for the class. Parity target: the
    consolidator's tree-class-aggregate-metrics :judge-averages."
   [ctx tree-class-id]
-  (let [state (rmp/project ctx :ontology/tree-class-judge-averages)
+  (let [state (rmp/project ctx :harvest/tree-class-judge-averages)
         by-class (logic/tree-class-judge-averages-projection state)]
     (when-let [judges (get by-class tree-class-id)]
       (not-empty
@@ -428,7 +427,7 @@
    Bounded by `recent-occurrence-bound` — see its docstring for why the bound
    is where it is."
   [ctx tree-class-id window]
-  (let [state (rmp/project ctx :ontology/tree-class-judge-averages)
+  (let [state (rmp/project ctx :harvest/tree-class-judge-averages)
         by-judge (logic/tree-class-recent-judge-scores-projection state tree-class-id)]
     (not-empty
       (into {}

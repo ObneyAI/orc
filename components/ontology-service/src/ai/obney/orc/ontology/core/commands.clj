@@ -1,6 +1,7 @@
 (ns ai.obney.orc.ontology.core.commands
   "Commands for the event-sourced ontology."
-  (:require [ai.obney.ontology.interface :as ontology-lib]
+  (:require [ai.obney.orc.orc-service.interface :as names]
+            [ai.obney.ontology.interface :as ontology-lib]
             [ai.obney.ontology.grain :as grain]
             [ai.obney.grain.command-processor-v2.interface :as cp]
             [ai.obney.grain.event-store-v3.interface :as es]
@@ -24,10 +25,10 @@
    single seed at the given granularity."
   [ctx granularity {:keys [target-id body]}]
   (let [cmd-name (case granularity
-                   :node-type        :ontology/record-node-type-description
-                   :node-instance    :ontology/record-node-instance-description
-                   :tree-fingerprint :ontology/record-tree-description
-                   :tree-class       :ontology/record-tree-class-description)]
+                   :node-type        :living-description/record-node-type-description
+                   :node-instance    :living-description/record-node-instance-description
+                   :tree-fingerprint :living-description/record-tree-description
+                   :tree-class       :living-description/record-tree-class-description)]
     (cp/process-command
       (assoc ctx :command {:command/name cmd-name
                            :command/id (random-uuid)
@@ -37,7 +38,7 @@
 
 (defn- emit-behavioral-child!
   "E3 (ADR 0014): emit one DURABLE coding subbehavior via the
-   :ontology/mint-behavioral-subtree command. The command owns identity —
+   :classification/mint-behavioral-subtree command. The command owns identity —
    it derives the STABLE id nameUUIDFromBytes(\"mint:\" + name + \":\" +
    parent-behavior), so callers pass :name + :parent-behavior + :body, NOT
    a :target-id. Re-emitting the same (name, parent) lands at the same
@@ -45,7 +46,7 @@
    these are curated bootstrap seeds, not runtime volitional mints."
   [ctx {:keys [name parent-behavior body]}]
   (cp/process-command
-    (assoc ctx :command {:command/name :ontology/mint-behavioral-subtree
+    (assoc ctx :command {:command/name :classification/mint-behavioral-subtree
                          :command/id (random-uuid)
                          :command/timestamp (time/now)
                          :name name
@@ -70,7 +71,7 @@
 
    E3 (ADR 0014): the durable coding SUBBEHAVIORS (children) from
    behavioral-subtree-children.edn are then emitted via the
-   :ontology/mint-behavioral-subtree command (stable derived id +
+   :classification/mint-behavioral-subtree command (stable derived id +
    :parent-behavior -> skos:broader), AFTER the abstract behavioral
    parents so the parent concepts exist when the broader edge is drawn.
 
@@ -120,11 +121,11 @@
    Same query, same answer."
   [{:keys [event-store tenant-id]} target-uuid]
   (count (into [] (es/read event-store
-                           {:types #{:ontology/claim-deltas-recorded}
+                           {:types (names/name-types :living-description/claim-deltas-recorded)
                             :tags #{[:claim-target target-uuid]}
                             :tenant-id tenant-id}))))
 
-(cp/defcommand :ontology mint-domain-child
+(cp/defcommand :classification mint-domain-child
   "Prepare the parent, child, edge, birth embedding and audit record for one append."
   [{{:keys [parent-tree-id child-tree-id domain-label birth-description
             source-sheet-id source-tick-id source-node-id]} :command :as ctx}]
@@ -169,7 +170,7 @@
                                 :scope :tree-class :text-embedded birth-description :field-source "birth-description"
                                 :embedding (mapv double vector) :model-id logic/default-model-id :embedded-at now}}))
                       true (conj (es/->event
-                        {:type :ontology/domain-child-minted
+                        {:type :classification/domain-child-minted
                          :tags #{[:tree-class-child child-tree-id] [:description-target child-tree-id]}
                          :body (cond-> {:parent-tree-id parent-tree-id :child-tree-id child-tree-id
                                         :domain-label domain-label :minted-at now}
@@ -232,14 +233,14 @@
             {:command-result/data {:embedded-count result :total-concepts (count selected)}
              :command-result/events []})))))
 
-(cp/defcommand :ontology record-node-type-description
+(cp/defcommand :living-description record-node-type-description
   "Record (or update) the description for a node-type — a cross-sheet
    aggregation across every node of this :type. Emits the
-   :ontology/node-type-description-updated event."
+   :living-description/node-type-description-updated event."
   [{{:keys [target-id body model-provenance request-id]} :command}]
   {:command-result/events
    [(es/->event
-     {:type :ontology/node-type-description-updated
+     {:type :living-description/node-type-description-updated
       :tags #{[:description-target (logic/stable-uuid-from (str "node-type:" target-id))]}
       :body (cond-> {:target-type :node-type
                      :target-id target-id
@@ -248,15 +249,15 @@
                      :model-provenance model-provenance}
               (some? request-id) (assoc :request-id request-id))})]})
 
-(cp/defcommand :ontology record-node-instance-description
+(cp/defcommand :living-description record-node-instance-description
   "Record (or update) the description for a specific node instance —
    keyed by [sheet-id node-id]. Emits the
-   :ontology/node-instance-description-updated event."
+   :living-description/node-instance-description-updated event."
   [{{:keys [target-id body model-provenance request-id]} :command}]
   (let [[sheet-id node-id] target-id]
     {:command-result/events
      [(es/->event
-       {:type :ontology/node-instance-description-updated
+       {:type :living-description/node-instance-description-updated
         :tags #{[:sheet sheet-id]
                 [:node node-id]
                 [:description-target (logic/stable-uuid-from
@@ -268,14 +269,14 @@
                        :model-provenance model-provenance}
                 (some? request-id) (assoc :request-id request-id))})]}))
 
-(cp/defcommand :ontology record-tree-description
+(cp/defcommand :living-description record-tree-description
   "Record (or update) the description for a tree-fingerprint —
    identifying all trees with the same canonical structure. Emits the
-   :ontology/tree-description-updated event."
+   :living-description/tree-description-updated event."
   [{{:keys [target-id body model-provenance request-id]} :command}]
   {:command-result/events
    [(es/->event
-     {:type :ontology/tree-description-updated
+     {:type :living-description/tree-description-updated
       :tags #{[:description-target (logic/stable-uuid-from
                                      (str "tree-fingerprint:" target-id))]}
       :body (cond-> {:target-type :tree-fingerprint
@@ -285,17 +286,17 @@
                      :model-provenance model-provenance}
               (some? request-id) (assoc :request-id request-id))})]})
 
-(cp/defcommand :ontology record-tree-class-description
+(cp/defcommand :living-description record-tree-class-description
   "C-Loop-1: record (or update) the description for a tree-class —
    the substrate R-Inject's classifier reads via get-description.
    Distinct from :tree-fingerprint, which keys on canonical-S-expr
    SHAs of observed trees; :tree-class keys on the stable seed UUID
    (or fresh-mint root UUID) the classifier assigns. Emits the same
-   :ontology/tree-description-updated event with :target-type :tree-class."
+   :living-description/tree-description-updated event with :target-type :tree-class."
   [{{:keys [target-id body model-provenance request-id]} :command}]
   {:command-result/events
    [(es/->event
-     {:type :ontology/tree-description-updated
+     {:type :living-description/tree-description-updated
       :tags #{[:description-target (logic/stable-uuid-from
                                      (str "tree-class:" target-id))]}
       :body (cond-> {:target-type :tree-class
@@ -305,9 +306,9 @@
                      :model-provenance model-provenance}
               (some? request-id) (assoc :request-id request-id))})]})
 
-(cp/defcommand :ontology record-claim-deltas
+(cp/defcommand :living-description record-claim-deltas
   "CC-1: record a consolidation's proposed claim deltas against a target's
-   claim set. Emits :ontology/claim-deltas-recorded.
+   claim set. Emits :living-description/claim-deltas-recorded.
 
    Appends under CAS on the claim-set version. The version IS the count of
    claim-delta events already recorded for this target, so the predicate
@@ -321,7 +322,7 @@
 
    1. The stale-refusal FACT — the spec's `ClaimDeltasRefused`. The
       handler compares the caller's version against the store's own count
-      first and emits `:ontology/claim-deltas-refused` (carrying BOTH
+      first and emits `:living-description/claim-deltas-refused` (carrying BOTH
       versions) instead of recording. The CAS stays as the authority for
       a consolidation that goes stale between that read and the append:
       that one still loses at the store with ::anom/conflict, and emits
@@ -331,7 +332,7 @@
    2. The evidence guard — the spec's `evidence_is_grounded` precondition
       (see `evidence-grounded?`), applied PER DELTA. A batch keeps its
       grounded deltas and drops only the ungrounded ones, each recorded
-      as `:ontology/promotion-evidence-excluded` and readable through
+      as `:living-description/promotion-evidence-excluded` and readable through
       `get-excluded-evidence`. Rejecting the whole batch (what the
       inert-seam version of this handler did) would be the same
       protection-induced starvation the `claim_exists` decision below
@@ -359,7 +360,7 @@
     (if (not= claim-set-version current-version)
       {:command-result/events
        [(es/->event
-          {:type :ontology/claim-deltas-refused
+          {:type :living-description/claim-deltas-refused
            :tags #{[:claim-target target-uuid]}
            :body (cond-> {:granularity granularity
                           :target-identifier target-identifier
@@ -379,7 +380,7 @@
             exclusion-events
             (mapv (fn [[delta verdict]]
                     (es/->event
-                      {:type :ontology/promotion-evidence-excluded
+                      {:type :living-description/promotion-evidence-excluded
                        :tags #{[:claim-target target-uuid]}
                        :body (cond-> {:granularity granularity
                                       :target-identifier target-identifier
@@ -396,7 +397,7 @@
           {:command-result/events exclusion-events}
           {:command-result/events
            (into [(es/->event
-                    {:type :ontology/claim-deltas-recorded
+                    {:type :living-description/claim-deltas-recorded
                      :tags #{[:claim-target target-uuid]}
                      :body (cond-> {:granularity granularity
                                     :target-identifier target-identifier
@@ -410,16 +411,16 @@
                              (assoc :request-id request-id))})]
                  exclusion-events)
            :command-result/cas
-           {:types #{:ontology/claim-deltas-recorded}
+           {:types (names/name-types :living-description/claim-deltas-recorded)
             :tags #{[:claim-target target-uuid]}
             :predicate-fn (fn [existing]
                             (= claim-set-version (count (into [] existing))))}})))))
 
-(cp/defcommand :ontology record-consolidation-failure
+(cp/defcommand :living-description record-consolidation-failure
   "CC-28, the spec's FailureIsVisible: record a reflection call that never
    answered — provider rejection, timeout, exhausted retries, unparseable
    output, caller interruption (SIO-4b). Emits
-   :ontology/description-consolidation-failed.
+   :living-description/consolidation-failed.
 
    ONE command per terminal attempt-set; :attempts carries the count. The
    consolidator dispatches it from BOTH reflection paths (claim and legacy
@@ -428,7 +429,7 @@
   [{{:keys [granularity target-identifier reason error attempts request-id]} :command}]
   {:command-result/events
    [(es/->event
-     {:type :ontology/description-consolidation-failed
+     {:type :living-description/consolidation-failed
       :tags #{[:description-target (logic/description-target-uuid granularity target-identifier)]}
       :body (cond-> {:granularity granularity
                      :target-identifier target-identifier
@@ -438,19 +439,19 @@
               (some? error) (assoc :error error)
               (some? request-id) (assoc :request-id request-id))})]})
 
-(cp/defcommand :ontology record-consolidation-skip
+(cp/defcommand :living-description record-consolidation-skip
   "PR-2 (EveryConsolidationRequestYieldsAnOutcome): record a deliberate
    non-write as a durable ANSWER — the budget gate's skip
    (:budget-exhausted, carrying the gate's two numbers) and the
    zero-proposal success (:no-operations-proposed, inspection ruling / spec
-   tend e8c15571). Emits :ontology/consolidation-skipped — its own event
+   tend e8c15571). Emits :living-description/consolidation-skipped — its own event
    type, deliberately NOT a failure record: FailuresConsumeBudget folds
    failure events into the hourly budget, and a budget skip that consumed
    no LLM attempt must not extend the very exhaustion that caused it."
   [{{:keys [target-type target-id reason budget recent-count request-id]} :command}]
   {:command-result/events
    [(es/->event
-     {:type :ontology/consolidation-skipped
+     {:type :living-description/consolidation-skipped
       :tags #{[:description-target (logic/stable-uuid-from
                                      (str (name target-type) ":" target-id))]}
       :body (cond-> {:target-type target-type
@@ -461,8 +462,8 @@
               (some? recent-count) (assoc :recent-count recent-count)
               (some? request-id) (assoc :request-id request-id))})]})
 
-(cp/defcommand :ontology request-consolidation
-  "Emit an :ontology/consolidation-requested event for the given target.
+(cp/defcommand :living-description request-consolidation
+  "Emit an :living-description/consolidation-requested event for the given target.
 
    Two paths:
 
@@ -500,7 +501,7 @@
                             (str (name target-type) ":" target-id
                                  ":crossing-" crossing-num))))
         event (es/->event
-                (cond-> {:type :ontology/consolidation-requested
+                (cond-> {:type :living-description/consolidation-requested
                          :tags (cond-> #{[:description-target target-uuid]}
                                  crossing-uuid (conj [:crossing crossing-uuid]))
                          :body {:target-type target-type
@@ -510,68 +511,68 @@
     (cond-> {:command-result/events [event]}
       threshold-driven?
       (assoc :command-result/cas
-             {:types #{:ontology/consolidation-requested}
+             {:types (names/name-types :living-description/consolidation-requested)
               :tags #{[:crossing crossing-uuid]}
               :predicate-fn (fn [existing] (empty? (into [] existing)))}))))
 
-(cp/defcommand :ontology set-consolidation-threshold
+(cp/defcommand :living-description set-consolidation-threshold
   "Set the consolidation threshold for a target-type. Emits
-   :ontology/consolidation-threshold-set; the threshold-config read-model
+   :living-description/consolidation-threshold-set; the threshold-config read-model
    projects this for runtime threshold lookup."
   [{{:keys [target-type threshold]} :command}]
   {:command-result/events
    [(es/->event
-     {:type :ontology/consolidation-threshold-set
+     {:type :living-description/consolidation-threshold-set
       :tags #{[:description-target (logic/stable-uuid-from
                                      (str "threshold:" (name target-type)))]}
       :body {:target-type target-type
              :threshold threshold
              :set-at (logic/now-str)}})]})
 
-(cp/defcommand :ontology set-consolidation-budget
+(cp/defcommand :living-description set-consolidation-budget
   "C-2a-3c: set the hourly consolidation budget for a target-type.
-   Emits :ontology/consolidation-budget-set; the budget-config read-model
+   Emits :living-description/consolidation-budget-set; the budget-config read-model
    projects this for runtime budget lookup. Default 100/hour applies
    when no override has been set."
   [{{:keys [target-type budget]} :command}]
   {:command-result/events
    [(es/->event
-     {:type :ontology/consolidation-budget-set
+     {:type :living-description/consolidation-budget-set
       :tags #{[:description-target (logic/stable-uuid-from
                                      (str "budget:" (name target-type)))]}
       :body {:target-type target-type
              :budget budget
              :set-at (logic/now-str)}})]})
 
-(cp/defcommand :ontology set-evidence-token-budget
+(cp/defcommand :living-description set-evidence-token-budget
   "PR-1 (ADR 0030): set the consolidator's evidence token budget — the
    predicted-prompt-token bound the newest-first evidence window selection
    respects (spec invariant BoundedReflectionEvidence). GLOBAL, not
-   per-target-type. Emits :ontology/evidence-token-budget-set; the
+   per-target-type. Emits :living-description/evidence-token-budget-set; the
    evidence-token-budget read-model projects it for runtime lookup. The
    DERIVED default (read-models/default-evidence-token-budget) applies when
    no override has been set."
   [{{:keys [budget-tokens]} :command}]
   {:command-result/events
    [(es/->event
-     {:type :ontology/evidence-token-budget-set
+     {:type :living-description/evidence-token-budget-set
       :tags #{[:description-target (logic/stable-uuid-from "evidence-token-budget-config")]}
       :body {:budget-tokens budget-tokens
              :set-at (logic/now-str)}})]})
 
-(cp/defcommand :ontology record-reflection-evidence-exclusion
+(cp/defcommand :living-description record-reflection-evidence-exclusion
   "PR-2 (ADR 0030, spec invariant BoundedReflectionEvidence): record that a
    consolidation's evidence window was CUT by the token budget. ONE compact
    summary event per consolidation-with-exclusions (see the event schema for
    the volume argument); the consolidator dispatches it only when the
    excluded half is non-empty, so a zero-exclusion consolidation emits
-   nothing. Emits :ontology/reflection-evidence-excluded."
+   nothing. Emits :living-description/reflection-evidence-excluded."
   [{{:keys [target-type target-id budget-tokens selected-count excluded-count
             predicted-prompt-tokens oldest-excluded-at newest-excluded-at
             request-id]} :command}]
   {:command-result/events
    [(es/->event
-     {:type :ontology/reflection-evidence-excluded
+     {:type :living-description/reflection-evidence-excluded
       :tags #{[:description-target (logic/stable-uuid-from
                                      (str (name target-type) ":" target-id))]}
       :body (cond-> {:target-type target-type
@@ -599,11 +600,11 @@
              :reindex-timer-minutes reindex-timer-minutes
              :set-at (logic/now-str)}})]})
 
-(cp/defcommand :ontology assign-task-class
+(cp/defcommand :classification assign-task-class
   "C-2c-2 + C-2d-2: record an auto-classification decision. Takes the
    result of `ontology/classify-task` plus the (source-sheet-id,
    source-tick-id, source-node-id) provenance triple and emits
-   :ontology/task-classified once per (source-sheet-id, source-tick-id)
+   :classification/task-classified once per (source-sheet-id, source-tick-id)
    occurrence. The classification machinery (classify-task) is pure and
    runs upstream in the executor wedge.
 
@@ -621,14 +622,14 @@
     :keys [event-store tenant-id]}]
   (let [existing (es/read event-store
                           {:tenant-id tenant-id
-                           :types #{:ontology/task-classified}
+                           :types (names/name-types :classification/task-classified)
                            :tags #{[:tick source-tick-id]}})]
     (if (logic/classification-assigned-for-occurrence?
          existing source-sheet-id source-tick-id)
       {:command-result/events []}
       {:command-result/events
        [(es/->event
-         {:type :ontology/task-classified
+         {:type :classification/task-classified
           :tags #{[:tick source-tick-id]
                   [:description-target assigned-tree-id]}
           :body (cond-> {:source-sheet-id source-sheet-id
@@ -671,7 +672,7 @@
         source-sheet-id source-tick-id source-node-id
         researcher-ownership-epoch)})))
 
-(cp/defcommand :ontology record-tree-class-occurrence
+(cp/defcommand :harvest record-tree-class-occurrence
   "RR-19: record the one recurrence fact for a classified researcher
    campaign after it reaches success, failure, or timeout. The closed schema
    excludes blocked, cancelled, and abandoned endings. Campaign identity is
@@ -687,11 +688,9 @@
   (let [existing (into []
                        (es/read event-store
                                 {:tenant-id tenant-id
-                                 :types #{:ontology/tree-class-occurrence-recorded
-                                          :ontology/task-classified
-                                          :sheet/tick-cancelled
-                                          :sheet/tree-tick-completed
-                                          :sheet/node-execution-completed}
+                                 :types (into (names/name-types :harvest/tree-class-occurrence-recorded
+                                                           :classification/task-classified)
+                                              #{:sheet/tick-cancelled :sheet/tree-tick-completed :sheet/node-execution-completed})
                                  :tags #{[:tick source-tick-id]}}))]
     (if-not (logic/occurrence-admissible?
              existing source-sheet-id source-tick-id source-node-id
@@ -699,7 +698,7 @@
       {:command-result/events []}
       {:command-result/events
        [(es/->event
-         {:type :ontology/tree-class-occurrence-recorded
+         {:type :harvest/tree-class-occurrence-recorded
           :tags #{[:tick source-tick-id]
                   [:node source-node-id]
                   [:description-target assigned-tree-id]}
@@ -715,9 +714,9 @@
         source-sheet-id source-tick-id source-node-id
         source-completion-event-id assigned-tree-id verdict)})))
 
-(cp/defcommand :ontology report-shape-coherence
+(cp/defcommand :harvest report-shape-coherence
   "RR-21 (rule ReportSuccessfulShapeCoherence): after EVERY
-   :ontology/tree-class-occurrence-recorded verdict (no threshold — this is
+   :harvest/tree-class-occurrence-recorded verdict (no threshold — this is
    not the harvest gate), record the class's winning-shape coherence measure
    durably: distinct successful terminal shapes divided by successful
    campaigns, one winning shape per successful campaign (the LAST
@@ -748,7 +747,7 @@
   (let [existing (into []
                        (es/read event-store
                                 {:tenant-id tenant-id
-                                 :types #{:ontology/shape-coherence-reported}
+                                 :types (names/name-types :harvest/shape-coherence-reported)
                                  :tags #{[:tick source-tick-id]}}))]
     (if (logic/shape-coherence-reported? existing tree-class source-sheet-id source-tick-id)
       {:command-result/events []}
@@ -760,7 +759,7 @@
              ctx tree-class logic/default-harvest-config source-occurrence-event-id)]
         {:command-result/events
          [(es/->event
-           {:type :ontology/shape-coherence-reported
+           {:type :harvest/shape-coherence-reported
             :tags #{[:tick source-tick-id] [:description-target tree-class]}
             :body {:tree-class tree-class
                    :source-sheet-id source-sheet-id
@@ -777,7 +776,7 @@
          :command-result/cas
          (logic/shape-coherence-report-cas tree-class source-sheet-id source-tick-id)}))))
 
-(cp/defcommand :ontology record-task-classification-deferral
+(cp/defcommand :classification record-task-classification-deferral
   "CC-23, the spec's DeferralIsVisible: record a classification that
    DEFERRED on an axis. On the fitness axes (:colbert-fallback,
    :timeout-fallback) the semantic reranker fell back, fitness is unknown,
@@ -786,18 +785,18 @@
    structural assignment STANDS and this deferral rides beside it for the
    same occurrence — at most once per occurrence (a retried tick emits
    nothing new). 'Uncertain' and 'nothing happened' are different facts;
-   counting :ontology/task-classification-deferred events PARTITIONED BY
+   counting :classification/task-classification-deferred events PARTITIONED BY
    :fallback-source is the per-axis deferral rate, never an inference from
-   missing :ontology/task-classified events and never a count that mixes
+   missing :classification/task-classified events and never a count that mixes
    the axes.
 
    ONE command per deferred axis, dispatched by the classify CALL SITE (the
    C-2c-2 wedge) — the classify fn itself stays a pure decision fn. A
    fitness-axis deferral structurally cannot ride
-   :ontology/assign-task-class (it REQUIRES an :assigned-tree-id), which is
+   :classification/assign-task-class (it REQUIRES an :assigned-tree-id), which is
    why this is its own command + event.
 
-   The [:tick source-tick-id] tag mirrors :ontology/task-classified so a
+   The [:tick source-tick-id] tag mirrors :classification/task-classified so a
    tick's outcome is one tag-query away — a tick may carry an assignment
    AND a domain-axis deferral."
   [{{:keys [source-sheet-id source-tick-id source-node-id
@@ -808,14 +807,14 @@
            (logic/domain-deferral-recorded-for-occurrence?
             (into [] (es/read event-store
                               {:tenant-id tenant-id
-                               :types #{:ontology/task-classification-deferred}
+                               :types (names/name-types :classification/task-classification-deferred)
                                :tags #{[:tick source-tick-id]}}))
             source-sheet-id source-tick-id))
     {:command-result/events []}
   (cond->
    {:command-result/events
     [(es/->event
-     {:type :ontology/task-classification-deferred
+     {:type :classification/task-classification-deferred
       :tags #{[:tick source-tick-id]}
       :body (cond-> {:source-sheet-id source-sheet-id
                      :source-tick-id source-tick-id
@@ -833,7 +832,7 @@
           (logic/active-researcher-classification-cas
            source-tick-id source-node-id researcher-ownership-epoch)))))
 
-(cp/defcommand :ontology mint-behavioral-subtree
+(cp/defcommand :classification mint-behavioral-subtree
   "R05c: mint a new behavioral-subtree concept. Returns two events:
    the provenance-tagged audit-trail event and the standard
    tree-description-updated event the R05a processor projects into the
@@ -872,7 +871,7 @@
     (cond->
      {:command-result/events
        [(es/->event
-          {:type :ontology/behavioral-subtree-minted
+          {:type :classification/behavioral-subtree-minted
            :tags (cond-> #{[:behavioral-subtree-minted target-id]}
                    harvest-crossing (conj [:harvested-tree-class harvest-crossing])
                    logical-action-tag (conj logical-action-tag))
@@ -892,7 +891,7 @@
                    harvested-from-tree-class (assoc :harvested-from-tree-class
                                                     harvested-from-tree-class))})
         (es/->event
-          {:type :ontology/tree-description-updated
+          {:type :living-description/tree-description-updated
            :tags #{[:description-target target-id]}
            :body {:target-type :tree-fingerprint
                   :target-id target-id
@@ -900,19 +899,19 @@
                   :recorded-at minted-at}})]}
      harvest-crossing
      (assoc :command-result/cas
-            {:types #{:ontology/behavioral-subtree-minted}
+            {:types (names/name-types :classification/behavioral-subtree-minted)
              :tags #{[:harvested-tree-class harvest-crossing]}
              :predicate-fn logic/no-events?})
 
      logical-action-tag
      (assoc :command-result/cas
-            {:types #{:ontology/behavioral-subtree-minted}
+            {:types (names/name-types :classification/behavioral-subtree-minted)
              :tags #{logical-action-tag}
              :predicate-fn logic/no-events?}))))
 
 (cp/defcommand :ontology mark-mint-reindex-forced
   "RR-24: durable at-most-once marker recording that the forced ColBERT
-   reindex triggered by one specific :ontology/behavioral-subtree-minted
+   reindex triggered by one specific :classification/behavioral-subtree-minted
    event id has already run. CAS'd on that event id so a redelivered
    trigger conflicts and the caller skips the (expensive) rebuild instead
    of re-paying it."
@@ -927,3 +926,25 @@
     :tags #{(logic/mint-reindex-forced-tag minted-event-id)}
     :predicate-fn logic/no-events?}})
 
+
+;; --- Legacy command names ---
+
+(defn register-legacy-command-aliases!
+  "Every command above is registered under the name of the mechanism that owns
+   it. orc-sessions and any stored caller still send the earlier :ontology/*
+   names, so register each mapped legacy command name against the SAME handler
+   as its new name. The legacy command schemas are registered from the same
+   alias table (interface/schemas.clj), and a legacy command emits the new
+   event names. Idempotent."
+  []
+  (let [registry (cp/global-command-registry)]
+    (doseq [[legacy current] (:commands names/name-aliases)
+            :let [entry (get registry current)]]
+      (assert entry (str current " must be registered before its alias " legacy))
+      (cp/register-command! legacy
+                            (:handler-fn entry)
+                            (into {}
+                                  (remove (fn [[k _]] (= "definition" (namespace k))))
+                                  (dissoc entry :handler-fn))))))
+
+(register-legacy-command-aliases!)

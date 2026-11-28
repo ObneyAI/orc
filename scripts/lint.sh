@@ -19,3 +19,4 @@ bb scripts/lint_logic_files.bb
 bb scripts/lint_grain_logic.bb
 bb scripts/lint_read_model_versions.bb
 bb scripts/lint_no_any_schemas.bb
+bb scripts/lint_legacy_ontology_names.bb

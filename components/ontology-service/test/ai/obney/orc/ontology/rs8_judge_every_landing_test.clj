@@ -186,7 +186,7 @@
 
 
 (defn- mint-command [parent-id child-id label]
-  {:command/name :ontology/mint-domain-child
+  {:command/name :classification/mint-domain-child
    :command/id (random-uuid)
    :command/timestamp (time/now)
    :parent-tree-id parent-id
@@ -205,7 +205,7 @@
                             :types #{:ontology/concept-created}}))))
 
 (defn- assign-command [result]
-  (merge {:command/name :ontology/assign-task-class
+  (merge {:command/name :classification/assign-task-class
           :command/id (random-uuid)
           :command/timestamp (time/now)
           :source-sheet-id (random-uuid)
@@ -243,7 +243,7 @@
                          :threshold 0.7}))
               cmd-result (dispatch! ctx (assign-command result))
               events (:command-result/events cmd-result)
-              classified-ev (some #(when (= :ontology/task-classified (:event/type %)) %) events)]
+              classified-ev (some #(when (= :classification/task-classified (:event/type %)) %) events)]
           (is (= 1 (count @merge-calls))
               "the exact-label landing is now JUDGED — this is the core CV-D flip")
           (is (= family-id (:proposed (first @merge-calls)))

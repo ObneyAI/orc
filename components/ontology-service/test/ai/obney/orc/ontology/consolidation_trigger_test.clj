@@ -1,6 +1,6 @@
 (ns ai.obney.orc.ontology.consolidation-trigger-test
   "Tests for C-2a-3a: threshold-tracking processor + the
-   :ontology/consolidation-requested event + on-demand command.
+   :living-description/consolidation-requested event + on-demand command.
 
    This sub-slice ships ONLY the trigger plumbing — no LLM call, no
    :*-description-updated emission. The LLM reflection step lands in
@@ -85,23 +85,23 @@
 
 
 (deftest consolidation-requested-event-schema-validates
-  (testing "A well-formed :ontology/consolidation-requested event passes its schema"
+  (testing "A well-formed :living-description/consolidation-requested event passes its schema"
     (let [event {:target-type :node-type
                  :target-id :llm
                  :on-demand? false
                  :requested-at "2026-05-26T00:00:00Z"}
-          schema (get @schema-util/registry* :ontology/consolidation-requested)]
+          schema (get @schema-util/registry* :living-description/consolidation-requested)]
       (is (some? schema)
-          ":ontology/consolidation-requested schema should be registered")
+          ":living-description/consolidation-requested schema should be registered")
       (is (m/validate schema event)
           (str "Event should validate. Explanation: "
                (when schema (pr-str (m/explain schema event))))))))
 
 
 (deftest request-consolidation-command-emits-event
-  (testing "Dispatching :ontology/request-consolidation emits :ontology/consolidation-requested with on-demand? true"
+  (testing "Dispatching :living-description/request-consolidation emits :living-description/consolidation-requested with on-demand? true"
     (with-test-ctx [ctx]
-      (let [cmd {:command/name :ontology/request-consolidation
+      (let [cmd {:command/name :living-description/request-consolidation
                  :command/id (random-uuid)
                  :command/timestamp (time/now)
                  :target-type :node-type
@@ -109,8 +109,8 @@
                  :on-demand? true}
             result (cp/process-command (assoc ctx :command cmd))
             event (first (:command-result/events result))]
-        (is (= :ontology/consolidation-requested (:event/type event))
-            "Event type is :ontology/consolidation-requested")
+        (is (= :living-description/consolidation-requested (:event/type event))
+            "Event type is :living-description/consolidation-requested")
         (is (= :node-type (:target-type event))
             "Event carries target-type")
         (is (= :llm (:target-id event))
@@ -128,11 +128,11 @@
           "Default threshold is 10 for unset target-types"))))
 
 (deftest set-consolidation-threshold-command-updates-config
-  (testing "After :ontology/set-consolidation-threshold sets node-type → 5, get-consolidation-threshold returns 5"
+  (testing "After :living-description/set-consolidation-threshold sets node-type → 5, get-consolidation-threshold returns 5"
     (with-test-ctx [ctx]
       (cp/process-command
         (assoc ctx :command
-               {:command/name :ontology/set-consolidation-threshold
+               {:command/name :living-description/set-consolidation-threshold
                 :command/id (random-uuid)
                 :command/timestamp (time/now)
                 :target-type :node-type
@@ -196,7 +196,7 @@
             "Counter ticks once per rlm-tree-execution-completed with matching fingerprint")))))
 
 (deftest delta-counter-resets-on-consolidation-requested
-  (testing "After a :ontology/consolidation-requested lands, the target's counter is reset to 0"
+  (testing "After a :living-description/consolidation-requested lands, the target's counter is reset to 0"
     (with-test-ctx [ctx]
       (let [sheet-id (random-uuid)
             tick-id  (random-uuid)]
@@ -208,7 +208,7 @@
             "Pre-reset counter is 3")
         (cp/process-command
           (assoc ctx :command
-                 {:command/name :ontology/request-consolidation
+                 {:command/name :living-description/request-consolidation
                   :command/id (random-uuid)
                   :command/timestamp (time/now)
                   :target-type :node-type
@@ -221,14 +221,14 @@
 
 (defn- count-consolidation-requested-events [ctx target-type target-id]
   (->> (into [] (es/read (:event-store ctx)
-                          {:types #{:ontology/consolidation-requested}
+                          {:types #{:living-description/consolidation-requested}
                            :tenant-id (:tenant-id ctx)}))
        (filter #(and (= target-type (:target-type %))
                      (= target-id   (:target-id %))))
        count))
 
 (deftest threshold-processor-fires-at-default-10
-  (testing "After 10 node-execution-completed events for :llm, one :ontology/consolidation-requested fires"
+  (testing "After 10 node-execution-completed events for :llm, one :living-description/consolidation-requested fires"
     (with-test-ctx [ctx]
       (let [sheet-id (random-uuid)
             tick-id  (random-uuid)]
@@ -246,7 +246,7 @@
     (with-test-ctx [ctx]
       (cp/process-command
         (assoc ctx :command
-               {:command/name :ontology/set-consolidation-threshold
+               {:command/name :living-description/set-consolidation-threshold
                 :command/id (random-uuid)
                 :command/timestamp (time/now)
                 :target-type :tree-fingerprint
@@ -286,7 +286,7 @@
 
         (cp/process-command
           (assoc ctx :command
-                 {:command/name :ontology/request-consolidation
+                 {:command/name :living-description/request-consolidation
                   :command/id (random-uuid)
                   :command/timestamp (time/now)
                   :target-type :node-type
@@ -302,7 +302,7 @@
 (defn- assign-task-class! [ctx assigned-tree-id]
   (cp/process-command
     (assoc ctx :command
-           {:command/name :ontology/assign-task-class
+           {:command/name :classification/assign-task-class
             :command/id (random-uuid)
             :command/timestamp (time/now)
             :source-sheet-id (random-uuid)
@@ -349,7 +349,7 @@
     (with-test-ctx [ctx]
       (cp/process-command
         (assoc ctx :command
-               {:command/name :ontology/set-consolidation-threshold
+               {:command/name :living-description/set-consolidation-threshold
                 :command/id (random-uuid)
                 :command/timestamp (time/now)
                 :target-type :tree-class

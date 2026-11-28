@@ -69,7 +69,7 @@
                 inputs (:inputs @captured)
                 module (:module @captured)
                 audits (into []
-                             (comp (filter #(= :ontology/behavioral-subtree-minted
+                             (comp (filter #(= :classification/behavioral-subtree-minted
                                                (:event/type %)))
                                    (filter #(= "det-e2e-163-evidence-reconciliation"
                                                (:name %))))
@@ -117,4 +117,4 @@
            clojure.lang.ExceptionInfo
            #"mint-behavior.*schema.*name.*body.*parent-behavior"
            (#'service-logic/registered-mint-behavior-contract
-            {:ontology/mint-behavioral-subtree identity}))))))
+            {:classification/mint-behavioral-subtree identity}))))))

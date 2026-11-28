@@ -66,7 +66,7 @@
   (into []
         (es/read (:event-store ctx)
                  {:tenant-id (:tenant-id ctx)
-                  :types #{:ontology/tree-class-occurrence-recorded}
+                  :types #{:harvest/tree-class-occurrence-recorded}
                   :tags #{[:tick tick-id]}})))
 
 (defn- append-source-event! [ctx type body]
@@ -80,7 +80,7 @@
 (defn- assign-class! [ctx sheet-id tick-id node-id class-id]
   (cp/process-command
    (assoc ctx :command
-          {:command/name :ontology/assign-task-class
+          {:command/name :classification/assign-task-class
            :command/id (random-uuid)
            :command/timestamp (time/now)
            :source-sheet-id sheet-id
@@ -114,7 +114,7 @@
         (append-terminal-completion! ctx sheet-id tick-id node-id verdict)]
     (cp/process-command
      (assoc ctx :command
-            {:command/name :ontology/record-tree-class-occurrence
+            {:command/name :harvest/record-tree-class-occurrence
              :command/id (random-uuid)
              :command/timestamp (time/now)
              :source-sheet-id sheet-id
@@ -134,7 +134,7 @@
             result
             (cp/process-command
              (assoc ctx :command
-                    {:command/name :ontology/record-tree-class-occurrence
+                    {:command/name :harvest/record-tree-class-occurrence
                      :command/id (random-uuid)
                      :command/timestamp (time/now)
                      :source-sheet-id sheet-id
@@ -159,7 +159,7 @@
                             (assign-class! ctx sheet-id tick-id node-id class-id)
                             (append-terminal-completion!
                              ctx sheet-id tick-id node-id :success))
-            base {:command/name :ontology/record-tree-class-occurrence
+            base {:command/name :harvest/record-tree-class-occurrence
                   :command/timestamp (time/now)
                   :source-sheet-id sheet-id
                   :source-tick-id tick-id
@@ -277,9 +277,9 @@
               :assigned-tree-id (random-uuid)
               :verdict :failure}
         command-schema (get @schema-util/registry*
-                            :ontology/record-tree-class-occurrence)
+                            :harvest/record-tree-class-occurrence)
         event-schema (get @schema-util/registry*
-                          :ontology/tree-class-occurrence-recorded)]
+                          :harvest/tree-class-occurrence-recorded)]
     (is (some? command-schema))
     (is (some? event-schema))
     (is (m/validate command-schema body))
@@ -330,7 +330,7 @@
           both-pre-reads (CountDownLatch. 2)
           original-read es/read
           command (fn [[completion-id verdict]]
-                    {:command/name :ontology/record-tree-class-occurrence
+                    {:command/name :harvest/record-tree-class-occurrence
                      :command/id (random-uuid)
                      :command/timestamp (time/now)
                      :source-sheet-id sheet-id
@@ -344,7 +344,7 @@
                         (fn [event-store query]
                           (let [result (original-read event-store query)]
                             (if (and (contains? (:types query)
-                                                :ontology/tree-class-occurrence-recorded)
+                                                :harvest/tree-class-occurrence-recorded)
                                      (= #{[:tick tick-id]} (:tags query)))
                               (let [snapshot (into [] result)]
                                 (.countDown both-pre-reads)
@@ -361,7 +361,7 @@
           events (into []
                        (original-read (:event-store ctx)
                                       {:tenant-id (:tenant-id ctx)
-                                       :types #{:ontology/tree-class-occurrence-recorded}
+                                       :types #{:harvest/tree-class-occurrence-recorded}
                                        :tags #{[:tick tick-id]}}))]
       (is (not-any? #{::timeout} results))
       (is (= 1 (count (remove :cognitect.anomalies/category results))))
@@ -382,7 +382,7 @@
             class-id (random-uuid)]
         (cp/process-command
          (assoc ctx :command
-                {:command/name :ontology/assign-task-class
+                {:command/name :classification/assign-task-class
                  :command/id (random-uuid)
                  :command/timestamp (time/now)
                  :source-sheet-id sheet-id
@@ -417,7 +417,7 @@
             class-id (random-uuid)]
         (cp/process-command
          (assoc ctx :command
-                {:command/name :ontology/assign-task-class
+                {:command/name :classification/assign-task-class
                  :command/id (random-uuid)
                  :command/timestamp (time/now)
                  :source-sheet-id sheet-id
@@ -447,7 +447,7 @@
               class-id (random-uuid)]
           (cp/process-command
            (assoc ctx :command
-                  {:command/name :ontology/assign-task-class
+                  {:command/name :classification/assign-task-class
                    :command/id (random-uuid)
                    :command/timestamp (time/now)
                    :source-sheet-id sheet-id
@@ -484,7 +484,7 @@
             class-id (random-uuid)]
         (cp/process-command
          (assoc ctx :command
-                {:command/name :ontology/assign-task-class
+                {:command/name :classification/assign-task-class
                  :command/id (random-uuid)
                  :command/timestamp (time/now)
                  :source-sheet-id sheet-id
@@ -534,7 +534,7 @@
               "processor: a success delivered after the campaign blocked is not a verdict")
           (let [result (cp/process-command
                         (assoc ctx :command
-                               {:command/name :ontology/record-tree-class-occurrence
+                               {:command/name :harvest/record-tree-class-occurrence
                                 :command/id (random-uuid)
                                 :command/timestamp (time/now)
                                 :source-sheet-id sheet-id
@@ -556,7 +556,7 @@
               stray-id (append-terminal-completion! ctx sheet-id tick-id node-id :failure)]
           (cp/process-command
            (assoc ctx :command
-                  {:command/name :ontology/record-tree-class-occurrence
+                  {:command/name :harvest/record-tree-class-occurrence
                    :command/id (random-uuid)
                    :command/timestamp (time/now)
                    :source-sheet-id sheet-id
@@ -569,7 +569,7 @@
               "the stray second completion is not the campaign's verdict even when it is named first")
           (cp/process-command
            (assoc ctx :command
-                  {:command/name :ontology/record-tree-class-occurrence
+                  {:command/name :harvest/record-tree-class-occurrence
                    :command/id (random-uuid)
                    :command/timestamp (time/now)
                    :source-sheet-id sheet-id
@@ -591,7 +591,7 @@
           class-id (random-uuid)]
       (cp/process-command
        (assoc ctx :command
-              {:command/name :ontology/assign-task-class
+              {:command/name :classification/assign-task-class
                :command/id (random-uuid)
                :command/timestamp (time/now)
                :source-sheet-id sheet-id
@@ -623,7 +623,7 @@
       (let [events (concat
                     (into [] (es/read (:event-store ctx)
                                       {:tenant-id (:tenant-id ctx)
-                                       :types #{:ontology/task-classified}}))
+                                       :types #{:classification/task-classified}}))
                     (occurrence-events ctx tick-id))]
         (is (= 1 (get-in (logic/consolidation-delta-counters {} events)
                          [:tree-class class-id :total]))
@@ -643,7 +643,7 @@
               (map-indexed vector facts)]
         (cp/process-command
          (assoc ctx :command
-                {:command/name :ontology/assign-task-class
+                {:command/name :classification/assign-task-class
                  :command/id (random-uuid)
                  :command/timestamp (time/now)
                  :source-sheet-id sheet-id
@@ -689,7 +689,7 @@
                      observations))
             "cancelled and abandoned completed iteration evidence survives for later reflection")
         (is (= 1
-               (count (filter #(= :ontology/tree-class-occurrence-recorded
+               (count (filter #(= :harvest/tree-class-occurrence-recorded
                                   (:event/type %))
                               (into []
                                     (es/read (:event-store ctx)

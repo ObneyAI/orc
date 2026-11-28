@@ -7,6 +7,7 @@
    - Success Ontology: What makes things work (StructuralPatterns, InstructionPatterns)
    - Problem Domain: What types of problems exist (Classification, InformationRetrieval)"
   (:require [ai.obney.ontology.interface]
+            [ai.obney.orc.orc-service.interface :as names]
             [ai.obney.grain.schema-util.interface :refer [defschemas]]))
 
 ;; =============================================================================
@@ -511,7 +512,9 @@
 ;; =============================================================================
 
 (defschemas events
-  {
+  (names/with-legacy-aliases
+   :events
+   {
 
    ;; -------------------------------------------------------------------------
    ;; Legacy Tree Profile Events
@@ -602,7 +605,7 @@
    ;; C-2 Living Description Events
    ;; -------------------------------------------------------------------------
 
-   :ontology/node-type-description-updated
+   :living-description/node-type-description-updated
    [:map
     [:target-type [:= :node-type]]
     [:target-id :keyword]
@@ -614,7 +617,7 @@
     [:request-id {:optional true} :uuid]
     [:recorded-at :string]]
 
-   :ontology/node-instance-description-updated
+   :living-description/node-instance-description-updated
    [:map
     [:target-type [:= :node-instance]]
     [:target-id node-instance-target]
@@ -626,7 +629,7 @@
     [:request-id {:optional true} :uuid]
     [:recorded-at :string]]
 
-   :ontology/tree-description-updated
+   :living-description/tree-description-updated
    [:map
     [:target-type [:enum :tree-fingerprint :tree-class]]
     [:target-id [:or :string :uuid]]
@@ -638,7 +641,7 @@
     [:request-id {:optional true} :uuid]
     [:recorded-at :string]]
 
-   :ontology/task-classified
+   :classification/task-classified
    [:map
     [:source-sheet-id   :uuid]
     [:source-tick-id    :uuid]
@@ -666,7 +669,7 @@
     [:domain-selection {:optional true} domain-selection]
     [:merge-verdict {:optional true} merge-verdict]]
 
-   :ontology/tree-class-occurrence-recorded
+   :harvest/tree-class-occurrence-recorded
    [:map
     [:source-sheet-id :uuid]
     [:source-tick-id :uuid]
@@ -676,7 +679,7 @@
     [:verdict [:enum :success :failure :timeout]]
     [:recorded-at :string]]
 
-   :ontology/shape-coherence-reported
+   :harvest/shape-coherence-reported
    [:map
     [:tree-class :uuid]
     [:source-sheet-id :uuid]
@@ -691,7 +694,7 @@
     [:maximum-shape-ratio number?]
     [:recorded-at :string]]
 
-   :ontology/task-classification-deferred
+   :classification/task-classification-deferred
    [:map
     [:source-sheet-id   :uuid]
     [:source-tick-id    :uuid]
@@ -703,7 +706,7 @@
     [:researcher-ownership-epoch {:optional true} [:and :int [:>= 1]]]
     [:classification-context {:optional true} :map]]
 
-   :ontology/domain-child-minted
+   :classification/domain-child-minted
    [:map
     [:parent-tree-id [:or :uuid :string]]
     [:child-tree-id  :uuid]
@@ -713,7 +716,7 @@
     [:source-tick-id  {:optional true} :uuid]
     [:source-node-id  {:optional true} :uuid]]
 
-   :ontology/behavioral-subtree-minted
+   :classification/behavioral-subtree-minted
    [:map
     [:target-id          :uuid]
     [:name               :string]
@@ -734,7 +737,7 @@
     [:minted-event-id :uuid]
     [:forced-at        :string]]
 
-   :ontology/claim-deltas-recorded
+   :living-description/claim-deltas-recorded
    [:map
     [:granularity          description-granularity]
     [:target-identifier    [:or :string :uuid]]
@@ -748,7 +751,7 @@
     [:request-id           {:optional true} :uuid]
     [:recorded-at          :string]]
 
-   :ontology/promotion-evidence-excluded
+   :living-description/promotion-evidence-excluded
    [:map
     [:granularity       description-granularity]
     [:target-identifier [:or :string :uuid]]
@@ -763,7 +766,7 @@
     [:request-id        {:optional true} :uuid]
     [:excluded-at       :string]]
 
-   :ontology/claim-deltas-refused
+   :living-description/claim-deltas-refused
    [:map
     [:granularity       description-granularity]
     [:target-identifier [:or :string :uuid]]
@@ -774,7 +777,7 @@
     [:request-id        {:optional true} :uuid]
     [:refused-at        :string]]
 
-   :ontology/description-consolidation-failed
+   :living-description/consolidation-failed
    [:map
     [:granularity        description-granularity]
     [:target-identifier  consolidation-target-identifier]
@@ -812,14 +815,14 @@
     [:reason          :keyword]
     [:detected-at     :string]]
 
-   :ontology/consolidation-requested
+   :living-description/consolidation-requested
    [:map
     [:target-type [:enum :node-type :node-instance :tree-fingerprint :tree-class]]
     [:target-id [:or :keyword [:tuple :uuid :uuid] :string :uuid]]
     [:on-demand? :boolean]
     [:requested-at :string]]
 
-   :ontology/consolidation-skipped
+   :living-description/consolidation-skipped
    [:map
     [:target-type [:enum :node-type :node-instance :tree-fingerprint :tree-class]]
     [:target-id [:or :keyword [:tuple :uuid :uuid] :string :uuid]]
@@ -829,24 +832,24 @@
     [:request-id {:optional true} :uuid]
     [:skipped-at :string]]
 
-   :ontology/consolidation-threshold-set
+   :living-description/consolidation-threshold-set
    [:map
     [:target-type [:enum :node-type :node-instance :tree-fingerprint :tree-class]]
     [:threshold :int]
     [:set-at :string]]
 
-   :ontology/consolidation-budget-set
+   :living-description/consolidation-budget-set
    [:map
     [:target-type [:enum :node-type :node-instance :tree-fingerprint :tree-class]]
     [:budget :int]
     [:set-at :string]]
 
-   :ontology/evidence-token-budget-set
+   :living-description/evidence-token-budget-set
    [:map
     [:budget-tokens :int]
     [:set-at :string]]
 
-   :ontology/reflection-evidence-excluded
+   :living-description/reflection-evidence-excluded
    [:map
     [:target-type [:enum :node-type :node-instance :tree-fingerprint :tree-class]]
     [:target-id [:or :keyword [:tuple :uuid :uuid] :string :uuid]]
@@ -958,47 +961,49 @@
     [:pattern-type [:enum :navigation :search :extraction :bot-bypass :pagination]]
     [:pattern-data [:map-of :keyword evidence-value]]
     [:confidence :double]
-    [:learned-at :string]]})
+    [:learned-at :string]]}))
 
 ;; =============================================================================
 ;; Command Schemas
 ;; =============================================================================
 
 (defschemas commands
-  {
+  (names/with-legacy-aliases
+   :commands
+   {
    ;; -------------------------------------------------------------------------
    ;; C-2 Living Description Commands
    ;; -------------------------------------------------------------------------
 
-   :ontology/record-node-type-description
+   :living-description/record-node-type-description
    [:map
     [:target-id :keyword]
     [:body description-body]
     [:model-provenance {:optional true} [:maybe :map]]
     [:request-id {:optional true} :uuid]]
 
-   :ontology/record-node-instance-description
+   :living-description/record-node-instance-description
    [:map
     [:target-id node-instance-target]
     [:body description-body]
     [:model-provenance {:optional true} [:maybe :map]]
     [:request-id {:optional true} :uuid]]
 
-   :ontology/record-tree-description
+   :living-description/record-tree-description
    [:map
     [:target-id [:or :string :uuid]]
     [:body description-body]
     [:model-provenance {:optional true} [:maybe :map]]
     [:request-id {:optional true} :uuid]]
 
-   :ontology/record-tree-class-description
+   :living-description/record-tree-class-description
    [:map
     [:target-id [:or :string :uuid]]
     [:body description-body]
     [:model-provenance {:optional true} [:maybe :map]]
     [:request-id {:optional true} :uuid]]
 
-   :ontology/record-claim-deltas
+   :living-description/record-claim-deltas
    [:map
     [:granularity          description-granularity]
     [:target-identifier    [:or :string :uuid]]
@@ -1008,7 +1013,7 @@
     [:model-provenance     {:optional true} [:maybe :map]]
     [:request-id           {:optional true} :uuid]]
 
-   :ontology/record-consolidation-failure
+   :living-description/record-consolidation-failure
    [:map
     [:granularity       description-granularity]
     [:target-identifier consolidation-target-identifier]
@@ -1017,7 +1022,7 @@
     [:attempts          :int]
     [:request-id        {:optional true} :uuid]]
 
-   :ontology/record-consolidation-skip
+   :living-description/record-consolidation-skip
    [:map
     [:target-type [:enum :node-type :node-instance :tree-fingerprint :tree-class]]
     [:target-id [:or :keyword [:tuple :uuid :uuid] :string :uuid]]
@@ -1026,7 +1031,7 @@
     [:recent-count {:optional true} :int]
     [:request-id {:optional true} :uuid]]
 
-   :ontology/assign-task-class
+   :classification/assign-task-class
    [:map
     [:source-sheet-id   :uuid]
     [:source-tick-id    :uuid]
@@ -1053,7 +1058,7 @@
     [:domain-selection {:optional true} domain-selection]
     [:merge-verdict {:optional true} merge-verdict]]
 
-   :ontology/record-tree-class-occurrence
+   :harvest/record-tree-class-occurrence
    [:map
     [:source-sheet-id :uuid]
     [:source-tick-id :uuid]
@@ -1062,14 +1067,14 @@
     [:assigned-tree-id :uuid]
     [:verdict [:enum :success :failure :timeout]]]
 
-   :ontology/report-shape-coherence
+   :harvest/report-shape-coherence
    [:map
     [:tree-class :uuid]
     [:source-sheet-id :uuid]
     [:source-tick-id :uuid]
     [:source-occurrence-event-id :uuid]]
 
-   :ontology/record-task-classification-deferral
+   :classification/record-task-classification-deferral
    [:map
     [:source-sheet-id   :uuid]
     [:source-tick-id    :uuid]
@@ -1080,7 +1085,7 @@
     [:researcher-ownership-epoch {:optional true} [:and :int [:>= 1]]]
     [:classification-context {:optional true} :map]]
 
-   :ontology/mint-domain-child
+   :classification/mint-domain-child
    [:map
     [:parent-tree-id [:or :uuid :string]]
     [:child-tree-id  :uuid]
@@ -1090,7 +1095,7 @@
     [:source-node-id  {:optional true} :uuid]
     [:birth-description {:optional true} [:maybe :string]]]
 
-   :ontology/mint-behavioral-subtree
+   :classification/mint-behavioral-subtree
    [:map
     [:name               :string]
     [:body               description-body]
@@ -1109,27 +1114,27 @@
    [:map
     [:minted-event-id :uuid]]
 
-   :ontology/request-consolidation
+   :living-description/request-consolidation
    [:map
     [:target-type [:enum :node-type :node-instance :tree-fingerprint :tree-class]]
     [:target-id [:or :keyword [:tuple :uuid :uuid] :string :uuid]]
     [:on-demand? {:optional true} :boolean]]
 
-   :ontology/set-consolidation-threshold
+   :living-description/set-consolidation-threshold
    [:map
     [:target-type [:enum :node-type :node-instance :tree-fingerprint :tree-class]]
     [:threshold :int]]
 
-   :ontology/set-consolidation-budget
+   :living-description/set-consolidation-budget
    [:map
     [:target-type [:enum :node-type :node-instance :tree-fingerprint :tree-class]]
     [:budget :int]]
 
-   :ontology/set-evidence-token-budget
+   :living-description/set-evidence-token-budget
    [:map
     [:budget-tokens :int]]
 
-   :ontology/record-reflection-evidence-exclusion
+   :living-description/record-reflection-evidence-exclusion
    [:map
     [:target-type [:enum :node-type :node-instance :tree-fingerprint :tree-class]]
     [:target-id [:or :keyword [:tuple :uuid :uuid] :string :uuid]]
@@ -1164,7 +1169,7 @@
     [:ontology-ids {:optional true} [:or [:sequential :uuid] [:set :uuid]]]
     [:scope {:optional true} ontology-scope]
     [:uris {:optional true} [:vector :string]]
-    [:fields {:optional true} [:set [:enum :label :description :indicators :triggers]]]]})
+    [:fields {:optional true} [:set [:enum :label :description :indicators :triggers]]]]}))
 
 ;; =============================================================================
 ;; Query Schemas
@@ -1364,19 +1369,21 @@
 ;; =============================================================================
 
 (defschemas read-models
-  {
+  (names/with-legacy-aliases
+   :schemas
+   {
 
    ;; -------------------------------------------------------------------------
    ;; Original ORC Optimization Read Models
    ;; -------------------------------------------------------------------------
 
-   :ontology/claim claim
+   :living-description/claim claim
 
-   :ontology/claim-retirement claim-retirement
+   :living-description/claim-retirement claim-retirement
 
    :ontology/embedding-config
    [:map-of ontology-scope
     [:map
      [:model-id :string]
      [:dimensions :int]
-     [:configured-at :string]]]})
+     [:configured-at :string]]]}))

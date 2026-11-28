@@ -334,7 +334,7 @@
            ctx
            {:command/id (random-uuid)
             :command/timestamp (time/now)
-            :command/name :ontology/assign-task-class
+            :command/name :classification/assign-task-class
             :source-sheet-id sheet-id
             :source-tick-id tick-id
             :source-node-id researcher-id
@@ -405,7 +405,7 @@
                                   (= 1 (:ownership-epoch %)))
                             tenant-events)
                     classifications
-                    (filter #(and (= :ontology/task-classified (:event/type %))
+                    (filter #(and (= :classification/task-classified (:event/type %))
                                   (= tick-id (:source-tick-id %)))
                             tenant-events)]
                 (is (= :success (:status result)) (pr-str result))
@@ -513,7 +513,7 @@
            ctx
            {:command/id (random-uuid)
             :command/timestamp (time/now)
-            :command/name :ontology/assign-task-class
+            :command/name :classification/assign-task-class
             :source-sheet-id sheet-id
             :source-tick-id tick-id
             :source-node-id researcher-id
@@ -560,7 +560,7 @@
                     (into []
                           (es/read (:event-store reopened)
                                    {:tenant-id (:tenant-id reopened)
-                                    :types #{:ontology/task-classified}
+                                    :types #{:classification/task-classified}
                                     :tags #{[:tick tick-id]}}))]
                 (is (= :success (:status result)) (pr-str result))
                 (is (= "reopened" (get-in result [:outputs :summary])))
@@ -698,19 +698,19 @@
                         (into []
                               (es/read (:event-store reopened)
                                        {:tenant-id (:tenant-id reopened)
-                                        :types #{:ontology/tree-class-occurrence-recorded}
+                                        :types #{:harvest/tree-class-occurrence-recorded}
                                         :tags #{[:tick tick-id]}}))))
                    :timeout-ms 5000)
                   "the recovered public campaign publishes one verdict occurrence")
               (let [result (service-commands/durable-terminal-result reopened tick-id)
                     events (into [] (es/read (:event-store reopened)
                                              {:tenant-id (:tenant-id reopened)
-                                              :types #{:ontology/task-classified}
+                                              :types #{:classification/task-classified}
                                               :tags #{[:tick tick-id]}}))
                     occurrences
                     (into [] (es/read (:event-store reopened)
                                       {:tenant-id (:tenant-id reopened)
-                                       :types #{:ontology/tree-class-occurrence-recorded}
+                                       :types #{:harvest/tree-class-occurrence-recorded}
                                        :tags #{[:tick tick-id]}}))]
                 (is (= :success (:status result)) (pr-str result))
                 (is (= "reopened" (get-in result [:outputs :summary])))
@@ -1288,10 +1288,10 @@
               (deliver release-provider true)
               (is (not= ::execute-timeout (deref @execution 5000 ::execute-timeout)))
               (let [events (h/read-tick-events ctx tick-id)]
-                (is (= 1 (count (filter #(= :ontology/task-classified
+                (is (= 1 (count (filter #(= :classification/task-classified
                                             (:event/type %))
                                         events))))
-                (is (not-any? #(= :ontology/tree-class-occurrence-recorded
+                (is (not-any? #(= :harvest/tree-class-occurrence-recorded
                                    (:event/type %))
                               events)
                     "public cancellation contributes no verdict occurrence"))))
@@ -1392,10 +1392,10 @@
                                   (= researcher-id (:node-id %)))
                             events)
                     classifications
-                    (filter #(= :ontology/task-classified (:event/type %))
+                    (filter #(= :classification/task-classified (:event/type %))
                             events)
                     occurrences
-                    (filter #(= :ontology/tree-class-occurrence-recorded
+                    (filter #(= :harvest/tree-class-occurrence-recorded
                                 (:event/type %))
                             events)]
                 (is (= :abandoned (:status campaign)) (pr-str campaign))
