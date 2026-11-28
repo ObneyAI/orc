@@ -15,6 +15,7 @@ These move to the public lib API:
 - domain-family nearest, through search with graph and embedding signals at the current settings
 
 ## Acceptance criteria
+- [ ] The domain-child mint's birth embedding goes through the lib Embedder and index; ORC's `:ontology/concept-embedded` write in the mint is removed (moved here from slice 36)
 - [ ] Classifier and harvest outcomes match the fixtures
 - [ ] Domain-family nearest is identical
 

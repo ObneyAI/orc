@@ -14,12 +14,13 @@ Delete the dead groups:
 - defqueries with no issuer
 - site registry
 - learned rules
-- `concept-embedded` writer
 - temporal scoring
 - the two dead capabilities
 - the ontology MCP server skeleton and its doc
 
 Remove the tests that only covered them. Re-grep first.
+
+The `concept-embedded` event that the domain-child mint writes is live learning code, not dead. It moves to slice 30 with domain-family nearest search.
 
 ## Acceptance criteria
 - [ ] The re-grep is recorded
