@@ -793,18 +793,6 @@
   [context opts]
   (logic/format-context-for-llm context opts))
 
-(defn compute-temporal-relevance
-  "Compute temporal relevance score.
-
-   Returns:
-   - 1.0 for current year
-   - 1.1 for future years (slight boost)
-   - Decaying score for past years (min 0.1)
-   - 0.5 for entities without temporal info"
-  {:arglists '([entity-year reference-year & {:keys [decay-per-year] :or {decay-per-year 0.15}}])}
-  [entity-year reference-year & options]
-  (apply logic/interface-compute-temporal-relevance entity-year reference-year options))
-
 (defn apply-temporal-scoring
   "Apply temporal relevance scoring to search results.
 
@@ -1184,131 +1172,6 @@
   [ctx ontology-id]
   (read-models/get-colbert-index-for-ontology ctx ontology-id))
 
-(def learned-rule-events
-  "Event types that affect the learned-rules read model"
-  logic/interface-learned-rule-events)
-
-(defn get-tree-rules
-  "Get learned rules for a specific tree.
-
-   Returns vector of rules extracted from successful episodes:
-   [{:rule-id uuid
-     :condition {:field value ...}
-     :action {:type \"action\" :target ...}
-     :confidence 0.92
-     :success-rate 0.95
-     :evidence-episodes [uuid ...]
-     :problem-type \"problem:Navigation\"
-     :domain-type \"drone-control\"
-     :extracted-at \"2024-01-15T...\"}]"
-  [ctx tree-id]
-  (read-models/get-tree-rules ctx tree-id))
-
-(defn get-all-learned-rules
-  "Get all learned rules for all trees.
-
-   Returns map of {tree-id -> [rule ...]}"
-  [ctx]
-  (read-models/get-all-learned-rules ctx))
-
-(defn find-rules-by-problem
-  "Find rules that were extracted for a specific problem type.
-
-   Returns flat vector of rules across all trees."
-  [ctx problem-type]
-  (read-models/find-rules-by-problem ctx problem-type))
-
-(defn find-rules-by-condition
-  "Find rules that match given condition criteria.
-
-   conditions: Map of condition key-value pairs to match
-   Returns rules where all specified conditions are present."
-  [ctx conditions]
-  (read-models/find-rules-by-condition ctx conditions))
-
-(defn learned-rules-statistics
-  "Get statistics about learned rules.
-
-   Returns:
-   {:total-rules N
-    :trees-with-rules N
-    :by-problem-type {\"problem:Nav\" 5 ...}
-    :by-domain-type {\"drone-control\" 8 ...}
-    :avg-confidence 0.88
-    :avg-success-rate 0.92}"
-  [ctx]
-  (read-models/learned-rules-statistics ctx))
-
-(defn extract-rules
-  "High-level API to extract rules from a tree's successful episodes.
-
-   Domain-agnostic: Works with any domain by accepting domain-type and domain-description.
-
-   Args:
-   - ctx: Context with event-store
-   - tree-id: Tree to analyze
-   - options:
-     - :domain-type - Domain identifier, e.g. 'drone-control', 'legal-review' (required)
-     - :domain-description - Human-readable context for LLM (required)
-     - :min-episodes - Minimum episodes required (default 5)
-
-   Returns map with:
-   - :extracted - count of rules extracted
-   - :analyzed-episodes - count of episodes analyzed
-   - :rules - vector of rule maps (with condition-description and action-description)
-   - :skipped - true if insufficient episodes
-   - :domain-type - Domain that was analyzed"
-  [ctx tree-id opts]
-  (queries/extract-rules ctx tree-id opts))
-
-(def site-registry-events
-  "Event types that affect site registry read model."
-  logic/interface-site-registry-events)
-
-(defn get-site-by-domain
-  "Get a registered site by its domain."
-  [ctx domain]
-  (read-models/get-site-by-domain ctx domain))
-
-(defn get-all-sites
-  "Get all registered sites."
-  [ctx]
-  (read-models/get-all-sites ctx))
-
-(defn get-trusted-sites
-  "Get sites with trust score above threshold, sorted by trust.
-   Options:
-   - :min-trust - Minimum trust score (default 0.5)
-   - :limit - Maximum sites to return"
-  {:arglists '([ctx & [opts]])}
-  [ctx & options]
-  (apply queries/get-trusted-sites ctx options))
-
-(defn get-site-patterns
-  "Get learned patterns for a site.
-   Options:
-   - :pattern-type - Filter by pattern type (:navigation, :extraction, etc.)"
-  {:arglists '([ctx domain & [opts]])}
-  [ctx domain & options]
-  (apply queries/get-site-patterns ctx domain options))
-
-(defn get-sites-requiring-headed
-  "Get sites that require headed browser mode."
-  [ctx]
-  (read-models/get-sites-requiring-headed ctx))
-
-(defn site-registry-statistics
-  "Get statistics about the site registry.
-   Returns:
-   - :total-sites - Total registered sites
-   - :by-category - Map of category to count
-   - :by-discovered-via - Map of discovery method to count
-   - :sites-requiring-headed - Count of headed-mode sites
-   - :total-patterns - Total learned patterns
-   - :avg-trust-score - Average trust score"
-  [ctx]
-  (read-models/site-registry-statistics ctx))
-
 (integrations/register-capabilities!
  :ontology
  {:build-task-signature #'logic/build-task-signature
@@ -1316,7 +1179,6 @@
   :classify-task #'classify-task
   :default-rerank-timeout-ms #'logic/default-rerank-timeout-ms
   :existing-domain-families #'existing-domain-families
-  :format-context-for-llm #'format-context-for-llm
   :get-behavior-mint-by-logical-action #'get-behavior-mint-by-logical-action
   :get-claim-set-version #'get-claim-set-version
   :get-concept-by-uri #'get-concept-by-uri
@@ -1329,6 +1191,4 @@
 (integrations/register-code-functions!
  :ontology
  {'ai.obney.orc.ontology.core.field-analyzer/extract-field-metadata #'logic/extract-field-metadata
-  'ai.obney.orc.ontology.core.field-analyzer/filter-embeddable-fields #'logic/filter-embeddable-fields
-  'ai.obney.orc.ontology.core.rule-extraction/group-episodes-by-outcome #'logic/group-episodes-by-outcome
-  'ai.obney.orc.ontology.core.rule-extraction/load-episodes-for-extraction #'queries/load-episodes-for-extraction})
+  'ai.obney.orc.ontology.core.field-analyzer/filter-embeddable-fields #'logic/filter-embeddable-fields})

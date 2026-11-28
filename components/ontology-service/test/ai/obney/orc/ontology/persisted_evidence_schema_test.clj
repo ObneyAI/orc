@@ -79,6 +79,6 @@
   (let [body {:site-id (random-uuid) :domain "example.org" :pattern-type :pagination
               :pattern-data {:selector "a[rel=next]" :stop {:seen-ids ["a" "b"]}}
               :confidence 0.9 :learned-at "2026-03-01T00:00:00Z"}]
-    (doseq [name [:site/record-site-pattern :site/pattern-learned]]
+    (doseq [name [:site/pattern-learned]]
       (is (valid? name body))
       (is (not (valid? name (assoc-in body [:pattern-data :stop :handler] identity)))))))

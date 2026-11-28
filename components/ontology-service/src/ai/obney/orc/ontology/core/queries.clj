@@ -1,7 +1,6 @@
 (ns ai.obney.orc.ontology.core.queries
   "Ontology queries and the services that read projected state."
-  (:require [ai.obney.ontology.interface :as ontology-lib]
-            [ai.obney.ontology.core.graph :as graph]
+  (:require [ai.obney.ontology.core.graph :as graph]
             [ai.obney.grain.command-processor-v2.interface :as cp]
             [ai.obney.grain.event-store-v3.interface :as es]
             [ai.obney.grain.query-processor.interface]
@@ -11,7 +10,6 @@
             [ai.obney.orc.ontology.core.logic :as logic]
             [ai.obney.orc.ontology.core.read-models :as read-models]
             [ai.obney.orc.ontology.interface.schemas :as schemas]
-            [ai.obney.orc.orc-service.interface :as orc]
             [clojure.set :as set]
             [clojure.string :as str]
             [com.brunobonacci.mulog :as u]
@@ -402,23 +400,6 @@
       {:preloaded [:concepts :concept-embeddings :ontology-colbert-indexes]
        :elapsed-ms elapsed})))
 
-;; --- Interface ---
-
-(defn get-trusted-sites
-  "Get sites with trust score above threshold, sorted by trust.
-   Options:
-   - :min-trust - Minimum trust score (default 0.5)
-   - :limit - Maximum sites to return"
-  [ctx & [opts]]
-  (read-models/get-trusted-sites ctx opts))
-
-(defn get-site-patterns
-  "Get learned patterns for a site.
-   Options:
-   - :pattern-type - Filter by pattern type (:navigation, :extraction, etc.)"
-  [ctx domain & [opts]]
-  (read-models/get-site-patterns ctx domain opts))
-
 ;; --- Evidence guard ---
 
 (defn judge-evidence-for-occurrence
@@ -547,21 +528,6 @@
 
 ;; --- Queries ---
 
-(ai.obney.grain.query-processor.interface/defquery :ontology get-ontology
-  "Get an ontology lifecycle record by stable identity."
-  {:authorized? logic/queries-tenant-scoped?}
-  [{{:keys [ontology-id]} :query :as ctx}]
-  (if-let [ontology (ontology-lib/get-ontology ctx ontology-id)]
-    {:query/result ontology}
-    {:cognitect.anomalies/category :cognitect.anomalies/not-found
-     :cognitect.anomalies/message (str "Ontology not found: " ontology-id)}))
-
-(ai.obney.grain.query-processor.interface/defquery :ontology list-ontologies
-  "List ontology lifecycle records visible to the caller's tenant."
-  {:authorized? logic/queries-tenant-scoped?}
-  [{:keys [] :as ctx}]
-  {:query/result (ontology-lib/list-ontologies ctx)})
-
 (ai.obney.grain.query-processor.interface/defquery :ontology get-concepts
   "Get concepts from the ontology, optionally filtered by scope or broader URI."
   {:authorized? logic/queries-tenant-scoped?}
@@ -589,36 +555,6 @@
       (:cognitect.anomalies/category concept) concept
       concept {:query/result concept}
       :else {:cognitect.anomalies/category :cognitect.anomalies/not-found :cognitect.anomalies/message (str "Concept not found: " uri)})))
-
-(ai.obney.grain.query-processor.interface/defquery :ontology get-static-concepts
-  "Get concepts from the static ontology definitions."
-  [{{:keys [scope]} :query}]
-  (let [concepts (if scope
-                   (logic/get-concepts-by-scope scope)
-                   (logic/get-all-static-concepts))]
-    {:query/result concepts}))
-
-(ai.obney.grain.query-processor.interface/defquery :ontology concept-statistics
-  "Get statistics about the concept graph."
-  {:authorized? logic/queries-tenant-scoped?}
-  [{{:keys []} :query
-    :keys [event-store] :as ctx}]
-  {:query/result (logic/concept-statistics ctx)})
-
-(ai.obney.grain.query-processor.interface/defquery :ontology export-ttl
-  "Export ontology to SKOS/OWL Turtle format.
-
-   Args:
-   - scope: Optional filter (:failure, :success, :problem)
-   - base-uri: Base URI for the ontology"
-  [{{:keys [scope base-uri]} :query
-    :keys [event-store] :as ctx}]
-  (let [ttl (logic/full-export ctx
-                         {:scope scope
-                          :base-uri (or base-uri "http://obney.ai/workshop/ontology/")})]
-    {:query/result {:format :turtle
-                    :content ttl
-                    :validation (logic/validate-turtle ttl)}}))
 
 ;; --- Harvest ---
 
@@ -887,99 +823,6 @@
                             {:types #{:ontology/behavioral-subtree-minted}
                              :tenant-id (:tenant-id ctx)
                              :tags #{(logic/harvested-tree-class-tag class-id)}})))))
-
-;; --- Rule extraction ---
-
-(defn get-successful-episodes
-  "Get successful episode events with rich context for rule extraction.
-
-   Reads :ontology/tree-strength-recorded events and filters to those
-   with context (either new context-conditions or legacy state-conditions).
-
-   Args:
-   - ctx: Context with event-store
-   - tree-id: UUID of the tree to analyze
-   - options:
-     - :min-confidence - Minimum confidence threshold (default 0.8)
-     - :limit - Max episodes to return (default 50)
-
-   Returns vector of maps with episode context for rule extraction."
-  [{:keys [event-store tenant-id] :as ctx} tree-id {:keys [min-confidence limit]
-                                                    :or {min-confidence 0.8 limit 50}}]
-  (let [
-        strength-events (into [] (es/read event-store
-                                          {:types #{:ontology/tree-strength-recorded}
-                                           :tags #{[:tree tree-id]}
-                                           :tenant-id tenant-id}))
-
-        with-context (->> strength-events
-                          (filter #(and (or (:scenario-context %)
-                                            (:domain-type %))
-                                        (or (:context-conditions %)
-                                            (:state-conditions %))
-                                        (>= (:confidence %) min-confidence)))
-                          (take limit)
-                          vec)]
-    with-context))
-
-(defn load-episodes-for-extraction
-  "Code node executor: Load and format successful episodes."
-  [{:keys [ctx inputs]}]
-  (let [tree-id (get inputs "tree-id")
-        episodes (get-successful-episodes ctx tree-id {:min-confidence 0.8 :limit 50})
-        formatted (mapv logic/format-episode-for-extraction episodes)]
-    {"episode-count" (count formatted)
-     "episodes" formatted}))
-
-(defn extract-rules
-  "High-level API to extract rules from a tree's successful episodes.
-
-   Domain-agnostic: Works with any domain by accepting domain-type and domain-description.
-
-   Args:
-   - ctx: Context with event-store
-   - tree-id: Tree to analyze
-   - options:
-     - :domain-type - Domain identifier, e.g. 'drone-control', 'legal-review' (required)
-     - :domain-description - Human-readable context for LLM (required)
-     - :min-episodes - Minimum episodes required (default 5)
-
-   Returns map with:
-   - :extracted - count of rules extracted
-   - :analyzed-episodes - count of episodes analyzed
-   - :rules - vector of rule maps (with condition-description and action-description)
-   - :skipped - true if insufficient episodes
-   - :domain-type - Domain that was analyzed"
-  [ctx tree-id {:keys [domain-type domain-description min-episodes]
-                :or {min-episodes 5
-                     domain-type "unknown"
-                     domain-description "General task execution"}}]
-  (let [
-        episodes (get-successful-episodes ctx tree-id {:min-confidence 0.8})
-        episode-count (count episodes)]
-
-    (if (< episode-count min-episodes)
-      {:skipped true
-       :reason "insufficient-episodes"
-       :found episode-count
-       :required min-episodes
-       :domain-type domain-type}
-
-      (let [
-            extraction-sheet-id (logic/build-extraction-workflow! ctx)
-
-            result (orc/execute ctx extraction-sheet-id
-                                  {"tree-id" tree-id
-                                   "domain-type" domain-type
-                                   "domain-description" domain-description})
-
-            rules (get-in result [:outputs "extracted-rules"] [])]
-
-        {:extracted (count rules)
-         :analyzed-episodes episode-count
-         :rules rules
-         :domain-type domain-type
-         :tree-id tree-id}))))
 
 ;; --- Task classifier ---
 

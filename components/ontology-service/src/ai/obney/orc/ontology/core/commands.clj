@@ -124,25 +124,6 @@
                             :tags #{[:claim-target target-uuid]}
                             :tenant-id tenant-id}))))
 
-(cp/defcommand :ontology add-domain-knowledge
-  "Add domain knowledge learned from tree execution."
-  [{{:keys [tree-id node-id description based-on-failure-traces impact-score]} :command
-    :keys [event-store]}]
-  (let [now (logic/now-str)
-        knowledge-id (logic/generate-uuid)]
-    {:command-result/events
-     [(es/->event
-       {:type :ontology/domain-knowledge-added
-        :tags #{[:tree tree-id]
-                (when node-id [:node node-id])}
-        :body {:knowledge-id knowledge-id
-               :tree-id tree-id
-               :node-id node-id
-               :description description
-               :based-on-failure-traces (vec based-on-failure-traces)
-               :impact-score impact-score
-               :added-at now}})]}))
-
 (cp/defcommand :ontology mint-domain-child
   "Prepare the parent, child, edge, birth embedding and audit record for one append."
   [{{:keys [parent-tree-id child-tree-id domain-label birth-description
@@ -195,25 +176,6 @@
                                  source-sheet-id (assoc :source-sheet-id source-sheet-id)
                                  source-tick-id (assoc :source-tick-id source-tick-id)
                                  source-node-id (assoc :source-node-id source-node-id))})))))))))
-
-(cp/defcommand :ontology propose-failure-subtype
-  "Propose a new failure subtype discovered from analysis."
-  [{{:keys [parent-uri proposed-uri label description evidence-count]} :command
-    :keys [event-store]}]
-  (let [discovery-id (logic/generate-uuid)
-        now (logic/now-str)]
-    {:command-result/events
-     [(es/->event
-       {:type :ontology/failure-subtype-discovered
-        :tags #{[:discovery discovery-id]}
-        :body {:discovery-id discovery-id
-               :parent-uri parent-uri
-               :proposed-uri proposed-uri
-               :label label
-               :description description
-               :evidence-count evidence-count
-               :discovered-at now
-               :status :proposed}})]}))
 
 (cp/defcommand :ontology configure-embedding-model
   "Configure an embedding model for a specific ontology scope.
@@ -269,81 +231,6 @@
         (if (:cognitect.anomalies/category result) result
             {:command-result/data {:embedded-count result :total-concepts (count selected)}
              :command-result/events []})))))
-
-(cp/defcommand :ontology embed-evaluation-feedback
-  "Generate and store embedding for evaluation feedback.
-
-   Useful for finding similar evaluation feedback across traces."
-  [{{:keys [trace-id dimension feedback failure-uri]} :command
-    :keys [event-store]}]
-  (let [text (logic/evaluation-feedback->embedding-text feedback dimension)
-        embedding-vec (logic/embedding-embed-text text)
-        _ (when-not embedding-vec
-            (throw (ex-info "Failed to generate embedding" {:trace-id trace-id
-                                                            :cognitect.anomalies/category :cognitect.anomalies/fault})))
-        now (logic/now-str)]
-
-    {:command-result/data {:trace-id trace-id
-                            :dimension dimension
-                            :dimensions (count embedding-vec)}
-     :command-result/events
-     [(es/->event
-       {:type :ontology/evaluation-embedded
-        :tags #{[:trace trace-id]}
-        :body {:trace-id trace-id
-               :dimension dimension
-               :feedback feedback
-               :embedding embedding-vec
-               :failure-uri failure-uri
-               :model-id logic/default-model-id
-               :embedded-at now}})]}))
-
-(cp/defcommand :ontology extract-learned-rules
-  "Extract condition-action rules from successful episodes.
-
-   Domain-agnostic: Works with any domain by accepting domain-type and domain-description.
-
-   Analyzes tree-strength-recorded events with rich context to extract
-   reusable condition-action rules that can be injected into future LLM prompts.
-
-   Args:
-   - tree-id: UUID of the tree to analyze
-   - problem-type: Problem type URI being solved
-   - min-episodes: Minimum episodes required (default 5)
-   - domain-type: Domain identifier, e.g. 'drone-control', 'legal-review'
-   - domain-description: Human-readable context for LLM"
-  [{{:keys [tree-id problem-type min-episodes domain-type domain-description]} :command
-    :keys [event-store] :as ctx}]
-  (let [result (queries/extract-rules ctx tree-id
-                 {:domain-type (or domain-type "unknown")
-                  :domain-description (or domain-description "General task execution")
-                  :min-episodes (or min-episodes 5)})]
-
-    (if (:skipped result)
-      {:command-result/data result}
-
-      (let [now (logic/now-str)
-            events (mapv (fn [rule]
-                           (es/->event
-                             {:type :ontology/learned-rule-extracted
-                              :tags #{[:tree tree-id]}
-                              :body {:rule-id (logic/generate-uuid)
-                                     :tree-id tree-id
-                                     :rule {:condition (or (:conditions rule) {})
-                                            :action (or (:action rule) {})
-                                            :confidence (or (:confidence rule) 0.8)
-                                            :success-rate (or (:success-rate rule) 0.9)
-                                            :evidence-episodes []}
-                                     :problem-type problem-type
-                                     :domain-type (:domain-type result)
-                                     :extracted-at now}}))
-                         (:rules result))]
-
-        {:command-result/data {:extracted (count events)
-                                :analyzed-episodes (:analyzed-episodes result)
-                                :domain-type (:domain-type result)
-                                :tree-id tree-id}
-         :command-result/events events}))))
 
 (cp/defcommand :ontology record-node-type-description
   "Record (or update) the description for a node-type — a cross-sheet
@@ -1039,107 +926,4 @@
    {:types #{:ontology/mint-reindex-forced}
     :tags #{(logic/mint-reindex-forced-tag minted-event-id)}
     :predicate-fn logic/no-events?}})
-
-(cp/defcommand :site register-site
-  "Register a new apartment listing site.
-
-   Checks if site already exists by domain.
-   If exists, returns existing site-id without emitting event.
-   If new, emits site-registered event with initial trust score."
-  [{{:keys [domain display-name category discovered-via
-            url-pattern requires-headed known-challenges notes]} :command
-    :keys [event-store] :as ctx}]
-  (let [existing (read-models/get-site-by-domain ctx domain)]
-    (if existing
-      {:command-result/message "Site already registered"
-       :command-result/data {:site-id (:site-id existing)
-                             :domain domain}}
-      (let [site-id (logic/generate-uuid)
-            now (logic/now-str)]
-        {:command-result/events
-         [(es/->event
-           {:type :site/registered
-            :tags #{[:site site-id]}
-            :body (cond-> {:site-id site-id
-                           :domain domain
-                           :display-name display-name
-                           :category category
-                           :discovered-via discovered-via
-                           :registered-at now}
-                    url-pattern (assoc :url-pattern url-pattern)
-                    (some? requires-headed) (assoc :requires-headed requires-headed)
-                    (seq known-challenges) (assoc :known-challenges (vec known-challenges))
-                    notes (assoc :notes notes))})]
-         :command-result/data {:site-id site-id
-                               :domain domain}}))))
-
-(cp/defcommand :site update-site-trust
-  "Update trust score for a site based on extraction success/failure.
-
-   Trust score calculation:
-   - Success: trust = (current * count + 1) / (count + 1)
-   - Failure: trust = (current * count + 0) / (count + 1)
-
-   This is a moving average that weighs recent results appropriately."
-  [{{:keys [domain success? listings-extracted]} :command
-    :keys [event-store] :as ctx}]
-  (let [existing (read-models/get-site-by-domain ctx domain)]
-    (if-not existing
-      {:cognitect.anomalies/category :cognitect.anomalies/not-found
-       :cognitect.anomalies/message (str "Site not found: " domain)}
-
-      (let [now (logic/now-str)
-            current-trust (or (:trust-score existing) 0.5)
-            current-count (or (:extraction-count existing) 0)
-            new-count (inc current-count)
-            new-trust (/ (+ (* current-trust current-count)
-                            (if success? 1.0 0.0))
-                         new-count)]
-        {:command-result/events
-         [(es/->event
-           {:type :site/trust-updated
-            :tags #{[:site (:site-id existing)]}
-            :body (cond-> {:site-id (:site-id existing)
-                           :domain domain
-                           :trust-score new-trust
-                           :extraction-count new-count
-                           :updated-at now}
-                    success? (assoc :last-success-at now)
-                    (not success?) (assoc :last-failure-at now))})]
-         :command-result/data {:domain domain
-                               :trust-score new-trust
-                               :extraction-count new-count}}))))
-
-(cp/defcommand :site record-site-pattern
-  "Record a learned navigation/extraction pattern for a site.
-
-   Patterns are site-specific tactics learned over time:
-   - navigation: How to navigate to listings page
-   - search: How to use search filters
-   - extraction: Selectors and strategies for extracting listings
-   - bot-bypass: Techniques for avoiding bot detection
-   - pagination: How to navigate between pages"
-  [{{:keys [domain pattern-type pattern-data confidence]} :command
-    :keys [event-store] :as ctx}]
-  (let [existing (read-models/get-site-by-domain ctx domain)]
-    (if-not existing
-      {:cognitect.anomalies/category :cognitect.anomalies/not-found
-       :cognitect.anomalies/message (str "Site not found: " domain)}
-
-      (let [now (logic/now-str)
-            pattern-type-kw (if (keyword? pattern-type)
-                              pattern-type
-                              (keyword pattern-type))]
-        {:command-result/events
-         [(es/->event
-           {:type :site/pattern-learned
-            :tags #{[:site (:site-id existing)]}
-            :body {:site-id (:site-id existing)
-                   :domain domain
-                   :pattern-type pattern-type-kw
-                   :pattern-data pattern-data
-                   :confidence (or confidence 0.8)
-                   :learned-at now}})]
-         :command-result/data {:domain domain
-                               :pattern-type pattern-type-kw}}))))
 

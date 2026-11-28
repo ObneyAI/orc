@@ -1254,20 +1254,6 @@
 
 ;; --- Interface ---
 
-(defn interface-compute-temporal-relevance
-  "Compute temporal relevance score.
-
-   Returns:
-   - 1.0 for current year
-   - 1.1 for future years (slight boost)
-   - Decaying score for past years (min 0.1)
-   - 0.5 for entities without temporal info"
-  [entity-year reference-year & {:keys [decay-per-year] :or {decay-per-year 0.15}}]
-  (graph/compute-temporal-relevance entity-year reference-year
-                                    :decay-per-year decay-per-year))
-
-;; --- Interface ---
-
 (def interface-concept-events
   "Event types that affect the concept graph."
   ontology-lib/graph-event-types)
@@ -1278,15 +1264,10 @@
   "Events that affect the ontology lifecycle"
   #{:ontology/ontology-created})
 
-(def discovery-events
-  "Events for ontology discovery/extension"
-  #{:ontology/failure-subtype-discovered})
-
 (def read-models-all-ontology-events
   "All events for full ontology reconstruction"
   (set/union ontology-events
-             ontology-lib/graph-event-types
-             discovery-events))
+             ontology-lib/graph-event-types))
 
 ;; --- Interface ---
 
@@ -1965,32 +1946,6 @@ Return your assessment as a JSON object with a 'fields' array containing one ass
     {:embedding emb
      :fields-used fields
      :method (:method analysis)}))
-
-;; --- Read models ---
-
-(def read-models-learned-rule-events
-  "Events that affect the learned-rules read model"
-  #{:ontology/learned-rule-extracted})
-
-;; --- Interface ---
-
-(def interface-learned-rule-events
-  "Event types that affect the learned-rules read model"
-  read-models-learned-rule-events)
-
-;; --- Read models ---
-
-(def read-models-site-registry-events
-  "Events that affect site registry read model"
-  #{:site/registered
-    :site/trust-updated
-    :site/pattern-learned})
-
-;; --- Interface ---
-
-(def interface-site-registry-events
-  "Event types that affect site registry read model."
-  read-models-site-registry-events)
 
 ;; --- Field analyzer ---
 
@@ -3487,188 +3442,6 @@ whose grounding cannot be established must not become a durable claim.")
        :recommended-pattern))
 
 (defn harvest-name [class-id] (str "harvested-tree-class-" class-id))
-
-;; --- Rule extraction ---
-
-(defn format-episode-for-extraction
-  "Format a successful episode for rule extraction analysis.
-
-   Domain-agnostic: preserves all conditions and actions as-is.
-   The LLM will interpret them based on the domain context.
-
-   Supports both new field names (context-conditions) and legacy (state-conditions)."
-  [{:keys [pattern-uri confidence scenario-context context-conditions state-conditions
-           action-taken domain-type expected-outcome recorded-at]}]
-  (let [
-        conditions (or context-conditions state-conditions {})
-        outcome (or expected-outcome
-                    (:expected-behavior scenario-context)
-                    (:name scenario-context))]
-    {:pattern-uri pattern-uri
-     :confidence confidence
-     :domain-type (or domain-type "unknown")
-     :expected-outcome outcome
-     :scenario (when scenario-context
-                 {:name (:name scenario-context)
-                  :difficulty (:difficulty scenario-context)})
-     :conditions conditions
-     :action (when action-taken
-               {:type (:type action-taken)
-                :target (:target action-taken)
-                :reason (:reason action-taken)})
-     :timestamp recorded-at}))
-
-(defn group-episodes-by-outcome
-  "Code node executor: Group episodes by expected outcome for pattern analysis.
-
-   Domain-agnostic: groups by expected-outcome (string) rather than fixed behavior enums.
-   Summarizes conditions as generic key-value aggregations."
-  [{:keys [inputs]}]
-  (let [episodes (get inputs "episodes")
-        grouped (->> episodes
-                     (group-by :expected-outcome)
-                     (map (fn [[outcome eps]]
-                            (let [
-                                  all-conditions (mapcat #(seq (:conditions %)) eps)
-                                  numeric-conditions (->> all-conditions
-                                                          (filter #(number? (second %)))
-                                                          (group-by first)
-                                                          (map (fn [[k vs]]
-                                                                 [k {:avg (/ (reduce + (map second vs))
-                                                                             (count vs))
-                                                                     :min (apply min (map second vs))
-                                                                     :max (apply max (map second vs))}]))
-                                                          (into {}))]
-                              {:expected-outcome (str (or outcome "unknown"))
-                               :episodes eps
-                               :count (count eps)
-                               :conditions-summary numeric-conditions
-                               :action-types (frequencies (keep #(get-in % [:action :type]) eps))})))
-                     vec)]
-    {"grouped-episodes" grouped}))
-
-(def ^:private scenario-schema
-  [:map
-   [:name {:optional true} :string]
-   [:difficulty {:optional true} [:or :string :keyword :int :double]]])
-
-(def ^:private episode-schema
-  [:map
-   [:pattern-uri :string]
-   [:confidence :double]
-   [:domain-type :string]
-   [:expected-outcome {:optional true} [:or :string :keyword]]
-   [:scenario {:optional true} scenario-schema]
-   [:conditions schemas/extracted-rule-conditions]
-   [:action {:optional true} schemas/extracted-rule-action]])
-
-(def rule-extraction-workflow
-  "ORC workflow that extracts condition-action rules from successful episodes.
-
-   Domain-agnostic: Works with any domain by accepting domain-type and domain-description.
-
-   Blackboard:
-   - tree-id: UUID of tree to analyze (input)
-   - domain-type: Type of domain, e.g. 'drone-control', 'legal-review' (input)
-   - domain-description: Human-readable domain context for LLM (input)
-   - episodes: Formatted successful episodes
-   - grouped-episodes: Episodes grouped by expected outcome
-   - extracted-rules: Condition-action rules (output)
-
-   Flow:
-   1. Load successful episodes with rich context
-   2. Group by expected outcome
-   3. Extract condition-action rules with LLM (domain-aware)"
-  (orc/workflow "ontology-rule-extraction"
-    (orc/blackboard
-      {
-       :tree-id :uuid
-       :domain-type {:default "unknown"} :string
-       :domain-description {:default "General task execution"} :string
-
-       :episode-count :int
-       :episodes [:vector episode-schema]
-       :grouped-episodes [:vector [:map
-                                   [:expected-outcome :string]
-                                   [:episodes [:vector episode-schema]]
-                                   [:count :int]
-                                   [:conditions-summary
-                                    [:map-of :keyword
-                                     [:map [:avg :double] [:min :double] [:max :double]]]]
-                                   [:action-types [:map-of [:or :keyword :string] :int]]]]
-
-       :extracted-rules [:vector [:map
-                                  [:condition-description :string]
-                                  [:conditions schemas/extracted-rule-conditions]
-                                  [:action-description :string]
-                                  [:action schemas/extracted-rule-action]
-                                  [:confidence :double]
-                                  [:success-rate :double]
-                                  [:evidence-count :int]
-                                  [:expected-outcome :string]]]})
-
-    (orc/sequence "extract"
-      (orc/code "load-episodes"
-        :fn "ai.obney.orc.ontology.core.rule-extraction/load-episodes-for-extraction"
-        :reads ["tree-id"]
-        :writes ["episode-count" "episodes"])
-
-      (orc/code "group-episodes"
-        :fn "ai.obney.orc.ontology.core.rule-extraction/group-episodes-by-outcome"
-        :reads ["episodes"]
-        :writes ["grouped-episodes"])
-
-      (orc/llm "extract-rules"
-        :model "anthropic/claude-sonnet-4"
-        :instruction "You are analyzing successful episodes to extract reusable condition-action rules.
-
-DOMAIN CONTEXT:
-- Domain type: {{domain-type}}
-- Description: {{domain-description}}
-
-Your task is to identify CONDITION-ACTION patterns that led to success in this domain.
-
-Review the grouped-episodes which contain:
-- Expected outcome (what the episode was trying to achieve)
-- Episode conditions (domain-specific state at decision time)
-- Actions taken (what actions led to success)
-- Condition summaries (min/max/avg values for numeric conditions)
-
-For each outcome group with 2+ episodes, extract rules in this JSON format:
-
-{
-  \"condition_description\": \"When [human-readable condition description]\",
-  \"conditions\": {
-    \"field_name\": [\"operator\", value],  // e.g., [\">\", 0.2], [\"<\", 100], [\"between\", 10, 50]
-    ...
-  },
-  \"action_description\": \"[Human-readable action to take]\",
-  \"action\": {
-    \"type\": \"action_type\",
-    \"field\": \"value\",
-    ...
-  },
-  \"confidence\": 0.92,
-  \"success_rate\": 0.95,
-  \"evidence_count\": 5,
-  \"expected_outcome\": \"outcome_name\"
-}
-
-Rules should be:
-1. SPECIFIC - Include numeric thresholds based on the data
-2. ACTIONABLE - Describe what action to take, not just what to avoid
-3. DOMAIN-APPROPRIATE - Use terminology fitting the domain context
-4. EVIDENCED - Based on actual successful episodes
-
-Extract 1-3 rules per outcome group. Focus on the most consistent patterns.
-Return an array of rule objects. If insufficient data, return empty array []."
-        :reads ["grouped-episodes" "episode-count" "domain-type" "domain-description"]
-        :writes ["extracted-rules"]))))
-
-(defn build-extraction-workflow!
-  "Build the rule extraction workflow. Returns sheet-id."
-  [ctx]
-  (orc/build-workflow! ctx rule-extraction-workflow))
 
 ;; --- Task classifier ---
 
@@ -6524,18 +6297,6 @@ per input candidate."))
       v
       (mapv #(/ % mag) v))))
 
-(defn evaluation-feedback->embedding-text
-  "Convert evaluation feedback to text for embedding.
-
-   Args:
-     feedback: Feedback string
-     dimension: Evaluation dimension name
-
-   Returns:
-     Formatted text for embedding"
-  [feedback dimension]
-  (str dimension " feedback: " feedback))
-
 (def ^:private semantic-field-names
   "Field names that likely contain semantic text worth embedding."
   #{:description :feedback :label :name :title :summary
@@ -9233,95 +8994,6 @@ per input candidate."))
                       :updated-at (:updated-at body)})))
 
     state))
-
-(defmulti learned-rules*
-  "Apply event to learned rules read model.
-   State: {tree-id -> [rule ...]}"
-  (fn [_state event] (:event/type event)))
-
-(defmethod learned-rules* :ontology/learned-rule-extracted
-  [state event]
-  (let [tree-id (:tree-id event)
-        rule {:rule-id (:rule-id event)
-              :condition (get-in event [:rule :condition])
-              :action (get-in event [:rule :action])
-              :confidence (get-in event [:rule :confidence])
-              :success-rate (get-in event [:rule :success-rate])
-              :evidence-episodes (vec (get-in event [:rule :evidence-episodes] []))
-              :problem-type (:problem-type event)
-              :domain-type (:domain-type event)
-              :extracted-at (str (:extracted-at event))}]
-    (update state tree-id (fnil conj []) rule)))
-
-(defmethod learned-rules* :default [state _] state)
-
-(defn learned-rules
-  "Build learned rules from events."
-  [initial-state events]
-  (reduce learned-rules* initial-state events))
-
-(defmulti site-registry*
-  "Apply event to site registry read model.
-   State: {:by-domain {domain -> site}
-           :by-trust [domains sorted by trust]
-           :patterns {domain -> [patterns]}}"
-  (fn [_state event] (:event/type event)))
-
-(defmethod site-registry* :site/registered
-  [state event]
-  (let [{:keys [site-id domain display-name category discovered-via
-                url-pattern requires-headed known-challenges notes registered-at]} event
-        site {:site-id site-id
-              :domain domain
-              :display-name display-name
-              :category category
-              :discovered-via discovered-via
-              :url-pattern url-pattern
-              :requires-headed (boolean requires-headed)
-              :known-challenges (vec (or known-challenges []))
-              :notes notes
-              :trust-score 0.5
-              :extraction-count 0
-              :registered-at (str registered-at)}]
-    (-> state
-        (assoc-in [:by-domain domain] site)
-        (update :by-trust (fn [domains]
-                            (->> (conj (or domains []) domain)
-                                 (sort-by (fn [d]
-                                            (- (get-in state [:by-domain d :trust-score] 0.5))))
-                                 vec))))))
-
-(defmethod site-registry* :site/trust-updated
-  [state event]
-  (let [{:keys [domain trust-score extraction-count
-                last-success-at last-failure-at updated-at]} event]
-    (-> state
-        (update-in [:by-domain domain] merge
-                   {:trust-score trust-score
-                    :extraction-count extraction-count
-                    :last-success-at last-success-at
-                    :last-failure-at last-failure-at})
-        (update :by-trust (fn [domains]
-                            (->> (or domains [])
-                                 (sort-by (fn [d]
-                                            (- (get-in state [:by-domain d :trust-score] 0.5))))
-                                 vec))))))
-
-(defmethod site-registry* :site/pattern-learned
-  [state event]
-  (let [{:keys [domain pattern-type pattern-data confidence learned-at]} event
-        pattern {:pattern-type pattern-type
-                 :pattern-data pattern-data
-                 :confidence confidence
-                 :learned-at (str learned-at)}]
-    (update-in state [:patterns domain] (fnil conj []) pattern)))
-
-(defmethod site-registry* :default [state _] state)
-
-(defn site-registry
-  "Build site registry from events."
-  [initial-state events]
-  (reduce site-registry* initial-state events))
 
 ;; --- Commands ---
 

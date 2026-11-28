@@ -965,14 +965,7 @@
 ;; =============================================================================
 
 (defschemas commands
-  {:ontology/add-domain-knowledge
-   [:map
-    [:tree-id :uuid]
-    [:node-id {:optional true} :uuid]
-    [:description :string]
-    [:based-on-failure-traces [:vector :uuid]]
-    [:impact-score {:optional true} :double]]
-
+  {
    ;; -------------------------------------------------------------------------
    ;; C-2 Living Description Commands
    ;; -------------------------------------------------------------------------
@@ -1153,14 +1146,6 @@
     [:reindex-threshold-events :int]
     [:reindex-timer-minutes :int]]
 
-   :ontology/extract-learned-rules
-   [:map
-    [:tree-id :uuid]
-    [:problem-type :string]
-    [:min-episodes {:optional true} :int]
-    [:domain-type {:optional true} :string]
-    [:domain-description {:optional true} :string]]
-
    :ontology/configure-embedding-model
    [:map
     [:scope [:enum :failure :success :problem :node-type :custom :all]]
@@ -1179,55 +1164,14 @@
     [:ontology-ids {:optional true} [:or [:sequential :uuid] [:set :uuid]]]
     [:scope {:optional true} ontology-scope]
     [:uris {:optional true} [:vector :string]]
-    [:fields {:optional true} [:set [:enum :label :description :indicators :triggers]]]]
-
-   :ontology/embed-evaluation-feedback
-   [:map
-    [:trace-id :uuid]
-    [:dimension :string]
-    [:feedback :string]
-    [:failure-uri {:optional true} :string]]
-
-   ;; -------------------------------------------------------------------------
-   ;; Apartment Search Commands
-   ;; -------------------------------------------------------------------------
-
-   :site/register-site
-   [:map
-    [:domain :string]
-    [:display-name :string]
-    [:category [:enum :corporate :peer-to-peer :aggregator :local]]
-    [:discovered-via [:enum :manual :web-search :referral]]
-    [:url-pattern {:optional true} :string]
-    [:requires-headed {:optional true} :boolean]
-    [:known-challenges {:optional true} [:vector :string]]
-    [:notes {:optional true} :string]]
-
-   :site/update-site-trust
-   [:map
-    [:domain :string]
-    [:success? :boolean]
-    [:listings-extracted {:optional true} :int]]
-
-   :site/record-site-pattern
-   [:map
-    [:domain :string]
-    [:pattern-type [:enum :navigation :search :extraction :bot-bypass :pagination]]
-    [:pattern-data [:map-of :keyword evidence-value]]
-    [:confidence {:optional true} :double]]})
+    [:fields {:optional true} [:set [:enum :label :description :indicators :triggers]]]]})
 
 ;; =============================================================================
 ;; Query Schemas
 ;; =============================================================================
 
 (defschemas queries
-  {:ontology/get-ontology
-   [:map [:ontology-id :uuid]]
-
-   :ontology/list-ontologies
-   [:map]
-
-   :ontology/get-concepts
+  {:ontology/get-concepts
    [:map
     [:ontology-ids {:optional true} [:or [:sequential :uuid] [:set :uuid]]]
     [:ontology-id {:optional true} [:or :uuid :string]]
@@ -1239,11 +1183,6 @@
    [:map
     [:ontology-id {:optional true} [:or :uuid :string]]
     [:uri :string]]
-
-   :ontology/export-ttl
-   [:map
-    [:scope {:optional true} ontology-scope]
-    [:base-uri {:optional true} :string]]
 
    :ontology/semantic-search
    [:map
@@ -1262,21 +1201,7 @@
    :ontology/get-concept-embedding
    [:map
     [:ontology-id {:optional true} :uuid]
-    [:uri :string]]
-
-   :site/get-site
-   [:map
-    [:domain :string]]
-
-   :site/get-trusted-sites
-   [:map
-    [:min-trust {:optional true} :double]
-    [:limit {:optional true} :int]]
-
-   :site/get-site-patterns
-   [:map
-    [:domain :string]
-    [:pattern-type {:optional true} [:enum :navigation :search :extraction :bot-bypass :pagination]]]})
+    [:uri :string]]})
 
 ;; =============================================================================
 ;; Legacy Evolutionary Builder - Shared Schemas
@@ -1445,19 +1370,6 @@
    ;; Original ORC Optimization Read Models
    ;; -------------------------------------------------------------------------
 
-   :ontology/learned-rules
-   [:map-of :uuid
-    [:vector [:map
-              [:rule-id :uuid]
-              [:condition extracted-rule-conditions]
-              [:action persisted-rule-action]
-              [:confidence :double]
-              [:success-rate :double]
-              [:evidence-episodes [:vector :uuid]]
-              [:problem-type :string]
-              [:domain-type {:optional true} :string]
-              [:extracted-at :string]]]]
-
    :ontology/claim claim
 
    :ontology/claim-retirement claim-retirement
@@ -1467,30 +1379,4 @@
     [:map
      [:model-id :string]
      [:dimensions :int]
-     [:configured-at :string]]]
-
-   :site/registry
-   [:map
-    [:by-domain [:map-of :string
-                 [:map
-                  [:site-id :uuid]
-                  [:domain :string]
-                  [:display-name :string]
-                  [:category [:enum :corporate :peer-to-peer :aggregator :local]]
-                  [:discovered-via [:enum :manual :web-search :referral]]
-                  [:url-pattern {:optional true} :string]
-                  [:requires-headed {:optional true} :boolean]
-                  [:known-challenges {:optional true} [:vector :string]]
-                  [:notes {:optional true} :string]
-                  [:trust-score :double]
-                  [:extraction-count :int]
-                  [:last-success-at {:optional true} :string]
-                  [:last-failure-at {:optional true} :string]
-                  [:registered-at :string]]]]
-    [:by-trust [:vector :string]]
-    [:patterns [:map-of :string
-                [:vector [:map
-                          [:pattern-type [:enum :navigation :search :extraction :bot-bypass :pagination]]
-                          [:pattern-data [:map-of :keyword evidence-value]]
-                          [:confidence :double]
-                          [:learned-at :string]]]]]]})
+     [:configured-at :string]]]})
