@@ -55,7 +55,7 @@
   (let [primary (keyword (str "legacy-plan-primary-" (random-uuid)))
         paired (keyword (str "paired-plan-backup-" (random-uuid)))
         node {:provider primary :fallback-models [{:provider paired :model "fixture/backup"}]}]
-    (llm/register-provider! primary {:provider :openrouter :model "fixture/primary"
+    (llm/register-provider! primary {:provider :openrouter :model "fixture/primary" :output-mode :marker
                                     :config {:api-key "SYNTHETIC-NOT-SENT"}})
     (llm/register-provider! paired {:provider :openrouter :model "fixture/backup" :output-mode :json-schema
                                    :config {:api-key "SYNTHETIC-NOT-SENT"}})

@@ -73,7 +73,7 @@
           (is (= true (:with-metadata? @captured-options)))
           (is (= true (:use-function-calling? @captured-options)))))))
 
-  (testing "marker parsing remains the default when no option is provided"
+  (testing "the step runner names no mode when no option is provided and passes marker as its fallback default"
     (let [captured-options (atom nil)
           node {:type :leaf
                 :executor :ai
@@ -87,7 +87,9 @@
                       {:outputs {:answer "4"}})]
         (let [result (service-processors/execute-leaf node test-blackboard :openrouter)]
           (is (= :success (:status result)))
-          (is (= false (:use-function-calling? @captured-options))))))))
+          (is (not (contains? @captured-options :use-function-calling?)))
+          (is (not (contains? @captured-options :output-mode)))
+          (is (= :marker (:orc/default-request-mode @captured-options))))))))
 
 (deftest execute-ai-composes-provider-attempts-with-execution-budgets
   (testing "every provider attempt is reserved and bounded by remaining execution time"

@@ -135,6 +135,7 @@
       (is (= {:answer "Paris"}
              (llm/predict :openrouter qa {:question "Capital?"}
                           {:validate? false
+                           :output-mode :marker
                            :reasoning-effort :none
                            :max-tokens 512
                            :timeout-ms 42000})))
@@ -292,7 +293,8 @@
                                                 (reset! captured request)
                                                 {:choices [{:message {:tool_calls [{:function {:name "submit_response"
                                                                                                :arguments "{\"answer\":\"Paris\"}"}}]}}]})]
-                (llm/predict :openrouter qa {:question "Capital?"} (merge {:validate? false} options)))
+                (llm/predict :openrouter qa {:question "Capital?"}
+                             (merge {:validate? false :use-function-calling? true} options)))
               @captured))]
 
     (testing "DEFAULT: no forced tool choice — the only behaviour consumers have run on"
@@ -994,7 +996,7 @@
                          :message {:content nil
                                    :tool-calls [{:function {:name "submit_response"
                                                             :arguments "{\"answer\":\"Paris\"}"}}]}}]}
-             {})
+             {:use-function-calling? true})
             [:outputs]))))
   (testing "a forced tool with no call stays missing-forced-tool-call"
     (is (= :missing-forced-tool-call
@@ -1007,7 +1009,7 @@
                       {:id "m" :model "m"
                        :choices [{:finish-reason :stop
                                   :message {:content "[[ ## answer ## ]]\nParis\n[[ ## completed ## ]]"}}]}
-                      {:fc? false})))))
+                      {:fc? false :output-mode :marker})))))
   (testing "length truncation is not reclassified as a finish error; it is a truncated reply"
     (let [r (predict-failure
              {:id "l" :choices [{:finish-reason :length :message {:content nil}}]}

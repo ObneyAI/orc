@@ -91,6 +91,7 @@
   (let [completions (atom 0)]
     (llm/register-provider! :decision-test-chat
                             {:provider :openrouter
+                             :output-mode :marker
                              :model "typesafe/jev-1.13"
                              :config {:api-key dummy-key}})
     (with-redefs [router/supports-function-calling? (constantly false)
