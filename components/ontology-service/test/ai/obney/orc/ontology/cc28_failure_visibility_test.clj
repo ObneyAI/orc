@@ -167,6 +167,9 @@
            (c {:status :failure :error "x" :failure-kind :missing-forced-tool-call})))
     (is (= {:reason :unparseable :attempts full}
            (c {:status :failure :error "x" :failure-kind :schema-validation-failed})))
+    (is (= {:reason :unparseable :attempts full}
+           (c {:status :failure :error "x" :failure-kind :reply-truncated}))
+        "a reply cut off at the length limit was unparseable before :reply-truncated existed")
     (is (= {:reason :provider-rejected :attempts full}
            (c {:status :failure :error "x" :failure-kind :empty-provider-response})))
     (is (= {:reason :provider-rejected :attempts full}

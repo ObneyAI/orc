@@ -10870,6 +10870,7 @@ per input candidate."))
       (case failure-kind
         (:tool-call-parsing-failed
          :missing-forced-tool-call
+         :reply-truncated
          :schema-validation-failed) {:reason :unparseable :attempts full}
         :empty-provider-response    {:reason :provider-rejected :attempts full}
         :transport-failure          (if context-rejection?
