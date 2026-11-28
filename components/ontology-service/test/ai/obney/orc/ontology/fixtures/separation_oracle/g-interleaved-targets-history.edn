@@ -1,0 +1,798 @@
+{:scenario :g-interleaved-targets-history,
+ :covers
+ [:consolidator/add
+  :consolidator/edit
+  :consolidator/support
+  :history/interleaved-targets
+  :wholesale/tree-class
+  :wholesale/tree-fingerprint],
+ :events
+ [{:assigned-tree-id #uuid "d1ff57bb-83b8-4936-9137-c9c62a7c2f20",
+   :classified-at "2026-11-27T18:44:50.469615-06:00",
+   :reasoning "oracle observation",
+   :source-node-id #uuid "72a1b6d9-9831-43ae-9cf0-c003fa95cca8",
+   :source-tick-id #uuid "214da2c3-0906-472e-904b-f49f791d582c",
+   :event/tags
+   #{[:description-target #uuid "d1ff57bb-83b8-4936-9137-c9c62a7c2f20"]
+     [:tick #uuid "214da2c3-0906-472e-904b-f49f791d582c"]},
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:50.469766Z",
+   :top-candidates [],
+   :event/type :ontology/task-classified,
+   :event/id #uuid "01a21f9c-a9a5-7031-83e2-96feb2d129e3",
+   :confidence 0.95,
+   :source-sheet-id #uuid "a5fce1bb-d43e-4d26-b130-1f83498c77e6",
+   :was-fresh-mint? false}
+  {:model-provenance nil,
+   :tick-id #uuid "214da2c3-0906-472e-904b-f49f791d582c",
+   :feedback
+   "The turn applied the edit to src/util.clj and the verification command exited 0, so the assessment is grounded in the observed diff and command output.",
+   :judge-config {},
+   :emitted-at "2026-11-28T00:44:50.470121Z",
+   :dimensions [],
+   :event/tags
+   #{[:node #uuid "36ffdda1-7f5a-4323-8dbe-87f9ed94272b"]
+     [:tick #uuid "214da2c3-0906-472e-904b-f49f791d582c"]
+     [:sheet #uuid "a5fce1bb-d43e-4d26-b130-1f83498c77e6"]},
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:50.470205Z",
+   :node-id #uuid "36ffdda1-7f5a-4323-8dbe-87f9ed94272b",
+   :score 0.8,
+   :event/type :judge/score-emitted,
+   :sheet-id #uuid "a5fce1bb-d43e-4d26-b130-1f83498c77e6",
+   :judge-name "coding-outcome",
+   :event/id #uuid "01a21f9c-a9a6-705e-bec6-7fc4a33ef19a"}
+  {:assigned-tree-id #uuid "d1ff57bb-83b8-4936-9137-c9c62a7c2f20",
+   :classified-at "2026-11-27T18:44:50.470614-06:00",
+   :reasoning "oracle observation",
+   :source-node-id #uuid "62d0faba-5440-40b9-abda-b87fa1eccdb7",
+   :source-tick-id #uuid "cbd500ac-2564-4037-a7bc-ef9aac77caa5",
+   :event/tags
+   #{[:tick #uuid "cbd500ac-2564-4037-a7bc-ef9aac77caa5"]
+     [:description-target
+      #uuid "d1ff57bb-83b8-4936-9137-c9c62a7c2f20"]},
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:50.470689Z",
+   :top-candidates [],
+   :event/type :ontology/task-classified,
+   :event/id #uuid "01a21f9c-a9a6-7060-beae-24b9489fa8af",
+   :confidence 0.95,
+   :source-sheet-id #uuid "ccb97124-6879-46fa-8121-1b802095cacc",
+   :was-fresh-mint? false}
+  {:model-provenance nil,
+   :tick-id #uuid "cbd500ac-2564-4037-a7bc-ef9aac77caa5",
+   :feedback
+   "The turn applied the edit to src/util.clj and the verification command exited 0, so the assessment is grounded in the observed diff and command output.",
+   :judge-config {},
+   :emitted-at "2026-11-28T00:44:50.470783Z",
+   :dimensions [],
+   :event/tags
+   #{[:tick #uuid "cbd500ac-2564-4037-a7bc-ef9aac77caa5"]
+     [:sheet #uuid "ccb97124-6879-46fa-8121-1b802095cacc"]
+     [:node #uuid "86e5b832-9703-4549-9fbd-693be13e0d73"]},
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:50.470847Z",
+   :node-id #uuid "86e5b832-9703-4549-9fbd-693be13e0d73",
+   :score 0.8,
+   :event/type :judge/score-emitted,
+   :sheet-id #uuid "ccb97124-6879-46fa-8121-1b802095cacc",
+   :judge-name "coding-outcome",
+   :event/id #uuid "01a21f9c-a9a6-7062-8eca-d4e82d7e0b80"}
+  {:assigned-tree-id #uuid "c51524e0-f827-4ee1-9de2-b60e13dd4fc7",
+   :classified-at "2026-11-27T18:44:50.470963-06:00",
+   :reasoning "oracle observation",
+   :source-node-id #uuid "9cfe0b41-dd5f-4591-986e-6ca028b1da27",
+   :source-tick-id #uuid "9a920e62-f153-4c59-9e56-be8e62c5dacb",
+   :event/tags
+   #{[:description-target #uuid "c51524e0-f827-4ee1-9de2-b60e13dd4fc7"]
+     [:tick #uuid "9a920e62-f153-4c59-9e56-be8e62c5dacb"]},
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:50.471081Z",
+   :top-candidates [],
+   :event/type :ontology/task-classified,
+   :event/id #uuid "01a21f9c-a9a7-70bd-8b1a-d17d7720f0b1",
+   :confidence 0.95,
+   :source-sheet-id #uuid "9b3d9f2a-a194-4e71-b6e4-c3b3e63000df",
+   :was-fresh-mint? false}
+  {:model-provenance nil,
+   :tick-id #uuid "9a920e62-f153-4c59-9e56-be8e62c5dacb",
+   :feedback
+   "The turn applied the edit to src/util.clj and the verification command exited 0, so the assessment is grounded in the observed diff and command output.",
+   :judge-config {},
+   :emitted-at "2026-11-28T00:44:50.471212Z",
+   :dimensions [],
+   :event/tags
+   #{[:sheet #uuid "9b3d9f2a-a194-4e71-b6e4-c3b3e63000df"]
+     [:node #uuid "e4340b7a-e796-494d-9236-8daa08705057"]
+     [:tick #uuid "9a920e62-f153-4c59-9e56-be8e62c5dacb"]},
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:50.471519Z",
+   :node-id #uuid "e4340b7a-e796-494d-9236-8daa08705057",
+   :score 0.8,
+   :event/type :judge/score-emitted,
+   :sheet-id #uuid "9b3d9f2a-a194-4e71-b6e4-c3b3e63000df",
+   :judge-name "coding-outcome",
+   :event/id #uuid "01a21f9c-a9a7-70bf-9a34-fb27a11d1172"}
+  {:assigned-tree-id #uuid "c51524e0-f827-4ee1-9de2-b60e13dd4fc7",
+   :classified-at "2026-11-27T18:44:50.471716-06:00",
+   :reasoning "oracle observation",
+   :source-node-id #uuid "32ed237e-5d0a-4bed-9b18-a86aa73e9aef",
+   :source-tick-id #uuid "57b938e3-63cb-47a2-8951-b83c76b40f92",
+   :event/tags
+   #{[:tick #uuid "57b938e3-63cb-47a2-8951-b83c76b40f92"]
+     [:description-target
+      #uuid "c51524e0-f827-4ee1-9de2-b60e13dd4fc7"]},
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:50.471831Z",
+   :top-candidates [],
+   :event/type :ontology/task-classified,
+   :event/id #uuid "01a21f9c-a9a7-70c1-9853-2ff2668ea984",
+   :confidence 0.95,
+   :source-sheet-id #uuid "cd61900f-87f6-4410-9b05-259f3a2ca910",
+   :was-fresh-mint? false}
+  {:model-provenance nil,
+   :tick-id #uuid "57b938e3-63cb-47a2-8951-b83c76b40f92",
+   :feedback
+   "The turn applied the edit to src/util.clj and the verification command exited 0, so the assessment is grounded in the observed diff and command output.",
+   :judge-config {},
+   :emitted-at "2026-11-28T00:44:50.471918Z",
+   :dimensions [],
+   :event/tags
+   #{[:tick #uuid "57b938e3-63cb-47a2-8951-b83c76b40f92"]
+     [:node #uuid "3343ee76-1c4f-4c21-a648-b3f5041b2f3e"]
+     [:sheet #uuid "cd61900f-87f6-4410-9b05-259f3a2ca910"]},
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:50.471987Z",
+   :node-id #uuid "3343ee76-1c4f-4c21-a648-b3f5041b2f3e",
+   :score 0.8,
+   :event/type :judge/score-emitted,
+   :sheet-id #uuid "cd61900f-87f6-4410-9b05-259f3a2ca910",
+   :judge-name "coding-outcome",
+   :event/id #uuid "01a21f9c-a9a7-70c3-8f5a-4b65881ade2b"}
+  {:model-provenance
+   {:trace-id #uuid "a580cd97-6f1a-4e07-95d3-0afb882f933c",
+    :model "stub",
+    :usage {:prompt-tokens 0, :completion-tokens 0, :total-tokens 1}},
+   :evidence-event-count 2,
+   :claim-set-version 0,
+   :event/tags
+   #{[:claim-target #uuid "b58718bb-470a-3b87-a64c-bc12820768ca"]},
+   :recorded-at "2026-11-27T18:44:50.495648-06:00",
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:50.495749Z",
+   :granularity :tree-class,
+   :event/type :ontology/claim-deltas-recorded,
+   :event/id #uuid "01a21f9c-a9bf-702b-8acc-c109356d7db7",
+   :target-identifier #uuid "d1ff57bb-83b8-4936-9137-c9c62a7c2f20",
+   :deltas
+   [{:operation :add,
+     :kind :strength,
+     :content "t1 first strength",
+     :episodes
+     [[#uuid "a5fce1bb-d43e-4d26-b130-1f83498c77e6"
+       #uuid "214da2c3-0906-472e-904b-f49f791d582c"]
+      [#uuid "ccb97124-6879-46fa-8121-1b802095cacc"
+       #uuid "cbd500ac-2564-4037-a7bc-ef9aac77caa5"]],
+     :from-legacy-corpus false,
+     :evidence-basis :judged-occurrences}
+    {:operation :add,
+     :kind :guard,
+     :content "t1 first guard",
+     :episodes
+     [[#uuid "a5fce1bb-d43e-4d26-b130-1f83498c77e6"
+       #uuid "214da2c3-0906-472e-904b-f49f791d582c"]
+      [#uuid "ccb97124-6879-46fa-8121-1b802095cacc"
+       #uuid "cbd500ac-2564-4037-a7bc-ef9aac77caa5"]],
+     :from-legacy-corpus false,
+     :evidence-basis :judged-occurrences}]}
+  {:model-provenance
+   {:trace-id #uuid "e4f9af3e-de9d-4994-8054-e1293edf10b8",
+    :model "stub",
+    :usage {:prompt-tokens 0, :completion-tokens 0, :total-tokens 1}},
+   :evidence-event-count 2,
+   :claim-set-version 0,
+   :event/tags
+   #{[:claim-target #uuid "1af42114-a44e-3ab7-aa61-ee2b066ee62d"]},
+   :recorded-at "2026-11-27T18:44:50.507731-06:00",
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:50.507873Z",
+   :granularity :tree-class,
+   :event/type :ontology/claim-deltas-recorded,
+   :event/id #uuid "01a21f9c-a9cb-70bf-9636-e9bd4dade7a7",
+   :target-identifier #uuid "c51524e0-f827-4ee1-9de2-b60e13dd4fc7",
+   :deltas
+   [{:operation :add,
+     :kind :capability,
+     :content "t2 first capability",
+     :episodes
+     [[#uuid "9b3d9f2a-a194-4e71-b6e4-c3b3e63000df"
+       #uuid "9a920e62-f153-4c59-9e56-be8e62c5dacb"]
+      [#uuid "cd61900f-87f6-4410-9b05-259f3a2ca910"
+       #uuid "57b938e3-63cb-47a2-8951-b83c76b40f92"]],
+     :from-legacy-corpus false,
+     :evidence-basis :judged-occurrences}]}
+  {:assigned-tree-id #uuid "d1ff57bb-83b8-4936-9137-c9c62a7c2f20",
+   :classified-at "2026-11-27T18:44:50.508052-06:00",
+   :reasoning "oracle observation",
+   :source-node-id #uuid "9d9a87e2-58e7-4ab4-a1a6-2784b6d7a5b2",
+   :source-tick-id #uuid "c9d91a8f-a6fa-4d59-98e8-667ace690e28",
+   :event/tags
+   #{[:description-target #uuid "d1ff57bb-83b8-4936-9137-c9c62a7c2f20"]
+     [:tick #uuid "c9d91a8f-a6fa-4d59-98e8-667ace690e28"]},
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:50.508142Z",
+   :top-candidates [],
+   :event/type :ontology/task-classified,
+   :event/id #uuid "01a21f9c-a9cc-708a-b1fa-d8bdb5615447",
+   :confidence 0.95,
+   :source-sheet-id #uuid "864c639a-b681-4122-a3f4-d10663308223",
+   :was-fresh-mint? false}
+  {:model-provenance nil,
+   :tick-id #uuid "c9d91a8f-a6fa-4d59-98e8-667ace690e28",
+   :feedback
+   "The turn applied the edit to src/util.clj and the verification command exited 0, so the assessment is grounded in the observed diff and command output.",
+   :judge-config {},
+   :emitted-at "2026-11-28T00:44:50.508241Z",
+   :dimensions [],
+   :event/tags
+   #{[:sheet #uuid "864c639a-b681-4122-a3f4-d10663308223"]
+     [:tick #uuid "c9d91a8f-a6fa-4d59-98e8-667ace690e28"]
+     [:node #uuid "c2c1fb03-3747-4cd6-b8d0-21141a199ab7"]},
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:50.508342Z",
+   :node-id #uuid "c2c1fb03-3747-4cd6-b8d0-21141a199ab7",
+   :score 0.8,
+   :event/type :judge/score-emitted,
+   :sheet-id #uuid "864c639a-b681-4122-a3f4-d10663308223",
+   :judge-name "coding-outcome",
+   :event/id #uuid "01a21f9c-a9cc-708c-b2cf-c70bf37bb7f9"}
+  {:model-provenance
+   {:trace-id #uuid "54a7bda8-2040-47be-bb16-c0202ac5609c",
+    :model "stub",
+    :usage {:prompt-tokens 0, :completion-tokens 0, :total-tokens 1}},
+   :evidence-event-count 3,
+   :claim-set-version 1,
+   :event/tags
+   #{[:claim-target #uuid "b58718bb-470a-3b87-a64c-bc12820768ca"]},
+   :recorded-at "2026-11-27T18:44:50.520543-06:00",
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:50.520669Z",
+   :granularity :tree-class,
+   :event/type :ontology/claim-deltas-recorded,
+   :event/id #uuid "01a21f9c-a9d8-70af-bced-b5a5d843fc7e",
+   :target-identifier #uuid "d1ff57bb-83b8-4936-9137-c9c62a7c2f20",
+   :deltas
+   [{:operation :support,
+     :target-claim "01a21f9c-a9bf-702b-8acc-c109356d7db7#0",
+     :kind :strength,
+     :content "t1 first strength",
+     :episodes
+     [[#uuid "a5fce1bb-d43e-4d26-b130-1f83498c77e6"
+       #uuid "214da2c3-0906-472e-904b-f49f791d582c"]
+      [#uuid "ccb97124-6879-46fa-8121-1b802095cacc"
+       #uuid "cbd500ac-2564-4037-a7bc-ef9aac77caa5"]
+      [#uuid "864c639a-b681-4122-a3f4-d10663308223"
+       #uuid "c9d91a8f-a6fa-4d59-98e8-667ace690e28"]],
+     :from-legacy-corpus false,
+     :evidence-basis :judged-occurrences}
+    {:operation :add,
+     :kind :weakness,
+     :content "t1 first weakness",
+     :episodes
+     [[#uuid "a5fce1bb-d43e-4d26-b130-1f83498c77e6"
+       #uuid "214da2c3-0906-472e-904b-f49f791d582c"]
+      [#uuid "ccb97124-6879-46fa-8121-1b802095cacc"
+       #uuid "cbd500ac-2564-4037-a7bc-ef9aac77caa5"]
+      [#uuid "864c639a-b681-4122-a3f4-d10663308223"
+       #uuid "c9d91a8f-a6fa-4d59-98e8-667ace690e28"]],
+     :from-legacy-corpus false,
+     :evidence-basis :judged-occurrences}]}
+  {:assigned-tree-id #uuid "c51524e0-f827-4ee1-9de2-b60e13dd4fc7",
+   :classified-at "2026-11-27T18:44:50.520865-06:00",
+   :reasoning "oracle observation",
+   :source-node-id #uuid "2823c29e-9ee6-421f-8b79-27fb1508f470",
+   :source-tick-id #uuid "46bb9e4a-d49b-449f-96e7-bb0dadcc3233",
+   :event/tags
+   #{[:description-target #uuid "c51524e0-f827-4ee1-9de2-b60e13dd4fc7"]
+     [:tick #uuid "46bb9e4a-d49b-449f-96e7-bb0dadcc3233"]},
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:50.520945Z",
+   :top-candidates [],
+   :event/type :ontology/task-classified,
+   :event/id #uuid "01a21f9c-a9d8-70b1-ade2-dd134e9b6e45",
+   :confidence 0.95,
+   :source-sheet-id #uuid "a18fa985-b9b8-4e7f-9716-2c1a06195f2e",
+   :was-fresh-mint? false}
+  {:model-provenance nil,
+   :tick-id #uuid "46bb9e4a-d49b-449f-96e7-bb0dadcc3233",
+   :feedback
+   "The turn applied the edit to src/util.clj and the verification command exited 0, so the assessment is grounded in the observed diff and command output.",
+   :judge-config {},
+   :emitted-at "2026-11-28T00:44:50.521035Z",
+   :dimensions [],
+   :event/tags
+   #{[:sheet #uuid "a18fa985-b9b8-4e7f-9716-2c1a06195f2e"]
+     [:tick #uuid "46bb9e4a-d49b-449f-96e7-bb0dadcc3233"]
+     [:node #uuid "00274655-9f1b-46bd-877e-5abe0683a2e2"]},
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:50.521106Z",
+   :node-id #uuid "00274655-9f1b-46bd-877e-5abe0683a2e2",
+   :score 0.8,
+   :event/type :judge/score-emitted,
+   :sheet-id #uuid "a18fa985-b9b8-4e7f-9716-2c1a06195f2e",
+   :judge-name "coding-outcome",
+   :event/id #uuid "01a21f9c-a9d9-7064-8a8e-77f5ea358484"}
+  {:model-provenance
+   {:trace-id #uuid "fa8a0a97-6886-4959-9c0b-d656af041167",
+    :model "stub",
+    :usage {:prompt-tokens 0, :completion-tokens 0, :total-tokens 1}},
+   :evidence-event-count 3,
+   :claim-set-version 1,
+   :event/tags
+   #{[:claim-target #uuid "1af42114-a44e-3ab7-aa61-ee2b066ee62d"]},
+   :recorded-at "2026-11-27T18:44:50.533165-06:00",
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:50.533272Z",
+   :granularity :tree-class,
+   :event/type :ontology/claim-deltas-recorded,
+   :event/id #uuid "01a21f9c-a9e5-7004-976b-670835aa9292",
+   :target-identifier #uuid "c51524e0-f827-4ee1-9de2-b60e13dd4fc7",
+   :deltas
+   [{:operation :edit,
+     :kind :strength,
+     :target-claim "01a21f9c-a9cb-70bf-9636-e9bd4dade7a7#0",
+     :content "t2 capability reworded as a strength",
+     :episodes
+     [[#uuid "9b3d9f2a-a194-4e71-b6e4-c3b3e63000df"
+       #uuid "9a920e62-f153-4c59-9e56-be8e62c5dacb"]
+      [#uuid "cd61900f-87f6-4410-9b05-259f3a2ca910"
+       #uuid "57b938e3-63cb-47a2-8951-b83c76b40f92"]
+      [#uuid "a18fa985-b9b8-4e7f-9716-2c1a06195f2e"
+       #uuid "46bb9e4a-d49b-449f-96e7-bb0dadcc3233"]],
+     :from-legacy-corpus false,
+     :evidence-basis :judged-occurrences}]}
+  {:model-provenance nil,
+   :target-id #uuid "d1ff57bb-83b8-4936-9137-c9c62a7c2f20",
+   :event/tags
+   #{[:description-target
+      #uuid "f1726c88-e046-3bf6-8194-10b353f4ed9b"]},
+   :recorded-at "2026-11-27T18:44:50.533406-06:00",
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:50.533478Z",
+   :target-type :tree-class,
+   :event/type :ontology/tree-description-updated,
+   :event/id #uuid "01a21f9c-a9e5-7006-9483-7f9ba7a792c4",
+   :body
+   {:capabilities ["a capability"],
+    :strengths [],
+    :weaknesses [],
+    :representative-uses ["a use"],
+    :avoid-when ["a guard"],
+    :summary "wholesale over a claim-backed body",
+    :version 9,
+    :consolidated-from-event-count 0}}
+  {:assigned-tree-id #uuid "d1ff57bb-83b8-4936-9137-c9c62a7c2f20",
+   :classified-at "2026-11-27T18:44:50.533610-06:00",
+   :reasoning "oracle observation",
+   :source-node-id #uuid "651aba05-92d4-4994-9d95-71348ad24e3b",
+   :source-tick-id #uuid "448cad39-7efc-4764-a025-fe54c313988e",
+   :event/tags
+   #{[:description-target #uuid "d1ff57bb-83b8-4936-9137-c9c62a7c2f20"]
+     [:tick #uuid "448cad39-7efc-4764-a025-fe54c313988e"]},
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:50.533699Z",
+   :top-candidates [],
+   :event/type :ontology/task-classified,
+   :event/id #uuid "01a21f9c-a9e5-7008-9e2f-26d1f6b1161e",
+   :confidence 0.95,
+   :source-sheet-id #uuid "5d11b41a-b445-41fd-9705-1d8a3cbd9986",
+   :was-fresh-mint? false}
+  {:model-provenance nil,
+   :tick-id #uuid "448cad39-7efc-4764-a025-fe54c313988e",
+   :feedback
+   "The turn applied the edit to src/util.clj and the verification command exited 0, so the assessment is grounded in the observed diff and command output.",
+   :judge-config {},
+   :emitted-at "2026-11-28T00:44:50.534150Z",
+   :dimensions [],
+   :event/tags
+   #{[:node #uuid "a2d64ee7-d66c-4cc7-9d0e-63ebe1107442"]
+     [:sheet #uuid "5d11b41a-b445-41fd-9705-1d8a3cbd9986"]
+     [:tick #uuid "448cad39-7efc-4764-a025-fe54c313988e"]},
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:50.534225Z",
+   :node-id #uuid "a2d64ee7-d66c-4cc7-9d0e-63ebe1107442",
+   :score 0.8,
+   :event/type :judge/score-emitted,
+   :sheet-id #uuid "5d11b41a-b445-41fd-9705-1d8a3cbd9986",
+   :judge-name "coding-outcome",
+   :event/id #uuid "01a21f9c-a9e6-70d8-944a-928b1e5e8c48"}
+  {:model-provenance
+   {:trace-id #uuid "6d8fc0a5-a2d1-4b06-af18-fc7449b257b6",
+    :model "stub",
+    :usage {:prompt-tokens 0, :completion-tokens 0, :total-tokens 1}},
+   :evidence-event-count 4,
+   :claim-set-version 2,
+   :event/tags
+   #{[:claim-target #uuid "b58718bb-470a-3b87-a64c-bc12820768ca"]},
+   :recorded-at "2026-11-27T18:44:50.548298-06:00",
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:50.548408Z",
+   :granularity :tree-class,
+   :event/type :ontology/claim-deltas-recorded,
+   :event/id #uuid "01a21f9c-a9f4-70d8-90ff-65433d7d35c9",
+   :target-identifier #uuid "d1ff57bb-83b8-4936-9137-c9c62a7c2f20",
+   :deltas
+   [{:operation :support,
+     :target-claim "01a21f9c-a9bf-702b-8acc-c109356d7db7#1",
+     :kind :guard,
+     :content "t1 first guard",
+     :episodes
+     [[#uuid "a5fce1bb-d43e-4d26-b130-1f83498c77e6"
+       #uuid "214da2c3-0906-472e-904b-f49f791d582c"]
+      [#uuid "ccb97124-6879-46fa-8121-1b802095cacc"
+       #uuid "cbd500ac-2564-4037-a7bc-ef9aac77caa5"]
+      [#uuid "864c639a-b681-4122-a3f4-d10663308223"
+       #uuid "c9d91a8f-a6fa-4d59-98e8-667ace690e28"]
+      [#uuid "5d11b41a-b445-41fd-9705-1d8a3cbd9986"
+       #uuid "448cad39-7efc-4764-a025-fe54c313988e"]],
+     :from-legacy-corpus false,
+     :evidence-basis :judged-occurrences}]}
+  {:model-provenance nil,
+   :target-id "fp-mixed",
+   :event/tags
+   #{[:description-target
+      #uuid "5fce9acb-1fbb-3860-8331-877e55c83584"]},
+   :recorded-at "2026-11-27T18:44:50.548788-06:00",
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:50.548862Z",
+   :target-type :tree-fingerprint,
+   :event/type :ontology/tree-description-updated,
+   :event/id #uuid "01a21f9c-a9f4-70da-a155-d5734f3f60e9",
+   :body
+   {:capabilities ["a capability"],
+    :strengths [],
+    :weaknesses [],
+    :representative-uses ["a use"],
+    :avoid-when ["a guard"],
+    :summary "fingerprint body",
+    :version 1,
+    :consolidated-from-event-count 0}}
+  {:evidence-event-count 0,
+   :claim-set-version 0,
+   :event/tags
+   #{[:claim-target #uuid "844135b2-f4ed-36df-bed2-b6adfaa31532"]},
+   :recorded-at "2026-11-27T18:44:50.549297-06:00",
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:50.549378Z",
+   :granularity :tree-fingerprint,
+   :event/type :ontology/claim-deltas-recorded,
+   :event/id #uuid "01a21f9c-a9f5-70ef-b380-1f3b1974e0cf",
+   :target-identifier "fp-mixed",
+   :deltas
+   [{:operation :add,
+     :kind :guard,
+     :content "curated guard on a fingerprint",
+     :episodes [],
+     :from-legacy-corpus false,
+     :evidence-basis :authored}]}
+  {:model-provenance nil,
+   :target-id "fp-mixed",
+   :event/tags
+   #{[:description-target
+      #uuid "5fce9acb-1fbb-3860-8331-877e55c83584"]},
+   :recorded-at "2026-11-27T18:44:50.549472-06:00",
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:50.549653Z",
+   :target-type :tree-fingerprint,
+   :event/type :ontology/tree-description-updated,
+   :event/id #uuid "01a21f9c-a9f5-70f1-adbd-86fc374c0b12",
+   :body
+   {:capabilities ["a capability"],
+    :strengths [],
+    :weaknesses [],
+    :representative-uses ["a use"],
+    :avoid-when ["a guard"],
+    :summary "fingerprint body v2",
+    :version 2,
+    :consolidated-from-event-count 0}}],
+ :outputs
+ {:descriptions
+  {:tree-class
+   {#uuid "d1ff57bb-83b8-4936-9137-c9c62a7c2f20"
+    {:claims
+     [{:updated-at "2026-11-27T18:44:50.520543-06:00",
+       :claim-id "01a21f9c-a9bf-702b-8acc-c109356d7db7#0",
+       :content "t1 first strength",
+       :support 3,
+       :recommendation nil,
+       :context-guard nil,
+       :status :candidate,
+       :kind :strength,
+       :supporting-episodes
+       [[#uuid "a5fce1bb-d43e-4d26-b130-1f83498c77e6"
+         #uuid "214da2c3-0906-472e-904b-f49f791d582c"]
+        [#uuid "ccb97124-6879-46fa-8121-1b802095cacc"
+         #uuid "cbd500ac-2564-4037-a7bc-ef9aac77caa5"]
+        [#uuid "a5fce1bb-d43e-4d26-b130-1f83498c77e6"
+         #uuid "214da2c3-0906-472e-904b-f49f791d582c"]
+        [#uuid "ccb97124-6879-46fa-8121-1b802095cacc"
+         #uuid "cbd500ac-2564-4037-a7bc-ef9aac77caa5"]
+        [#uuid "864c639a-b681-4122-a3f4-d10663308223"
+         #uuid "c9d91a8f-a6fa-4d59-98e8-667ace690e28"]],
+       :created-at "2026-11-27T18:44:50.495648-06:00",
+       :contradicting-episodes [],
+       :legacy-provenance false,
+       :evidence-basis :judged-occurrences}
+      {:updated-at "2026-11-27T18:44:50.548298-06:00",
+       :claim-id "01a21f9c-a9bf-702b-8acc-c109356d7db7#1",
+       :content "t1 first guard",
+       :support 3,
+       :recommendation nil,
+       :context-guard nil,
+       :status :candidate,
+       :kind :guard,
+       :supporting-episodes
+       [[#uuid "a5fce1bb-d43e-4d26-b130-1f83498c77e6"
+         #uuid "214da2c3-0906-472e-904b-f49f791d582c"]
+        [#uuid "ccb97124-6879-46fa-8121-1b802095cacc"
+         #uuid "cbd500ac-2564-4037-a7bc-ef9aac77caa5"]
+        [#uuid "a5fce1bb-d43e-4d26-b130-1f83498c77e6"
+         #uuid "214da2c3-0906-472e-904b-f49f791d582c"]
+        [#uuid "ccb97124-6879-46fa-8121-1b802095cacc"
+         #uuid "cbd500ac-2564-4037-a7bc-ef9aac77caa5"]
+        [#uuid "864c639a-b681-4122-a3f4-d10663308223"
+         #uuid "c9d91a8f-a6fa-4d59-98e8-667ace690e28"]
+        [#uuid "5d11b41a-b445-41fd-9705-1d8a3cbd9986"
+         #uuid "448cad39-7efc-4764-a025-fe54c313988e"]],
+       :created-at "2026-11-27T18:44:50.495648-06:00",
+       :contradicting-episodes [],
+       :legacy-provenance false,
+       :evidence-basis :judged-occurrences}
+      {:updated-at "2026-11-27T18:44:50.520543-06:00",
+       :claim-id "01a21f9c-a9d8-70af-bced-b5a5d843fc7e#1",
+       :content "t1 first weakness",
+       :support 2,
+       :recommendation nil,
+       :context-guard nil,
+       :status :candidate,
+       :kind :weakness,
+       :supporting-episodes
+       [[#uuid "a5fce1bb-d43e-4d26-b130-1f83498c77e6"
+         #uuid "214da2c3-0906-472e-904b-f49f791d582c"]
+        [#uuid "ccb97124-6879-46fa-8121-1b802095cacc"
+         #uuid "cbd500ac-2564-4037-a7bc-ef9aac77caa5"]
+        [#uuid "864c639a-b681-4122-a3f4-d10663308223"
+         #uuid "c9d91a8f-a6fa-4d59-98e8-667ace690e28"]],
+       :created-at "2026-11-27T18:44:50.520543-06:00",
+       :contradicting-episodes [],
+       :legacy-provenance false,
+       :evidence-basis :judged-occurrences}],
+     :retired-claims [],
+     :current
+     {:capabilities [],
+      :representative-uses [],
+      :avoid-when ["t1 first guard"],
+      :strengths
+      [{:trait "t1 first strength",
+        :confidence 0.5,
+        :evidence-count 5,
+        :first-observed-at "2026-11-27T18:44:50.495648-06:00",
+        :last-reinforced-at "2026-11-27T18:44:50.520543-06:00"}],
+      :weaknesses
+      [{:trait "t1 first weakness",
+        :confidence 0.4,
+        :evidence-count 3,
+        :first-observed-at "2026-11-27T18:44:50.520543-06:00",
+        :last-reinforced-at "2026-11-27T18:44:50.520543-06:00"}],
+      :summary
+      "Strengths: t1 first strength. Known weaknesses: t1 first weakness. Avoid when: t1 first guard.",
+      :version 10,
+      :consolidated-from-event-count 4},
+     :updated-at "2026-11-27T18:44:50.548298-06:00",
+     :history
+     [{:body
+       {:capabilities [],
+        :representative-uses [],
+        :avoid-when ["t1 first guard"],
+        :strengths
+        [{:trait "t1 first strength",
+          :confidence 0.4,
+          :evidence-count 2,
+          :first-observed-at "2026-11-27T18:44:50.495648-06:00",
+          :last-reinforced-at "2026-11-27T18:44:50.495648-06:00"}],
+        :weaknesses [],
+        :summary
+        "Strengths: t1 first strength. Avoid when: t1 first guard.",
+        :version 1,
+        :consolidated-from-event-count 2},
+       :recorded-at "2026-11-27T18:44:50.495648-06:00",
+       :event-id #uuid "01a21f9c-a9bf-702b-8acc-c109356d7db7"}
+      {:body
+       {:capabilities [],
+        :representative-uses [],
+        :avoid-when ["t1 first guard"],
+        :strengths
+        [{:trait "t1 first strength",
+          :confidence 0.5,
+          :evidence-count 5,
+          :first-observed-at "2026-11-27T18:44:50.495648-06:00",
+          :last-reinforced-at "2026-11-27T18:44:50.520543-06:00"}],
+        :weaknesses
+        [{:trait "t1 first weakness",
+          :confidence 0.4,
+          :evidence-count 3,
+          :first-observed-at "2026-11-27T18:44:50.520543-06:00",
+          :last-reinforced-at "2026-11-27T18:44:50.520543-06:00"}],
+        :summary
+        "Strengths: t1 first strength. Known weaknesses: t1 first weakness. Avoid when: t1 first guard.",
+        :version 2,
+        :consolidated-from-event-count 3},
+       :recorded-at "2026-11-27T18:44:50.520543-06:00",
+       :event-id #uuid "01a21f9c-a9d8-70af-bced-b5a5d843fc7e"}
+      {:body
+       {:capabilities ["a capability"],
+        :strengths [],
+        :weaknesses [],
+        :representative-uses ["a use"],
+        :avoid-when ["a guard"],
+        :summary "wholesale over a claim-backed body",
+        :version 9,
+        :consolidated-from-event-count 0},
+       :recorded-at "2026-11-27T18:44:50.533406-06:00",
+       :event-id #uuid "01a21f9c-a9e5-7006-9483-7f9ba7a792c4"}
+      {:body
+       {:capabilities [],
+        :representative-uses [],
+        :avoid-when ["t1 first guard"],
+        :strengths
+        [{:trait "t1 first strength",
+          :confidence 0.5,
+          :evidence-count 5,
+          :first-observed-at "2026-11-27T18:44:50.495648-06:00",
+          :last-reinforced-at "2026-11-27T18:44:50.520543-06:00"}],
+        :weaknesses
+        [{:trait "t1 first weakness",
+          :confidence 0.4,
+          :evidence-count 3,
+          :first-observed-at "2026-11-27T18:44:50.520543-06:00",
+          :last-reinforced-at "2026-11-27T18:44:50.520543-06:00"}],
+        :summary
+        "Strengths: t1 first strength. Known weaknesses: t1 first weakness. Avoid when: t1 first guard.",
+        :version 10,
+        :consolidated-from-event-count 4},
+       :recorded-at "2026-11-27T18:44:50.548298-06:00",
+       :event-id #uuid "01a21f9c-a9f4-70d8-90ff-65433d7d35c9"}],
+     :claim-set-version 3},
+    #uuid "c51524e0-f827-4ee1-9de2-b60e13dd4fc7"
+    {:claims
+     [{:updated-at "2026-11-27T18:44:50.533165-06:00",
+       :claim-id "01a21f9c-a9cb-70bf-9636-e9bd4dade7a7#0",
+       :content "t2 capability reworded as a strength",
+       :support 3,
+       :recommendation nil,
+       :context-guard nil,
+       :status :candidate,
+       :kind :strength,
+       :supporting-episodes
+       [[#uuid "9b3d9f2a-a194-4e71-b6e4-c3b3e63000df"
+         #uuid "9a920e62-f153-4c59-9e56-be8e62c5dacb"]
+        [#uuid "cd61900f-87f6-4410-9b05-259f3a2ca910"
+         #uuid "57b938e3-63cb-47a2-8951-b83c76b40f92"]
+        [#uuid "9b3d9f2a-a194-4e71-b6e4-c3b3e63000df"
+         #uuid "9a920e62-f153-4c59-9e56-be8e62c5dacb"]
+        [#uuid "cd61900f-87f6-4410-9b05-259f3a2ca910"
+         #uuid "57b938e3-63cb-47a2-8951-b83c76b40f92"]
+        [#uuid "a18fa985-b9b8-4e7f-9716-2c1a06195f2e"
+         #uuid "46bb9e4a-d49b-449f-96e7-bb0dadcc3233"]],
+       :created-at "2026-11-27T18:44:50.507731-06:00",
+       :contradicting-episodes [],
+       :legacy-provenance false,
+       :evidence-basis :judged-occurrences}],
+     :retired-claims [],
+     :current
+     {:capabilities [],
+      :representative-uses [],
+      :avoid-when [],
+      :strengths
+      [{:trait "t2 capability reworded as a strength",
+        :confidence 0.5,
+        :evidence-count 5,
+        :first-observed-at "2026-11-27T18:44:50.507731-06:00",
+        :last-reinforced-at "2026-11-27T18:44:50.533165-06:00"}],
+      :weaknesses [],
+      :summary "Strengths: t2 capability reworded as a strength.",
+      :version 2,
+      :consolidated-from-event-count 3},
+     :updated-at "2026-11-27T18:44:50.533165-06:00",
+     :history
+     [{:body
+       {:capabilities ["t2 first capability"],
+        :representative-uses [],
+        :avoid-when [],
+        :strengths [],
+        :weaknesses [],
+        :summary "Capabilities: t2 first capability.",
+        :version 1,
+        :consolidated-from-event-count 2},
+       :recorded-at "2026-11-27T18:44:50.507731-06:00",
+       :event-id #uuid "01a21f9c-a9cb-70bf-9636-e9bd4dade7a7"}
+      {:body
+       {:capabilities [],
+        :representative-uses [],
+        :avoid-when [],
+        :strengths
+        [{:trait "t2 capability reworded as a strength",
+          :confidence 0.5,
+          :evidence-count 5,
+          :first-observed-at "2026-11-27T18:44:50.507731-06:00",
+          :last-reinforced-at "2026-11-27T18:44:50.533165-06:00"}],
+        :weaknesses [],
+        :summary "Strengths: t2 capability reworded as a strength.",
+        :version 2,
+        :consolidated-from-event-count 3},
+       :recorded-at "2026-11-27T18:44:50.533165-06:00",
+       :event-id #uuid "01a21f9c-a9e5-7004-976b-670835aa9292"}],
+     :claim-set-version 2}},
+   :tree-fingerprint
+   {"fp-mixed"
+    {:current
+     {:capabilities ["a capability"],
+      :strengths [],
+      :weaknesses [],
+      :representative-uses ["a use"],
+      :avoid-when ["a guard"],
+      :summary "fingerprint body v2",
+      :version 2,
+      :consolidated-from-event-count 0},
+     :history
+     [{:body
+       {:capabilities ["a capability"],
+        :strengths [],
+        :weaknesses [],
+        :representative-uses ["a use"],
+        :avoid-when ["a guard"],
+        :summary "fingerprint body",
+        :version 1,
+        :consolidated-from-event-count 0},
+       :recorded-at "2026-11-27T18:44:50.548788-06:00",
+       :event-id #uuid "01a21f9c-a9f4-70da-a155-d5734f3f60e9"}
+      {:body
+       {:capabilities [],
+        :representative-uses [],
+        :avoid-when ["curated guard on a fingerprint"],
+        :strengths [],
+        :weaknesses [],
+        :summary "Avoid when: curated guard on a fingerprint.",
+        :version 2,
+        :consolidated-from-event-count 0},
+       :recorded-at "2026-11-27T18:44:50.549297-06:00",
+       :event-id #uuid "01a21f9c-a9f5-70ef-b380-1f3b1974e0cf"}
+      {:body
+       {:capabilities ["a capability"],
+        :strengths [],
+        :weaknesses [],
+        :representative-uses ["a use"],
+        :avoid-when ["a guard"],
+        :summary "fingerprint body v2",
+        :version 2,
+        :consolidated-from-event-count 0},
+       :recorded-at "2026-11-27T18:44:50.549472-06:00",
+       :event-id #uuid "01a21f9c-a9f5-70f1-adbd-86fc374c0b12"}],
+     :claims
+     [{:updated-at "2026-11-27T18:44:50.549297-06:00",
+       :claim-id "01a21f9c-a9f5-70ef-b380-1f3b1974e0cf#0",
+       :content "curated guard on a fingerprint",
+       :support 2,
+       :recommendation nil,
+       :context-guard nil,
+       :status :validated,
+       :kind :guard,
+       :supporting-episodes [],
+       :created-at "2026-11-27T18:44:50.549297-06:00",
+       :contradicting-episodes [],
+       :legacy-provenance false,
+       :evidence-basis :authored}],
+     :retired-claims [],
+     :updated-at "2026-11-27T18:44:50.549297-06:00",
+     :claim-set-version 1}}},
+  :claim-guard {}}}

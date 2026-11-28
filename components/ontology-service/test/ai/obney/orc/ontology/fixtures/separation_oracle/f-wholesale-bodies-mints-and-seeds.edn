@@ -1,0 +1,1585 @@
+{:scenario :f-wholesale-bodies-mints-and-seeds,
+ :covers
+ [:mint/behavioral-subtree
+  :mint/domain-child
+  :seed/baseline-subset
+  :wholesale/behavioral-subtree
+  :wholesale/node-instance
+  :wholesale/node-type
+  :wholesale/tree-class
+  :wholesale/tree-fingerprint],
+ :events
+ [{:model-provenance nil,
+   :target-id :llm,
+   :event/tags
+   #{[:description-target
+      #uuid "0b283b76-7872-39a8-9e90-1b407f0f07f5"]},
+   :recorded-at "2026-11-27T18:44:49.305926-06:00",
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:49.306366Z",
+   :target-type :node-type,
+   :event/type :ontology/node-type-description-updated,
+   :event/id #uuid "01a21f9c-a51a-70cc-b69d-e5528d2279f6",
+   :body
+   {:capabilities ["a capability"],
+    :strengths [],
+    :weaknesses [],
+    :representative-uses ["a use"],
+    :avoid-when ["a guard"],
+    :summary "llm node type",
+    :version 1,
+    :consolidated-from-event-count 0}}
+  {:model-provenance nil,
+   :target-id
+   [#uuid "c1db9b1c-b546-48f7-8e2a-75c57d96aac0"
+    #uuid "d4933b71-732b-4fa6-84ac-1ef75b8616c5"],
+   :event/tags
+   #{[:sheet #uuid "c1db9b1c-b546-48f7-8e2a-75c57d96aac0"]
+     [:node #uuid "d4933b71-732b-4fa6-84ac-1ef75b8616c5"]
+     [:description-target
+      #uuid "f7d14475-b831-3308-8147-6986a3d79e03"]},
+   :recorded-at "2026-11-27T18:44:49.307690-06:00",
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:49.307980Z",
+   :target-type :node-instance,
+   :event/type :ontology/node-instance-description-updated,
+   :event/id #uuid "01a21f9c-a51b-7048-97bc-7db1472366eb",
+   :body
+   {:capabilities ["a capability"],
+    :strengths [],
+    :weaknesses [],
+    :representative-uses ["a use"],
+    :avoid-when ["a guard"],
+    :summary "one llm node instance",
+    :version 1,
+    :consolidated-from-event-count 0}}
+  {:model-provenance nil,
+   :target-id "sha-structural-1",
+   :event/tags
+   #{[:description-target
+      #uuid "4b8df4e5-6114-33ec-800a-6ea1d94db0dd"]},
+   :recorded-at "2026-11-27T18:44:49.310006-06:00",
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:49.310474Z",
+   :target-type :tree-fingerprint,
+   :event/type :ontology/tree-description-updated,
+   :event/id #uuid "01a21f9c-a51e-7066-9491-2caf65f04ab8",
+   :body
+   {:capabilities ["a capability"],
+    :strengths [],
+    :weaknesses [],
+    :representative-uses ["a use"],
+    :avoid-when ["a guard"],
+    :summary "a structural fingerprint",
+    :version 1,
+    :consolidated-from-event-count 0}}
+  {:model-provenance nil,
+   :target-id :llm,
+   :event/tags
+   #{[:description-target
+      #uuid "0b283b76-7872-39a8-9e90-1b407f0f07f5"]},
+   :recorded-at "2026-11-27T18:44:49.310881-06:00",
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:49.310972Z",
+   :target-type :node-type,
+   :event/type :ontology/node-type-description-updated,
+   :event/id #uuid "01a21f9c-a51e-7068-95ac-731428f3cb33",
+   :body
+   {:capabilities ["a capability"],
+    :strengths [],
+    :weaknesses [],
+    :representative-uses ["a use"],
+    :avoid-when ["a guard"],
+    :summary "llm node type, revised",
+    :version 2,
+    :consolidated-from-event-count 0}}
+  {:model-provenance nil,
+   :target-id "behavioral-oracle-1",
+   :event/tags
+   #{[:description-target
+      #uuid "e4a64cde-796f-3b2e-b9a3-7717d0e28e76"]},
+   :recorded-at "2026-11-27T18:44:49.311095-06:00",
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:49.311183Z",
+   :target-type :tree-fingerprint,
+   :event/type :ontology/tree-description-updated,
+   :event/id #uuid "01a21f9c-a51f-70cc-a556-33a8cdcdfb39",
+   :body
+   {:capabilities ["a capability"],
+    :strengths [],
+    :avoid-when ["a guard"],
+    :weaknesses [],
+    :scope :behavioral-subtree,
+    :summary "a behavioural subtree",
+    :representative-uses ["a use"],
+    :version 1,
+    :consolidated-from-event-count 0}}
+  {:model-provenance nil,
+   :target-id #uuid "3644f717-ef95-4751-a310-a3bf695d0768",
+   :event/tags
+   #{[:description-target
+      #uuid "413aa88d-8276-3b8d-b6db-a77786382a92"]},
+   :recorded-at "2026-11-27T18:44:49.311351-06:00",
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:49.311522Z",
+   :target-type :tree-class,
+   :event/type :ontology/tree-description-updated,
+   :event/id #uuid "01a21f9c-a51f-70ce-a295-69fed8be6f9c",
+   :body
+   {:capabilities ["a capability"],
+    :strengths [],
+    :weaknesses [],
+    :representative-uses ["a use"],
+    :avoid-when ["a guard"],
+    :summary "a tree-class",
+    :version 1,
+    :consolidated-from-event-count 0}}
+  {:name "oracle-minted-behavior",
+   :target-id #uuid "d78187aa-376b-3d60-a360-939e1f1f3ff2",
+   :event/tags
+   #{[:behavioral-subtree-minted
+      #uuid "d78187aa-376b-3d60-a360-939e1f1f3ff2"]},
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:49.313040Z",
+   :parent-behavior "bf47c816-2833-320e-9fbd-6ae109275ab0",
+   :minted-at "2026-11-27T18:44:49.312718-06:00",
+   :event/type :ontology/behavioral-subtree-minted,
+   :provenance :agent-minted,
+   :event/id #uuid "01a21f9c-a521-7045-b708-c80cae94f0da"}
+  {:target-id #uuid "d78187aa-376b-3d60-a360-939e1f1f3ff2",
+   :event/tags
+   #{[:description-target
+      #uuid "d78187aa-376b-3d60-a360-939e1f1f3ff2"]},
+   :recorded-at "2026-11-27T18:44:49.312718-06:00",
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:49.313040Z",
+   :target-type :tree-fingerprint,
+   :event/type :ontology/tree-description-updated,
+   :event/id #uuid "01a21f9c-a521-7046-942c-1307d4951807",
+   :body
+   {:capabilities ["a capability"],
+    :strengths [],
+    :avoid-when ["a guard"],
+    :weaknesses [],
+    :scope :behavioral-subtree,
+    :summary "a minted subbehavior",
+    :representative-uses ["a use"],
+    :parent-behavior "bf47c816-2833-320e-9fbd-6ae109275ab0",
+    :version 1,
+    :consolidated-from-event-count 0}}
+  {:description "ORC managed Tree class ontology",
+   :request-id #uuid "5a40e981-66f1-3c14-9f0d-fe5662c60b5e",
+   :request-hash
+   "20f13661a4fa0731b825225b7f952711a69b03f332567651f433910b90a385a2",
+   :predicate-policies
+   {"behavior:composes-into" {:cross-ontology? true}},
+   :name "Tree class ontology",
+   :scope :tree-class,
+   :event/tags
+   #{[:ontology #uuid "0be38837-f4fd-4c44-b0e9-b8642c8b82cc"]
+     [:request #uuid "65f603d1-be2e-3ac6-b5c2-eaf0d2acd2f7"]},
+   :ontology-id #uuid "0be38837-f4fd-4c44-b0e9-b8642c8b82cc",
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:49.338828Z",
+   :result
+   {:ontology-id #uuid "0be38837-f4fd-4c44-b0e9-b8642c8b82cc",
+    :revision 1},
+   :event/type :ontology/ontology-created,
+   :base-uri "tree-class:",
+   :event/id #uuid "01a21f9c-a53a-70f3-b6f8-de232036eaa0",
+   :created-at "2026-11-28T00:44:49.328116Z"}
+  {:description
+   "Tree-class concept for f8e965e9-2d62-47c9-92fa-aa2f9e119d38",
+   :request-id #uuid "8a3b5392-10f3-4624-8973-5f1bd23e58c2",
+   :request-hash
+   "ac91ea5eed62a3d95bdc56e2814ae33e0687294efe4e136d21491d5e1cc8d8de",
+   :scope :tree-class,
+   :event/tags
+   #{[:ontology #uuid "0be38837-f4fd-4c44-b0e9-b8642c8b82cc"]
+     [:request #uuid "0565cefc-9a8e-3fa7-8ce6-188d7f1acddd"]
+     [:concept #uuid "aa0caa2f-c648-301e-9523-fb34850d7a80"]
+     [:concept-id #uuid "fdf2a7d8-335f-4183-a954-4f9d4c115dd5"]},
+   :ontology-id #uuid "0be38837-f4fd-4c44-b0e9-b8642c8b82cc",
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:49.338828Z",
+   :result
+   {:concept-id #uuid "fdf2a7d8-335f-4183-a954-4f9d4c115dd5",
+    :uri "tree-class:f8e965e9-2d62-47c9-92fa-aa2f9e119d38",
+    :ontology-id #uuid "0be38837-f4fd-4c44-b0e9-b8642c8b82cc",
+    :revision 2},
+   :label "f8e965e9-2d62-47c9-92fa-aa2f9e119d38",
+   :event/type :ontology/concept-created,
+   :provenance {:kind :system-static},
+   :uri "tree-class:f8e965e9-2d62-47c9-92fa-aa2f9e119d38",
+   :event/id #uuid "01a21f9c-a53a-70f4-8b10-3e407d029130",
+   :concept-id #uuid "fdf2a7d8-335f-4183-a954-4f9d4c115dd5",
+   :created-at "2026-11-28T00:44:49.331549Z"}
+  {:description "Domain child of f8e965e9-2d62-47c9-92fa-aa2f9e119d38",
+   :request-id #uuid "19b42fac-1e00-4bf5-b839-ac8f27077e7f",
+   :request-hash
+   "d5cce4ae303f4edb990bad099a2685ec5da66ebeddd70781db7ad1415eecc2c5",
+   :scope :tree-class,
+   :event/tags
+   #{[:ontology #uuid "0be38837-f4fd-4c44-b0e9-b8642c8b82cc"]
+     [:request #uuid "7b60d89b-e042-3ea2-916b-5e8c9f2fcfb5"]
+     [:concept-id #uuid "245aa6fa-1065-43ab-befd-ed4733485f62"]
+     [:concept #uuid "a3aa3612-3324-3952-a0ee-64518d032968"]},
+   :ontology-id #uuid "0be38837-f4fd-4c44-b0e9-b8642c8b82cc",
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:49.338828Z",
+   :result
+   {:concept-id #uuid "245aa6fa-1065-43ab-befd-ed4733485f62",
+    :uri "tree-class:c571a4ce-2c5b-4dd0-aabf-69d6c0316a61",
+    :ontology-id #uuid "0be38837-f4fd-4c44-b0e9-b8642c8b82cc",
+    :revision 3},
+   :label "oracle domain family",
+   :event/type :ontology/concept-created,
+   :provenance {:kind :agent-authored},
+   :uri "tree-class:c571a4ce-2c5b-4dd0-aabf-69d6c0316a61",
+   :event/id #uuid "01a21f9c-a53a-70f5-a313-2a69dd3a045f",
+   :concept-id #uuid "245aa6fa-1065-43ab-befd-ed4733485f62",
+   :created-at "2026-11-28T00:44:49.334378Z"}
+  {:source-ontology-id #uuid "0be38837-f4fd-4c44-b0e9-b8642c8b82cc",
+   :source-uri "tree-class:c571a4ce-2c5b-4dd0-aabf-69d6c0316a61",
+   :target-ontology-id #uuid "0be38837-f4fd-4c44-b0e9-b8642c8b82cc",
+   :request-id #uuid "e177e6aa-9585-4347-9d41-cac53c0cc412",
+   :request-hash
+   "2a70cbd918aa4ddb4703aa8b4490be1068833120be73e7505f3879c969ae9b3a",
+   :target-uri "tree-class:f8e965e9-2d62-47c9-92fa-aa2f9e119d38",
+   :event/tags
+   #{[:ontology #uuid "0be38837-f4fd-4c44-b0e9-b8642c8b82cc"]
+     [:concept #uuid "aa0caa2f-c648-301e-9523-fb34850d7a80"]
+     [:concept-id #uuid "fdf2a7d8-335f-4183-a954-4f9d4c115dd5"]
+     [:request #uuid "d0c6a6a0-1636-3139-92b2-1ea22a95a9b6"]
+     [:concept-id #uuid "245aa6fa-1065-43ab-befd-ed4733485f62"]
+     [:concept #uuid "a3aa3612-3324-3952-a0ee-64518d032968"]
+     [:ontology-relationships
+      #uuid "0be38837-f4fd-4c44-b0e9-b8642c8b82cc"]},
+   :ontology-id #uuid "0be38837-f4fd-4c44-b0e9-b8642c8b82cc",
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:49.338828Z",
+   :result
+   {:source-ontology-id #uuid "0be38837-f4fd-4c44-b0e9-b8642c8b82cc",
+    :target-ontology-id #uuid "0be38837-f4fd-4c44-b0e9-b8642c8b82cc",
+    :source-uri "tree-class:c571a4ce-2c5b-4dd0-aabf-69d6c0316a61",
+    :target-uri "tree-class:f8e965e9-2d62-47c9-92fa-aa2f9e119d38",
+    :predicate "skos:broader",
+    :relationship-id #uuid "50516e1e-d384-4b4f-b028-e0f62cbdf5ec",
+    :ontology-id #uuid "0be38837-f4fd-4c44-b0e9-b8642c8b82cc",
+    :revision 4},
+   :event/type :ontology/relationship-created,
+   :event/id #uuid "01a21f9c-a53a-70f6-8a35-f77e52ca7a7d",
+   :relationship-id #uuid "50516e1e-d384-4b4f-b028-e0f62cbdf5ec",
+   :predicate "skos:broader",
+   :created-at "2026-11-28T00:44:49.335791Z"}
+  {:child-tree-id #uuid "c571a4ce-2c5b-4dd0-aabf-69d6c0316a61",
+   :parent-tree-id #uuid "f8e965e9-2d62-47c9-92fa-aa2f9e119d38",
+   :domain-label "oracle domain family",
+   :event/tags
+   #{[:description-target #uuid "c571a4ce-2c5b-4dd0-aabf-69d6c0316a61"]
+     [:tree-class-child #uuid "c571a4ce-2c5b-4dd0-aabf-69d6c0316a61"]},
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:49.338828Z",
+   :minted-at "2026-11-27T18:44:49.338165-06:00",
+   :event/type :ontology/domain-child-minted,
+   :event/id #uuid "01a21f9c-a53a-70f7-8a2a-8fe71e347962"}
+  {:model-provenance nil,
+   :target-id :llm,
+   :event/tags
+   #{[:description-target
+      #uuid "0b283b76-7872-39a8-9e90-1b407f0f07f5"]},
+   :recorded-at "2026-11-27T18:44:49.352527-06:00",
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:49.352869Z",
+   :target-type :node-type,
+   :event/type :ontology/node-type-description-updated,
+   :event/id #uuid "01a21f9c-a548-7023-9de3-73b5ce785673",
+   :body
+   {:capabilities
+    ["produces structured or free-form text output from instruction + reads"
+     "per-chunk extraction inside :map-each parents"
+     "classification / labeling with bounded output schema"
+     "short-form synthesis where the output fits within model max-tokens"],
+    :strengths
+    [{:trait
+      "produces stable structured output when :output-schemas is declared",
+      :good-when
+      "the output is structured (vector/map) and the model honors :output-schemas",
+      :recommended-pattern
+      "[:llm {:reads [:chunk] :writes [:entities] :output-schemas {:entities [:vector :string]}}]",
+      :confidence 1.0,
+      :evidence-count 1,
+      :first-observed-at "2026-05-26T00:00:00Z",
+      :last-reinforced-at "2026-05-26T00:00:00Z"}
+     {:trait
+      "succeeds reliably on bounded per-item work inside :map-each",
+      :good-when
+      "input is a single chunk / item and the output is concise",
+      :recommended-pattern
+      "[:map-each {:from :chunks :as :chunk :into :results :max-concurrency 3} [:llm {:reads [:chunk] :writes [:result]}]]",
+      :confidence 1.0,
+      :evidence-count 1,
+      :first-observed-at "2026-05-26T00:00:00Z",
+      :last-reinforced-at "2026-05-26T00:00:00Z"}],
+    :weaknesses
+    [{:trait
+      "free-form long output can truncate mid-response, breaking downstream consumers",
+      :avoid-when
+      "an :llm node is asked to produce many KB of free-form prose AND a downstream :code consumer parses the response",
+      :recommended-alternative
+      "use :output-schemas to constrain shape; or split the work into smaller per-chunk :llm calls under a :map-each",
+      :confidence 1.0,
+      :evidence-count 1,
+      :first-observed-at "2026-05-26T00:00:00Z",
+      :last-reinforced-at "2026-05-26T00:00:00Z"}
+     {:trait
+      "rate-limit exhaustion when many :llm nodes run in unbounded parallel",
+      :avoid-when
+      "input has >6 parallel :llm sub-calls AND :max-concurrency is unset on the parent :map-each",
+      :recommended-alternative
+      "set :max-concurrency to 3 on the :map-each parent",
+      :confidence 1.0,
+      :evidence-count 1,
+      :first-observed-at "2026-05-26T00:00:00Z",
+      :last-reinforced-at "2026-05-26T00:00:00Z"}],
+    :representative-uses
+    ["per-chunk entity extraction in document-analysis"
+     "per-section classification in legal-issue-detection"
+     "executive summary synthesis as the final step in chunked-extraction trees"],
+    :avoid-when
+    ["the work is deterministic (counts, joins, regex) — use :code instead"
+     "the output is non-textual binary — use a different node type"],
+    :summary
+    "The :llm node calls a sub-LLM with instruction + reads → writes. It is the workhorse of Phase 2 trees: reliable for per-chunk extraction, classification, and bounded synthesis. Prefer :output-schemas for structured outputs to avoid downstream parsing fragility. Inside :map-each, bound :max-concurrency to ~3 to avoid sub-LLM rate-limit exhaustion.",
+    :version 1,
+    :consolidated-from-event-count 0}}
+  {:model-provenance nil,
+   :target-id :code,
+   :event/tags
+   #{[:description-target
+      #uuid "1ea402ee-60a0-3bf4-99c8-bca92d68ef24"]},
+   :recorded-at "2026-11-27T18:44:49.353073-06:00",
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:49.353156Z",
+   :target-type :node-type,
+   :event/type :ontology/node-type-description-updated,
+   :event/id #uuid "01a21f9c-a549-7072-b2be-405361d1c975",
+   :body
+   {:capabilities
+    ["pure Clojure transform: :reads → :fn → :writes (no LLM call)"
+     "deterministic aggregation of :map-each results"
+     "format conversion (JSON ⇄ Clojure data, vector ⇄ map, scalar ⇄ wrapped)"
+     "cheap counts / joins / regex / dedup / filter operations"],
+    :strengths
+    [{:trait
+      "spends zero tokens on deterministic work that an LLM would otherwise do",
+      :good-when
+      "the transform is mechanical (counting, joining, deduping, regex extracting)",
+      :recommended-pattern
+      "[:code {:reads [:items] :writes [:total] :output-schemas {:total :int} :fn (fn [{:keys [items]}] {:total (count items)})}]",
+      :confidence 1.0,
+      :evidence-count 1,
+      :first-observed-at "2026-05-26T00:00:00Z",
+      :last-reinforced-at "2026-05-26T00:00:00Z"}
+     {:trait
+      "consolidates :map-each results into a single shape downstream consumers can use",
+      :good-when
+      "a :map-each writes a vector of per-item results and a downstream node needs a flat map / single value",
+      :recommended-pattern
+      "[:code {:reads [:per-chunk-results] :writes [:all-entities] :fn (fn [{:keys [per-chunk-results]}] {:all-entities (vec (mapcat :entities per-chunk-results))})}]",
+      :confidence 1.0,
+      :evidence-count 1,
+      :first-observed-at "2026-05-26T00:00:00Z",
+      :last-reinforced-at "2026-05-26T00:00:00Z"}],
+    :weaknesses
+    [{:trait
+      "exceptions in the inline :fn crash the node with no LLM-style retry",
+      :avoid-when
+      "the transform depends on the input shape and the input is not schema-guaranteed (e.g. :reads receives an LLM-generated vector whose elements might be nil)",
+      :recommended-alternative
+      "defensive destructuring + nil-handling inside :fn; OR upstream :llm node should use :output-schemas to guarantee shape",
+      :confidence 1.0,
+      :evidence-count 1,
+      :first-observed-at "2026-05-26T00:00:00Z",
+      :last-reinforced-at "2026-05-26T00:00:00Z"}
+     {:trait
+      "the inline :fn must be SCI-safe — no dynamic require, no Java interop outside the SCI whitelist",
+      :avoid-when
+      "the transform requires a library not on the SCI whitelist OR uses dynamic resolution",
+      :recommended-alternative
+      "use a qualified-symbol :fn ('my.ns/transform) to reference a real Clojure fn instead of an inline lambda",
+      :confidence 1.0,
+      :evidence-count 1,
+      :first-observed-at "2026-05-26T00:00:00Z",
+      :last-reinforced-at "2026-05-26T00:00:00Z"}],
+    :representative-uses
+    ["counting / aggregating :map-each results in document-analysis"
+     "joining per-chunk extractions into a flat entity list"
+     "regex-extracting structured fields from semi-structured LLM output"
+     "format conversion between vector-of-maps and map-of-vectors shapes"],
+    :avoid-when
+    ["the work requires natural-language understanding — use :llm instead"
+     "the work involves non-deterministic / external I/O (network, files) — :code is in-process pure compute only"],
+    :summary
+    "The :code node runs a pure Clojure :fn over :reads to produce :writes — no LLM call, no tokens spent. It is the right tool for deterministic transforms (counts, joins, regex, dedup, aggregation of :map-each results). Inline :fn must be SCI-safe; defensive nil-handling is critical because input shape may not be guaranteed. Prefer :code over :llm whenever the work is mechanical.",
+    :version 1,
+    :consolidated-from-event-count 0}}
+  {:model-provenance nil,
+   :target-id #uuid "00000000-c1c1-4001-b001-d0c0a0a0a0a1",
+   :event/tags
+   #{[:description-target
+      #uuid "d6b6e507-8af8-3225-9946-d1deedac8fd5"]},
+   :recorded-at "2026-11-27T18:44:49.353270-06:00",
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:49.353358Z",
+   :target-type :tree-fingerprint,
+   :event/type :ontology/tree-description-updated,
+   :event/id #uuid "01a21f9c-a549-7074-a45b-89200b314c7e",
+   :body
+   {:capabilities
+    ["extracts structured information (summary, dates, entities) from a long single-document input"
+     "natural fit for chunked-extraction tree shape: chunk-document → map-each → aggregate → :llm synth"
+     "produces three independent output keys (summary, key-dates, entities) consumed by downstream nodes"],
+    :strengths
+    [{:trait
+      "chunked-extraction with bounded :max-concurrency reliably extracts entities from large documents",
+      :good-when
+      "input is a single document >5KB with extractable entities AND output is a structured triple (summary + dates + entities)",
+      :recommended-pattern
+      "[:sequence [:chunk-document {:from :document :size 5000 :into :chunks}] [:map-each {:from :chunks :as :chunk :into :results :max-concurrency 3} [:llm {:reads [:chunk] :writes [:entities :dates] :output-schemas {:entities [:vector :string] :dates [:vector :string]}}]] [:aggregate {:from :results :writes [:entities :dates]}] [:llm {:reads [:document] :writes [:summary]}] [:final {:keys [:summary :entities :dates]}]]",
+      :confidence 1.0,
+      :evidence-count 1,
+      :first-observed-at "2026-05-26T00:00:00Z",
+      :last-reinforced-at "2026-05-26T00:00:00Z"}
+     {:trait
+      "parallel summary + entity extraction reduces wall-time when downstream nodes are independent",
+      :good-when
+      "the document size justifies chunking AND summary doesn't need to consume entity-extraction output",
+      :recommended-pattern
+      "[:parallel [:llm {:reads [:document] :writes [:summary]}] [:sequence [:chunk-document {:from :document :size 5000 :into :chunks}] [:map-each {:from :chunks :as :chunk :into :results :max-concurrency 3} [:llm {:reads [:chunk] :writes [:risks]}]] [:aggregate {:from :results :writes [:risks]}]]]",
+      :confidence 1.0,
+      :evidence-count 1,
+      :first-observed-at "2026-05-26T00:00:00Z",
+      :last-reinforced-at "2026-05-26T00:00:00Z"}],
+    :avoid-when
+    ["input is a small (<5KB) document — single :llm call is simpler"
+     "output is a single field (just :summary or just :entities) — don't add aggregation overhead"
+     "the document is binary (image, PDF) — use the predict-rlm-pdf or predict-rlm-image-tools brick first to extract text"],
+    :parent-tree-id #uuid "00000000-c1c1-4001-b005-d0c0a0a0a0a5",
+    :weaknesses
+    [{:trait
+      "unbounded :max-concurrency on per-chunk :llm calls exhausts rate limits on documents with 6+ chunks",
+      :avoid-when
+      "input is a large document AND :max-concurrency is unset on the :map-each",
+      :recommended-alternative
+      "always set :max-concurrency to 3 on the :map-each parent of per-chunk :llm calls",
+      :confidence 1.0,
+      :evidence-count 1,
+      :first-observed-at "2026-05-26T00:00:00Z",
+      :last-reinforced-at "2026-05-26T00:00:00Z"}
+     {:trait
+      "single-shot :llm on a >50KB document either truncates or burns token budget without yielding good output",
+      :avoid-when
+      "the document is >5KB and the tree is a single :llm without chunking",
+      :recommended-alternative
+      "always chunk first (use :chunk-document) for documents above ~5KB",
+      :confidence 1.0,
+      :evidence-count 1,
+      :first-observed-at "2026-05-26T00:00:00Z",
+      :last-reinforced-at "2026-05-26T00:00:00Z"}],
+    :summary
+    "Document-analysis trees extract summary + key-dates + entities from a large single-document input. The proven shape is chunked-extraction: :chunk-document → :map-each (bounded :max-concurrency 3) over per-chunk :llm → :aggregate → final synthesis :llm. Always chunk for documents above ~5KB. Always bound :max-concurrency to avoid sub-LLM rate-limit exhaustion. For independent summary + entity extraction, use :parallel to reduce wall-time.",
+    :representative-uses
+    ["large RFP-style document extraction (a real public-sector RFP, ~280K chars, is the canonical exercise — produces summary + dates + entities triple)"
+     "any large structured document extraction (RFP, contract, regulatory filing)"],
+    :version 1,
+    :consolidated-from-event-count 0}}
+  {:model-provenance nil,
+   :target-id #uuid "00000000-c1c1-4001-b001-d0c0a0a0a0a1",
+   :event/tags
+   #{[:description-target
+      #uuid "d54f9e3a-3274-3a30-aeb3-459088f7624a"]},
+   :recorded-at "2026-11-27T18:44:49.353458-06:00",
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:49.353531Z",
+   :target-type :tree-class,
+   :event/type :ontology/tree-description-updated,
+   :event/id #uuid "01a21f9c-a549-7076-a2d5-388bf554873e",
+   :body
+   {:capabilities
+    ["extracts structured information (summary, dates, entities) from a long single-document input"
+     "natural fit for chunked-extraction tree shape: chunk-document → map-each → aggregate → :llm synth"
+     "produces three independent output keys (summary, key-dates, entities) consumed by downstream nodes"],
+    :strengths
+    [{:trait
+      "chunked-extraction with bounded :max-concurrency reliably extracts entities from large documents",
+      :good-when
+      "input is a single document >5KB with extractable entities AND output is a structured triple (summary + dates + entities)",
+      :recommended-pattern
+      "[:sequence [:chunk-document {:from :document :size 5000 :into :chunks}] [:map-each {:from :chunks :as :chunk :into :results :max-concurrency 3} [:llm {:reads [:chunk] :writes [:entities :dates] :output-schemas {:entities [:vector :string] :dates [:vector :string]}}]] [:aggregate {:from :results :writes [:entities :dates]}] [:llm {:reads [:document] :writes [:summary]}] [:final {:keys [:summary :entities :dates]}]]",
+      :confidence 1.0,
+      :evidence-count 1,
+      :first-observed-at "2026-05-26T00:00:00Z",
+      :last-reinforced-at "2026-05-26T00:00:00Z"}
+     {:trait
+      "parallel summary + entity extraction reduces wall-time when downstream nodes are independent",
+      :good-when
+      "the document size justifies chunking AND summary doesn't need to consume entity-extraction output",
+      :recommended-pattern
+      "[:parallel [:llm {:reads [:document] :writes [:summary]}] [:sequence [:chunk-document {:from :document :size 5000 :into :chunks}] [:map-each {:from :chunks :as :chunk :into :results :max-concurrency 3} [:llm {:reads [:chunk] :writes [:risks]}]] [:aggregate {:from :results :writes [:risks]}]]]",
+      :confidence 1.0,
+      :evidence-count 1,
+      :first-observed-at "2026-05-26T00:00:00Z",
+      :last-reinforced-at "2026-05-26T00:00:00Z"}],
+    :avoid-when
+    ["input is a small (<5KB) document — single :llm call is simpler"
+     "output is a single field (just :summary or just :entities) — don't add aggregation overhead"
+     "the document is binary (image, PDF) — use the predict-rlm-pdf or predict-rlm-image-tools brick first to extract text"],
+    :parent-tree-id #uuid "00000000-c1c1-4001-b005-d0c0a0a0a0a5",
+    :weaknesses
+    [{:trait
+      "unbounded :max-concurrency on per-chunk :llm calls exhausts rate limits on documents with 6+ chunks",
+      :avoid-when
+      "input is a large document AND :max-concurrency is unset on the :map-each",
+      :recommended-alternative
+      "always set :max-concurrency to 3 on the :map-each parent of per-chunk :llm calls",
+      :confidence 1.0,
+      :evidence-count 1,
+      :first-observed-at "2026-05-26T00:00:00Z",
+      :last-reinforced-at "2026-05-26T00:00:00Z"}
+     {:trait
+      "single-shot :llm on a >50KB document either truncates or burns token budget without yielding good output",
+      :avoid-when
+      "the document is >5KB and the tree is a single :llm without chunking",
+      :recommended-alternative
+      "always chunk first (use :chunk-document) for documents above ~5KB",
+      :confidence 1.0,
+      :evidence-count 1,
+      :first-observed-at "2026-05-26T00:00:00Z",
+      :last-reinforced-at "2026-05-26T00:00:00Z"}],
+    :summary
+    "Document-analysis trees extract summary + key-dates + entities from a large single-document input. The proven shape is chunked-extraction: :chunk-document → :map-each (bounded :max-concurrency 3) over per-chunk :llm → :aggregate → final synthesis :llm. Always chunk for documents above ~5KB. Always bound :max-concurrency to avoid sub-LLM rate-limit exhaustion. For independent summary + entity extraction, use :parallel to reduce wall-time.",
+    :representative-uses
+    ["large RFP-style document extraction (a real public-sector RFP, ~280K chars, is the canonical exercise — produces summary + dates + entities triple)"
+     "any large structured document extraction (RFP, contract, regulatory filing)"],
+    :version 1,
+    :consolidated-from-event-count 0}}
+  {:model-provenance nil,
+   :target-id #uuid "8ad38e72-05e4-3201-bac7-3ed9c54a2791",
+   :event/tags
+   #{[:description-target
+      #uuid "3d21d75a-43ad-3725-b80a-d3400e1cf42b"]},
+   :recorded-at "2026-11-27T18:44:49.353638-06:00",
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:49.353714Z",
+   :target-type :tree-fingerprint,
+   :event/type :ontology/tree-description-updated,
+   :event/id #uuid "01a21f9c-a549-7078-9f43-337145ff71d7",
+   :body
+   {:capabilities
+    ["formulate one or more search/retrieval queries from the task goal, fan out queries, collect raw source material into a named :writes key"
+     "natural fit at the start of a tree when the task needs evidence the model doesn't already have in context"
+     "outputs are typically a vector of source snippets or a map of source-id → raw content for downstream extraction/synthesis"],
+    :strengths
+    [{:trait
+      "fan out independent queries with :parallel (or :map-each over queries) so wall-time stays bounded by the slowest single query, not the sum",
+      :good-when
+      "queries are independent (no need to read result A before issuing query B) AND each query is cheap relative to the task budget",
+      :recommended-pattern
+      "[:parallel [:llm {:reads [:goal] :writes [:result-a]}] [:llm {:reads [:goal] :writes [:result-b]}]]",
+      :confidence 1.0,
+      :evidence-count 1,
+      :first-observed-at "2026-05-28T00:00:00Z",
+      :last-reinforced-at "2026-05-28T00:00:00Z"}
+     {:trait
+      "declare the source-type and shape in the :reads of downstream nodes so synthesis/analysis can branch on source provenance without re-inferring it from raw text",
+      :good-when
+      "downstream stages need to attribute findings to specific sources OR weight sources by trust",
+      :recommended-pattern
+      "[:llm {:reads [:goal] :writes [:sources] :output-schemas {:sources [:vector [:map [:source-id :string] [:trust :double] [:content :string]]]}}]",
+      :confidence 1.0,
+      :evidence-count 1,
+      :first-observed-at "2026-05-28T00:00:00Z",
+      :last-reinforced-at "2026-05-28T00:00:00Z"}],
+    :avoid-when
+    ["all needed material is already in :reads — skip research; go directly to extraction or analysis"
+     "the task is purely computational/structural with no external grounding need"
+     "retrieval would happen via a deterministic tool call (search index, DB lookup) — that's a :code node, not a behavioral research subtree"],
+    :composes-into
+    [#uuid "153f1c69-e1d8-3592-8e62-391a7fab2dac"
+     "seed:tree:ResearchThenSynthesize"
+     "seed:tree:FallbackRecovery"],
+    :weaknesses
+    [{:trait
+      "issuing one giant 'find everything relevant' query forces the model to compress in retrieval AND lose source attribution — downstream stages can't backtrack",
+      :avoid-when "the task needs traceable evidence per finding",
+      :recommended-alternative
+      "decompose the goal into 2-4 narrower queries (each scoped to a sub-aspect), fan them out in :parallel, preserve source-id per snippet for downstream attribution",
+      :confidence 1.0,
+      :evidence-count 1,
+      :first-observed-at "2026-05-28T00:00:00Z",
+      :last-reinforced-at "2026-05-28T00:00:00Z"}
+     {:trait
+      "research without a fallback path silently fails open when external sources timeout or refuse — downstream stages see :sources nil and silently produce vacuous output",
+      :avoid-when
+      "external retrieval is on the critical path AND the rest of the tree can't degrade gracefully",
+      :recommended-alternative
+      "wrap the primary retrieval in :fallback with a secondary source OR a 'use only model's prior knowledge with explicit low-confidence flag' branch",
+      :confidence 1.0,
+      :evidence-count 1,
+      :first-observed-at "2026-05-28T00:00:00Z",
+      :last-reinforced-at "2026-05-28T00:00:00Z"}],
+    :scope :behavioral-subtree,
+    :summary
+    "Research gathers raw external/contextual material to seed downstream behaviors. Best implemented as :parallel fan-out over 2-4 narrower queries (preserving source-id for downstream attribution) rather than one giant retrieve-everything query. ALWAYS provide a fallback path when retrieval is on the critical path — silent failure of external sources produces vacuous downstream output. Naturally composes into research-then-synthesize shells (sequential research → synthesis), briefing-generation (with structured per-source output), and fallback-recovery shells (primary source + backup). Avoid when all material is already in :reads or the task is purely structural.",
+    :representative-uses
+    ["pre-analysis fact gathering: 'find recent rulings on X' → top-N case snippets with citations"
+     "pre-synthesis briefing: 'collect what's known about company Y' → multi-source dossier"
+     "pre-classification grounding: 'lookup definitions of these terms' → controlled-vocabulary anchors"],
+    :version 1,
+    :consolidated-from-event-count 0}}
+  {:name "code-edit-dependency-wiring",
+   :target-id #uuid "b638e3fa-50c0-3fb8-b306-11d067550afe",
+   :event/tags
+   #{[:behavioral-subtree-minted
+      #uuid "b638e3fa-50c0-3fb8-b306-11d067550afe"]},
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:49.353986Z",
+   :parent-behavior #uuid "86275302-0c3d-35ae-b74e-abd4f27984eb",
+   :minted-at "2026-11-27T18:44:49.353889-06:00",
+   :event/type :ontology/behavioral-subtree-minted,
+   :provenance :human-authored,
+   :event/id #uuid "01a21f9c-a549-707a-937f-2762e0b34396"}
+  {:target-id #uuid "b638e3fa-50c0-3fb8-b306-11d067550afe",
+   :event/tags
+   #{[:description-target
+      #uuid "b638e3fa-50c0-3fb8-b306-11d067550afe"]},
+   :recorded-at "2026-11-27T18:44:49.353889-06:00",
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:49.353986Z",
+   :target-type :tree-fingerprint,
+   :event/type :ontology/tree-description-updated,
+   :event/id #uuid "01a21f9c-a54a-7013-8e66-7c6ad19a70c7",
+   :body
+   {:capabilities
+    ["given a dependency/library to introduce + the call sites that must use it, edit the manifest (deps.edn / package.json / pom) AND the consuming source so the new dependency is declared and actually exercised"
+     "natural fit when a task says 'add library X and use it in Y' — a coordinated edit spanning a manifest and one or more source files, not a per-row data transformation"
+     "outputs are typically a small set of file edits (manifest + consumers) that compile/resolve together, not a restructured data value"],
+    :strengths
+    [{:trait
+      "edit the dependency manifest and at least one real consumer in the SAME change so the dependency is declared AND exercised — a declared-but-unused dep (or a use with no declaration) is a broken half-edit",
+      :good-when
+      "the task is 'add library X and use it to do Y' (deps.edn + the export/import writer that calls it)",
+      :recommended-pattern
+      "[:sequence [:llm {:reads [:goal :manifest] :writes [:manifest-edit]}] [:llm {:reads [:goal :consumer-src :manifest-edit] :writes [:consumer-edit]}] [:final {:keys [:manifest-edit :consumer-edit]}]]",
+      :confidence 0.7,
+      :evidence-count 1}
+     {:trait
+      "verify the wiring with a resolve/compile/load step after the edit rather than trusting the diff — wiring bugs (version skew, wrong artifact coordinate, missing import) surface only at resolution time",
+      :good-when
+      "a deterministic resolve/compile/test command is available to gate the edit",
+      :recommended-pattern
+      "[:sequence [:llm {:writes [:edits]}] [:code {:reads [:edits] :writes [:resolve-result] :fn (fn [{:keys [inputs]}] {:resolve-result :ran-build})}] [:final {:keys [:edits :resolve-result]}]]",
+      :confidence 0.7,
+      :evidence-count 1}],
+    :avoid-when
+    ["the dependency is already declared and the task is only to call it — that is plain code-building, not a wiring edit"
+     "the change is a pure in-memory data reshape with no new dependency — that is the Transformation parent"],
+    :weaknesses
+    [{:trait
+      "treating dependency-wiring as a pure :code data transformation (the Transformation parent's default) drops the cross-file coordination — the manifest gets the dep but no consumer calls it, or a consumer imports a dep that was never declared",
+      :avoid-when
+      "the task touches BOTH a manifest and consuming source — a single-stage reshape can't keep them in sync",
+      :recommended-alternative
+      "split into a manifest-edit stage and a consumer-edit stage that reads the manifest-edit, then gate on a resolve/compile step",
+      :confidence 0.7,
+      :evidence-count 1}
+     {:trait
+      "wiring a dependency without pinning/checking the version produces non-reproducible builds — a floating version resolves differently across machines and CI",
+      :avoid-when
+      "the ecosystem expects pinned versions (deps.edn :mvn/version, package.json exact)",
+      :recommended-alternative
+      "resolve and pin a concrete version in the manifest edit; surface the chosen version in the output so it is reviewable",
+      :confidence 0.7,
+      :evidence-count 1}],
+    :scope :behavioral-subtree,
+    :summary
+    "Code-edit dependency-wiring introduces a library and wires it into real call sites — a coordinated CODE EDIT spanning a manifest (deps.edn / package.json) AND consuming source, not a data reshape. The load-bearing constraint is keeping the declaration and the use in sync (a declared-but-unused dep, or a use with no declaration, is a broken half-edit), then gating on a resolve/compile step and pinning the version for reproducibility. Prefer this over the broad Transformation parent whenever the task is 'add library X and use it to do Y': Transformation's 'reshape it in :code' shape drops the cross-file coordination. Avoid when the dependency already exists (plain code-building) or there is no new dependency (the Transformation parent).",
+    :representative-uses
+    ["add the cheshire JSON dependency to deps.edn and use it in the export writer to serialize the report map to a .json file"
+     "introduce a retry library and wrap the flaky HTTP client call site with it"],
+    :parent-behavior #uuid "86275302-0c3d-35ae-b74e-abd4f27984eb",
+    :version 1,
+    :consolidated-from-event-count 0}}],
+ :outputs
+ {:descriptions
+  {:node-type
+   {:llm
+    {:current
+     {:capabilities
+      ["produces structured or free-form text output from instruction + reads"
+       "per-chunk extraction inside :map-each parents"
+       "classification / labeling with bounded output schema"
+       "short-form synthesis where the output fits within model max-tokens"],
+      :strengths
+      [{:trait
+        "produces stable structured output when :output-schemas is declared",
+        :good-when
+        "the output is structured (vector/map) and the model honors :output-schemas",
+        :recommended-pattern
+        "[:llm {:reads [:chunk] :writes [:entities] :output-schemas {:entities [:vector :string]}}]",
+        :confidence 1.0,
+        :evidence-count 1,
+        :first-observed-at "2026-05-26T00:00:00Z",
+        :last-reinforced-at "2026-05-26T00:00:00Z"}
+       {:trait
+        "succeeds reliably on bounded per-item work inside :map-each",
+        :good-when
+        "input is a single chunk / item and the output is concise",
+        :recommended-pattern
+        "[:map-each {:from :chunks :as :chunk :into :results :max-concurrency 3} [:llm {:reads [:chunk] :writes [:result]}]]",
+        :confidence 1.0,
+        :evidence-count 1,
+        :first-observed-at "2026-05-26T00:00:00Z",
+        :last-reinforced-at "2026-05-26T00:00:00Z"}],
+      :weaknesses
+      [{:trait
+        "free-form long output can truncate mid-response, breaking downstream consumers",
+        :avoid-when
+        "an :llm node is asked to produce many KB of free-form prose AND a downstream :code consumer parses the response",
+        :recommended-alternative
+        "use :output-schemas to constrain shape; or split the work into smaller per-chunk :llm calls under a :map-each",
+        :confidence 1.0,
+        :evidence-count 1,
+        :first-observed-at "2026-05-26T00:00:00Z",
+        :last-reinforced-at "2026-05-26T00:00:00Z"}
+       {:trait
+        "rate-limit exhaustion when many :llm nodes run in unbounded parallel",
+        :avoid-when
+        "input has >6 parallel :llm sub-calls AND :max-concurrency is unset on the parent :map-each",
+        :recommended-alternative
+        "set :max-concurrency to 3 on the :map-each parent",
+        :confidence 1.0,
+        :evidence-count 1,
+        :first-observed-at "2026-05-26T00:00:00Z",
+        :last-reinforced-at "2026-05-26T00:00:00Z"}],
+      :representative-uses
+      ["per-chunk entity extraction in document-analysis"
+       "per-section classification in legal-issue-detection"
+       "executive summary synthesis as the final step in chunked-extraction trees"],
+      :avoid-when
+      ["the work is deterministic (counts, joins, regex) — use :code instead"
+       "the output is non-textual binary — use a different node type"],
+      :summary
+      "The :llm node calls a sub-LLM with instruction + reads → writes. It is the workhorse of Phase 2 trees: reliable for per-chunk extraction, classification, and bounded synthesis. Prefer :output-schemas for structured outputs to avoid downstream parsing fragility. Inside :map-each, bound :max-concurrency to ~3 to avoid sub-LLM rate-limit exhaustion.",
+      :version 1,
+      :consolidated-from-event-count 0},
+     :history
+     [{:body
+       {:capabilities ["a capability"],
+        :strengths [],
+        :weaknesses [],
+        :representative-uses ["a use"],
+        :avoid-when ["a guard"],
+        :summary "llm node type",
+        :version 1,
+        :consolidated-from-event-count 0},
+       :recorded-at "2026-11-27T18:44:49.305926-06:00",
+       :event-id #uuid "01a21f9c-a51a-70cc-b69d-e5528d2279f6"}
+      {:body
+       {:capabilities ["a capability"],
+        :strengths [],
+        :weaknesses [],
+        :representative-uses ["a use"],
+        :avoid-when ["a guard"],
+        :summary "llm node type, revised",
+        :version 2,
+        :consolidated-from-event-count 0},
+       :recorded-at "2026-11-27T18:44:49.310881-06:00",
+       :event-id #uuid "01a21f9c-a51e-7068-95ac-731428f3cb33"}
+      {:body
+       {:capabilities
+        ["produces structured or free-form text output from instruction + reads"
+         "per-chunk extraction inside :map-each parents"
+         "classification / labeling with bounded output schema"
+         "short-form synthesis where the output fits within model max-tokens"],
+        :strengths
+        [{:trait
+          "produces stable structured output when :output-schemas is declared",
+          :good-when
+          "the output is structured (vector/map) and the model honors :output-schemas",
+          :recommended-pattern
+          "[:llm {:reads [:chunk] :writes [:entities] :output-schemas {:entities [:vector :string]}}]",
+          :confidence 1.0,
+          :evidence-count 1,
+          :first-observed-at "2026-05-26T00:00:00Z",
+          :last-reinforced-at "2026-05-26T00:00:00Z"}
+         {:trait
+          "succeeds reliably on bounded per-item work inside :map-each",
+          :good-when
+          "input is a single chunk / item and the output is concise",
+          :recommended-pattern
+          "[:map-each {:from :chunks :as :chunk :into :results :max-concurrency 3} [:llm {:reads [:chunk] :writes [:result]}]]",
+          :confidence 1.0,
+          :evidence-count 1,
+          :first-observed-at "2026-05-26T00:00:00Z",
+          :last-reinforced-at "2026-05-26T00:00:00Z"}],
+        :weaknesses
+        [{:trait
+          "free-form long output can truncate mid-response, breaking downstream consumers",
+          :avoid-when
+          "an :llm node is asked to produce many KB of free-form prose AND a downstream :code consumer parses the response",
+          :recommended-alternative
+          "use :output-schemas to constrain shape; or split the work into smaller per-chunk :llm calls under a :map-each",
+          :confidence 1.0,
+          :evidence-count 1,
+          :first-observed-at "2026-05-26T00:00:00Z",
+          :last-reinforced-at "2026-05-26T00:00:00Z"}
+         {:trait
+          "rate-limit exhaustion when many :llm nodes run in unbounded parallel",
+          :avoid-when
+          "input has >6 parallel :llm sub-calls AND :max-concurrency is unset on the parent :map-each",
+          :recommended-alternative
+          "set :max-concurrency to 3 on the :map-each parent",
+          :confidence 1.0,
+          :evidence-count 1,
+          :first-observed-at "2026-05-26T00:00:00Z",
+          :last-reinforced-at "2026-05-26T00:00:00Z"}],
+        :representative-uses
+        ["per-chunk entity extraction in document-analysis"
+         "per-section classification in legal-issue-detection"
+         "executive summary synthesis as the final step in chunked-extraction trees"],
+        :avoid-when
+        ["the work is deterministic (counts, joins, regex) — use :code instead"
+         "the output is non-textual binary — use a different node type"],
+        :summary
+        "The :llm node calls a sub-LLM with instruction + reads → writes. It is the workhorse of Phase 2 trees: reliable for per-chunk extraction, classification, and bounded synthesis. Prefer :output-schemas for structured outputs to avoid downstream parsing fragility. Inside :map-each, bound :max-concurrency to ~3 to avoid sub-LLM rate-limit exhaustion.",
+        :version 1,
+        :consolidated-from-event-count 0},
+       :recorded-at "2026-11-27T18:44:49.352527-06:00",
+       :event-id #uuid "01a21f9c-a548-7023-9de3-73b5ce785673"}]},
+    :code
+    {:current
+     {:capabilities
+      ["pure Clojure transform: :reads → :fn → :writes (no LLM call)"
+       "deterministic aggregation of :map-each results"
+       "format conversion (JSON ⇄ Clojure data, vector ⇄ map, scalar ⇄ wrapped)"
+       "cheap counts / joins / regex / dedup / filter operations"],
+      :strengths
+      [{:trait
+        "spends zero tokens on deterministic work that an LLM would otherwise do",
+        :good-when
+        "the transform is mechanical (counting, joining, deduping, regex extracting)",
+        :recommended-pattern
+        "[:code {:reads [:items] :writes [:total] :output-schemas {:total :int} :fn (fn [{:keys [items]}] {:total (count items)})}]",
+        :confidence 1.0,
+        :evidence-count 1,
+        :first-observed-at "2026-05-26T00:00:00Z",
+        :last-reinforced-at "2026-05-26T00:00:00Z"}
+       {:trait
+        "consolidates :map-each results into a single shape downstream consumers can use",
+        :good-when
+        "a :map-each writes a vector of per-item results and a downstream node needs a flat map / single value",
+        :recommended-pattern
+        "[:code {:reads [:per-chunk-results] :writes [:all-entities] :fn (fn [{:keys [per-chunk-results]}] {:all-entities (vec (mapcat :entities per-chunk-results))})}]",
+        :confidence 1.0,
+        :evidence-count 1,
+        :first-observed-at "2026-05-26T00:00:00Z",
+        :last-reinforced-at "2026-05-26T00:00:00Z"}],
+      :weaknesses
+      [{:trait
+        "exceptions in the inline :fn crash the node with no LLM-style retry",
+        :avoid-when
+        "the transform depends on the input shape and the input is not schema-guaranteed (e.g. :reads receives an LLM-generated vector whose elements might be nil)",
+        :recommended-alternative
+        "defensive destructuring + nil-handling inside :fn; OR upstream :llm node should use :output-schemas to guarantee shape",
+        :confidence 1.0,
+        :evidence-count 1,
+        :first-observed-at "2026-05-26T00:00:00Z",
+        :last-reinforced-at "2026-05-26T00:00:00Z"}
+       {:trait
+        "the inline :fn must be SCI-safe — no dynamic require, no Java interop outside the SCI whitelist",
+        :avoid-when
+        "the transform requires a library not on the SCI whitelist OR uses dynamic resolution",
+        :recommended-alternative
+        "use a qualified-symbol :fn ('my.ns/transform) to reference a real Clojure fn instead of an inline lambda",
+        :confidence 1.0,
+        :evidence-count 1,
+        :first-observed-at "2026-05-26T00:00:00Z",
+        :last-reinforced-at "2026-05-26T00:00:00Z"}],
+      :representative-uses
+      ["counting / aggregating :map-each results in document-analysis"
+       "joining per-chunk extractions into a flat entity list"
+       "regex-extracting structured fields from semi-structured LLM output"
+       "format conversion between vector-of-maps and map-of-vectors shapes"],
+      :avoid-when
+      ["the work requires natural-language understanding — use :llm instead"
+       "the work involves non-deterministic / external I/O (network, files) — :code is in-process pure compute only"],
+      :summary
+      "The :code node runs a pure Clojure :fn over :reads to produce :writes — no LLM call, no tokens spent. It is the right tool for deterministic transforms (counts, joins, regex, dedup, aggregation of :map-each results). Inline :fn must be SCI-safe; defensive nil-handling is critical because input shape may not be guaranteed. Prefer :code over :llm whenever the work is mechanical.",
+      :version 1,
+      :consolidated-from-event-count 0},
+     :history
+     [{:body
+       {:capabilities
+        ["pure Clojure transform: :reads → :fn → :writes (no LLM call)"
+         "deterministic aggregation of :map-each results"
+         "format conversion (JSON ⇄ Clojure data, vector ⇄ map, scalar ⇄ wrapped)"
+         "cheap counts / joins / regex / dedup / filter operations"],
+        :strengths
+        [{:trait
+          "spends zero tokens on deterministic work that an LLM would otherwise do",
+          :good-when
+          "the transform is mechanical (counting, joining, deduping, regex extracting)",
+          :recommended-pattern
+          "[:code {:reads [:items] :writes [:total] :output-schemas {:total :int} :fn (fn [{:keys [items]}] {:total (count items)})}]",
+          :confidence 1.0,
+          :evidence-count 1,
+          :first-observed-at "2026-05-26T00:00:00Z",
+          :last-reinforced-at "2026-05-26T00:00:00Z"}
+         {:trait
+          "consolidates :map-each results into a single shape downstream consumers can use",
+          :good-when
+          "a :map-each writes a vector of per-item results and a downstream node needs a flat map / single value",
+          :recommended-pattern
+          "[:code {:reads [:per-chunk-results] :writes [:all-entities] :fn (fn [{:keys [per-chunk-results]}] {:all-entities (vec (mapcat :entities per-chunk-results))})}]",
+          :confidence 1.0,
+          :evidence-count 1,
+          :first-observed-at "2026-05-26T00:00:00Z",
+          :last-reinforced-at "2026-05-26T00:00:00Z"}],
+        :weaknesses
+        [{:trait
+          "exceptions in the inline :fn crash the node with no LLM-style retry",
+          :avoid-when
+          "the transform depends on the input shape and the input is not schema-guaranteed (e.g. :reads receives an LLM-generated vector whose elements might be nil)",
+          :recommended-alternative
+          "defensive destructuring + nil-handling inside :fn; OR upstream :llm node should use :output-schemas to guarantee shape",
+          :confidence 1.0,
+          :evidence-count 1,
+          :first-observed-at "2026-05-26T00:00:00Z",
+          :last-reinforced-at "2026-05-26T00:00:00Z"}
+         {:trait
+          "the inline :fn must be SCI-safe — no dynamic require, no Java interop outside the SCI whitelist",
+          :avoid-when
+          "the transform requires a library not on the SCI whitelist OR uses dynamic resolution",
+          :recommended-alternative
+          "use a qualified-symbol :fn ('my.ns/transform) to reference a real Clojure fn instead of an inline lambda",
+          :confidence 1.0,
+          :evidence-count 1,
+          :first-observed-at "2026-05-26T00:00:00Z",
+          :last-reinforced-at "2026-05-26T00:00:00Z"}],
+        :representative-uses
+        ["counting / aggregating :map-each results in document-analysis"
+         "joining per-chunk extractions into a flat entity list"
+         "regex-extracting structured fields from semi-structured LLM output"
+         "format conversion between vector-of-maps and map-of-vectors shapes"],
+        :avoid-when
+        ["the work requires natural-language understanding — use :llm instead"
+         "the work involves non-deterministic / external I/O (network, files) — :code is in-process pure compute only"],
+        :summary
+        "The :code node runs a pure Clojure :fn over :reads to produce :writes — no LLM call, no tokens spent. It is the right tool for deterministic transforms (counts, joins, regex, dedup, aggregation of :map-each results). Inline :fn must be SCI-safe; defensive nil-handling is critical because input shape may not be guaranteed. Prefer :code over :llm whenever the work is mechanical.",
+        :version 1,
+        :consolidated-from-event-count 0},
+       :recorded-at "2026-11-27T18:44:49.353073-06:00",
+       :event-id #uuid "01a21f9c-a549-7072-b2be-405361d1c975"}]}},
+   :node-instance
+   {[#uuid "c1db9b1c-b546-48f7-8e2a-75c57d96aac0"
+     #uuid "d4933b71-732b-4fa6-84ac-1ef75b8616c5"]
+    {:current
+     {:capabilities ["a capability"],
+      :strengths [],
+      :weaknesses [],
+      :representative-uses ["a use"],
+      :avoid-when ["a guard"],
+      :summary "one llm node instance",
+      :version 1,
+      :consolidated-from-event-count 0},
+     :history
+     [{:body
+       {:capabilities ["a capability"],
+        :strengths [],
+        :weaknesses [],
+        :representative-uses ["a use"],
+        :avoid-when ["a guard"],
+        :summary "one llm node instance",
+        :version 1,
+        :consolidated-from-event-count 0},
+       :recorded-at "2026-11-27T18:44:49.307690-06:00",
+       :event-id #uuid "01a21f9c-a51b-7048-97bc-7db1472366eb"}]}},
+   :tree-fingerprint
+   {"sha-structural-1"
+    {:current
+     {:capabilities ["a capability"],
+      :strengths [],
+      :weaknesses [],
+      :representative-uses ["a use"],
+      :avoid-when ["a guard"],
+      :summary "a structural fingerprint",
+      :version 1,
+      :consolidated-from-event-count 0},
+     :history
+     [{:body
+       {:capabilities ["a capability"],
+        :strengths [],
+        :weaknesses [],
+        :representative-uses ["a use"],
+        :avoid-when ["a guard"],
+        :summary "a structural fingerprint",
+        :version 1,
+        :consolidated-from-event-count 0},
+       :recorded-at "2026-11-27T18:44:49.310006-06:00",
+       :event-id #uuid "01a21f9c-a51e-7066-9491-2caf65f04ab8"}]},
+    "behavioral-oracle-1"
+    {:current
+     {:capabilities ["a capability"],
+      :strengths [],
+      :avoid-when ["a guard"],
+      :weaknesses [],
+      :scope :behavioral-subtree,
+      :summary "a behavioural subtree",
+      :representative-uses ["a use"],
+      :version 1,
+      :consolidated-from-event-count 0},
+     :history
+     [{:body
+       {:capabilities ["a capability"],
+        :strengths [],
+        :avoid-when ["a guard"],
+        :weaknesses [],
+        :scope :behavioral-subtree,
+        :summary "a behavioural subtree",
+        :representative-uses ["a use"],
+        :version 1,
+        :consolidated-from-event-count 0},
+       :recorded-at "2026-11-27T18:44:49.311095-06:00",
+       :event-id #uuid "01a21f9c-a51f-70cc-a556-33a8cdcdfb39"}]},
+    #uuid "d78187aa-376b-3d60-a360-939e1f1f3ff2"
+    {:current
+     {:capabilities ["a capability"],
+      :strengths [],
+      :avoid-when ["a guard"],
+      :weaknesses [],
+      :scope :behavioral-subtree,
+      :summary "a minted subbehavior",
+      :representative-uses ["a use"],
+      :parent-behavior "bf47c816-2833-320e-9fbd-6ae109275ab0",
+      :version 1,
+      :consolidated-from-event-count 0},
+     :history
+     [{:body
+       {:capabilities ["a capability"],
+        :strengths [],
+        :avoid-when ["a guard"],
+        :weaknesses [],
+        :scope :behavioral-subtree,
+        :summary "a minted subbehavior",
+        :representative-uses ["a use"],
+        :parent-behavior "bf47c816-2833-320e-9fbd-6ae109275ab0",
+        :version 1,
+        :consolidated-from-event-count 0},
+       :recorded-at "2026-11-27T18:44:49.312718-06:00",
+       :event-id #uuid "01a21f9c-a521-7046-942c-1307d4951807"}]},
+    #uuid "00000000-c1c1-4001-b001-d0c0a0a0a0a1"
+    {:current
+     {:capabilities
+      ["extracts structured information (summary, dates, entities) from a long single-document input"
+       "natural fit for chunked-extraction tree shape: chunk-document → map-each → aggregate → :llm synth"
+       "produces three independent output keys (summary, key-dates, entities) consumed by downstream nodes"],
+      :strengths
+      [{:trait
+        "chunked-extraction with bounded :max-concurrency reliably extracts entities from large documents",
+        :good-when
+        "input is a single document >5KB with extractable entities AND output is a structured triple (summary + dates + entities)",
+        :recommended-pattern
+        "[:sequence [:chunk-document {:from :document :size 5000 :into :chunks}] [:map-each {:from :chunks :as :chunk :into :results :max-concurrency 3} [:llm {:reads [:chunk] :writes [:entities :dates] :output-schemas {:entities [:vector :string] :dates [:vector :string]}}]] [:aggregate {:from :results :writes [:entities :dates]}] [:llm {:reads [:document] :writes [:summary]}] [:final {:keys [:summary :entities :dates]}]]",
+        :confidence 1.0,
+        :evidence-count 1,
+        :first-observed-at "2026-05-26T00:00:00Z",
+        :last-reinforced-at "2026-05-26T00:00:00Z"}
+       {:trait
+        "parallel summary + entity extraction reduces wall-time when downstream nodes are independent",
+        :good-when
+        "the document size justifies chunking AND summary doesn't need to consume entity-extraction output",
+        :recommended-pattern
+        "[:parallel [:llm {:reads [:document] :writes [:summary]}] [:sequence [:chunk-document {:from :document :size 5000 :into :chunks}] [:map-each {:from :chunks :as :chunk :into :results :max-concurrency 3} [:llm {:reads [:chunk] :writes [:risks]}]] [:aggregate {:from :results :writes [:risks]}]]]",
+        :confidence 1.0,
+        :evidence-count 1,
+        :first-observed-at "2026-05-26T00:00:00Z",
+        :last-reinforced-at "2026-05-26T00:00:00Z"}],
+      :avoid-when
+      ["input is a small (<5KB) document — single :llm call is simpler"
+       "output is a single field (just :summary or just :entities) — don't add aggregation overhead"
+       "the document is binary (image, PDF) — use the predict-rlm-pdf or predict-rlm-image-tools brick first to extract text"],
+      :parent-tree-id #uuid "00000000-c1c1-4001-b005-d0c0a0a0a0a5",
+      :weaknesses
+      [{:trait
+        "unbounded :max-concurrency on per-chunk :llm calls exhausts rate limits on documents with 6+ chunks",
+        :avoid-when
+        "input is a large document AND :max-concurrency is unset on the :map-each",
+        :recommended-alternative
+        "always set :max-concurrency to 3 on the :map-each parent of per-chunk :llm calls",
+        :confidence 1.0,
+        :evidence-count 1,
+        :first-observed-at "2026-05-26T00:00:00Z",
+        :last-reinforced-at "2026-05-26T00:00:00Z"}
+       {:trait
+        "single-shot :llm on a >50KB document either truncates or burns token budget without yielding good output",
+        :avoid-when
+        "the document is >5KB and the tree is a single :llm without chunking",
+        :recommended-alternative
+        "always chunk first (use :chunk-document) for documents above ~5KB",
+        :confidence 1.0,
+        :evidence-count 1,
+        :first-observed-at "2026-05-26T00:00:00Z",
+        :last-reinforced-at "2026-05-26T00:00:00Z"}],
+      :summary
+      "Document-analysis trees extract summary + key-dates + entities from a large single-document input. The proven shape is chunked-extraction: :chunk-document → :map-each (bounded :max-concurrency 3) over per-chunk :llm → :aggregate → final synthesis :llm. Always chunk for documents above ~5KB. Always bound :max-concurrency to avoid sub-LLM rate-limit exhaustion. For independent summary + entity extraction, use :parallel to reduce wall-time.",
+      :representative-uses
+      ["large RFP-style document extraction (a real public-sector RFP, ~280K chars, is the canonical exercise — produces summary + dates + entities triple)"
+       "any large structured document extraction (RFP, contract, regulatory filing)"],
+      :version 1,
+      :consolidated-from-event-count 0},
+     :history
+     [{:body
+       {:capabilities
+        ["extracts structured information (summary, dates, entities) from a long single-document input"
+         "natural fit for chunked-extraction tree shape: chunk-document → map-each → aggregate → :llm synth"
+         "produces three independent output keys (summary, key-dates, entities) consumed by downstream nodes"],
+        :strengths
+        [{:trait
+          "chunked-extraction with bounded :max-concurrency reliably extracts entities from large documents",
+          :good-when
+          "input is a single document >5KB with extractable entities AND output is a structured triple (summary + dates + entities)",
+          :recommended-pattern
+          "[:sequence [:chunk-document {:from :document :size 5000 :into :chunks}] [:map-each {:from :chunks :as :chunk :into :results :max-concurrency 3} [:llm {:reads [:chunk] :writes [:entities :dates] :output-schemas {:entities [:vector :string] :dates [:vector :string]}}]] [:aggregate {:from :results :writes [:entities :dates]}] [:llm {:reads [:document] :writes [:summary]}] [:final {:keys [:summary :entities :dates]}]]",
+          :confidence 1.0,
+          :evidence-count 1,
+          :first-observed-at "2026-05-26T00:00:00Z",
+          :last-reinforced-at "2026-05-26T00:00:00Z"}
+         {:trait
+          "parallel summary + entity extraction reduces wall-time when downstream nodes are independent",
+          :good-when
+          "the document size justifies chunking AND summary doesn't need to consume entity-extraction output",
+          :recommended-pattern
+          "[:parallel [:llm {:reads [:document] :writes [:summary]}] [:sequence [:chunk-document {:from :document :size 5000 :into :chunks}] [:map-each {:from :chunks :as :chunk :into :results :max-concurrency 3} [:llm {:reads [:chunk] :writes [:risks]}]] [:aggregate {:from :results :writes [:risks]}]]]",
+          :confidence 1.0,
+          :evidence-count 1,
+          :first-observed-at "2026-05-26T00:00:00Z",
+          :last-reinforced-at "2026-05-26T00:00:00Z"}],
+        :avoid-when
+        ["input is a small (<5KB) document — single :llm call is simpler"
+         "output is a single field (just :summary or just :entities) — don't add aggregation overhead"
+         "the document is binary (image, PDF) — use the predict-rlm-pdf or predict-rlm-image-tools brick first to extract text"],
+        :parent-tree-id #uuid "00000000-c1c1-4001-b005-d0c0a0a0a0a5",
+        :weaknesses
+        [{:trait
+          "unbounded :max-concurrency on per-chunk :llm calls exhausts rate limits on documents with 6+ chunks",
+          :avoid-when
+          "input is a large document AND :max-concurrency is unset on the :map-each",
+          :recommended-alternative
+          "always set :max-concurrency to 3 on the :map-each parent of per-chunk :llm calls",
+          :confidence 1.0,
+          :evidence-count 1,
+          :first-observed-at "2026-05-26T00:00:00Z",
+          :last-reinforced-at "2026-05-26T00:00:00Z"}
+         {:trait
+          "single-shot :llm on a >50KB document either truncates or burns token budget without yielding good output",
+          :avoid-when
+          "the document is >5KB and the tree is a single :llm without chunking",
+          :recommended-alternative
+          "always chunk first (use :chunk-document) for documents above ~5KB",
+          :confidence 1.0,
+          :evidence-count 1,
+          :first-observed-at "2026-05-26T00:00:00Z",
+          :last-reinforced-at "2026-05-26T00:00:00Z"}],
+        :summary
+        "Document-analysis trees extract summary + key-dates + entities from a large single-document input. The proven shape is chunked-extraction: :chunk-document → :map-each (bounded :max-concurrency 3) over per-chunk :llm → :aggregate → final synthesis :llm. Always chunk for documents above ~5KB. Always bound :max-concurrency to avoid sub-LLM rate-limit exhaustion. For independent summary + entity extraction, use :parallel to reduce wall-time.",
+        :representative-uses
+        ["large RFP-style document extraction (a real public-sector RFP, ~280K chars, is the canonical exercise — produces summary + dates + entities triple)"
+         "any large structured document extraction (RFP, contract, regulatory filing)"],
+        :version 1,
+        :consolidated-from-event-count 0},
+       :recorded-at "2026-11-27T18:44:49.353270-06:00",
+       :event-id #uuid "01a21f9c-a549-7074-a45b-89200b314c7e"}]},
+    #uuid "8ad38e72-05e4-3201-bac7-3ed9c54a2791"
+    {:current
+     {:capabilities
+      ["formulate one or more search/retrieval queries from the task goal, fan out queries, collect raw source material into a named :writes key"
+       "natural fit at the start of a tree when the task needs evidence the model doesn't already have in context"
+       "outputs are typically a vector of source snippets or a map of source-id → raw content for downstream extraction/synthesis"],
+      :strengths
+      [{:trait
+        "fan out independent queries with :parallel (or :map-each over queries) so wall-time stays bounded by the slowest single query, not the sum",
+        :good-when
+        "queries are independent (no need to read result A before issuing query B) AND each query is cheap relative to the task budget",
+        :recommended-pattern
+        "[:parallel [:llm {:reads [:goal] :writes [:result-a]}] [:llm {:reads [:goal] :writes [:result-b]}]]",
+        :confidence 1.0,
+        :evidence-count 1,
+        :first-observed-at "2026-05-28T00:00:00Z",
+        :last-reinforced-at "2026-05-28T00:00:00Z"}
+       {:trait
+        "declare the source-type and shape in the :reads of downstream nodes so synthesis/analysis can branch on source provenance without re-inferring it from raw text",
+        :good-when
+        "downstream stages need to attribute findings to specific sources OR weight sources by trust",
+        :recommended-pattern
+        "[:llm {:reads [:goal] :writes [:sources] :output-schemas {:sources [:vector [:map [:source-id :string] [:trust :double] [:content :string]]]}}]",
+        :confidence 1.0,
+        :evidence-count 1,
+        :first-observed-at "2026-05-28T00:00:00Z",
+        :last-reinforced-at "2026-05-28T00:00:00Z"}],
+      :avoid-when
+      ["all needed material is already in :reads — skip research; go directly to extraction or analysis"
+       "the task is purely computational/structural with no external grounding need"
+       "retrieval would happen via a deterministic tool call (search index, DB lookup) — that's a :code node, not a behavioral research subtree"],
+      :composes-into
+      [#uuid "153f1c69-e1d8-3592-8e62-391a7fab2dac"
+       "seed:tree:ResearchThenSynthesize"
+       "seed:tree:FallbackRecovery"],
+      :weaknesses
+      [{:trait
+        "issuing one giant 'find everything relevant' query forces the model to compress in retrieval AND lose source attribution — downstream stages can't backtrack",
+        :avoid-when "the task needs traceable evidence per finding",
+        :recommended-alternative
+        "decompose the goal into 2-4 narrower queries (each scoped to a sub-aspect), fan them out in :parallel, preserve source-id per snippet for downstream attribution",
+        :confidence 1.0,
+        :evidence-count 1,
+        :first-observed-at "2026-05-28T00:00:00Z",
+        :last-reinforced-at "2026-05-28T00:00:00Z"}
+       {:trait
+        "research without a fallback path silently fails open when external sources timeout or refuse — downstream stages see :sources nil and silently produce vacuous output",
+        :avoid-when
+        "external retrieval is on the critical path AND the rest of the tree can't degrade gracefully",
+        :recommended-alternative
+        "wrap the primary retrieval in :fallback with a secondary source OR a 'use only model's prior knowledge with explicit low-confidence flag' branch",
+        :confidence 1.0,
+        :evidence-count 1,
+        :first-observed-at "2026-05-28T00:00:00Z",
+        :last-reinforced-at "2026-05-28T00:00:00Z"}],
+      :scope :behavioral-subtree,
+      :summary
+      "Research gathers raw external/contextual material to seed downstream behaviors. Best implemented as :parallel fan-out over 2-4 narrower queries (preserving source-id for downstream attribution) rather than one giant retrieve-everything query. ALWAYS provide a fallback path when retrieval is on the critical path — silent failure of external sources produces vacuous downstream output. Naturally composes into research-then-synthesize shells (sequential research → synthesis), briefing-generation (with structured per-source output), and fallback-recovery shells (primary source + backup). Avoid when all material is already in :reads or the task is purely structural.",
+      :representative-uses
+      ["pre-analysis fact gathering: 'find recent rulings on X' → top-N case snippets with citations"
+       "pre-synthesis briefing: 'collect what's known about company Y' → multi-source dossier"
+       "pre-classification grounding: 'lookup definitions of these terms' → controlled-vocabulary anchors"],
+      :version 1,
+      :consolidated-from-event-count 0},
+     :history
+     [{:body
+       {:capabilities
+        ["formulate one or more search/retrieval queries from the task goal, fan out queries, collect raw source material into a named :writes key"
+         "natural fit at the start of a tree when the task needs evidence the model doesn't already have in context"
+         "outputs are typically a vector of source snippets or a map of source-id → raw content for downstream extraction/synthesis"],
+        :strengths
+        [{:trait
+          "fan out independent queries with :parallel (or :map-each over queries) so wall-time stays bounded by the slowest single query, not the sum",
+          :good-when
+          "queries are independent (no need to read result A before issuing query B) AND each query is cheap relative to the task budget",
+          :recommended-pattern
+          "[:parallel [:llm {:reads [:goal] :writes [:result-a]}] [:llm {:reads [:goal] :writes [:result-b]}]]",
+          :confidence 1.0,
+          :evidence-count 1,
+          :first-observed-at "2026-05-28T00:00:00Z",
+          :last-reinforced-at "2026-05-28T00:00:00Z"}
+         {:trait
+          "declare the source-type and shape in the :reads of downstream nodes so synthesis/analysis can branch on source provenance without re-inferring it from raw text",
+          :good-when
+          "downstream stages need to attribute findings to specific sources OR weight sources by trust",
+          :recommended-pattern
+          "[:llm {:reads [:goal] :writes [:sources] :output-schemas {:sources [:vector [:map [:source-id :string] [:trust :double] [:content :string]]]}}]",
+          :confidence 1.0,
+          :evidence-count 1,
+          :first-observed-at "2026-05-28T00:00:00Z",
+          :last-reinforced-at "2026-05-28T00:00:00Z"}],
+        :avoid-when
+        ["all needed material is already in :reads — skip research; go directly to extraction or analysis"
+         "the task is purely computational/structural with no external grounding need"
+         "retrieval would happen via a deterministic tool call (search index, DB lookup) — that's a :code node, not a behavioral research subtree"],
+        :composes-into
+        [#uuid "153f1c69-e1d8-3592-8e62-391a7fab2dac"
+         "seed:tree:ResearchThenSynthesize"
+         "seed:tree:FallbackRecovery"],
+        :weaknesses
+        [{:trait
+          "issuing one giant 'find everything relevant' query forces the model to compress in retrieval AND lose source attribution — downstream stages can't backtrack",
+          :avoid-when "the task needs traceable evidence per finding",
+          :recommended-alternative
+          "decompose the goal into 2-4 narrower queries (each scoped to a sub-aspect), fan them out in :parallel, preserve source-id per snippet for downstream attribution",
+          :confidence 1.0,
+          :evidence-count 1,
+          :first-observed-at "2026-05-28T00:00:00Z",
+          :last-reinforced-at "2026-05-28T00:00:00Z"}
+         {:trait
+          "research without a fallback path silently fails open when external sources timeout or refuse — downstream stages see :sources nil and silently produce vacuous output",
+          :avoid-when
+          "external retrieval is on the critical path AND the rest of the tree can't degrade gracefully",
+          :recommended-alternative
+          "wrap the primary retrieval in :fallback with a secondary source OR a 'use only model's prior knowledge with explicit low-confidence flag' branch",
+          :confidence 1.0,
+          :evidence-count 1,
+          :first-observed-at "2026-05-28T00:00:00Z",
+          :last-reinforced-at "2026-05-28T00:00:00Z"}],
+        :scope :behavioral-subtree,
+        :summary
+        "Research gathers raw external/contextual material to seed downstream behaviors. Best implemented as :parallel fan-out over 2-4 narrower queries (preserving source-id for downstream attribution) rather than one giant retrieve-everything query. ALWAYS provide a fallback path when retrieval is on the critical path — silent failure of external sources produces vacuous downstream output. Naturally composes into research-then-synthesize shells (sequential research → synthesis), briefing-generation (with structured per-source output), and fallback-recovery shells (primary source + backup). Avoid when all material is already in :reads or the task is purely structural.",
+        :representative-uses
+        ["pre-analysis fact gathering: 'find recent rulings on X' → top-N case snippets with citations"
+         "pre-synthesis briefing: 'collect what's known about company Y' → multi-source dossier"
+         "pre-classification grounding: 'lookup definitions of these terms' → controlled-vocabulary anchors"],
+        :version 1,
+        :consolidated-from-event-count 0},
+       :recorded-at "2026-11-27T18:44:49.353638-06:00",
+       :event-id #uuid "01a21f9c-a549-7078-9f43-337145ff71d7"}]},
+    #uuid "b638e3fa-50c0-3fb8-b306-11d067550afe"
+    {:current
+     {:capabilities
+      ["given a dependency/library to introduce + the call sites that must use it, edit the manifest (deps.edn / package.json / pom) AND the consuming source so the new dependency is declared and actually exercised"
+       "natural fit when a task says 'add library X and use it in Y' — a coordinated edit spanning a manifest and one or more source files, not a per-row data transformation"
+       "outputs are typically a small set of file edits (manifest + consumers) that compile/resolve together, not a restructured data value"],
+      :strengths
+      [{:trait
+        "edit the dependency manifest and at least one real consumer in the SAME change so the dependency is declared AND exercised — a declared-but-unused dep (or a use with no declaration) is a broken half-edit",
+        :good-when
+        "the task is 'add library X and use it to do Y' (deps.edn + the export/import writer that calls it)",
+        :recommended-pattern
+        "[:sequence [:llm {:reads [:goal :manifest] :writes [:manifest-edit]}] [:llm {:reads [:goal :consumer-src :manifest-edit] :writes [:consumer-edit]}] [:final {:keys [:manifest-edit :consumer-edit]}]]",
+        :confidence 0.7,
+        :evidence-count 1}
+       {:trait
+        "verify the wiring with a resolve/compile/load step after the edit rather than trusting the diff — wiring bugs (version skew, wrong artifact coordinate, missing import) surface only at resolution time",
+        :good-when
+        "a deterministic resolve/compile/test command is available to gate the edit",
+        :recommended-pattern
+        "[:sequence [:llm {:writes [:edits]}] [:code {:reads [:edits] :writes [:resolve-result] :fn (fn [{:keys [inputs]}] {:resolve-result :ran-build})}] [:final {:keys [:edits :resolve-result]}]]",
+        :confidence 0.7,
+        :evidence-count 1}],
+      :avoid-when
+      ["the dependency is already declared and the task is only to call it — that is plain code-building, not a wiring edit"
+       "the change is a pure in-memory data reshape with no new dependency — that is the Transformation parent"],
+      :weaknesses
+      [{:trait
+        "treating dependency-wiring as a pure :code data transformation (the Transformation parent's default) drops the cross-file coordination — the manifest gets the dep but no consumer calls it, or a consumer imports a dep that was never declared",
+        :avoid-when
+        "the task touches BOTH a manifest and consuming source — a single-stage reshape can't keep them in sync",
+        :recommended-alternative
+        "split into a manifest-edit stage and a consumer-edit stage that reads the manifest-edit, then gate on a resolve/compile step",
+        :confidence 0.7,
+        :evidence-count 1}
+       {:trait
+        "wiring a dependency without pinning/checking the version produces non-reproducible builds — a floating version resolves differently across machines and CI",
+        :avoid-when
+        "the ecosystem expects pinned versions (deps.edn :mvn/version, package.json exact)",
+        :recommended-alternative
+        "resolve and pin a concrete version in the manifest edit; surface the chosen version in the output so it is reviewable",
+        :confidence 0.7,
+        :evidence-count 1}],
+      :scope :behavioral-subtree,
+      :summary
+      "Code-edit dependency-wiring introduces a library and wires it into real call sites — a coordinated CODE EDIT spanning a manifest (deps.edn / package.json) AND consuming source, not a data reshape. The load-bearing constraint is keeping the declaration and the use in sync (a declared-but-unused dep, or a use with no declaration, is a broken half-edit), then gating on a resolve/compile step and pinning the version for reproducibility. Prefer this over the broad Transformation parent whenever the task is 'add library X and use it to do Y': Transformation's 'reshape it in :code' shape drops the cross-file coordination. Avoid when the dependency already exists (plain code-building) or there is no new dependency (the Transformation parent).",
+      :representative-uses
+      ["add the cheshire JSON dependency to deps.edn and use it in the export writer to serialize the report map to a .json file"
+       "introduce a retry library and wrap the flaky HTTP client call site with it"],
+      :parent-behavior #uuid "86275302-0c3d-35ae-b74e-abd4f27984eb",
+      :version 1,
+      :consolidated-from-event-count 0},
+     :history
+     [{:body
+       {:capabilities
+        ["given a dependency/library to introduce + the call sites that must use it, edit the manifest (deps.edn / package.json / pom) AND the consuming source so the new dependency is declared and actually exercised"
+         "natural fit when a task says 'add library X and use it in Y' — a coordinated edit spanning a manifest and one or more source files, not a per-row data transformation"
+         "outputs are typically a small set of file edits (manifest + consumers) that compile/resolve together, not a restructured data value"],
+        :strengths
+        [{:trait
+          "edit the dependency manifest and at least one real consumer in the SAME change so the dependency is declared AND exercised — a declared-but-unused dep (or a use with no declaration) is a broken half-edit",
+          :good-when
+          "the task is 'add library X and use it to do Y' (deps.edn + the export/import writer that calls it)",
+          :recommended-pattern
+          "[:sequence [:llm {:reads [:goal :manifest] :writes [:manifest-edit]}] [:llm {:reads [:goal :consumer-src :manifest-edit] :writes [:consumer-edit]}] [:final {:keys [:manifest-edit :consumer-edit]}]]",
+          :confidence 0.7,
+          :evidence-count 1}
+         {:trait
+          "verify the wiring with a resolve/compile/load step after the edit rather than trusting the diff — wiring bugs (version skew, wrong artifact coordinate, missing import) surface only at resolution time",
+          :good-when
+          "a deterministic resolve/compile/test command is available to gate the edit",
+          :recommended-pattern
+          "[:sequence [:llm {:writes [:edits]}] [:code {:reads [:edits] :writes [:resolve-result] :fn (fn [{:keys [inputs]}] {:resolve-result :ran-build})}] [:final {:keys [:edits :resolve-result]}]]",
+          :confidence 0.7,
+          :evidence-count 1}],
+        :avoid-when
+        ["the dependency is already declared and the task is only to call it — that is plain code-building, not a wiring edit"
+         "the change is a pure in-memory data reshape with no new dependency — that is the Transformation parent"],
+        :weaknesses
+        [{:trait
+          "treating dependency-wiring as a pure :code data transformation (the Transformation parent's default) drops the cross-file coordination — the manifest gets the dep but no consumer calls it, or a consumer imports a dep that was never declared",
+          :avoid-when
+          "the task touches BOTH a manifest and consuming source — a single-stage reshape can't keep them in sync",
+          :recommended-alternative
+          "split into a manifest-edit stage and a consumer-edit stage that reads the manifest-edit, then gate on a resolve/compile step",
+          :confidence 0.7,
+          :evidence-count 1}
+         {:trait
+          "wiring a dependency without pinning/checking the version produces non-reproducible builds — a floating version resolves differently across machines and CI",
+          :avoid-when
+          "the ecosystem expects pinned versions (deps.edn :mvn/version, package.json exact)",
+          :recommended-alternative
+          "resolve and pin a concrete version in the manifest edit; surface the chosen version in the output so it is reviewable",
+          :confidence 0.7,
+          :evidence-count 1}],
+        :scope :behavioral-subtree,
+        :summary
+        "Code-edit dependency-wiring introduces a library and wires it into real call sites — a coordinated CODE EDIT spanning a manifest (deps.edn / package.json) AND consuming source, not a data reshape. The load-bearing constraint is keeping the declaration and the use in sync (a declared-but-unused dep, or a use with no declaration, is a broken half-edit), then gating on a resolve/compile step and pinning the version for reproducibility. Prefer this over the broad Transformation parent whenever the task is 'add library X and use it to do Y': Transformation's 'reshape it in :code' shape drops the cross-file coordination. Avoid when the dependency already exists (plain code-building) or there is no new dependency (the Transformation parent).",
+        :representative-uses
+        ["add the cheshire JSON dependency to deps.edn and use it in the export writer to serialize the report map to a .json file"
+         "introduce a retry library and wrap the flaky HTTP client call site with it"],
+        :parent-behavior #uuid "86275302-0c3d-35ae-b74e-abd4f27984eb",
+        :version 1,
+        :consolidated-from-event-count 0},
+       :recorded-at "2026-11-27T18:44:49.353889-06:00",
+       :event-id #uuid "01a21f9c-a54a-7013-8e66-7c6ad19a70c7"}]}},
+   :tree-class
+   {#uuid "3644f717-ef95-4751-a310-a3bf695d0768"
+    {:current
+     {:capabilities ["a capability"],
+      :strengths [],
+      :weaknesses [],
+      :representative-uses ["a use"],
+      :avoid-when ["a guard"],
+      :summary "a tree-class",
+      :version 1,
+      :consolidated-from-event-count 0},
+     :history
+     [{:body
+       {:capabilities ["a capability"],
+        :strengths [],
+        :weaknesses [],
+        :representative-uses ["a use"],
+        :avoid-when ["a guard"],
+        :summary "a tree-class",
+        :version 1,
+        :consolidated-from-event-count 0},
+       :recorded-at "2026-11-27T18:44:49.311351-06:00",
+       :event-id #uuid "01a21f9c-a51f-70ce-a295-69fed8be6f9c"}]},
+    #uuid "00000000-c1c1-4001-b001-d0c0a0a0a0a1"
+    {:current
+     {:capabilities
+      ["extracts structured information (summary, dates, entities) from a long single-document input"
+       "natural fit for chunked-extraction tree shape: chunk-document → map-each → aggregate → :llm synth"
+       "produces three independent output keys (summary, key-dates, entities) consumed by downstream nodes"],
+      :strengths
+      [{:trait
+        "chunked-extraction with bounded :max-concurrency reliably extracts entities from large documents",
+        :good-when
+        "input is a single document >5KB with extractable entities AND output is a structured triple (summary + dates + entities)",
+        :recommended-pattern
+        "[:sequence [:chunk-document {:from :document :size 5000 :into :chunks}] [:map-each {:from :chunks :as :chunk :into :results :max-concurrency 3} [:llm {:reads [:chunk] :writes [:entities :dates] :output-schemas {:entities [:vector :string] :dates [:vector :string]}}]] [:aggregate {:from :results :writes [:entities :dates]}] [:llm {:reads [:document] :writes [:summary]}] [:final {:keys [:summary :entities :dates]}]]",
+        :confidence 1.0,
+        :evidence-count 1,
+        :first-observed-at "2026-05-26T00:00:00Z",
+        :last-reinforced-at "2026-05-26T00:00:00Z"}
+       {:trait
+        "parallel summary + entity extraction reduces wall-time when downstream nodes are independent",
+        :good-when
+        "the document size justifies chunking AND summary doesn't need to consume entity-extraction output",
+        :recommended-pattern
+        "[:parallel [:llm {:reads [:document] :writes [:summary]}] [:sequence [:chunk-document {:from :document :size 5000 :into :chunks}] [:map-each {:from :chunks :as :chunk :into :results :max-concurrency 3} [:llm {:reads [:chunk] :writes [:risks]}]] [:aggregate {:from :results :writes [:risks]}]]]",
+        :confidence 1.0,
+        :evidence-count 1,
+        :first-observed-at "2026-05-26T00:00:00Z",
+        :last-reinforced-at "2026-05-26T00:00:00Z"}],
+      :avoid-when
+      ["input is a small (<5KB) document — single :llm call is simpler"
+       "output is a single field (just :summary or just :entities) — don't add aggregation overhead"
+       "the document is binary (image, PDF) — use the predict-rlm-pdf or predict-rlm-image-tools brick first to extract text"],
+      :parent-tree-id #uuid "00000000-c1c1-4001-b005-d0c0a0a0a0a5",
+      :weaknesses
+      [{:trait
+        "unbounded :max-concurrency on per-chunk :llm calls exhausts rate limits on documents with 6+ chunks",
+        :avoid-when
+        "input is a large document AND :max-concurrency is unset on the :map-each",
+        :recommended-alternative
+        "always set :max-concurrency to 3 on the :map-each parent of per-chunk :llm calls",
+        :confidence 1.0,
+        :evidence-count 1,
+        :first-observed-at "2026-05-26T00:00:00Z",
+        :last-reinforced-at "2026-05-26T00:00:00Z"}
+       {:trait
+        "single-shot :llm on a >50KB document either truncates or burns token budget without yielding good output",
+        :avoid-when
+        "the document is >5KB and the tree is a single :llm without chunking",
+        :recommended-alternative
+        "always chunk first (use :chunk-document) for documents above ~5KB",
+        :confidence 1.0,
+        :evidence-count 1,
+        :first-observed-at "2026-05-26T00:00:00Z",
+        :last-reinforced-at "2026-05-26T00:00:00Z"}],
+      :summary
+      "Document-analysis trees extract summary + key-dates + entities from a large single-document input. The proven shape is chunked-extraction: :chunk-document → :map-each (bounded :max-concurrency 3) over per-chunk :llm → :aggregate → final synthesis :llm. Always chunk for documents above ~5KB. Always bound :max-concurrency to avoid sub-LLM rate-limit exhaustion. For independent summary + entity extraction, use :parallel to reduce wall-time.",
+      :representative-uses
+      ["large RFP-style document extraction (a real public-sector RFP, ~280K chars, is the canonical exercise — produces summary + dates + entities triple)"
+       "any large structured document extraction (RFP, contract, regulatory filing)"],
+      :version 1,
+      :consolidated-from-event-count 0},
+     :history
+     [{:body
+       {:capabilities
+        ["extracts structured information (summary, dates, entities) from a long single-document input"
+         "natural fit for chunked-extraction tree shape: chunk-document → map-each → aggregate → :llm synth"
+         "produces three independent output keys (summary, key-dates, entities) consumed by downstream nodes"],
+        :strengths
+        [{:trait
+          "chunked-extraction with bounded :max-concurrency reliably extracts entities from large documents",
+          :good-when
+          "input is a single document >5KB with extractable entities AND output is a structured triple (summary + dates + entities)",
+          :recommended-pattern
+          "[:sequence [:chunk-document {:from :document :size 5000 :into :chunks}] [:map-each {:from :chunks :as :chunk :into :results :max-concurrency 3} [:llm {:reads [:chunk] :writes [:entities :dates] :output-schemas {:entities [:vector :string] :dates [:vector :string]}}]] [:aggregate {:from :results :writes [:entities :dates]}] [:llm {:reads [:document] :writes [:summary]}] [:final {:keys [:summary :entities :dates]}]]",
+          :confidence 1.0,
+          :evidence-count 1,
+          :first-observed-at "2026-05-26T00:00:00Z",
+          :last-reinforced-at "2026-05-26T00:00:00Z"}
+         {:trait
+          "parallel summary + entity extraction reduces wall-time when downstream nodes are independent",
+          :good-when
+          "the document size justifies chunking AND summary doesn't need to consume entity-extraction output",
+          :recommended-pattern
+          "[:parallel [:llm {:reads [:document] :writes [:summary]}] [:sequence [:chunk-document {:from :document :size 5000 :into :chunks}] [:map-each {:from :chunks :as :chunk :into :results :max-concurrency 3} [:llm {:reads [:chunk] :writes [:risks]}]] [:aggregate {:from :results :writes [:risks]}]]]",
+          :confidence 1.0,
+          :evidence-count 1,
+          :first-observed-at "2026-05-26T00:00:00Z",
+          :last-reinforced-at "2026-05-26T00:00:00Z"}],
+        :avoid-when
+        ["input is a small (<5KB) document — single :llm call is simpler"
+         "output is a single field (just :summary or just :entities) — don't add aggregation overhead"
+         "the document is binary (image, PDF) — use the predict-rlm-pdf or predict-rlm-image-tools brick first to extract text"],
+        :parent-tree-id #uuid "00000000-c1c1-4001-b005-d0c0a0a0a0a5",
+        :weaknesses
+        [{:trait
+          "unbounded :max-concurrency on per-chunk :llm calls exhausts rate limits on documents with 6+ chunks",
+          :avoid-when
+          "input is a large document AND :max-concurrency is unset on the :map-each",
+          :recommended-alternative
+          "always set :max-concurrency to 3 on the :map-each parent of per-chunk :llm calls",
+          :confidence 1.0,
+          :evidence-count 1,
+          :first-observed-at "2026-05-26T00:00:00Z",
+          :last-reinforced-at "2026-05-26T00:00:00Z"}
+         {:trait
+          "single-shot :llm on a >50KB document either truncates or burns token budget without yielding good output",
+          :avoid-when
+          "the document is >5KB and the tree is a single :llm without chunking",
+          :recommended-alternative
+          "always chunk first (use :chunk-document) for documents above ~5KB",
+          :confidence 1.0,
+          :evidence-count 1,
+          :first-observed-at "2026-05-26T00:00:00Z",
+          :last-reinforced-at "2026-05-26T00:00:00Z"}],
+        :summary
+        "Document-analysis trees extract summary + key-dates + entities from a large single-document input. The proven shape is chunked-extraction: :chunk-document → :map-each (bounded :max-concurrency 3) over per-chunk :llm → :aggregate → final synthesis :llm. Always chunk for documents above ~5KB. Always bound :max-concurrency to avoid sub-LLM rate-limit exhaustion. For independent summary + entity extraction, use :parallel to reduce wall-time.",
+        :representative-uses
+        ["large RFP-style document extraction (a real public-sector RFP, ~280K chars, is the canonical exercise — produces summary + dates + entities triple)"
+         "any large structured document extraction (RFP, contract, regulatory filing)"],
+        :version 1,
+        :consolidated-from-event-count 0},
+       :recorded-at "2026-11-27T18:44:49.353458-06:00",
+       :event-id #uuid "01a21f9c-a549-7076-a2d5-388bf554873e"}]}}},
+  :claim-guard {}}}

@@ -1,0 +1,207 @@
+{:scenario :c-classification-time-deltas,
+ :covers
+ [:classification/cv1-signature :classification/family-birth-claims],
+ :events
+ [{:evidence-event-count 0,
+   :claim-set-version 0,
+   :event/tags
+   #{[:claim-target #uuid "45d437ca-cb83-3df0-bf8d-a098b3610510"]},
+   :recorded-at "2026-11-27T18:44:46.681810-06:00",
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:46.681991Z",
+   :granularity :tree-class,
+   :event/type :ontology/claim-deltas-recorded,
+   :event/id #uuid "01a21f9c-9ada-7057-b076-2e60bc06b390",
+   :target-identifier #uuid "b3cf5dcc-ccd9-4d98-b781-100ba151b6e9",
+   :deltas
+   [{:operation :add,
+     :kind :representative-use,
+     :content "task: repair a failing clojure unit test in util.clj",
+     :context-guard nil,
+     :recommendation nil,
+     :episodes [],
+     :from-legacy-corpus false,
+     :evidence-basis :classification-signature}]}
+  {:evidence-event-count 0,
+   :claim-set-version 1,
+   :event/tags
+   #{[:claim-target #uuid "45d437ca-cb83-3df0-bf8d-a098b3610510"]},
+   :recorded-at "2026-11-27T18:44:46.682581-06:00",
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:46.682711Z",
+   :granularity :tree-class,
+   :event/type :ontology/claim-deltas-recorded,
+   :event/id #uuid "01a21f9c-9ada-7059-b9b1-71c092ae8d4b",
+   :target-identifier #uuid "b3cf5dcc-ccd9-4d98-b781-100ba151b6e9",
+   :deltas
+   [{:operation :add,
+     :kind :representative-use,
+     :content "task: add a missing test for the parser",
+     :context-guard nil,
+     :recommendation nil,
+     :episodes [],
+     :from-legacy-corpus false,
+     :evidence-basis :classification-signature}]}
+  {:evidence-event-count 0,
+   :claim-set-version 0,
+   :event/tags
+   #{[:claim-target #uuid "b204c4a6-c7f8-3d7a-9f3b-1a00353d92a7"]},
+   :recorded-at "2026-11-27T18:44:46.683299-06:00",
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:46.683441Z",
+   :granularity :tree-class,
+   :event/type :ontology/claim-deltas-recorded,
+   :event/id #uuid "01a21f9c-9adb-70ea-9e8c-9a85a0061e74",
+   :target-identifier #uuid "a3b5dce8-b4cf-46af-a976-413ccd57bbc6",
+   :deltas
+   [{:operation :add,
+     :kind :capability,
+     :content
+     "Domain family born for a task whose subject matter, material and output kind are: subject matter: invoices; material: pdf; output: json",
+     :context-guard nil,
+     :recommendation nil,
+     :episodes [],
+     :from-legacy-corpus false,
+     :evidence-basis :classification-signature}
+    {:operation :add,
+     :kind :representative-use,
+     :content "task: extract line items from a pdf invoice",
+     :context-guard nil,
+     :recommendation nil,
+     :episodes [],
+     :from-legacy-corpus false,
+     :evidence-basis :classification-signature}]}],
+ :outputs
+ {:descriptions
+  {:tree-class
+   {#uuid "b3cf5dcc-ccd9-4d98-b781-100ba151b6e9"
+    {:claims
+     [{:updated-at "2026-11-27T18:44:46.681810-06:00",
+       :claim-id "01a21f9c-9ada-7057-b076-2e60bc06b390#0",
+       :content "task: repair a failing clojure unit test in util.clj",
+       :support 2,
+       :recommendation nil,
+       :context-guard nil,
+       :status :candidate,
+       :kind :representative-use,
+       :supporting-episodes [],
+       :created-at "2026-11-27T18:44:46.681810-06:00",
+       :contradicting-episodes [],
+       :legacy-provenance false,
+       :evidence-basis :classification-signature}
+      {:updated-at "2026-11-27T18:44:46.682581-06:00",
+       :claim-id "01a21f9c-9ada-7059-b9b1-71c092ae8d4b#0",
+       :content "task: add a missing test for the parser",
+       :support 2,
+       :recommendation nil,
+       :context-guard nil,
+       :status :candidate,
+       :kind :representative-use,
+       :supporting-episodes [],
+       :created-at "2026-11-27T18:44:46.682581-06:00",
+       :contradicting-episodes [],
+       :legacy-provenance false,
+       :evidence-basis :classification-signature}],
+     :retired-claims [],
+     :current
+     {:capabilities [],
+      :representative-uses
+      ["task: repair a failing clojure unit test in util.clj"
+       "task: add a missing test for the parser"],
+      :avoid-when [],
+      :strengths [],
+      :weaknesses [],
+      :summary
+      "Representative uses: task: repair a failing clojure unit test in util.clj; task: add a missing test for the parser.",
+      :version 2,
+      :consolidated-from-event-count 0},
+     :updated-at "2026-11-27T18:44:46.682581-06:00",
+     :history
+     [{:body
+       {:capabilities [],
+        :representative-uses
+        ["task: repair a failing clojure unit test in util.clj"],
+        :avoid-when [],
+        :strengths [],
+        :weaknesses [],
+        :summary
+        "Representative uses: task: repair a failing clojure unit test in util.clj.",
+        :version 1,
+        :consolidated-from-event-count 0},
+       :recorded-at "2026-11-27T18:44:46.681810-06:00",
+       :event-id #uuid "01a21f9c-9ada-7057-b076-2e60bc06b390"}
+      {:body
+       {:capabilities [],
+        :representative-uses
+        ["task: repair a failing clojure unit test in util.clj"
+         "task: add a missing test for the parser"],
+        :avoid-when [],
+        :strengths [],
+        :weaknesses [],
+        :summary
+        "Representative uses: task: repair a failing clojure unit test in util.clj; task: add a missing test for the parser.",
+        :version 2,
+        :consolidated-from-event-count 0},
+       :recorded-at "2026-11-27T18:44:46.682581-06:00",
+       :event-id #uuid "01a21f9c-9ada-7059-b9b1-71c092ae8d4b"}],
+     :claim-set-version 2},
+    #uuid "a3b5dce8-b4cf-46af-a976-413ccd57bbc6"
+    {:claims
+     [{:updated-at "2026-11-27T18:44:46.683299-06:00",
+       :claim-id "01a21f9c-9adb-70ea-9e8c-9a85a0061e74#0",
+       :content
+       "Domain family born for a task whose subject matter, material and output kind are: subject matter: invoices; material: pdf; output: json",
+       :support 2,
+       :recommendation nil,
+       :context-guard nil,
+       :status :candidate,
+       :kind :capability,
+       :supporting-episodes [],
+       :created-at "2026-11-27T18:44:46.683299-06:00",
+       :contradicting-episodes [],
+       :legacy-provenance false,
+       :evidence-basis :classification-signature}
+      {:updated-at "2026-11-27T18:44:46.683299-06:00",
+       :claim-id "01a21f9c-9adb-70ea-9e8c-9a85a0061e74#1",
+       :content "task: extract line items from a pdf invoice",
+       :support 2,
+       :recommendation nil,
+       :context-guard nil,
+       :status :candidate,
+       :kind :representative-use,
+       :supporting-episodes [],
+       :created-at "2026-11-27T18:44:46.683299-06:00",
+       :contradicting-episodes [],
+       :legacy-provenance false,
+       :evidence-basis :classification-signature}],
+     :retired-claims [],
+     :current
+     {:capabilities
+      ["Domain family born for a task whose subject matter, material and output kind are: subject matter: invoices; material: pdf; output: json"],
+      :representative-uses
+      ["task: extract line items from a pdf invoice"],
+      :avoid-when [],
+      :strengths [],
+      :weaknesses [],
+      :summary
+      "Capabilities: Domain family born for a task whose subject matter, material and output kind are: subject matter: invoices; material: pdf; output: json. Representative uses: task: extract line items from a pdf invoice.",
+      :version 1,
+      :consolidated-from-event-count 0},
+     :updated-at "2026-11-27T18:44:46.683299-06:00",
+     :history
+     [{:body
+       {:capabilities
+        ["Domain family born for a task whose subject matter, material and output kind are: subject matter: invoices; material: pdf; output: json"],
+        :representative-uses
+        ["task: extract line items from a pdf invoice"],
+        :avoid-when [],
+        :strengths [],
+        :weaknesses [],
+        :summary
+        "Capabilities: Domain family born for a task whose subject matter, material and output kind are: subject matter: invoices; material: pdf; output: json. Representative uses: task: extract line items from a pdf invoice.",
+        :version 1,
+        :consolidated-from-event-count 0},
+       :recorded-at "2026-11-27T18:44:46.683299-06:00",
+       :event-id #uuid "01a21f9c-9adb-70ea-9e8c-9a85a0061e74"}],
+     :claim-set-version 1}}},
+  :claim-guard {}}}

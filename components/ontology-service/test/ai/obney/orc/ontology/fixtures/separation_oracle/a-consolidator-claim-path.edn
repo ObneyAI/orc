@@ -1,0 +1,699 @@
+{:scenario :a-consolidator-claim-path,
+ :covers
+ [:consolidator/add
+  :consolidator/contradict
+  :consolidator/edit
+  :consolidator/support],
+ :events
+ [{:assigned-tree-id #uuid "4965b137-7380-43b5-8177-ccf6d3dcd057",
+   :classified-at "2026-11-27T18:44:44.567704-06:00",
+   :reasoning "oracle observation",
+   :source-node-id #uuid "47a604b0-106e-4f6b-841b-b3d5af05c773",
+   :source-tick-id #uuid "a9b33d96-87d0-41fa-a088-879a3766a3f2",
+   :event/tags
+   #{[:description-target #uuid "4965b137-7380-43b5-8177-ccf6d3dcd057"]
+     [:tick #uuid "a9b33d96-87d0-41fa-a088-879a3766a3f2"]},
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:44.570121Z",
+   :top-candidates [],
+   :event/type :ontology/task-classified,
+   :event/id #uuid "01a21f9c-929a-7049-8d18-296a714884f2",
+   :confidence 0.95,
+   :source-sheet-id #uuid "a6992704-fd7f-4910-a053-055fd8d08a75",
+   :was-fresh-mint? false}
+  {:model-provenance nil,
+   :tick-id #uuid "a9b33d96-87d0-41fa-a088-879a3766a3f2",
+   :feedback
+   "The turn applied the edit to src/util.clj and the verification command exited 0, so the assessment is grounded in the observed diff and command output.",
+   :judge-config {},
+   :emitted-at "2026-11-28T00:44:44.574734Z",
+   :dimensions [],
+   :event/tags
+   #{[:sheet #uuid "a6992704-fd7f-4910-a053-055fd8d08a75"]
+     [:tick #uuid "a9b33d96-87d0-41fa-a088-879a3766a3f2"]
+     [:node #uuid "7cc1bbea-2333-4edf-88f6-97ffdbef8aff"]},
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:44.575174Z",
+   :node-id #uuid "7cc1bbea-2333-4edf-88f6-97ffdbef8aff",
+   :score 0.8,
+   :event/type :judge/score-emitted,
+   :sheet-id #uuid "a6992704-fd7f-4910-a053-055fd8d08a75",
+   :judge-name "coding-outcome",
+   :event/id #uuid "01a21f9c-929f-70d7-b60a-55ad30904d92"}
+  {:assigned-tree-id #uuid "4965b137-7380-43b5-8177-ccf6d3dcd057",
+   :classified-at "2026-11-27T18:44:44.575731-06:00",
+   :reasoning "oracle observation",
+   :source-node-id #uuid "4bb5ffcf-7c51-4b8e-b5e8-a7de6a1e6a9e",
+   :source-tick-id #uuid "32020cb3-ca79-4086-9c56-5cfa733def3d",
+   :event/tags
+   #{[:tick #uuid "32020cb3-ca79-4086-9c56-5cfa733def3d"]
+     [:description-target
+      #uuid "4965b137-7380-43b5-8177-ccf6d3dcd057"]},
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:44.576228Z",
+   :top-candidates [],
+   :event/type :ontology/task-classified,
+   :event/id #uuid "01a21f9c-92a0-7051-b01d-113ec0044efc",
+   :confidence 0.95,
+   :source-sheet-id #uuid "30239ee8-0077-4f0e-ba72-0c58ef181697",
+   :was-fresh-mint? false}
+  {:model-provenance nil,
+   :tick-id #uuid "32020cb3-ca79-4086-9c56-5cfa733def3d",
+   :feedback
+   "The turn applied the edit to src/util.clj and the verification command exited 0, so the assessment is grounded in the observed diff and command output.",
+   :judge-config {},
+   :emitted-at "2026-11-28T00:44:44.576630Z",
+   :dimensions [],
+   :event/tags
+   #{[:tick #uuid "32020cb3-ca79-4086-9c56-5cfa733def3d"]
+     [:node #uuid "409c77b0-45fc-4a2d-b131-57fd5aa8de99"]
+     [:sheet #uuid "30239ee8-0077-4f0e-ba72-0c58ef181697"]},
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:44.577435Z",
+   :node-id #uuid "409c77b0-45fc-4a2d-b131-57fd5aa8de99",
+   :score 0.8,
+   :event/type :judge/score-emitted,
+   :sheet-id #uuid "30239ee8-0077-4f0e-ba72-0c58ef181697",
+   :judge-name "coding-outcome",
+   :event/id #uuid "01a21f9c-92a1-70da-9cf6-9095de04dd68"}
+  {:assigned-tree-id #uuid "4965b137-7380-43b5-8177-ccf6d3dcd057",
+   :classified-at "2026-11-27T18:44:44.577889-06:00",
+   :reasoning "oracle observation",
+   :source-node-id #uuid "839f071d-9bd0-4060-bbd1-a08a5f645726",
+   :source-tick-id #uuid "e5b0a057-0d9b-41d4-a158-066542759f21",
+   :event/tags
+   #{[:tick #uuid "e5b0a057-0d9b-41d4-a158-066542759f21"]
+     [:description-target
+      #uuid "4965b137-7380-43b5-8177-ccf6d3dcd057"]},
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:44.578279Z",
+   :top-candidates [],
+   :event/type :ontology/task-classified,
+   :event/id #uuid "01a21f9c-92a2-701b-bd3a-83049c93cab2",
+   :confidence 0.95,
+   :source-sheet-id #uuid "aabed095-7181-4f84-91bf-675296564ad8",
+   :was-fresh-mint? false}
+  {:model-provenance nil,
+   :tick-id #uuid "e5b0a057-0d9b-41d4-a158-066542759f21",
+   :feedback
+   "The turn applied the edit to src/util.clj and the verification command exited 0, so the assessment is grounded in the observed diff and command output.",
+   :judge-config {},
+   :emitted-at "2026-11-28T00:44:44.578861Z",
+   :dimensions [],
+   :event/tags
+   #{[:sheet #uuid "aabed095-7181-4f84-91bf-675296564ad8"]
+     [:tick #uuid "e5b0a057-0d9b-41d4-a158-066542759f21"]
+     [:node #uuid "c158b709-62b1-4c8e-ba9c-cd04cf795590"]},
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:44.579178Z",
+   :node-id #uuid "c158b709-62b1-4c8e-ba9c-cd04cf795590",
+   :score 0.8,
+   :event/type :judge/score-emitted,
+   :sheet-id #uuid "aabed095-7181-4f84-91bf-675296564ad8",
+   :judge-name "coding-outcome",
+   :event/id #uuid "01a21f9c-92a3-702c-9df3-3e58bb554b4d"}
+  {:model-provenance
+   {:trace-id #uuid "79a0ad6c-ca49-445b-99b3-950fa458b341",
+    :model "stub",
+    :usage {:prompt-tokens 0, :completion-tokens 0, :total-tokens 1}},
+   :evidence-event-count 3,
+   :claim-set-version 0,
+   :event/tags
+   #{[:claim-target #uuid "fe9c34ca-ae47-3cba-a78f-e2231187678b"]},
+   :recorded-at "2026-11-27T18:44:44.717858-06:00",
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:44.719742Z",
+   :granularity :tree-class,
+   :event/type :ontology/claim-deltas-recorded,
+   :event/id #uuid "01a21f9c-932f-70e6-854d-c4db9f90c457",
+   :target-identifier #uuid "4965b137-7380-43b5-8177-ccf6d3dcd057",
+   :deltas
+   [{:operation :add,
+     :kind :weakness,
+     :content "claims success on an empty diff",
+     :episodes
+     [[#uuid "a6992704-fd7f-4910-a053-055fd8d08a75"
+       #uuid "a9b33d96-87d0-41fa-a088-879a3766a3f2"]
+      [#uuid "30239ee8-0077-4f0e-ba72-0c58ef181697"
+       #uuid "32020cb3-ca79-4086-9c56-5cfa733def3d"]
+      [#uuid "aabed095-7181-4f84-91bf-675296564ad8"
+       #uuid "e5b0a057-0d9b-41d4-a158-066542759f21"]],
+     :from-legacy-corpus false,
+     :evidence-basis :judged-occurrences}
+    {:operation :add,
+     :kind :strength,
+     :content "verifies with a real command",
+     :episodes
+     [[#uuid "a6992704-fd7f-4910-a053-055fd8d08a75"
+       #uuid "a9b33d96-87d0-41fa-a088-879a3766a3f2"]
+      [#uuid "30239ee8-0077-4f0e-ba72-0c58ef181697"
+       #uuid "32020cb3-ca79-4086-9c56-5cfa733def3d"]
+      [#uuid "aabed095-7181-4f84-91bf-675296564ad8"
+       #uuid "e5b0a057-0d9b-41d4-a158-066542759f21"]],
+     :from-legacy-corpus false,
+     :evidence-basis :judged-occurrences}
+    {:operation :add,
+     :kind :capability,
+     :content "edits clojure source files",
+     :episodes
+     [[#uuid "a6992704-fd7f-4910-a053-055fd8d08a75"
+       #uuid "a9b33d96-87d0-41fa-a088-879a3766a3f2"]
+      [#uuid "30239ee8-0077-4f0e-ba72-0c58ef181697"
+       #uuid "32020cb3-ca79-4086-9c56-5cfa733def3d"]
+      [#uuid "aabed095-7181-4f84-91bf-675296564ad8"
+       #uuid "e5b0a057-0d9b-41d4-a158-066542759f21"]],
+     :from-legacy-corpus false,
+     :evidence-basis :judged-occurrences}
+    {:operation :add,
+     :kind :representative-use,
+     :content "fixing a failing unit test",
+     :episodes
+     [[#uuid "a6992704-fd7f-4910-a053-055fd8d08a75"
+       #uuid "a9b33d96-87d0-41fa-a088-879a3766a3f2"]
+      [#uuid "30239ee8-0077-4f0e-ba72-0c58ef181697"
+       #uuid "32020cb3-ca79-4086-9c56-5cfa733def3d"]
+      [#uuid "aabed095-7181-4f84-91bf-675296564ad8"
+       #uuid "e5b0a057-0d9b-41d4-a158-066542759f21"]],
+     :from-legacy-corpus false,
+     :evidence-basis :judged-occurrences}]}
+  {:assigned-tree-id #uuid "4965b137-7380-43b5-8177-ccf6d3dcd057",
+   :classified-at "2026-11-27T18:44:44.720145-06:00",
+   :reasoning "oracle observation",
+   :source-node-id #uuid "82f2bc17-eb7c-49f3-ad38-b4c0738ece5e",
+   :source-tick-id #uuid "c93c8dc0-dfa4-4a49-92e0-876a689272a9",
+   :event/tags
+   #{[:tick #uuid "c93c8dc0-dfa4-4a49-92e0-876a689272a9"]
+     [:description-target
+      #uuid "4965b137-7380-43b5-8177-ccf6d3dcd057"]},
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:44.720387Z",
+   :top-candidates [],
+   :event/type :ontology/task-classified,
+   :event/id #uuid "01a21f9c-9330-7084-9f5d-d90708e3d20c",
+   :confidence 0.95,
+   :source-sheet-id #uuid "59544201-12d7-4e23-a8ca-d929695f73e3",
+   :was-fresh-mint? false}
+  {:model-provenance nil,
+   :tick-id #uuid "c93c8dc0-dfa4-4a49-92e0-876a689272a9",
+   :feedback
+   "The turn applied the edit to src/util.clj and the verification command exited 0, so the assessment is grounded in the observed diff and command output.",
+   :judge-config {},
+   :emitted-at "2026-11-28T00:44:44.720617Z",
+   :dimensions [],
+   :event/tags
+   #{[:sheet #uuid "59544201-12d7-4e23-a8ca-d929695f73e3"]
+     [:tick #uuid "c93c8dc0-dfa4-4a49-92e0-876a689272a9"]
+     [:node #uuid "39b346e9-24ea-4359-99fa-396a8123e3bb"]},
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:44.720786Z",
+   :node-id #uuid "39b346e9-24ea-4359-99fa-396a8123e3bb",
+   :score 0.8,
+   :event/type :judge/score-emitted,
+   :sheet-id #uuid "59544201-12d7-4e23-a8ca-d929695f73e3",
+   :judge-name "coding-outcome",
+   :event/id #uuid "01a21f9c-9330-7086-bbb8-86127f9c2df4"}
+  {:assigned-tree-id #uuid "4965b137-7380-43b5-8177-ccf6d3dcd057",
+   :classified-at "2026-11-27T18:44:44.721085-06:00",
+   :reasoning "oracle observation",
+   :source-node-id #uuid "4eaa8289-d183-4908-ab83-2b5cd4a893fb",
+   :source-tick-id #uuid "02d3592d-cae0-4574-8924-053b4eb3807b",
+   :event/tags
+   #{[:tick #uuid "02d3592d-cae0-4574-8924-053b4eb3807b"]
+     [:description-target
+      #uuid "4965b137-7380-43b5-8177-ccf6d3dcd057"]},
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:44.721308Z",
+   :top-candidates [],
+   :event/type :ontology/task-classified,
+   :event/id #uuid "01a21f9c-9331-70df-9679-bde6eef4cc91",
+   :confidence 0.95,
+   :source-sheet-id #uuid "2aad3a89-ffc5-41cc-b6eb-d3e9952fbd62",
+   :was-fresh-mint? false}
+  {:model-provenance nil,
+   :tick-id #uuid "02d3592d-cae0-4574-8924-053b4eb3807b",
+   :feedback
+   "The turn applied the edit to src/util.clj and the verification command exited 0, so the assessment is grounded in the observed diff and command output.",
+   :judge-config {},
+   :emitted-at "2026-11-28T00:44:44.721522Z",
+   :dimensions [],
+   :event/tags
+   #{[:sheet #uuid "2aad3a89-ffc5-41cc-b6eb-d3e9952fbd62"]
+     [:tick #uuid "02d3592d-cae0-4574-8924-053b4eb3807b"]
+     [:node #uuid "6adfb715-dcba-47d8-b5de-5b2ef7918788"]},
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:44.721680Z",
+   :node-id #uuid "6adfb715-dcba-47d8-b5de-5b2ef7918788",
+   :score 0.8,
+   :event/type :judge/score-emitted,
+   :sheet-id #uuid "2aad3a89-ffc5-41cc-b6eb-d3e9952fbd62",
+   :judge-name "coding-outcome",
+   :event/id #uuid "01a21f9c-9331-70e1-b250-68c10527de98"}
+  {:model-provenance
+   {:trace-id #uuid "81357821-d42a-4eb4-abd1-eaa3fc4e562d",
+    :model "stub",
+    :usage {:prompt-tokens 0, :completion-tokens 0, :total-tokens 1}},
+   :evidence-event-count 5,
+   :claim-set-version 1,
+   :event/tags
+   #{[:claim-target #uuid "fe9c34ca-ae47-3cba-a78f-e2231187678b"]},
+   :recorded-at "2026-11-27T18:44:44.771036-06:00",
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:44.771241Z",
+   :granularity :tree-class,
+   :event/type :ontology/claim-deltas-recorded,
+   :event/id #uuid "01a21f9c-9363-7063-951f-a2b0daa2d3e9",
+   :target-identifier #uuid "4965b137-7380-43b5-8177-ccf6d3dcd057",
+   :deltas
+   [{:operation :support,
+     :target-claim "01a21f9c-932f-70e6-854d-c4db9f90c457#1",
+     :kind :strength,
+     :content "verifies with a real command",
+     :episodes
+     [[#uuid "a6992704-fd7f-4910-a053-055fd8d08a75"
+       #uuid "a9b33d96-87d0-41fa-a088-879a3766a3f2"]
+      [#uuid "30239ee8-0077-4f0e-ba72-0c58ef181697"
+       #uuid "32020cb3-ca79-4086-9c56-5cfa733def3d"]
+      [#uuid "aabed095-7181-4f84-91bf-675296564ad8"
+       #uuid "e5b0a057-0d9b-41d4-a158-066542759f21"]
+      [#uuid "59544201-12d7-4e23-a8ca-d929695f73e3"
+       #uuid "c93c8dc0-dfa4-4a49-92e0-876a689272a9"]
+      [#uuid "2aad3a89-ffc5-41cc-b6eb-d3e9952fbd62"
+       #uuid "02d3592d-cae0-4574-8924-053b4eb3807b"]],
+     :from-legacy-corpus false,
+     :evidence-basis :judged-occurrences}
+    {:operation :contradict,
+     :target-claim "01a21f9c-932f-70e6-854d-c4db9f90c457#0",
+     :kind :weakness,
+     :content "claims success on an empty diff",
+     :episodes
+     [[#uuid "a6992704-fd7f-4910-a053-055fd8d08a75"
+       #uuid "a9b33d96-87d0-41fa-a088-879a3766a3f2"]
+      [#uuid "30239ee8-0077-4f0e-ba72-0c58ef181697"
+       #uuid "32020cb3-ca79-4086-9c56-5cfa733def3d"]
+      [#uuid "aabed095-7181-4f84-91bf-675296564ad8"
+       #uuid "e5b0a057-0d9b-41d4-a158-066542759f21"]
+      [#uuid "59544201-12d7-4e23-a8ca-d929695f73e3"
+       #uuid "c93c8dc0-dfa4-4a49-92e0-876a689272a9"]
+      [#uuid "2aad3a89-ffc5-41cc-b6eb-d3e9952fbd62"
+       #uuid "02d3592d-cae0-4574-8924-053b4eb3807b"]],
+     :from-legacy-corpus false,
+     :evidence-basis :judged-occurrences}
+    {:operation :edit,
+     :kind :guard,
+     :target-claim "01a21f9c-932f-70e6-854d-c4db9f90c457#2",
+     :content "do not use for non-clojure source files",
+     :context-guard "the task names a non-clojure language",
+     :episodes
+     [[#uuid "a6992704-fd7f-4910-a053-055fd8d08a75"
+       #uuid "a9b33d96-87d0-41fa-a088-879a3766a3f2"]
+      [#uuid "30239ee8-0077-4f0e-ba72-0c58ef181697"
+       #uuid "32020cb3-ca79-4086-9c56-5cfa733def3d"]
+      [#uuid "aabed095-7181-4f84-91bf-675296564ad8"
+       #uuid "e5b0a057-0d9b-41d4-a158-066542759f21"]
+      [#uuid "59544201-12d7-4e23-a8ca-d929695f73e3"
+       #uuid "c93c8dc0-dfa4-4a49-92e0-876a689272a9"]
+      [#uuid "2aad3a89-ffc5-41cc-b6eb-d3e9952fbd62"
+       #uuid "02d3592d-cae0-4574-8924-053b4eb3807b"]],
+     :from-legacy-corpus false,
+     :evidence-basis :judged-occurrences}]}
+  {:assigned-tree-id #uuid "4965b137-7380-43b5-8177-ccf6d3dcd057",
+   :classified-at "2026-11-27T18:44:44.771564-06:00",
+   :reasoning "oracle observation",
+   :source-node-id #uuid "e743ae46-c9f0-4d16-b65e-72a24341996b",
+   :source-tick-id #uuid "0d9d3598-61ba-48c2-843a-ec441b2219e9",
+   :event/tags
+   #{[:tick #uuid "0d9d3598-61ba-48c2-843a-ec441b2219e9"]
+     [:description-target
+      #uuid "4965b137-7380-43b5-8177-ccf6d3dcd057"]},
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:44.771762Z",
+   :top-candidates [],
+   :event/type :ontology/task-classified,
+   :event/id #uuid "01a21f9c-9363-7065-8667-960feafe4ff5",
+   :confidence 0.95,
+   :source-sheet-id #uuid "9714ffaa-2958-4414-b2c9-844285fe5c48",
+   :was-fresh-mint? false}
+  {:model-provenance nil,
+   :tick-id #uuid "0d9d3598-61ba-48c2-843a-ec441b2219e9",
+   :feedback
+   "The turn applied the edit to src/util.clj and the verification command exited 0, so the assessment is grounded in the observed diff and command output.",
+   :judge-config {},
+   :emitted-at "2026-11-28T00:44:44.772015Z",
+   :dimensions [],
+   :event/tags
+   #{[:tick #uuid "0d9d3598-61ba-48c2-843a-ec441b2219e9"]
+     [:sheet #uuid "9714ffaa-2958-4414-b2c9-844285fe5c48"]
+     [:node #uuid "f6e28720-33fb-4d4a-baeb-1a0803001103"]},
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:44.772149Z",
+   :node-id #uuid "f6e28720-33fb-4d4a-baeb-1a0803001103",
+   :score 0.8,
+   :event/type :judge/score-emitted,
+   :sheet-id #uuid "9714ffaa-2958-4414-b2c9-844285fe5c48",
+   :judge-name "coding-outcome",
+   :event/id #uuid "01a21f9c-9364-70cb-892f-5b7e2db69834"}
+  {:assigned-tree-id #uuid "4965b137-7380-43b5-8177-ccf6d3dcd057",
+   :classified-at "2026-11-27T18:44:44.772380-06:00",
+   :reasoning "oracle observation",
+   :source-node-id #uuid "97ede95b-2fc7-4ad7-a2ec-c00c1ca985df",
+   :source-tick-id #uuid "e9d3ec75-f8c6-4001-83fa-d455ba3bdd4f",
+   :event/tags
+   #{[:description-target #uuid "4965b137-7380-43b5-8177-ccf6d3dcd057"]
+     [:tick #uuid "e9d3ec75-f8c6-4001-83fa-d455ba3bdd4f"]},
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:44.772632Z",
+   :top-candidates [],
+   :event/type :ontology/task-classified,
+   :event/id #uuid "01a21f9c-9364-70cd-bf3e-e666e7204299",
+   :confidence 0.95,
+   :source-sheet-id #uuid "cdae3c24-e605-4f07-bd7e-2c818c95b25e",
+   :was-fresh-mint? false}
+  {:model-provenance nil,
+   :tick-id #uuid "e9d3ec75-f8c6-4001-83fa-d455ba3bdd4f",
+   :feedback
+   "The turn applied the edit to src/util.clj and the verification command exited 0, so the assessment is grounded in the observed diff and command output.",
+   :judge-config {},
+   :emitted-at "2026-11-28T00:44:44.772870Z",
+   :dimensions [],
+   :event/tags
+   #{[:tick #uuid "e9d3ec75-f8c6-4001-83fa-d455ba3bdd4f"]
+     [:node #uuid "7a0a5c11-95bc-43a6-9862-05fee4a4a9ac"]
+     [:sheet #uuid "cdae3c24-e605-4f07-bd7e-2c818c95b25e"]},
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:44.773007Z",
+   :node-id #uuid "7a0a5c11-95bc-43a6-9862-05fee4a4a9ac",
+   :score 0.8,
+   :event/type :judge/score-emitted,
+   :sheet-id #uuid "cdae3c24-e605-4f07-bd7e-2c818c95b25e",
+   :judge-name "coding-outcome",
+   :event/id #uuid "01a21f9c-9365-70ca-bda2-6641e049d93b"}
+  {:model-provenance
+   {:trace-id #uuid "029f8bd3-cfdc-4047-89a4-030c7ca71724",
+    :model "stub",
+    :usage {:prompt-tokens 0, :completion-tokens 0, :total-tokens 1}},
+   :evidence-event-count 7,
+   :claim-set-version 2,
+   :event/tags
+   #{[:claim-target #uuid "fe9c34ca-ae47-3cba-a78f-e2231187678b"]},
+   :recorded-at "2026-11-27T18:44:44.800354-06:00",
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:44.800625Z",
+   :granularity :tree-class,
+   :event/type :ontology/claim-deltas-recorded,
+   :event/id #uuid "01a21f9c-9380-701b-b7a8-ea414fedffc6",
+   :target-identifier #uuid "4965b137-7380-43b5-8177-ccf6d3dcd057",
+   :deltas
+   [{:operation :support,
+     :target-claim "01a21f9c-932f-70e6-854d-c4db9f90c457#1",
+     :kind :strength,
+     :content "verifies with a real command",
+     :episodes
+     [[#uuid "a6992704-fd7f-4910-a053-055fd8d08a75"
+       #uuid "a9b33d96-87d0-41fa-a088-879a3766a3f2"]
+      [#uuid "30239ee8-0077-4f0e-ba72-0c58ef181697"
+       #uuid "32020cb3-ca79-4086-9c56-5cfa733def3d"]
+      [#uuid "aabed095-7181-4f84-91bf-675296564ad8"
+       #uuid "e5b0a057-0d9b-41d4-a158-066542759f21"]
+      [#uuid "59544201-12d7-4e23-a8ca-d929695f73e3"
+       #uuid "c93c8dc0-dfa4-4a49-92e0-876a689272a9"]
+      [#uuid "2aad3a89-ffc5-41cc-b6eb-d3e9952fbd62"
+       #uuid "02d3592d-cae0-4574-8924-053b4eb3807b"]
+      [#uuid "9714ffaa-2958-4414-b2c9-844285fe5c48"
+       #uuid "0d9d3598-61ba-48c2-843a-ec441b2219e9"]
+      [#uuid "cdae3c24-e605-4f07-bd7e-2c818c95b25e"
+       #uuid "e9d3ec75-f8c6-4001-83fa-d455ba3bdd4f"]],
+     :from-legacy-corpus false,
+     :evidence-basis :judged-occurrences}
+    {:operation :add,
+     :kind :weakness,
+     :content "skips the verification command on trivial edits",
+     :episodes
+     [[#uuid "a6992704-fd7f-4910-a053-055fd8d08a75"
+       #uuid "a9b33d96-87d0-41fa-a088-879a3766a3f2"]
+      [#uuid "30239ee8-0077-4f0e-ba72-0c58ef181697"
+       #uuid "32020cb3-ca79-4086-9c56-5cfa733def3d"]
+      [#uuid "aabed095-7181-4f84-91bf-675296564ad8"
+       #uuid "e5b0a057-0d9b-41d4-a158-066542759f21"]
+      [#uuid "59544201-12d7-4e23-a8ca-d929695f73e3"
+       #uuid "c93c8dc0-dfa4-4a49-92e0-876a689272a9"]
+      [#uuid "2aad3a89-ffc5-41cc-b6eb-d3e9952fbd62"
+       #uuid "02d3592d-cae0-4574-8924-053b4eb3807b"]
+      [#uuid "9714ffaa-2958-4414-b2c9-844285fe5c48"
+       #uuid "0d9d3598-61ba-48c2-843a-ec441b2219e9"]
+      [#uuid "cdae3c24-e605-4f07-bd7e-2c818c95b25e"
+       #uuid "e9d3ec75-f8c6-4001-83fa-d455ba3bdd4f"]],
+     :from-legacy-corpus false,
+     :evidence-basis :judged-occurrences}]}],
+ :outputs
+ {:descriptions
+  {:tree-class
+   {#uuid "4965b137-7380-43b5-8177-ccf6d3dcd057"
+    {:claims
+     [{:updated-at "2026-11-27T18:44:44.771036-06:00",
+       :claim-id "01a21f9c-932f-70e6-854d-c4db9f90c457#0",
+       :content "claims success on an empty diff",
+       :support 1,
+       :recommendation nil,
+       :context-guard nil,
+       :status :candidate,
+       :kind :weakness,
+       :supporting-episodes
+       [[#uuid "a6992704-fd7f-4910-a053-055fd8d08a75"
+         #uuid "a9b33d96-87d0-41fa-a088-879a3766a3f2"]
+        [#uuid "30239ee8-0077-4f0e-ba72-0c58ef181697"
+         #uuid "32020cb3-ca79-4086-9c56-5cfa733def3d"]
+        [#uuid "aabed095-7181-4f84-91bf-675296564ad8"
+         #uuid "e5b0a057-0d9b-41d4-a158-066542759f21"]],
+       :created-at "2026-11-27T18:44:44.717858-06:00",
+       :contradicting-episodes
+       [[#uuid "a6992704-fd7f-4910-a053-055fd8d08a75"
+         #uuid "a9b33d96-87d0-41fa-a088-879a3766a3f2"]
+        [#uuid "30239ee8-0077-4f0e-ba72-0c58ef181697"
+         #uuid "32020cb3-ca79-4086-9c56-5cfa733def3d"]
+        [#uuid "aabed095-7181-4f84-91bf-675296564ad8"
+         #uuid "e5b0a057-0d9b-41d4-a158-066542759f21"]
+        [#uuid "59544201-12d7-4e23-a8ca-d929695f73e3"
+         #uuid "c93c8dc0-dfa4-4a49-92e0-876a689272a9"]
+        [#uuid "2aad3a89-ffc5-41cc-b6eb-d3e9952fbd62"
+         #uuid "02d3592d-cae0-4574-8924-053b4eb3807b"]],
+       :legacy-provenance false,
+       :evidence-basis :judged-occurrences}
+      {:updated-at "2026-11-27T18:44:44.800354-06:00",
+       :claim-id "01a21f9c-932f-70e6-854d-c4db9f90c457#1",
+       :content "verifies with a real command",
+       :support 4,
+       :recommendation nil,
+       :context-guard nil,
+       :status :candidate,
+       :kind :strength,
+       :supporting-episodes
+       [[#uuid "a6992704-fd7f-4910-a053-055fd8d08a75"
+         #uuid "a9b33d96-87d0-41fa-a088-879a3766a3f2"]
+        [#uuid "30239ee8-0077-4f0e-ba72-0c58ef181697"
+         #uuid "32020cb3-ca79-4086-9c56-5cfa733def3d"]
+        [#uuid "aabed095-7181-4f84-91bf-675296564ad8"
+         #uuid "e5b0a057-0d9b-41d4-a158-066542759f21"]
+        [#uuid "a6992704-fd7f-4910-a053-055fd8d08a75"
+         #uuid "a9b33d96-87d0-41fa-a088-879a3766a3f2"]
+        [#uuid "30239ee8-0077-4f0e-ba72-0c58ef181697"
+         #uuid "32020cb3-ca79-4086-9c56-5cfa733def3d"]
+        [#uuid "aabed095-7181-4f84-91bf-675296564ad8"
+         #uuid "e5b0a057-0d9b-41d4-a158-066542759f21"]
+        [#uuid "59544201-12d7-4e23-a8ca-d929695f73e3"
+         #uuid "c93c8dc0-dfa4-4a49-92e0-876a689272a9"]
+        [#uuid "2aad3a89-ffc5-41cc-b6eb-d3e9952fbd62"
+         #uuid "02d3592d-cae0-4574-8924-053b4eb3807b"]
+        [#uuid "a6992704-fd7f-4910-a053-055fd8d08a75"
+         #uuid "a9b33d96-87d0-41fa-a088-879a3766a3f2"]
+        [#uuid "30239ee8-0077-4f0e-ba72-0c58ef181697"
+         #uuid "32020cb3-ca79-4086-9c56-5cfa733def3d"]
+        [#uuid "aabed095-7181-4f84-91bf-675296564ad8"
+         #uuid "e5b0a057-0d9b-41d4-a158-066542759f21"]
+        [#uuid "59544201-12d7-4e23-a8ca-d929695f73e3"
+         #uuid "c93c8dc0-dfa4-4a49-92e0-876a689272a9"]
+        [#uuid "2aad3a89-ffc5-41cc-b6eb-d3e9952fbd62"
+         #uuid "02d3592d-cae0-4574-8924-053b4eb3807b"]
+        [#uuid "9714ffaa-2958-4414-b2c9-844285fe5c48"
+         #uuid "0d9d3598-61ba-48c2-843a-ec441b2219e9"]
+        [#uuid "cdae3c24-e605-4f07-bd7e-2c818c95b25e"
+         #uuid "e9d3ec75-f8c6-4001-83fa-d455ba3bdd4f"]],
+       :created-at "2026-11-27T18:44:44.717858-06:00",
+       :contradicting-episodes [],
+       :legacy-provenance false,
+       :evidence-basis :judged-occurrences}
+      {:updated-at "2026-11-27T18:44:44.771036-06:00",
+       :claim-id "01a21f9c-932f-70e6-854d-c4db9f90c457#2",
+       :content "do not use for non-clojure source files",
+       :support 3,
+       :recommendation nil,
+       :context-guard "the task names a non-clojure language",
+       :status :candidate,
+       :kind :guard,
+       :supporting-episodes
+       [[#uuid "a6992704-fd7f-4910-a053-055fd8d08a75"
+         #uuid "a9b33d96-87d0-41fa-a088-879a3766a3f2"]
+        [#uuid "30239ee8-0077-4f0e-ba72-0c58ef181697"
+         #uuid "32020cb3-ca79-4086-9c56-5cfa733def3d"]
+        [#uuid "aabed095-7181-4f84-91bf-675296564ad8"
+         #uuid "e5b0a057-0d9b-41d4-a158-066542759f21"]
+        [#uuid "a6992704-fd7f-4910-a053-055fd8d08a75"
+         #uuid "a9b33d96-87d0-41fa-a088-879a3766a3f2"]
+        [#uuid "30239ee8-0077-4f0e-ba72-0c58ef181697"
+         #uuid "32020cb3-ca79-4086-9c56-5cfa733def3d"]
+        [#uuid "aabed095-7181-4f84-91bf-675296564ad8"
+         #uuid "e5b0a057-0d9b-41d4-a158-066542759f21"]
+        [#uuid "59544201-12d7-4e23-a8ca-d929695f73e3"
+         #uuid "c93c8dc0-dfa4-4a49-92e0-876a689272a9"]
+        [#uuid "2aad3a89-ffc5-41cc-b6eb-d3e9952fbd62"
+         #uuid "02d3592d-cae0-4574-8924-053b4eb3807b"]],
+       :created-at "2026-11-27T18:44:44.717858-06:00",
+       :contradicting-episodes [],
+       :legacy-provenance false,
+       :evidence-basis :judged-occurrences}
+      {:updated-at "2026-11-27T18:44:44.717858-06:00",
+       :claim-id "01a21f9c-932f-70e6-854d-c4db9f90c457#3",
+       :content "fixing a failing unit test",
+       :support 2,
+       :recommendation nil,
+       :context-guard nil,
+       :status :candidate,
+       :kind :representative-use,
+       :supporting-episodes
+       [[#uuid "a6992704-fd7f-4910-a053-055fd8d08a75"
+         #uuid "a9b33d96-87d0-41fa-a088-879a3766a3f2"]
+        [#uuid "30239ee8-0077-4f0e-ba72-0c58ef181697"
+         #uuid "32020cb3-ca79-4086-9c56-5cfa733def3d"]
+        [#uuid "aabed095-7181-4f84-91bf-675296564ad8"
+         #uuid "e5b0a057-0d9b-41d4-a158-066542759f21"]],
+       :created-at "2026-11-27T18:44:44.717858-06:00",
+       :contradicting-episodes [],
+       :legacy-provenance false,
+       :evidence-basis :judged-occurrences}
+      {:updated-at "2026-11-27T18:44:44.800354-06:00",
+       :claim-id "01a21f9c-9380-701b-b7a8-ea414fedffc6#1",
+       :content "skips the verification command on trivial edits",
+       :support 2,
+       :recommendation nil,
+       :context-guard nil,
+       :status :candidate,
+       :kind :weakness,
+       :supporting-episodes
+       [[#uuid "a6992704-fd7f-4910-a053-055fd8d08a75"
+         #uuid "a9b33d96-87d0-41fa-a088-879a3766a3f2"]
+        [#uuid "30239ee8-0077-4f0e-ba72-0c58ef181697"
+         #uuid "32020cb3-ca79-4086-9c56-5cfa733def3d"]
+        [#uuid "aabed095-7181-4f84-91bf-675296564ad8"
+         #uuid "e5b0a057-0d9b-41d4-a158-066542759f21"]
+        [#uuid "59544201-12d7-4e23-a8ca-d929695f73e3"
+         #uuid "c93c8dc0-dfa4-4a49-92e0-876a689272a9"]
+        [#uuid "2aad3a89-ffc5-41cc-b6eb-d3e9952fbd62"
+         #uuid "02d3592d-cae0-4574-8924-053b4eb3807b"]
+        [#uuid "9714ffaa-2958-4414-b2c9-844285fe5c48"
+         #uuid "0d9d3598-61ba-48c2-843a-ec441b2219e9"]
+        [#uuid "cdae3c24-e605-4f07-bd7e-2c818c95b25e"
+         #uuid "e9d3ec75-f8c6-4001-83fa-d455ba3bdd4f"]],
+       :created-at "2026-11-27T18:44:44.800354-06:00",
+       :contradicting-episodes [],
+       :legacy-provenance false,
+       :evidence-basis :judged-occurrences}],
+     :retired-claims [],
+     :current
+     {:capabilities [],
+      :representative-uses ["fixing a failing unit test"],
+      :avoid-when ["do not use for non-clojure source files"],
+      :strengths
+      [{:trait "verifies with a real command",
+        :confidence 0.5714285714285714,
+        :evidence-count 15,
+        :first-observed-at "2026-11-27T18:44:44.717858-06:00",
+        :last-reinforced-at "2026-11-27T18:44:44.800354-06:00"}],
+      :weaknesses
+      [{:trait "skips the verification command on trivial edits",
+        :confidence 0.4,
+        :evidence-count 7,
+        :first-observed-at "2026-11-27T18:44:44.800354-06:00",
+        :last-reinforced-at "2026-11-27T18:44:44.800354-06:00"}
+       {:trait "claims success on an empty diff",
+        :confidence 0.25,
+        :evidence-count 3,
+        :first-observed-at "2026-11-27T18:44:44.717858-06:00",
+        :last-reinforced-at "2026-11-27T18:44:44.771036-06:00"}],
+      :summary
+      "Representative uses: fixing a failing unit test. Strengths: verifies with a real command. Known weaknesses: skips the verification command on trivial edits; claims success on an empty diff. Avoid when: do not use for non-clojure source files.",
+      :version 3,
+      :consolidated-from-event-count 7},
+     :updated-at "2026-11-27T18:44:44.800354-06:00",
+     :history
+     [{:body
+       {:capabilities ["edits clojure source files"],
+        :representative-uses ["fixing a failing unit test"],
+        :avoid-when [],
+        :strengths
+        [{:trait "verifies with a real command",
+          :confidence 0.4,
+          :evidence-count 3,
+          :first-observed-at "2026-11-27T18:44:44.717858-06:00",
+          :last-reinforced-at "2026-11-27T18:44:44.717858-06:00"}],
+        :weaknesses
+        [{:trait "claims success on an empty diff",
+          :confidence 0.4,
+          :evidence-count 3,
+          :first-observed-at "2026-11-27T18:44:44.717858-06:00",
+          :last-reinforced-at "2026-11-27T18:44:44.717858-06:00"}],
+        :summary
+        "Capabilities: edits clojure source files. Representative uses: fixing a failing unit test. Strengths: verifies with a real command. Known weaknesses: claims success on an empty diff.",
+        :version 1,
+        :consolidated-from-event-count 3},
+       :recorded-at "2026-11-27T18:44:44.717858-06:00",
+       :event-id #uuid "01a21f9c-932f-70e6-854d-c4db9f90c457"}
+      {:body
+       {:capabilities [],
+        :representative-uses ["fixing a failing unit test"],
+        :avoid-when ["do not use for non-clojure source files"],
+        :strengths
+        [{:trait "verifies with a real command",
+          :confidence 0.5,
+          :evidence-count 8,
+          :first-observed-at "2026-11-27T18:44:44.717858-06:00",
+          :last-reinforced-at "2026-11-27T18:44:44.771036-06:00"}],
+        :weaknesses
+        [{:trait "claims success on an empty diff",
+          :confidence 0.25,
+          :evidence-count 3,
+          :first-observed-at "2026-11-27T18:44:44.717858-06:00",
+          :last-reinforced-at "2026-11-27T18:44:44.771036-06:00"}],
+        :summary
+        "Representative uses: fixing a failing unit test. Strengths: verifies with a real command. Known weaknesses: claims success on an empty diff. Avoid when: do not use for non-clojure source files.",
+        :version 2,
+        :consolidated-from-event-count 5},
+       :recorded-at "2026-11-27T18:44:44.771036-06:00",
+       :event-id #uuid "01a21f9c-9363-7063-951f-a2b0daa2d3e9"}
+      {:body
+       {:capabilities [],
+        :representative-uses ["fixing a failing unit test"],
+        :avoid-when ["do not use for non-clojure source files"],
+        :strengths
+        [{:trait "verifies with a real command",
+          :confidence 0.5714285714285714,
+          :evidence-count 15,
+          :first-observed-at "2026-11-27T18:44:44.717858-06:00",
+          :last-reinforced-at "2026-11-27T18:44:44.800354-06:00"}],
+        :weaknesses
+        [{:trait "skips the verification command on trivial edits",
+          :confidence 0.4,
+          :evidence-count 7,
+          :first-observed-at "2026-11-27T18:44:44.800354-06:00",
+          :last-reinforced-at "2026-11-27T18:44:44.800354-06:00"}
+         {:trait "claims success on an empty diff",
+          :confidence 0.25,
+          :evidence-count 3,
+          :first-observed-at "2026-11-27T18:44:44.717858-06:00",
+          :last-reinforced-at "2026-11-27T18:44:44.771036-06:00"}],
+        :summary
+        "Representative uses: fixing a failing unit test. Strengths: verifies with a real command. Known weaknesses: skips the verification command on trivial edits; claims success on an empty diff. Avoid when: do not use for non-clojure source files.",
+        :version 3,
+        :consolidated-from-event-count 7},
+       :recorded-at "2026-11-27T18:44:44.800354-06:00",
+       :event-id #uuid "01a21f9c-9380-701b-b7a8-ea414fedffc6"}],
+     :claim-set-version 3}}},
+  :claim-guard {}}}
