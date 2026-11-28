@@ -343,3 +343,39 @@
           (is (> (:provider-timeout-ms node) remaining)
               "the starting allowance is larger than what was left"))
         (future-cancel runner)))))
+
+(deftest a-delegate-child-trace-lists-the-inputs-it-borrowed-from-its-parent
+  (testing "the child's input snapshot holds the profile of the parent's value, never the value"
+    (h/with-async-test-context [ctx]
+      (let [child (sheet/build-workflow!
+                   ctx
+                   (sheet/workflow "borrow-child"
+                     (sheet/blackboard {:sleep-ms :int :slow-result :string})
+                     (sheet/sequence "child-root"
+                       (sheet/code "slow-node" :fn (fq "sleep-five-seconds")
+                         :reads [:sleep-ms] :writes [:slow-result]))))
+            parent (sheet/build-workflow!
+                    ctx
+                    (sheet/workflow "borrow-parent"
+                      (sheet/blackboard {:sleep-ms :int :slow-result :string})
+                      (sheet/sequence "parent-root"
+                        (sheet/delegate "borrow-delegate" :target-sheet-id child
+                          :reads [:sleep-ms] :writes [:slow-result]))))
+            result (sheet/execute ctx parent {:sleep-ms 40} :timeout-ms 20000)
+            parent-id (:trace-id result)
+            _ (is (h/settle-until! #(some? (trace-of ctx parent-id)) :timeout-ms 5000))
+            parent-trace (trace-of ctx parent-id)
+            child-id (first (:child-trace-ids parent-trace))
+            _ (is (uuid? child-id))
+            _ (is (h/settle-until! #(some? (trace-of ctx child-id)) :timeout-ms 5000))
+            child-trace (trace-of ctx child-id)]
+        (is (= :success (:status result)))
+        (testing "a direct run's snapshot is unchanged"
+          (is (= {:type :other :length 2} (get-in parent-trace [:input-snapshot :sleep-ms]))))
+        (is (contains? (:input-snapshot child-trace) :sleep-ms)
+            "the borrowed input is listed")
+        (is (= {:type :other :length 2} (get-in child-trace [:input-snapshot :sleep-ms]))
+            "it is the profile of the exact source value")
+        (is (not-any? #(= 40 %) (tree-seq coll? seq (:input-snapshot child-trace)))
+            "no raw value in the trace")
+        (is (not (contains? (:output-snapshot child-trace) :sleep-ms)))))))

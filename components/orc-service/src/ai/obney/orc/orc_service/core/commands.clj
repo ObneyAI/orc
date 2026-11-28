@@ -745,6 +745,30 @@
      :root-trace-id root-id
      :child-trace-ids children}))
 
+(defn- borrowed-input-profile
+  "The size/shape profile of the value a seed-source points at, read from
+   that exact source event in the source's own tick. Follows a lightweight
+   reference to the value it names. Returns nil when the event cannot be
+   found: a trace holds profiles, never values."
+  [event-store tenant-id {:keys [tick-id event-id]}]
+  (loop [tick-id tick-id, event-id event-id, seen #{}]
+    (when (and tick-id event-id (not (contains? seen [tick-id event-id])))
+      (let [source (some #(when (or (= event-id (:event/id %))
+                                    (= event-id (:value-id %)))
+                            %)
+                         (into [] (es/read event-store
+                                           {:types #{:sheet/execution-value-written
+                                                     :sheet/execution-value-referenced}
+                                            :tags #{[:tick tick-id]}
+                                            :tenant-id tenant-id})))]
+        (cond
+          (nil? source) nil
+          (= :sheet/execution-value-referenced (:event/type source))
+          (recur (get-in source [:source :tick-id]) (get-in source [:source :event-id])
+                 (conj seen [tick-id event-id]))
+          (:value-profile source) (:value-profile source)
+          (contains? source :value) (logic/profile-value (:value source)))))))
+
 (def ^:private durable-order-key
   :ai.obney.orc.orc-service.core.todo-processors/durable-order)
 
@@ -788,7 +812,15 @@
                                               (assoc acc k (:profile entry))
                                               acc))
                                           {} final-bb))
-            input-snapshot (snapshot-profile #(not (contains? written-keys %)))
+            borrowed-profiles (into {}
+                                    (keep (fn [[k source]]
+                                            (when (not= tick-id (:tick-id source))
+                                              (when-let [profile (borrowed-input-profile
+                                                                  event-store (:tenant-id context) source)]
+                                                [(if (string? k) (keyword k) k) profile]))))
+                                    (:seed-sources started-event))
+            input-snapshot (merge borrowed-profiles
+                                  (snapshot-profile #(not (contains? written-keys %))))
             output-snapshot (snapshot-profile #(contains? written-keys %))
             started-events (filter #(= :sheet/node-execution-started (:event/type %)) tick-events)
             timeout? (= :timeout root-status)
