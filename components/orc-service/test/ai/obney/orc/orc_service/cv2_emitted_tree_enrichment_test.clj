@@ -42,7 +42,7 @@
             [ai.obney.grain.kv-store.interface :as kv]
             [ai.obney.grain.kv-store-lmdb.interface :as lmdb]
             [ai.obney.grain.time.interface :as time]
-            [ai.obney.orc.ontology.core.queries :as ontology-queries]))
+            [ai.obney.orc.ontology.core.logic :as ontology-logic]))
 
 (defn- stub-predict-fixture [f]
   (with-redefs [llm/predict
@@ -274,7 +274,7 @@
         (complete-emit! ctx source-sheet-id source-tick-id emitted-tree :success)
         (Thread/sleep 400)
         (let [desc (ontology/get-description ctx :tree-class class-id)
-              body (ontology-queries/harvest-body desc 12)]
+              body (ontology-logic/harvest-body desc 12)]
           (is (some? body) "harvest-body assembled from the enriched description")
           (is (= (pr-str emitted-tree) (:recommended-pattern body))
               "harvest ships the emitted worked-DSL, not just the summary"))))))

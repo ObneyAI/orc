@@ -654,7 +654,7 @@
    async discipline as on-node-execution-completed. NO deref in the
    handler, NO :result/events."
   [{:keys [event] :as context}]
-  (when (and (queries/living-description-enabled? context)
+  (when (and (queries/learning-judges-enabled? context)
              (not (orc/assessment-origin context (:execution-id event))))
     (let [tick-id (:execution-id event)
           raw-dsl (:raw-dsl event)

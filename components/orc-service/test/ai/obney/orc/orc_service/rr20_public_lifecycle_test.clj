@@ -48,7 +48,7 @@
             [ai.obney.grain.command-processor-v2.interface :as cp]
             [ai.obney.grain.event-store-v3.interface :as es]
             [ai.obney.grain.time.interface :as time]
-            [ai.obney.orc.ontology.core.queries :as ontology-queries]))
+            [ai.obney.orc.ontology.core.logic :as ontology-logic]))
 
 (def ^:private tree-a
   '[:sequence
@@ -238,7 +238,7 @@
                     "distinct claims — neither displaced the other"))
 
               (let [desc (ontology/get-description ctx :tree-class class-id)
-                    body (ontology-queries/harvest-body desc 12)
+                    body (ontology-logic/harvest-body desc 12)
                     b-entry (first (filter #(= (pr-str tree-b) (:recommended-pattern %))
                                            (:strengths desc)))]
                 (is (= (pr-str tree-b) (:recommended-pattern body))

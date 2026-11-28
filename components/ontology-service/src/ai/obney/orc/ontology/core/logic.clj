@@ -11106,20 +11106,6 @@ per input candidate."))
   [initial-state events]
   (reduce consolidation-thresholds* initial-state events))
 
-(defmulti living-description-enabled*
-  (fn [_state event] (:event/type event)))
-
-(defmethod living-description-enabled* :default [state _] state)
-
-(defmethod living-description-enabled* :ontology/living-description-enabled-set
-  [state event]
-  (assoc state :enabled? (boolean (:enabled? event))))
-
-(defn living-description-enabled
-  "Build the opt-in flag state from a seq of events."
-  [initial-state events]
-  (reduce living-description-enabled* initial-state events))
-
 (def default-consolidation-budget
   "Default consolidations-per-hour-per-target-type allowed when no
    per-target-type override has been set."

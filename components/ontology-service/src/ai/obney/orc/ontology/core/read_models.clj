@@ -150,15 +150,6 @@
   (or (get (rmp/project ctx :ontology/consolidation-thresholds) target-type)
       logic/default-consolidation-threshold))
 
-(rmp/defreadmodel :ontology living-description-enabled
-  {:events #{:ontology/living-description-enabled-set} :version 1}
-  [state event] (logic/living-description-enabled* state event))
-
-(defn get-living-description-enabled?
-  "Return the current Living Description opt-in flag (default false)."
-  [ctx]
-  (boolean (:enabled? (rmp/project ctx :ontology/living-description-enabled))))
-
 (rmp/defreadmodel :ontology consolidation-budgets
   {:events #{:ontology/consolidation-budget-set} :version 1}
   [state event] (logic/consolidation-budgets* state event))

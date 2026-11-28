@@ -1263,21 +1263,6 @@
              :threshold threshold
              :set-at (logic/now-str)}})]})
 
-(cp/defcommand :ontology set-living-description-enabled
-  "Gap-1: flip the system-level opt-in for the Living Description loop.
-   When set to true, the writing side of the loop activates — consolidator
-   handles requests, threshold processor's consolidation-requested emissions
-   are honored, the per-event evaluator runtime auto-executes attached
-   judges, and (future C-3) judge feedback feeds into consolidator inputs.
-   Default false (consumer must opt in)."
-  [{{:keys [enabled?]} :command}]
-  {:command-result/events
-   [(es/->event
-     {:type :ontology/living-description-enabled-set
-      :tags #{[:description-target (logic/stable-uuid-from "living-description-enabled-config")]}
-      :body {:enabled? enabled?
-             :set-at (logic/now-str)}})]})
-
 (cp/defcommand :ontology set-consolidation-budget
   "C-2a-3c: set the hourly consolidation budget for a target-type.
    Emits :ontology/consolidation-budget-set; the budget-config read-model

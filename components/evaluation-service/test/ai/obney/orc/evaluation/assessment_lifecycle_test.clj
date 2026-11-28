@@ -101,8 +101,8 @@
 (defn- scored [ctx] (events-of ctx #{:evaluation/assessment-scored}))
 (defn- legacy-scores [ctx] (events-of ctx #{:judge/score-emitted}))
 
-(defn- set-living-description-enabled! [ctx enabled?]
-  (command! ctx {:command/name :ontology/set-living-description-enabled :enabled? enabled?}))
+(defn- set-learning-judges-enabled! [ctx enabled?]
+  (command! ctx {:command/name :evaluation/set-learning-judges-enabled :enabled? enabled?}))
 
 (defn- create-sheet! [ctx]
   (-> (command! ctx {:command/name :sheet/create-sheet :name (str "s7-" (random-uuid))})
@@ -146,7 +146,7 @@
 (deftest an-attached-judge-is-requested-with-living-descriptions-off
   (testing "LD flag OFF + an explicitly attached judge -> the completion requests an assessment"
     (with-test-ctx [ctx]
-      (is (false? (ontology/get-living-description-enabled? ctx))
+      (is (false? (evaluation/get-learning-judges-enabled? ctx))
           "pre-condition: the Living Description flag is off")
       (let [{:keys [sheet-id node-id]} (sheet-with-attached-judge!
                                         ctx "structure" {:type :heuristic-structural})

@@ -3421,6 +3421,51 @@ Evaluate completeness:
   [initial-state events]
   (reduce judge-scores* initial-state events))
 
+;; --- Learning-judges switch ---
+
+(def learning-judges-enabled-event-types
+  "The events that set the learning-judges switch: the evaluation-owned event
+   and the LEGACY ontology-era event, kept so history recorded before the
+   switch moved to the evaluation service replays identically."
+  #{:evaluation/learning-judges-enabled-set
+    :ontology/living-description-enabled-set})
+
+(defmulti learning-judges-enabled*
+  (fn [_state event] (:event/type event)))
+
+(defmethod learning-judges-enabled* :default [state _] state)
+
+(defn- set-learning-judges-enabled [state event]
+  (assoc state :enabled? (boolean (:enabled? event))))
+
+(defmethod learning-judges-enabled* :evaluation/learning-judges-enabled-set
+  [state event]
+  (set-learning-judges-enabled state event))
+
+;; --- Legacy event ---
+
+(defmethod learning-judges-enabled* :ontology/living-description-enabled-set
+  [state event]
+  (set-learning-judges-enabled state event))
+
+(defn learning-judges-enabled
+  "Build the learning-judges switch state from a seq of events."
+  [initial-state events]
+  (reduce learning-judges-enabled* initial-state events))
+
+(def learning-judges-config-tag-id
+  "The stable tag value every switch event carries."
+  (java.util.UUID/nameUUIDFromBytes
+    (.getBytes "learning-judges-enabled-config" "UTF-8")))
+
+(defn learning-judges-enabled-set-result [enabled?]
+  {:command-result/events
+   [(es/->event
+      {:type :evaluation/learning-judges-enabled-set
+       :tags #{[:learning-judges-config learning-judges-config-tag-id]}
+       :body {:enabled? enabled?
+              :set-at (str (time/now))}})]})
+
 ;; --- Alerts ---
 
 (def signal-types

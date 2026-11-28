@@ -269,7 +269,7 @@
                         :enabled? true}))
               (Thread/sleep 200)
               (println "  living-description-enabled? ="
-                       (ontology/get-living-description-enabled? ctx)))
+                       (ai.obney.orc.evaluation.interface/get-learning-judges-enabled? ctx)))
 
         bootstrap-snap (snapshot-body ctx tree-class-id "Bootstrap (seed)")
         judge-snap-0 (capture-judge-snapshot ctx "Pre-Cycle-1 (before any runs)")

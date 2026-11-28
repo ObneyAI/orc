@@ -823,11 +823,6 @@
     [:threshold :int]
     [:set-at :string]]
 
-   :ontology/living-description-enabled-set
-   [:map
-    [:enabled? :boolean]
-    [:set-at :string]]
-
    :ontology/consolidation-budget-set
    [:map
     [:target-type [:enum :node-type :node-instance :tree-fingerprint :tree-class]]
@@ -1202,10 +1197,6 @@
     [:oldest-excluded-at [:maybe :string]]
     [:newest-excluded-at [:maybe :string]]
     [:request-id {:optional true} :uuid]]
-
-   :ontology/set-living-description-enabled
-   [:map
-    [:enabled? :boolean]]
 
    :ontology/set-reindex-config
    [:map

@@ -91,7 +91,7 @@
                         :command/timestamp (time/now)
                         :enabled? enabled?}))]
     (is (not (h/is-anomaly? result)))
-    (is (h/settle-until! #(= enabled? (ontology/get-living-description-enabled? ctx))))))
+    (is (h/settle-until! #(= enabled? (evaluation/get-learning-judges-enabled? ctx))))))
 
 (defn- node-id-named [ctx sheet-id node-name]
   (some #(when (= node-name (:name %)) (:id %))
@@ -247,7 +247,7 @@
 (deftest det-e2e-075-attached-judge-assesses-with-evaluation-disabled
   (testing "an attached deterministic judge scores its node while Living Description evaluation is disabled"
     (h/with-async-test-context [ctx]
-      (is (false? (ontology/get-living-description-enabled? ctx)))
+      (is (false? (evaluation/get-learning-judges-enabled? ctx)))
       (let [sheet-id (structural-host! ctx "det-e2e-075-disabled"
                                        {:structure {:type :heuristic-structural}}
                                        ["structure"])

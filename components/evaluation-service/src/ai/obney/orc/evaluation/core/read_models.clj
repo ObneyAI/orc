@@ -19,3 +19,9 @@
 (rmp/defreadmodel :evaluation judge-scores
   {:events #{:judge/score-emitted} :version 1}
   [state event] (logic/judge-scores* state event))
+
+;; --- Learning-judges switch ---
+
+(rmp/defreadmodel :evaluation learning-judges-enabled
+  {:events logic/learning-judges-enabled-event-types :version 1}
+  [state event] (logic/learning-judges-enabled* state event))

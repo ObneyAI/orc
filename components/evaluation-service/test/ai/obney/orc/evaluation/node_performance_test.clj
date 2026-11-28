@@ -97,8 +97,8 @@
 (defn- scored [ctx] (events-of ctx #{:evaluation/assessment-scored}))
 (defn- legacy-scores [ctx] (events-of ctx #{:judge/score-emitted}))
 
-(defn- set-living-description-enabled! [ctx enabled?]
-  (command! ctx {:command/name :ontology/set-living-description-enabled :enabled? enabled?}))
+(defn- set-learning-judges-enabled! [ctx enabled?]
+  (command! ctx {:command/name :evaluation/set-learning-judges-enabled :enabled? enabled?}))
 
 (defn- create-sheet! [ctx]
   (-> (command! ctx {:command/name :sheet/create-sheet :name (str "s7-" (random-uuid))})

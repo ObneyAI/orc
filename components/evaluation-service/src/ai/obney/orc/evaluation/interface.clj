@@ -115,6 +115,13 @@
   "Default set of rubrics for reference-free evaluation."
   logic/DEFAULT_RUBRICS)
 
+(def get-learning-judges-enabled?
+  "True when the learning-judges switch is on (default false): whether
+   evaluation runs its default learning judges. Set with
+   `:evaluation/set-learning-judges-enabled`; the legacy
+   `:ontology/set-living-description-enabled` is a temporary alias."
+  queries/learning-judges-enabled?)
+
 (def get-judge-scores
   "Return the score entries the learning loops read for the given
    (sheet-id, node-id, tick-id) tuple: one per scored outcome of a learning judge

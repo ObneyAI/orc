@@ -45,8 +45,8 @@
         :writes [:category]
         :judges ["grounding-judge"]))))
 
-(defn- set-living-description-enabled! [ctx]
-  (h/run-and-apply! ctx {:command/name :ontology/set-living-description-enabled
+(defn- set-learning-judges-enabled! [ctx]
+  (h/run-and-apply! ctx {:command/name :evaluation/set-learning-judges-enabled
                          :command/id (random-uuid)
                          :command/timestamp (time/now)
                          :enabled? true})
@@ -56,7 +56,7 @@
 (deftest rr31-judge-sees-resolved-reads-through-live-workflow
   (testing "a judge attached to a workflow node that declares :reads receives those reads' resolved values as its trace-data :inputs, on the real live processor path"
     (h/with-async-test-context [ctx]
-      (set-living-description-enabled! ctx)
+      (set-learning-judges-enabled! ctx)
       (let [sheet-id (sheet/build-workflow! ctx rr31-workflow)
             captured (atom [])
             stub-predict (fn [_provider _module _inputs _options]
@@ -101,7 +101,7 @@
    called it. S6b: the criteria a judge is declared with is data on the judge's
    blackboard (the rubric's criterion), not text baked into an instruction."
   [ctx {:keys [judge-config fake-llm-outputs host-writes]}]
-  (set-living-description-enabled! ctx)
+  (set-learning-judges-enabled! ctx)
   (let [judge-type (:type judge-config)
         sheet-id (-> (h/run-and-apply!
                        ctx {:command/name :sheet/create-sheet

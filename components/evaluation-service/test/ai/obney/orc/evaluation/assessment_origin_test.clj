@@ -13,7 +13,7 @@
             [ai.obney.orc.orc-service.interface.schemas]
             [ai.obney.orc.orc-service.core.commands]
             [ai.obney.orc.orc-service.core.read-models]
-            [ai.obney.orc.evaluation.interface]
+            [ai.obney.orc.evaluation.interface :as evaluation]
             [ai.obney.orc.ontology.interface]
             [ai.obney.orc.ontology.interface.schemas]
             [ai.obney.orc.ontology.core.commands]
@@ -23,7 +23,7 @@
             [ai.obney.orc.evaluation.core.judge-runtime]
             [ai.obney.grain.event-store-v3.interface :as es]
             [ai.obney.grain.todo-processor-v2.interface :as tp]
-            [ai.obney.orc.ontology.interface :as interface]))
+            [ai.obney.orc.ontology.interface]))
 
 (def ^:private b-calls (atom []))
 (def ^:private a-calls (atom []))
@@ -302,11 +302,11 @@
 (deftest a-tree-generated-under-an-assessment-is-not-auto-assessed
   (testing "on-rlm-tree-generated (the structural judge's trigger) requests nothing for a tick that carries an assessment origin, and still does for an ordinary tick"
     (h/with-async-test-context [ctx]
-      (h/run-and-apply! ctx {:command/name :ontology/set-living-description-enabled
+      (h/run-and-apply! ctx {:command/name :evaluation/set-learning-judges-enabled
                              :command/id (random-uuid)
                              :command/timestamp (ai.obney.grain.time.interface/now)
                              :enabled? true})
-      (is (h/settle-until! #(interface/get-living-description-enabled? ctx))
+      (is (h/settle-until! #(evaluation/get-learning-judges-enabled? ctx))
           "the Living Description flag is on")
       (let [on-tree @#'eval-processors/on-rlm-tree-generated
             wf (fn [] (orc/workflow (str "s8-tree-host-" (random-uuid))

@@ -59,7 +59,7 @@
                 :command/timestamp (time/now)
                 :enabled? true}))
       (Thread/sleep 200)
-      (println "  enabled? =" (ontology/get-living-description-enabled? ctx))
+      (println "  enabled? =" (evaluation/get-learning-judges-enabled? ctx))
 
       (println "\n--- Run #1 ---")
       (runner/run! task/task)
