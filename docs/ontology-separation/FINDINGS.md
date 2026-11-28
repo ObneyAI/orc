@@ -5,8 +5,7 @@ This file records current behaviour observed while working the slices. The froze
 ## From slice 21 (learning oracle)
 
 1. **A wholesale write over a claim-backed target replaces its Living Description until the next claim decision.** Scenario G, tree class `t1`: a wholesale body becomes current at version 9, and the next claim delta re-assembles the description from claims at version 10. Wholesale tree-class writes come from seeding. Re-seeding an existing tenant would therefore temporarily replace learned descriptions.
-   - This conflicts with the tended invariant `LearningOntology.LivingDescriptionIsDerived`.
-   - **Open decision before slice 27.**
+   - **Preserved exactly as today.** The invariant `LivingDescriptionIsDerived` was reworded to describe this behaviour. It is not a design change.
 2. **The first claim on a target that only has a wholesale body discards the body's content.** Scenario G, `fp-mixed`.
    - The consolidator avoids this by backfilling first. A direct claim-delta write does not.
    - This is consistent with the derived view, and preserved.

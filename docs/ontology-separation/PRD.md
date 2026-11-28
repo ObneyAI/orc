@@ -252,7 +252,7 @@ All decisions, with their reasons, are recorded in `DECISIONS.md`. Principles: P
 
 ## Further Notes
 
-- **Re-seeding quirk.** Today, a wholesale write to a claim-path tree class replaces its claim-backed body. This PRD leaves open whether the learning ontology rejects such writes. Decide before the write-path slice.
+- **Re-seeding behaviour is preserved exactly.** A wholesale write to a claim-path tree class replaces its claim-backed body until the next claim decision. The learning ontology keeps this behaviour (see FINDINGS.md).
 - **No recorded claim-event fixtures exist.** The production source of the legacy baseline fixture is gone. Replay parity relies on fixtures frozen from the old read model, plus logs generated from the real write paths.
 - **Two adversarial review suggestions are not adopted,** because they conflict with recorded decisions: deferring incremental ColBERT, and trimming the schema to what E7 needs. They are revisited only if measurements justify it.
 - **Unverified:**

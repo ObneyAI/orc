@@ -481,3 +481,5 @@ Two adversarial reviews of the consolidated plan, checked against the code, refi
     - index lifecycle is not graph state, so it never touches revisions or guards
     - a stable `:ontology/store-id` is required
 - **D7.** Static vocabulary initialisation is deleted with the tree-profile system, not moved to the lib.
+
+- **Behaviour preservation for Living Descriptions.** Moving descriptions into the learning ontology keeps today's behaviour exactly, including the edge cases the slice-21 oracle froze. One such edge case: a whole body written to a claim-backed target stands until the next claim decision re-assembles the description.

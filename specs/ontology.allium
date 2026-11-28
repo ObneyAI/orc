@@ -448,11 +448,13 @@ contract LearningOntology {
         -- by either form.
 
     @invariant LivingDescriptionIsDerived
-        -- For a target whose description is assembled from claims, the Living
-        -- Description stored on the target always equals the assembly of that
-        -- target's claims that have not been retired. Nobody writes it
-        -- directly. A retired claim remains in the learning ontology, marked
-        -- retired, and takes no part in assembly.
+        -- Moving descriptions into the learning ontology preserves today's
+        -- behaviour exactly. Every claim decision re-assembles the Living
+        -- Description from the target's claims that have not been retired, and
+        -- stores it on the target. A retired claim remains in the learning
+        -- ontology, marked retired, and takes no part in assembly. A whole body
+        -- written to a claim-backed target replaces the stored description
+        -- until the next claim decision re-assembles it, as it does today.
 
     @invariant WholesaleTargetsKeepTheirBodies
         -- Targets that receive a whole description body rather than claims keep
