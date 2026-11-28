@@ -1406,6 +1406,30 @@
                     :rejected-writes (rejection-evidence rejected-writes)))
          (assoc result :outputs normalized))))))
 
+(defn delegate-handback-rejection
+  "DelegateOutputsSatisfyParentContract: check every value a delegated child
+   hands back (`values`, {key value}, copied and resolved-by-reference alike)
+   against the PARENT's declared schema for that key (`blackboard`, {key
+   {:schema s}}). Returns nil when all satisfy their schema, otherwise
+   {:error message-naming-the-key :rejected-writes evidence} in the same shape
+   `validate-outputs` gives a leaf. Strict: the values already crossed the
+   child's own boundary, so no decoding is applied here."
+  [blackboard values]
+  (when-let [[key explanation]
+             (some (fn [[key value]]
+                     (when-let [schema (get-in blackboard [key :schema])]
+                       (try
+                         (when-not (m/validate schema value)
+                           [key (me/humanize (m/explain schema value))])
+                         (catch Exception e
+                           [key {:invalid-schema (.getMessage e)}]))))
+                   values)]
+    {:error (str "Blackboard schema validation failed for "
+                 (pr-str key) ": " explanation
+                 " (value handed back by a delegated child did not satisfy"
+                 " the parent's declared schema)")
+     :rejected-writes (rejection-evidence values)}))
+
 ;; --- Profile ---
 
 (defn profile-value

@@ -6814,23 +6814,43 @@
                                        (if source (assoc acc k source) acc)))
                                    {}
                                    (:writes node))
-            copied-outputs (apply dissoc outputs (keys output-sources))]
+            copied-outputs (apply dissoc outputs (keys output-sources))
+            parent-blackboard (resolve-blackboard context parent-sheet-id parent-tick-id)
+            referenced-values (when (and (= :success (:status result))
+                                         (seq output-sources))
+                                (rm/resolve-values
+                                 context (:tenant-id context) parent-tick-id
+                                 (into {} (map (fn [[k source]] [k {:source source}]))
+                                       output-sources)
+                                 (keys output-sources)))
+            rejection (when (= :success (:status result))
+                        (logic/delegate-handback-rejection
+                         parent-blackboard
+                         (logic/normalize-output-keys
+                          (merge copied-outputs referenced-values))))
+            base (cond-> {:command/id (random-uuid)
+                          :command/timestamp (time/now)
+                          :command/name :sheet/complete-node-execution
+                          :sheet-id parent-sheet-id
+                          :tick-id parent-tick-id
+                          :node-id parent-node-id
+                          :completion-id child-tick-id
+                          :node-type :delegate
+                          :inputs (merge read-inputs exec-context)}
+                   (seq read-sources) (assoc :read-sources read-sources))]
         (complete-node-or-fail! context
-          (cond-> {:command/id (random-uuid)
-                         :command/timestamp (time/now)
-                         :command/name :sheet/complete-node-execution
-                         :sheet-id parent-sheet-id
-                         :tick-id parent-tick-id
-                         :node-id parent-node-id
-                         :completion-id child-tick-id
-                         :node-type :delegate
-                         :status (:status result)
-                         :writes copied-outputs
-                         :write-sources (logic/normalize-output-keys output-sources)
-                         :write-references? true
-                         :inputs (merge read-inputs exec-context)}
-                  (seq read-sources) (assoc :read-sources read-sources)
-                  (:error result) (assoc :error (:error result)))))))))
+          (if rejection
+            (assoc base
+                   :status :failure
+                   :writes {}
+                   :error (:error rejection)
+                   :rejected-writes (:rejected-writes rejection))
+            (cond-> (assoc base
+                           :status (:status result)
+                           :writes copied-outputs
+                           :write-sources (logic/normalize-output-keys output-sources)
+                           :write-references? true)
+              (:error result) (assoc :error (:error result))))))))))
 
 (defn deliver-delegate-child-completion
   "Wake a parent delegate from the child's durable terminal event."
