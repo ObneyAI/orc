@@ -158,7 +158,7 @@
              [:wrong-type [(assoc-in choice [:message :tool_calls 0 :type] "another_type")] :tool-call-parsing-failed]
              [:non-string-arguments [(assoc-in choice [:message :tool_calls 0 :function :arguments] {:identity "original"})] :tool-call-parsing-failed]
              [:multiple-choices [choice choice] :tool-call-parsing-failed]
-             [:truncated [(assoc choice :finish_reason "length")] :reply-truncated]
+             [:truncated [(assoc choice :finish_reason "length")] :schema-validation-failed]
              [:refused [(assoc-in choice [:message :refusal] "Controlled refusal")] :schema-validation-failed]
              [:filtered [(assoc choice :finish_reason "content_filter")] :schema-validation-failed]
              [:provider-error [(assoc choice :finish_reason "error")] :provider-finish-error]]]
