@@ -10,8 +10,15 @@
 ## What to build
 orc-sessions moves to the companion ColBERT dependency, migrates its ORC command sends (or relies on the aliases), and drops its tree-weakness assertion.
 
+After slice 22, orc-sessions must also read ORC's learning events and read models under both name generations, through ORC's alias table (`name-aliases`, `name-types`):
+- **Events read by legacy name only, which now miss new writes:** tree, node-type and node-instance description updates, consolidation requested, reflection evidence excluded, behavioural subtree minted, and task classified. They are read in its `pa6_*`, `pa8_*`, `ce7_*`, traffic and `pr5_w39` scripts.
+- **A read model by legacy name, which is renamed to `:living-description/recent-consolidations`:** `:ontology/recent-consolidations`.
+- **Commands sent by legacy name, which still work through the aliases:** request consolidation, assign task class, set evidence token budget, record tree-class description.
+- Its build, end-to-end and description tests drop `build-ontology-context` and the tree-weakness command.
+
 ## Acceptance criteria
 - [ ] Its end-to-end test passes against the split
+- [ ] Every read of an ORC learning event or read model covers both name generations
 
 ## Spec obligations covered
 none (outside repo)

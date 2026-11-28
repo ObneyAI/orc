@@ -131,3 +131,17 @@ Recorded in `prototypes/P-A-merged-guard.md`. One Grain compare-and-set expresse
    - caught: dropping the hierarchy footprint, endpoint reads, the schema and policy conflict, identifier claims, and counting revisions per event
    - survived at first: dropping the structural footprint, which would let a delete commit beside a fresh link and leave a relationship to a deleted concept; a new test kills it
 5. **The marker-cut workaround from round 1 was removed.** Per-event marker lookups after the event is read cannot miss a marker, because an append and its marker commit together on both stores.
+
+## From slice 22 (D10 namespace move)
+
+1. **Processors keep their names, with evidence.**
+   - In Grain at the pin, a todo-processor's checkpoint is keyed by a v5 UUID of its name (`todo_processor_v2/core.clj` lines 37–53). Catch-up reads the processor's topics after that checkpoint (lines 241–273).
+   - A rename would therefore start with no checkpoint and replay every consolidation, harvest and enrichment from the start of history.
+   - The checkpoint is a single event-id watermark, so widening topics to both name generations is safe.
+2. **The alias table lives in orc-service, not ontology-service.** ontology-service depends on orc-service and not the reverse, and orc-service needs the table, for example for its classification reads.
+3. **The goldens harness read two event types by legacy name only:** tree-description updates and behavioural-subtree mints. With writers on the new names, it found nothing and 3 goldens failed.
+   - I widened just those two reads to cover both name generations, as slice 35 did with the `:context` adapter. Fixtures and assertions are unchanged.
+4. **The subagent bulk-rewrote 44 test files and checked them only by re-running.** A mechanical diff check shows 456 of 457 changed lines are pure table renames. The remaining line widens a read to both names.
+5. **Outside readers break silently.** orc-sessions scripts read seven learning events by legacy name only, and read the renamed `:ontology/recent-consolidations` read model. Slice 39 now owns that migration.
+6. **ORC's `development/` scripts still use legacy names.** They are outside the lint scope; the docs and dev slice reviews them.
+7. **Unmapped `:ontology/*` keywords remain:** `:ontology/refused` (a command-result key) and `:ontology/evidence-verifier`. Neither is an event, command or read model; they are recorded for the lib-namespace audit.
