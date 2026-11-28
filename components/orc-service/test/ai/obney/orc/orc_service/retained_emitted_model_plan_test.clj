@@ -196,6 +196,24 @@
 (deftest fresh-optout-emitted-preserves-profile-without-campaign-checkpoints
   (run-fresh-case! true false))
 
+(defn without-processor-checkpoints
+  "The tenant log with ONLY `:grain/todo-processor-checkpoint` events dropped.
+   A background processor may land one of those between two reads; every other
+   event, including `:grain/tx`, still counts."
+  [events]
+  (into [] (remove #(= :grain/todo-processor-checkpoint (:event/type %))) events))
+
+(deftest log-comparison-ignores-only-todo-processor-checkpoints
+  (let [log [{:event/type :sheet/tree-tick-started :event/id 1}
+             {:event/type :grain/tx :event/id 2}]
+        checkpoint {:event/type :grain/todo-processor-checkpoint :event/id 3}]
+    (is (= (without-processor-checkpoints log)
+           (without-processor-checkpoints (conj log checkpoint))))
+    (is (not= (without-processor-checkpoints log)
+              (without-processor-checkpoints (conj log {:event/type :sheet/tree-tick-started :event/id 4}))))
+    (is (not= (without-processor-checkpoints log)
+              (without-processor-checkpoints (conj log {:event/type :grain/tx :event/id 5}))))))
+
 (deftest canonical-specialist-start-read-failure-and-partial-metadata-refuse
   (prime/staged-prime!
     (fn [ctx original _ backup _]
@@ -236,7 +254,9 @@
         (is (= :cognitect.anomalies/fault (:cognitect.anomalies/category public-result)))
         (is (str/includes? (:cognitect.anomalies/message public-result) "Canonical model campaign metadata is incomplete"))
         (is (empty? (orc/value-log-read-tick-events ctx (:tenant-id ctx) invalid-tick)))
-        (is (= before (into [] (read-events (:event-store ctx) {:tenant-id (:tenant-id ctx)}))))))))
+        (is (= (without-processor-checkpoints before)
+               (without-processor-checkpoints
+                (into [] (read-events (:event-store ctx) {:tenant-id (:tenant-id ctx)})))))))))
 
 (deftest distinct-emitted-and-inline-requests-share-role-plan-across-saved-quantum
   (let [tree (assoc-in emitted-tree [1 1 :reads] [:packet])
