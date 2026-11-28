@@ -11,6 +11,7 @@
 Schema gets its own commands: classes and subclasses, properties and sub-properties, domain and range, functional, inverse-functional, exactly-one and disjoint. Constraining rules are checked on every write, across the subclass and sub-property closure. Schema writes take the whole-ontology guard.
 
 ## Acceptance criteria
+- [ ] Each new constraint check declares its footprint for slice 06's guard: functional checks cover edges across the sub-property closure; disjointness checks cover the instance's type edges
 - [ ] Violations are rejected for every writer
 - [ ] Exactly-one works over a general property through its sub-properties
 - [ ] E14: a concurrent second target is rejected

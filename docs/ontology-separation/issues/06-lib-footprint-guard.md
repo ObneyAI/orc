@@ -8,10 +8,7 @@
 `docs/ontology-separation/PRD.md`
 
 ## What to build
-A write conflicts only with concurrent changes to its footprint. Footprints are defined per check:
-- hierarchy: the outgoing hierarchical edges of the visited ancestors
-- functional: edges across the sub-property closure
-- disjoint: the instance's type edges
+A write conflicts only with concurrent changes to its footprint: the concepts it read or changed, the relationships it touched, the identifiers and URIs it claims, and the hierarchy it validated (the outgoing hierarchical edges of the visited ancestors). The functional and disjointness footprints arrive with those checks in slice 08.
 
 Schema writes, policy writes, resolution imports and an explicit `:expected-revision` keep the whole-ontology guard. Revisions advance once per append; results and retries read their revision from the log.
 
