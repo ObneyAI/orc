@@ -17,18 +17,6 @@
       (is (valid? name {:uri "urn:concept" :ontology-id id}))
       (is (not (valid? name {:uri "urn:concept" :ontology-id "unresolved"}))))))
 
-(deftest recording-domain-observations
-  (let [conditions {:region {"floor" 2 :zones #{:west :east}} :battery 90}
-        body {:tree-id (random-uuid) :pattern-uri "success:Stabilize"
-              :confidence 0.95 :evidence-trace-ids [] :avg-score 0.9
-              :recorded-at "2026-03-01T00:00:00Z"
-              :action-taken {:type "stabilize" :target [0 0 1.0]}}]
-    (doseq [name [:ontology/record-tree-strength :ontology/tree-strength-recorded]
-            field [:context-conditions :state-conditions]]
-      (is (valid? name (assoc body field conditions)))
-      (is (not (valid? name (assoc-in body [field :region] {:handler identity}))))
-      (is (not (valid? name (assoc-in body [:action-taken :target] (Object.))))))))
-
 (deftest persisted-rule-conditions-and-actions
   (let [body {:rule-id (random-uuid) :tree-id (random-uuid) :problem-type "routing"
               :extracted-at "2026-03-01T00:00:00Z"

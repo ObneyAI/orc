@@ -26,10 +26,6 @@
               [granularity target-id :refusals])
       []))
 
-(rmp/defreadmodel :ontology tree-profiles
-  {:events logic/read-models-tree-profile-events, :version 1}
-  [state event] (logic/tree-profiles* state event))
-
 (rmp/defreadmodel :ontology descriptions
   {:events (set/union logic/description-events logic/claim-events), :version 1}
   [state event] (logic/descriptions* state event))
@@ -442,87 +438,9 @@
                         [judge-name (/ (reduce + 0.0 w) (double (count w)))]))))
             by-judge))))
 
-(rmp/defreadmodel :ontology node-experiences
-  {:events logic/read-models-node-learning-events, :version 1}
-  [state event] (logic/node-experiences* state event))
-
-(defn get-tree-profile
-  "Get profile for a specific tree."
-  [ctx tree-id]
-  (get (rmp/project ctx :ontology/tree-profiles {:tags #{[:tree tree-id]}}) tree-id))
-
-(defn get-all-tree-profiles
-  "Get all tree profiles."
-  [ctx]
-  (rmp/project ctx :ontology/tree-profiles))
-
-(defn get-node-type-learnings
-  "Get aggregated learnings for a specific node type."
-  [ctx node-type]
-  (get (rmp/project ctx :ontology/node-experiences {:tags #{[:node-type node-type]}}) node-type))
-
-(defn get-all-node-learnings
-  "Get all node learnings aggregated by type."
-  [ctx]
-  (rmp/project ctx :ontology/node-experiences))
-
-(defn find-trees-by-problem
-  "Find trees that solve a specific problem type."
-  [ctx problem-uri]
-  (let [profiles (get-all-tree-profiles ctx)]
-    (->> profiles
-         vals
-         (filter (fn [p]
-                   (some #(= problem-uri (:problem-uri %)) (:solves p)))))))
-
-(defn find-trees-with-weakness
-  "Find trees that have a specific weakness."
-  [ctx failure-uri]
-  (let [profiles (get-all-tree-profiles ctx)]
-    (->> profiles
-         vals
-         (filter (fn [p]
-                   (some #(= failure-uri (:failure %)) (:weaknesses p)))))))
-
-(defn tree-profile-statistics
-  "Get statistics about tree profiles."
-  [ctx]
-  (let [profiles (get-all-tree-profiles ctx)]
-    {:total-profiles (count profiles)
-     :with-strengths (count (filter #(seq (:strengths %)) (vals profiles)))
-     :with-weaknesses (count (filter #(seq (:weaknesses %)) (vals profiles)))
-     :with-problem-mappings (count (filter #(seq (:solves %)) (vals profiles)))}))
-
-(defn node-learning-statistics
-  "Get statistics about node learning."
-  [ctx]
-  (let [learnings (get-all-node-learnings ctx)]
-    {:node-types-with-learnings (count learnings)
-     :by-node-type (into {}
-                         (for [[node-type patterns] learnings]
-                           [node-type
-                            {:pattern-types (count patterns)
-                             :total-patterns (reduce + 0
-                                                     (for [[_ {:keys [effective ineffective]}] patterns]
-                                                       (+ (count effective) (count ineffective))))}]))}))
-
-(rmp/defreadmodel :ontology tree-profile-embeddings
-  {:events #{:ontology/tree-profile-embedded}, :version 1}
-  [state event] (logic/tree-profile-embeddings* state event))
-
 (rmp/defreadmodel :ontology embedding-config
   {:events #{:ontology/embedding-model-configured}, :version 1}
   [state event] (logic/embedding-config* state event))
-
-(defn get-tree-profile-embedding
-  "Get embedding for a specific tree profile."
-  [ctx tree-id]
-  (get (rmp/project ctx :ontology/tree-profile-embeddings {:tags #{[:tree tree-id]}}) tree-id))
-
-(defn get-all-tree-profile-embeddings
-  "Get all tree profile embeddings."
-  [ctx]
-  (rmp/project ctx :ontology/tree-profile-embeddings))
 
 (defn get-embedding-config
   "Get embedding model configuration for a scope."
@@ -533,10 +451,8 @@
   "Get statistics about embeddings."
   [ctx]
   (let [embeddings (logic/read-models-get-all-concept-embeddings ctx)
-        profile-embs (rmp/project ctx :ontology/tree-profile-embeddings)
         configs (rmp/project ctx :ontology/embedding-config)]
     {:concept-embeddings-count (count embeddings)
-     :tree-profile-embeddings-count (count profile-embs)
      :configured-scopes (keys configs)
      :by-model (frequencies (map :model-id (vals embeddings)))}))
 

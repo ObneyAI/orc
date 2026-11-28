@@ -120,11 +120,6 @@
   [ctx]
   (logic/concept-statistics ctx))
 
-(defn get-tree-profile
-  "Get profile for a specific tree including strengths, weaknesses, and problem mappings."
-  [ctx tree-id]
-  (read-models/get-tree-profile ctx tree-id))
-
 (defn get-description
   "Return the CURRENT Living Description body for the given target.
 
@@ -611,41 +606,6 @@
    for the full docstring."
   logic/classify-behaviors)
 
-(defn get-all-tree-profiles
-  "Get all tree profiles."
-  [ctx]
-  (read-models/get-all-tree-profiles ctx))
-
-(defn find-trees-by-problem
-  "Find trees that solve a specific problem type."
-  [ctx problem-uri]
-  (read-models/find-trees-by-problem ctx problem-uri))
-
-(defn find-trees-with-weakness
-  "Find trees that have a specific weakness/failure pattern."
-  [ctx failure-uri]
-  (read-models/find-trees-with-weakness ctx failure-uri))
-
-(defn tree-profile-statistics
-  "Get statistics about tree profiles."
-  [ctx]
-  (read-models/tree-profile-statistics ctx))
-
-(defn get-node-type-learnings
-  "Get aggregated learnings for a specific node type (e.g., :llm, :code)."
-  [ctx node-type]
-  (read-models/get-node-type-learnings ctx node-type))
-
-(defn get-all-node-learnings
-  "Get all node learnings aggregated by type."
-  [ctx]
-  (read-models/get-all-node-learnings ctx))
-
-(defn node-learning-statistics
-  "Get statistics about node-level learning."
-  [ctx]
-  (read-models/node-learning-statistics ctx))
-
 (defn concepts->turtle
   "Serialize concepts to SKOS Turtle format.
    Arguments:
@@ -655,34 +615,14 @@
   [concepts & options]
   (apply logic/interface-concepts->turtle concepts options))
 
-(defn tree-profile->turtle
-  "Serialize a single tree profile to OWL Turtle format."
-  {:arglists '([profile & [opts]])}
-  [profile & options]
-  (apply logic/interface-tree-profile->turtle profile options))
-
-(defn tree-profiles->turtle
-  "Serialize multiple tree profiles to OWL Turtle format."
-  {:arglists '([profiles & [opts]])}
-  [profiles & options]
-  (apply logic/interface-tree-profiles->turtle profiles options))
-
-(defn node-experiences->turtle
-  "Serialize node learning experiences to OWL Turtle format."
-  {:arglists '([experiences & [opts]])}
-  [experiences & options]
-  (apply logic/interface-node-experiences->turtle experiences options))
-
 (defn export-turtle
   "Full ontology export to Turtle format.
    Options:
    - :scope - Filter concepts (:failure, :success, :problem)
-   - :include-profiles? - Include tree profiles (default true)
-   - :include-experiences? - Include node experiences (default true)
    - :base-uri - Base URI for the ontology"
   {:arglists '([ctx & [opts]])}
   [ctx & options]
-  (apply queries/export-turtle ctx options))
+  (apply logic/export-turtle ctx options))
 
 (defn validate-turtle
   "Basic validation of generated Turtle syntax."
@@ -832,101 +772,6 @@
   [seed-uris & options]
   (apply logic/interface-expand-concept-neighborhood seed-uris options))
 
-(defn find-similar-trees
-  "Find trees similar to a given problem type and/or pattern requirements.
-
-   Uses graph traversal to find related concepts, then filters tree profiles
-   by success rate and matching patterns.
-
-   Args:
-     event-store: Grain event store
-     opts:
-       :problem-type - Problem URI to match (e.g., \"problem:Classification\")
-       :required-patterns - Set of success pattern URIs that must be present
-       :exclude-patterns - Set of success pattern URIs to exclude
-       :min-success-rate - Minimum success rate (default 0.7)
-       :limit - Maximum results (default 10)
-
-   Returns:
-     Vector of {:tree-id :profile :score :matching-patterns :problem-match}"
-  [event-store opts]
-  (queries/find-similar-trees event-store opts))
-
-(defn find-failure-patterns
-  "Find common failure patterns for a problem type or across all trees.
-
-   Aggregates weaknesses from tree profiles and groups by failure URI.
-
-   Args:
-     event-store: Grain event store
-     opts:
-       :problem-type - Filter to trees solving this problem type
-       :failure-uri - Filter to specific failure type
-       :min-frequency - Minimum occurrence frequency (default 0.2)
-       :limit - Maximum results (default 20)
-
-   Returns:
-     Vector of {:failure-uri :total-occurrences :avg-frequency
-                :severity-distribution :common-triggers :tree-count}"
-  [event-store opts]
-  (queries/find-failure-patterns event-store opts))
-
-(defn find-success-patterns
-  "Find effective success patterns for a problem type.
-
-   Aggregates strengths from high-performing trees.
-
-   Args:
-     event-store: Grain event store
-     opts:
-       :problem-type - Filter to trees solving this problem type
-       :min-success-rate - Minimum tree success rate (default 0.8)
-       :min-confidence - Minimum pattern confidence (default 0.7)
-       :limit - Maximum results (default 10)
-
-   Returns:
-     Vector of {:pattern-uri :label :description :avg-confidence
-                :avg-score :tree-count :evidence-count}"
-  [event-store opts]
-  (queries/find-success-patterns event-store opts))
-
-(defn build-ontology-context
-  "Build comprehensive ontology context for MCP sheet builder integration.
-
-   This provides all the information needed to guide tree generation:
-   - Few-shot examples (similar successful trees)
-   - Success patterns to use
-   - Failure patterns to avoid
-   - Related concepts for grounding
-   - Self-learning patterns (when enabled)
-
-   Args:
-     event-store: Grain event store
-     opts:
-       :problem-type - Primary problem being solved
-       :required-patterns - Success patterns that should be used
-       :user-domain - Domain context (e.g., \"education\", \"healthcare\")
-       :tree-id - Current tree ID for self-learning mode
-       :self-learning? - Enable self-reinforcing learning from tree's own patterns
-
-   Returns:
-     {:few-shot-trees [...] - Similar successful trees with profiles
-      :recommended-patterns [...] - Success patterns to use (includes self-patterns when enabled)
-      :patterns-to-avoid [...] - Common failure patterns (includes self-weaknesses when enabled)
-      :related-concepts [...] - Neighborhood expansion for context
-      :problem-hierarchy {...} - Problem type with parent/child
-      :self-patterns {...} - Tree's own patterns (when self-learning enabled)}
-
-   Self-learning mode example:
-   ```clojure
-   (build-ontology-context ctx
-     {:problem-type \"problem:PointNavigation\"
-      :tree-id sheet-id
-      :self-learning? true})
-   ```"
-  [event-store opts]
-  (queries/build-ontology-context event-store opts))
-
 (defn format-context-for-llm
   "Format ontology context for injection into LLM prompts.
 
@@ -947,24 +792,6 @@
        (format-context-for-llm ctx {:include #{:patterns :related} :max-items 3}))"
   [context opts]
   (logic/format-context-for-llm context opts))
-
-(defn hybrid-retrieval
-  "Hybrid retrieval combining multiple signals.
-
-   Combines:
-   1. Problem type graph expansion
-   2. Pattern matching from tree profiles
-   3. Failure pattern analysis
-
-   Args:
-     event-store: Grain event store
-     query-concepts: Set of seed concept URIs
-     opts: Retrieval configuration
-
-   Returns:
-     {:trees [...] :patterns [...] :failures [...] :merged-scores [...]}"
-  [event-store query-concepts opts]
-  (queries/hybrid-retrieval event-store query-concepts opts))
 
 (defn compute-temporal-relevance
   "Compute temporal relevance score.
@@ -993,27 +820,9 @@
   [results temporal-entities reference-year]
   (graph/apply-temporal-scoring results temporal-entities reference-year))
 
-(defn build-tree-profiles
-  "Build tree profiles from events."
-  [initial-state events]
-  (logic/tree-profiles initial-state events))
-
-(defn build-node-experiences
-  "Build node experiences from events."
-  [initial-state events]
-  (logic/node-experiences initial-state events))
-
 (def concept-events
   "Event types that affect the concept graph."
   logic/interface-concept-events)
-
-(def tree-profile-events
-  "Event types that affect tree profiles."
-  logic/interface-tree-profile-events)
-
-(def node-learning-events
-  "Event types that affect node learning."
-  logic/interface-node-learning-events)
 
 (def all-ontology-events
   "All ontology-related event types."
@@ -1091,13 +900,6 @@
   [concept & options]
   (apply logic/interface-concept->embedding-text concept options))
 
-(defn tree-profile->embedding-text
-  "Convert a tree profile to text suitable for embedding.
-
-   Summarizes strengths, weaknesses, and problem types."
-  [profile]
-  (logic/tree-profile->embedding-text profile))
-
 (defn get-embedding-model
   "Get an embedding model by ID, loading it if necessary.
 
@@ -1128,16 +930,6 @@
   [ctx & options]
   (apply logic/queries-get-all-concept-embeddings ctx options))
 
-(defn get-tree-profile-embedding
-  "Get embedding for a specific tree profile."
-  [ctx tree-id]
-  (read-models/get-tree-profile-embedding ctx tree-id))
-
-(defn get-all-tree-profile-embeddings
-  "Get all tree profile embeddings."
-  [ctx]
-  (read-models/get-all-tree-profile-embeddings ctx))
-
 (defn get-embedding-config
   "Get embedding model configuration for a scope."
   [ctx scope]
@@ -1155,26 +947,6 @@
    concept's ontology ID, URI, label, description and similarity."
   [ctx query-text & opts]
   (apply logic/interface-semantic-search-concepts ctx query-text opts))
-
-(defn semantic-search-tree-profiles
-  "Search tree profiles using embedding similarity.
-
-   Finds trees with similar characteristics based on their embedded profiles.
-
-   Args:
-     event-store: Grain event store
-     query-text: Description of desired tree characteristics
-     opts:
-       :limit - Maximum results (default 5)
-       :min-similarity - Minimum similarity threshold (default 0.4)
-
-   Returns:
-     Vector of {:tree-id :similarity :profile} sorted by similarity"
-  {:arglists '([event-store query-text & {:keys [limit min-similarity]
-                              :or {limit 5 min-similarity 0.4}
-                              :as opts}])}
-  [event-store query-text & options]
-  (apply queries/interface-semantic-search-tree-profiles event-store query-text options))
 
 (defn hybrid-search
   "Hybrid search combining graph-based BFS with embedding similarity via RRF.
@@ -1264,25 +1036,6 @@
                               :or {limit 5}}])}
   [event-store query-text & options]
   (apply logic/interface-hybrid-search-patterns event-store query-text options))
-
-(defn build-ontology-context-with-embeddings
-  "Build comprehensive ontology context using hybrid search.
-
-   Enhanced version of build-ontology-context that leverages embeddings
-   when available to provide more semantically relevant results.
-
-   Args:
-     event-store: Grain event store
-     opts:
-       :problem-type - Primary problem URI
-       :problem-description - Natural language description (for embedding search)
-       :required-patterns - Success patterns that should be used
-       :user-domain - Domain context
-
-   Returns:
-     Same structure as build-ontology-context but with embedding-enhanced results"
-  [event-store opts]
-  (queries/build-ontology-context-with-embeddings event-store opts))
 
 (defn analyze-fields-for-embedding
   "Explicitly analyze schema to determine embeddable fields using LLM.
@@ -1405,7 +1158,6 @@
 
    Preloads:
    - Concepts graph
-   - Tree profiles
    - Concept embeddings
    - ColBERT index mappings
 
@@ -1431,82 +1183,6 @@
    ```"
   [ctx ontology-id]
   (read-models/get-colbert-index-for-ontology ctx ontology-id))
-
-(defn find-self-patterns
-  "Retrieve patterns from the current tree for self-reinforcing learning.
-
-   Unlike find-success-patterns which aggregates across trees, this returns
-   the patterns accumulated by THIS specific tree. This enables single-tree
-   training scenarios where the tree learns from its own execution history.
-
-   This function is domain-agnostic - works for drone control, legal review,
-   sales outreach, construction planning, or any other domain.
-
-   Args:
-     ctx: System context with :event-store
-     tree-id: UUID of the tree to get patterns for
-     opts: {:min-confidence double} - minimum confidence threshold (default 0.2)
-
-   Returns:
-     {:strengths [{:uri :label :description :confidence :count
-                   :context-conditions :action-taken :domain-type :expected-outcome} ...]
-      :weaknesses [{:uri :description :frequency :severity :triggers
-                    :failure-context :attempted-action :domain-type} ...]}
-
-   Returns nil if tree has no profile or ctx/tree-id is nil.
-
-   Example usage for different domains:
-   ```clojure
-   ;; Drone control
-   (find-self-patterns ctx drone-tree-id {:min-confidence 0.3})
-   ;; => {:strengths [{:context-conditions {:velocity 0.3 :battery 60}
-   ;;                  :action-taken {:type \"stabilize\" :target [0 0 1.0]}
-   ;;                  :domain-type \"drone-control\"}]}
-
-   ;; Legal review
-   (find-self-patterns ctx legal-tree-id {:min-confidence 0.5})
-   ;; => {:strengths [{:context-conditions {:contract-value 1500000 :risk-score 0.3}
-   ;;                  :action-taken {:type \"approve\" :reviewer \"senior-partner\"}
-   ;;                  :domain-type \"legal-review\"}]}
-   ```"
-  [ctx tree-id opts]
-  (queries/find-self-patterns ctx tree-id opts))
-
-(defn build-actionable-context
-  "Build complete actionable context combining self-patterns for LLM injection.
-
-   This is the main entry point for generating context that enables
-   true learning improvement during training. Works for any domain.
-
-   Args:
-     ctx: Context with event-store
-     tree-id: Current tree ID
-     problem-type: Problem type URI
-     opts: Options for formatting
-       :max-items - Max patterns to include (default 5)
-       :include-patterns - Include success patterns (default true)
-       :include-failures - Include failure patterns (default true)
-
-   Returns:
-     Map with:
-       :formatted-context - Markdown string for LLM injection
-       :self-patterns - Raw self-pattern data
-       :has-patterns? - Whether any patterns were found
-       :strength-count - Number of strength patterns
-       :weakness-count - Number of weakness patterns
-
-   The formatted-context produces actionable rules like:
-   ```markdown
-   ### Learned Rules from Success Patterns
-   - When battery=15, altitude=2.0: return-home to [0 0 0] (90% success, 5 episodes)
-   - When velocity=0.3, battery=60: navigate to [2 0 1.0] (85% success, 3 episodes)
-
-   ### Patterns to Avoid
-   - **Logical reasoning defects** (frequency: 100%)
-   ```"
-  {:arglists '([ctx tree-id problem-type & [opts]])}
-  [ctx tree-id problem-type & options]
-  (apply queries/interface-build-actionable-context ctx tree-id problem-type options))
 
 (def learned-rule-events
   "Event types that affect the learned-rules read model"
@@ -1633,278 +1309,9 @@
   [ctx]
   (read-models/site-registry-statistics ctx))
 
-(defn record-action-outcome
-  "Record the outcome of an action for future learning.
-
-   This is the general-purpose recording function that can be used by
-   any code executor to record outcomes. It wraps the existing ontology
-   commands with convenient defaults.
-
-   Args:
-     ctx: Context with event-store
-     outcome-map:
-       :tree-id - UUID of the behavior tree (required)
-       :domain - Domain/site where action occurred (e.g., 'rent.com')
-       :action-type - Keyword like :click, :scroll, :navigate, :fill
-       :action-target - The target of the action (selector, URL, etc.)
-       :success - Boolean indicating if action succeeded
-       :outcome-type - Keyword like :success, :failure, :bot-detection, :redirect, :timeout
-       :error-message - Optional error message
-       :redirected-to - Optional URL if redirected
-       :browser-mode - Optional :headed or :headless
-       :page-url - Optional current page URL
-
-   Returns:
-     Command result map
-
-   Example:
-     (record-action-outcome ctx
-       {:tree-id sheet-id
-        :domain \"rent.com\"
-        :action-type :click
-        :action-target \"@e123\"
-        :success false
-        :outcome-type :bot-detection
-        :redirected-to \"ratelimited.rent.com\"})"
-  {:arglists '([ctx {:keys [tree-id domain action-type action-target success
-               outcome-type error-message redirected-to
-               browser-mode page-url]
-        :as outcome-map}])}
-  [ctx outcome-map]
-  (commands/record-action-outcome ctx outcome-map))
-
-(defn query-action-outcomes
-  "Query past outcomes for similar actions.
-
-   Searches the tree's weakness and strength records for matching
-   domain and action-type patterns.
-
-   Args:
-     ctx: Context with event-store
-     tree-id: UUID of the behavior tree
-     query-map:
-       :domain - Domain to filter by (optional)
-       :action-type - Action type to filter by (optional)
-       :limit - Max results (default 10)
-
-   Returns:
-     Vector of outcome maps:
-     [{:success false
-       :domain \"rent.com\"
-       :action-type :click
-       :outcome-type :bot-detection
-       :context {...}
-       :recorded-at \"...\"}]"
-  {:arglists '([ctx tree-id {:keys [domain action-type limit] :or {limit 10}}])}
-  [ctx tree-id options]
-  (queries/query-action-outcomes ctx tree-id options))
-
-(defn check-action-safe
-  "Check if an action should be attempted based on past outcomes.
-
-   Queries past outcomes and calculates failure rate. Returns a
-   recommendation based on historical data.
-
-   Args:
-     ctx: Context with event-store
-     tree-id: UUID of the behavior tree
-     domain: Domain/site (string or keyword)
-     action-type: Action type (keyword like :click, :scroll)
-
-   Returns:
-     {:safe true/false
-      :failure-rate 0.0-1.0
-      :success-count N
-      :failure-count N
-      :has-prior-outcomes true/false
-      :recommendation :proceed/:caution/:skip
-      :failures [...] - list of past failures if any}"
-  [ctx tree-id domain action-type]
-  (queries/check-action-safe ctx tree-id domain action-type))
-
-(defn get-action-recommendations
-  "Get recommended strategies for actions on a domain based on learnings.
-
-   Analyzes past outcomes to provide actionable recommendations for
-   behavior tree nodes.
-
-   Args:
-     ctx: Context with event-store
-     tree-id: UUID of the behavior tree
-     domain: Domain/site to get recommendations for
-
-   Returns:
-     {:domain \"rent.com\"
-      :recommendations
-        [{:action-type :click
-          :safe false
-          :failure-rate 1.0
-          :recommendation :skip
-          :alternative \"Use scroll-only strategy\"}
-         {:action-type :scroll
-          :safe true
-          :failure-rate 0.0
-          :recommendation :proceed}]}"
-  [ctx tree-id domain]
-  (queries/get-action-recommendations ctx tree-id domain))
-
-(defn build-ontology-from-sources
-  "Build ontology from multiple sources using the evolutionary pipeline.
-
-   This is the main entry point for batch ontology construction.
-
-   Args:
-     ctx: Context with :event-store
-     params:
-       :sources - Vector of source maps:
-         [{:path \"data.csv\" :type \"csv\"}
-          {:path \"database.db\" :type \"sql\"}
-          {:content \"text...\" :type \"text\"}]
-       :config - Configuration:
-         :base-uri - Ontology namespace (default: http://ontology.local/)
-         :similarity-threshold - Entity resolution threshold (default: 0.85)
-         :enable-colbert? - Enable ColBERT indexing (default: true)
-         :enable-embeddings? - Enable embedding generation (default: true)
-
-   Supported source types:
-     - \"csv\" - CSV files (provide :entity-column, :entity-type in config)
-     - \"text\" - Text documents (provide :domain in config)
-     - \"sql\"/\"sqlite\"/\"db\" - SQLite databases
-     - \"json\" - JSON files/data (provide :domain in config for better extraction)
-     - \"rdf\" - Deterministic N-Triples RDF imports
-
-   Returns:
-     {:ontology-id uuid
-      :build-id uuid
-      :total-sources int
-      :total-concepts int
-      :total-triples int
-      :ttl-output string
-      :events [...]}
-
-   Example:
-     (build-ontology-from-sources ctx
-       {:sources [{:path \"/data/programs.csv\" :type \"csv\"}
-                  {:path \"/data/ipeds.db\" :type \"sql\"}]
-        :config {:base-uri \"http://education.ai/\"
-                 :entity-column \"name\"
-                 :entity-type \"Program\"}})"
-  [ctx params]
-  (commands/build-ontology-from-sources ctx params))
-
-(defn evolve-ontology
-  "Evolve existing ontology with new sources (incremental mode).
-
-   Extends an existing ontology without rebuilding from scratch.
-
-   Args:
-     ctx: Context with :event-store
-     params:
-       :ontology-id - UUID of existing ontology
-       :sources - Vector of new sources to add
-       :config - Configuration options
-
-   Returns:
-     Same as build-ontology-from-sources"
-  [ctx params]
-  (commands/evolve-ontology ctx params))
-
-(defn extract-from-csv
-  "Extract ontology from CSV data using the CSV ORC sheet.
-
-   Args:
-     ctx: ORC context
-     opts:
-       :csv-data - Parsed CSV as vector of maps, or CSV string
-       :entity-column - Column to use as entity label
-       :entity-type - OWL class name
-       :base-uri - Ontology namespace
-
-   Returns:
-     {:status :success/:failed
-      :entities [...] :relationships [...] :tbox {...}
-      :owl-output string}"
-  [ctx opts]
-  (logic/extract-from-csv ctx opts))
-
-(defn extract-from-text
-  "Extract ontology from text using the taxonomy ORC sheet.
-
-   Args:
-     ctx: ORC context
-     opts:
-       :source-text - Text to extract concepts from
-       :domain - Domain context (e.g., \"artificial intelligence\")
-       :existing-concepts - Concepts to avoid re-extracting
-
-   Returns:
-     {:status :success/:failed
-      :concepts [...] :relationships [...] :top-concepts [...]
-      :skos-output string}"
-  [ctx opts]
-  (logic/extract-from-text ctx opts))
-
-(defn extract-from-sql
-  "Extract ontology from SQLite database using the SQL ORC sheet.
-
-   Args:
-     ctx: ORC context
-     opts:
-       :db-path - Path to SQLite database file
-       :base-uri - Ontology namespace (default: http://example.org/db#)
-       :max-tables - Max tables to process (default: 50)
-       :max-instances - Max instances per table for A-box (default: 10)
-
-   Returns:
-     {:status :success/:failed
-      :domain - Detected domain
-      :domain-description - Domain description
-      :tbox {:classes [...] :object-properties [...] :datatype-properties [...]}
-      :abox [...]
-      :owl-output string
-      :statistics {...}}"
-  [ctx opts]
-  (logic/extract-from-sql ctx opts))
-
-(defn extract-unified
-  "Unified ontology extraction - auto-detects source type.
-
-   This is the simplest API - provide a source and let the system
-   determine the appropriate extraction method.
-
-   Args:
-     ctx: ORC context
-     source: Map with:
-       :path - File path (optional if :content provided)
-       :content - Inline content (optional if :path provided)
-       :type - Source type override (optional, will auto-detect)
-       Plus type-specific options
-
-   Auto-detection:
-     - .csv → CSV extraction
-     - .db/.sqlite → SQL extraction
-     - .txt/.md → Text extraction
-     - .json → JSON extraction (planned)
-     - RDF content with :type \"rdf\" → deterministic N-Triples import
-
-   Returns:
-     {:status :success/:failed/:not-implemented
-      :source-type :csv/:text/:sql/:json/:rdf
-      ...type-specific outputs...}"
-  [ctx source]
-  (logic/extract-unified ctx source))
-
-(defn extract-unified-multiple
-  "Extract ontologies from multiple sources with unified API.
-
-   Returns map of source identifiers to extraction results."
-  [ctx sources]
-  (logic/extract-unified-multiple ctx sources))
-
 (integrations/register-capabilities!
  :ontology
- {:build-ontology-context #'build-ontology-context
-  :build-task-signature #'logic/build-task-signature
+ {:build-task-signature #'logic/build-task-signature
   :classify-behaviors #'classify-behaviors
   :classify-task #'classify-task
   :default-rerank-timeout-ms #'logic/default-rerank-timeout-ms
@@ -1924,46 +1331,4 @@
  {'ai.obney.orc.ontology.core.field-analyzer/extract-field-metadata #'logic/extract-field-metadata
   'ai.obney.orc.ontology.core.field-analyzer/filter-embeddable-fields #'logic/filter-embeddable-fields
   'ai.obney.orc.ontology.core.rule-extraction/group-episodes-by-outcome #'logic/group-episodes-by-outcome
-  'ai.obney.orc.ontology.core.rule-extraction/load-episodes-for-extraction #'queries/load-episodes-for-extraction
-  'ai.obney.orc.ontology.sheets.csv-ontology/analyze-csv-structure-fn #'logic/analyze-csv-structure-fn
-  'ai.obney.orc.ontology.sheets.csv-ontology/build-abox-fn #'logic/csv-ontology-build-abox-fn
-  'ai.obney.orc.ontology.sheets.csv-ontology/build-csv-context-fn #'logic/build-csv-context-fn
-  'ai.obney.orc.ontology.sheets.csv-ontology/build-tbox-fn #'logic/csv-ontology-build-tbox-fn
-  'ai.obney.orc.ontology.sheets.csv-ontology/collect-entity-definitions-fn #'logic/collect-entity-definitions-fn
-  'ai.obney.orc.ontology.sheets.csv-ontology/collect-hierarchies-fn #'logic/collect-hierarchies-fn
-  'ai.obney.orc.ontology.sheets.csv-ontology/collect-mapping-issues-fn #'logic/collect-mapping-issues-fn
-  'ai.obney.orc.ontology.sheets.csv-ontology/compute-csv-statistics-fn #'logic/compute-csv-statistics-fn
-  'ai.obney.orc.ontology.sheets.csv-ontology/detect-temporal-columns-fn #'logic/detect-temporal-columns-fn
-  'ai.obney.orc.ontology.sheets.csv-ontology/extract-temporal-metadata-fn #'logic/extract-temporal-metadata-fn
-  'ai.obney.orc.ontology.sheets.csv-ontology/identify-categorical-columns-fn #'logic/identify-categorical-columns-fn
-  'ai.obney.orc.ontology.sheets.csv-ontology/load-csv-fn #'logic/load-csv-fn
-  'ai.obney.orc.ontology.sheets.csv-ontology/prepare-entity-context-fn #'logic/prepare-entity-context-fn
-  'ai.obney.orc.ontology.sheets.csv-ontology/prepare-hierarchy-context-fn #'logic/prepare-hierarchy-context-fn
-  'ai.obney.orc.ontology.sheets.csv-ontology/prepare-mapping-validation-fn #'logic/prepare-mapping-validation-fn
-  'ai.obney.orc.ontology.sheets.csv-ontology/prepare-relationship-context-fn #'logic/prepare-relationship-context-fn
-  'ai.obney.orc.ontology.sheets.csv-ontology/prepare-validation-context-fn #'logic/prepare-validation-context-fn
-  'ai.obney.orc.ontology.sheets.csv-ontology/serialize-to-owl-fn #'logic/csv-ontology-serialize-to-owl-fn
-  'ai.obney.orc.ontology.sheets.json-ontology/build-abox-fn #'logic/json-ontology-build-abox-fn
-  'ai.obney.orc.ontology.sheets.json-ontology/build-tbox-fn #'logic/json-ontology-build-tbox-fn
-  'ai.obney.orc.ontology.sheets.json-ontology/deduplicate-concepts-fn #'logic/json-ontology-deduplicate-concepts-fn
-  'ai.obney.orc.ontology.sheets.json-ontology/extract-concepts-from-analysis-fn #'logic/extract-concepts-from-analysis-fn
-  'ai.obney.orc.ontology.sheets.json-ontology/parse-json-fn #'logic/parse-json-fn
-  'ai.obney.orc.ontology.sheets.json-ontology/serialize-to-owl-fn #'logic/json-ontology-serialize-to-owl-fn
-  'ai.obney.orc.ontology.sheets.ontology-exploration/apply-auto-fixes-fn #'logic/apply-auto-fixes-fn
-  'ai.obney.orc.ontology.sheets.ontology-exploration/build-taxonomy-fn #'logic/build-taxonomy-fn
-  'ai.obney.orc.ontology.sheets.ontology-exploration/deduplicate-concepts-fn #'logic/ontology-exploration-deduplicate-concepts-fn
-  'ai.obney.orc.ontology.sheets.ontology-exploration/extract-labels-fn #'logic/extract-labels-fn
-  'ai.obney.orc.ontology.sheets.ontology-exploration/ingest-sources-fn #'logic/ingest-sources-fn
-  'ai.obney.orc.ontology.sheets.ontology-exploration/quality-is-good? #'logic/quality-is-good?
-  'ai.obney.orc.ontology.sheets.ontology-exploration/serialize-to-skos-fn #'logic/serialize-to-skos-fn
-  'ai.obney.orc.ontology.sheets.ontology-exploration/validate-causal-relations-fn #'logic/validate-causal-relations-fn
-  'ai.obney.orc.ontology.sheets.sql-ontology/analyze-schema-fn #'logic/analyze-schema-fn
-  'ai.obney.orc.ontology.sheets.sql-ontology/build-schema-context-fn #'logic/build-schema-context-fn
-  'ai.obney.orc.ontology.sheets.sql-ontology/build-sql-tbox-fn #'logic/build-sql-tbox-fn
-  'ai.obney.orc.ontology.sheets.sql-ontology/collect-table-entities-fn #'logic/collect-table-entities-fn
-  'ai.obney.orc.ontology.sheets.sql-ontology/compute-sql-statistics-fn #'logic/compute-sql-statistics-fn
-  'ai.obney.orc.ontology.sheets.sql-ontology/connect-to-database-fn #'logic/connect-to-database-fn
-  'ai.obney.orc.ontology.sheets.sql-ontology/extract-sample-instances-fn #'logic/extract-sample-instances-fn
-  'ai.obney.orc.ontology.sheets.sql-ontology/parse-table-entities-fn #'logic/parse-table-entities-fn
-  'ai.obney.orc.ontology.sheets.sql-ontology/prepare-table-context-fn #'logic/prepare-table-context-fn
-  'ai.obney.orc.ontology.sheets.sql-ontology/serialize-sql-to-owl-fn #'logic/serialize-sql-to-owl-fn})
+  'ai.obney.orc.ontology.core.rule-extraction/load-episodes-for-extraction #'queries/load-episodes-for-extraction})
