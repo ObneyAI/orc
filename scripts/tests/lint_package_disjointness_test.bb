@@ -19,13 +19,24 @@
   (write-deps! root "components/colbert-service" colbert-deps)
   (write-deps! root "components/orc-service" {'orc/integrations {:local/root "../integrations"}})
   (write-deps! root "projects/orc-colbert" {'orc/colbert-service {:local/root "../../components/colbert-service"}})
-  (write-deps! root "projects/orc-service" {'orc/orc-service {:local/root "../../components/orc-service"}})
   (write-deps! root "projects/orc" {'orc/colbert-service {:local/root "../../components/colbert-service"}
-                                    'orc/orc-service {:local/root "../../components/orc-service"}}))
+                                    'orc/ontology-service {:local/root "../../components/ontology-service"}
+                                    'orc/orc-service {:local/root "../../components/orc-service"}})
+  (write-deps! root "projects/orc-service" {'orc/orc-service {:local/root "../../components/orc-service"}}))
 
 (defn- with-workspace [colbert-deps f]
   (let [root (fs/create-temp-dir {:prefix "aa-package-lint-"})]
     (try (workspace root colbert-deps) (f root) (finally (fs/delete-tree root)))))
+
+(deftest add-on-components-are-derived-from-the-project-deps
+  (with-workspace {}
+    (fn [root]
+      (is (= #{"colbert-service" "ontology-service"}
+             (lint/add-on-components (str root))))))
+  (is (= #{"colbert-service" "evaluation-service" "file-store-local" "file-store-s3"
+           "gepa-service" "mcp-sheet-builder" "ontology-service"}
+         (lint/add-on-components "."))
+      "the real workspace derives exactly today's seven add-on components"))
 
 (deftest disjoint-add-on-passes
   (with-workspace {}

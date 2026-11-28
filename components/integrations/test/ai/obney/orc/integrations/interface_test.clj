@@ -2,7 +2,17 @@
   (:require [ai.obney.orc.integrations.interface :as integrations]
             [clojure.test :refer [deftest is testing]]))
 
+(def ^:private fake-provider-ns 'ai.obney.orc.integrations.fake-provider.interface)
+
+(defn- unload-fake-provider!
+  "Forget the fake provider namespace entirely (the namespace and its record in
+   `*loaded-libs*`), so the test can be run again in the same JVM."
+  []
+  (remove-ns fake-provider-ns)
+  (dosync (alter @#'clojure.core/*loaded-libs* disj fake-provider-ns)))
+
 (deftest declared-capabilities-register-on-first-use
+  (unload-fake-provider!)
   (with-redefs [integrations/providers {:fake 'ai.obney.orc.integrations.fake-provider.interface}
                 integrations/bindings (atom {})]
     (testing "an operation the provider declares resolves to its Var, loading the provider on first use"

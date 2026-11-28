@@ -25,12 +25,6 @@
   "Packages that must stay disjoint from every non-aggregate package."
   #{"orc-colbert"})
 
-(def add-on-components
-  "Components an application adds next to the engine package; none may link
-   another ORC brick in `:deps`."
-  #{"colbert-service" "evaluation-service" "file-store-local" "file-store-s3"
-    "gepa-service" "mcp-sheet-builder" "ontology-service"})
-
 (def aggregate-packages
   "Packages that deliberately contain every brick; users pick one of these
    instead of combining packages."
@@ -51,6 +45,19 @@
   (let [parent (some-> (fs/parent dir) fs/file-name str)]
     (when (contains? #{"components" "bases"} parent)
       (str parent "/" (fs/file-name dir)))))
+
+(defn- component-names
+  "Names of the `components/*` bricks that `dir`'s deps.edn `:deps` link by `:local/root`."
+  [dir]
+  (into #{} (keep #(some-> (brick-name %) (str/replace-first "components/" ""))) (local-roots dir)))
+
+(defn add-on-components
+  "Components an application adds next to the engine package: those the
+   aggregate `projects/orc` links in `:deps` that `projects/orc-service` does
+   not. None may link another ORC brick in `:deps`."
+  [root]
+  (set/difference (component-names (fs/path root "projects" "orc"))
+                  (component-names (fs/path root "projects" "orc-service"))))
 
 (defn closure
   "Names of the ORC bricks reachable from `dir` through `:local/root` `:deps`."
@@ -89,7 +96,7 @@
 (defn link-violations
   "Vector of {:component :links} for add-on components with `:local/root` in `:deps`."
   [root]
-  (vec (for [component (sort add-on-components)
+  (vec (for [component (sort (add-on-components root))
              :let [dir (fs/path root "components" component)]
              :when (fs/directory? dir)
              :let [links (sort (keep brick-name (local-roots dir)))]
