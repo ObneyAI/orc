@@ -267,7 +267,7 @@ contract PerformanceMonitoring {
 }
 
 contract EvaluationAttachmentResolver {
-    effective_judges: (node: OrcNode, completion_kind: String?, living_description_enabled: Boolean) -> List<Judge>
+    effective_judges: (node: OrcNode, completion_kind: String?, learning_judges_enabled: Boolean) -> List<Judge>
 
     @invariant ExplicitAttachmentWins
         -- An explicit node attachment, including an empty attachment, overrides
@@ -275,12 +275,15 @@ contract EvaluationAttachmentResolver {
 
     @invariant OptInDefaults
         -- With no explicit attachment, the five default judges apply only to
-        -- repl-researcher nodes when Living Descriptions are enabled.
+        -- repl-researcher nodes when the evaluation service's learning-judge
+        -- switch is on. The switch is off by default and belongs to the
+        -- evaluation service, its only reader. History recorded under the
+        -- earlier ontology-owned switch name replays to the same state.
 
     @invariant AttachmentIsMonitoring
         -- An explicitly attached judge always assesses the completions of the
-        -- node it is attached to, whether or not Living Descriptions are
-        -- enabled. Any node may carry judges: leaves, researchers, composites,
+        -- node it is attached to, whether or not the learning-judge switch is
+        -- on. Any node may carry judges: leaves, researchers, composites,
         -- delegates and the root.
 
     @invariant PublishedRunsAreJudgedAsTheirSourceNode
