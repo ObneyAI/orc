@@ -13,7 +13,7 @@ _Avoid_: serializable value, plain data
 ### Model requests
 
 **Request mode**:
-How a model leaf asks for its structured answer: marker mode (field markers in the prompt, parsed from text) or function mode (a single structured function call).
+How a model leaf asks for its structured answer: strict mode (a JSON schema the provider enforces), function mode (a single structured function call) or marker mode (field markers in the prompt, parsed from text).
 _Avoid_: transport, protocol
 
 **Input field**:

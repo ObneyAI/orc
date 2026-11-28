@@ -584,6 +584,22 @@ contract LeafExecutor {
         -- Admission refused for incomplete durable budget history is classified
         -- as budget_history_unavailable before any provider invocation; it never
         -- invents provider response evidence or reports ordinary cap exhaustion.
+
+    @invariant RequestModeFollowsCapability
+        -- A model leaf or researcher request that names no request mode uses
+        -- strict mode when its provider supports strict structured output and
+        -- its declared contract compiles within that provider's limits, and
+        -- marker mode otherwise. The mode is chosen before the request is sent
+        -- and recorded with it; a failed request is never retried in another
+        -- mode. An explicitly configured request mode always applies. The
+        -- request's instructions describe field values and never prescribe a
+        -- framing that contradicts its request mode.
+
+    @invariant LengthTruncatedRepliesAreExplained
+        -- A reply that ends at the provider's length limit before any declared
+        -- output field is produced fails as a truncated reply, with the limit
+        -- and any reported hidden-reasoning usage in its evidence. It is never
+        -- reported as missing output or missing code.
 }
 
 contract ProviderAttemptObservation {
@@ -718,6 +734,12 @@ contract DelegationBoundary {
         -- Parent values reach the child's inputs by name. Two distinct parent
         -- keys that would supply the same child input are rejected when the
         -- workflow is built, never silently collapsed into one.
+
+    @invariant DelegateOutputsSatisfyParentContract
+        -- A value a delegated child hands back is written to the parent only
+        -- when it satisfies the parent's declared contract for that key. A value
+        -- that does not fails the delegate execution with the same rejected-write
+        -- evidence as any other node, and is never stored in the parent.
 
     @invariant ExecutionFamilyIsQueryable
         -- Every node execution beneath an execution, including the executions
@@ -1241,7 +1263,7 @@ enum ExecutionStatus {
 }
 
 enum NodeExecutionStatus {
-    running | success | failure | partial | timeout | blocked
+    running | success | failure | partial | timeout | blocked | cancelled
 }
 
 enum DelegateInvocationStatus { running | success | failure | timeout | cancelled }
@@ -2610,6 +2632,13 @@ surface WorkflowExecutionAccess {
         -- that started but did not complete is identified as the active timed-out
         -- node together with its provider attempt, node attempt, configured
         -- limits, execution budget state, and preceding durable frontier.
+
+    @guarantee CancelledExecutionEvidence
+        -- A cancelled execution publishes one trace with status cancelled. It
+        -- preserves every durable node start and completion, and a durable node
+        -- that started but did not complete is identified as cancelled at the
+        -- cancellation instant with the cancellation reason and its attempt
+        -- evidence. A timeout remains a timeout, not a cancellation.
 
     @guarantee ActualExecutionTiming
         -- Every terminal execution preserves the durable instant at which it
