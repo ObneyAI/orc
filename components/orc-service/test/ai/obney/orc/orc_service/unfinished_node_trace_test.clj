@@ -299,3 +299,47 @@
             "the timeout publisher lost the creation claim")
         (is (= 1 (count (traced-events ctx tick-id))))
         (assert-provider-evidence (trace-of ctx tick-id))))))
+
+(deftest a-cut-off-node-reports-the-budget-left-at-the-cut-off
+  (testing "an ordinary timeout leaves nothing: the remainder is exactly deadline minus the terminal instant, floored at 0"
+    (h/with-async-test-context [ctx {:context {:llm-provider :test}}]
+      (let [wf (llm-workflow! ctx)
+            result (with-redefs [llm/predict hanging-provider]
+                     (sheet/execute ctx wf {:question "why"} :timeout-ms 1500))
+            tick-id (:trace-id result)]
+        (is (h/settle-until! #(some? (trace-of ctx tick-id)) :timeout-ms 5000))
+        (let [trace (trace-of ctx tick-id)
+              node (node-trace-named trace "ask")]
+          (is (= 0 (:execution-budget-remaining-ms node)))
+          (is (<= (:provider-timeout-ms node) 1500)
+              "the starting allowance is unchanged")))))
+  (testing "a cut-off before the deadline reports the positive remainder"
+    (h/with-async-test-context [ctx {:context {:llm-provider :test}}]
+      (let [wf (llm-workflow! ctx)
+            in-flight? (promise)
+            runner (future
+                     (with-redefs [llm/predict (fn [& args]
+                                                 (deliver in-flight? true)
+                                                 (apply hanging-provider args))]
+                       (sheet/execute ctx wf {:question "why"} :timeout-ms 60000)))
+            _ (is (some? (deref in-flight? 10000 nil)))
+            started (first (filter #(= :sheet/tree-tick-started (:event/type %))
+                                   (h/read-all-events ctx)))
+            tick-id (:tick-id started)
+            attempt (first (vals (logic/attempts-for-tick tick-id)))
+            deadline (:execution-deadline-ms attempt)
+            _ (is (pos-int? deadline))
+            _ (commands/expire-run! ctx (:sheet-id started) tick-id {} 800
+                                    {:grace-ms 0 :seam :test})]
+        (is (h/settle-until! #(some? (trace-of ctx tick-id)) :timeout-ms 5000))
+        (let [trace (trace-of ctx tick-id)
+              node (node-trace-named trace "ask")
+              terminal-ms (logic/timestamp-ms (:completed-at trace))
+              remaining (:execution-budget-remaining-ms node)]
+          (is (= :timeout (:status node)))
+          (is (pos? remaining))
+          (is (= (- deadline terminal-ms) remaining)
+              "exactly deadline minus the terminal instant")
+          (is (> (:provider-timeout-ms node) remaining)
+              "the starting allowance is larger than what was left"))
+        (future-cancel runner)))))

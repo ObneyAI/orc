@@ -983,6 +983,10 @@
                               timed-out? (assoc :completed-at (str completed-at)
                                                 :error timeout-error)
                               attempt (merge (dissoc attempt :node-id :exec-context))
+                              (some? (:execution-deadline-ms attempt))
+                              (assoc :execution-budget-remaining-ms
+                                     (max 0 (- (long (:execution-deadline-ms attempt))
+                                               (logic/timestamp-ms completed-at))))
                               (and timed-out? (nil? attempt))
                               (assoc :node-attempt 1
                                      :max-node-attempts (or (get-in node [:retry :max-attempts]) 1)
