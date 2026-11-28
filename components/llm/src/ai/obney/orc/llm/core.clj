@@ -35,6 +35,7 @@
                   :prompt-cache?
                   :generic-tool-description?
                   :output-mode
+                  :streaming?
                   :on-chunk
                   :debounce-ms
                   :timeout-ms)
@@ -705,27 +706,40 @@
        (and (integer? http-status) (<= 100 http-status 599))
        (assoc :http-status http-status)))))
 
+(def ^:private strict-mode-hint-types
+  #{:litellm/model-not-found :litellm/invalid-request})
+
 (defn- call-failure
   "The failure of one provider invocation. A provider that was never configured
    is its own kind, so a caller can say how to configure one; every other
-   failure of the call is a transport failure."
-  [provider ^Exception e]
+   failure of the call is a transport failure. A strict request that the
+   provider layer reports as an unknown model or an invalid request names the
+   marker override, because the pinned provider layer drops the response body
+   that would say which of the two it was."
+  [provider ^Exception e & [request-mode]]
   (let [evidence {:provider (provider-name provider)}]
     (if (provider-not-configured? e)
-      (structured-failure (str "LLM provider is not configured; register it, "
-                               "or declare a model the runtime can reach")
+      (structured-failure "LLM provider is not configured; register it, or declare a model the runtime can reach"
                           :provider-not-configured evidence)
-      (let [{:keys [type http-status] :as transport} (transport-evidence e)]
+      (let [{:keys [type http-status] :as transport} (transport-evidence e)
+            strict-hint? (and (= :json-schema request-mode)
+                              (contains? strict-mode-hint-types type))]
         (structured-failure
          (str "LLM provider call failed"
               (when type (str " [" (name type) "]"))
-              (when http-status (str " (HTTP " http-status ")")))
+              (when http-status (str " (HTTP " http-status ")"))
+              (when strict-hint?
+                (str " in strict mode. If this model has no provider endpoint that supports strict structured"
+                     " replies, or the provider rejects this output contract, set :output-mode :marker"
+                     " for this node or provider.")))
          :transport-failure
-         (cond-> evidence transport (assoc :transport transport)))))))
+         (cond-> evidence
+           transport (assoc :transport transport)
+           strict-hint? (assoc :request-mode request-mode)))))))
 
 (defn- selected-output-mode [provider options]
   (let [mode (or (:output-mode options) (:output-mode (router/get-config provider)))]
-    (when-not (contains? #{nil :json-schema :function-calling} mode)
+    (when-not (contains? #{nil :marker :json-schema :function-calling} mode)
       (throw (structured-failure "Unsupported output mode"
                                  :schema-validation-failed {:provider (provider-name provider)})))
     mode))
@@ -1162,6 +1176,41 @@
           (:with-provider-evidence? options) (assoc :provider-evidence evidence))
         outputs))))
 
+(defn- strict-contract
+  "The compiled strict contract, or nil when this provider or contract cannot
+   use strict mode. Used only to choose a default; a mode the caller named is
+   compiled directly and its rejection is reported."
+  [provider spec options]
+  (try
+    (when (= :openrouter (:provider (router/get-config provider)))
+      (compile-strict-output provider spec options))
+    (catch Exception _ nil)))
+
+(def ^:dynamic *strict-by-default?*
+  "Whether a request that names no mode uses strict mode when it can. ADR 0010
+   makes this true; tests bind it to exercise the default."
+  false)
+
+(defn- resolve-request-mode
+  "Choose the request mode once, before the request is sent. A mode named on the
+   request or the provider wins, including :marker; so does an explicit
+   :use-function-calling?. With none named, a caller that streams fields keeps
+   marker mode, and every other request uses strict mode when the provider is
+   OpenRouter and the contract compiles, marker mode otherwise.
+   Returns {:mode :json-schema|:function-calling|:function|:marker
+            :source :explicit|:default :compiled _}."
+  [provider spec options]
+  (let [named (selected-output-mode provider options)]
+    (cond
+      (= :marker named) {:mode :marker :source :explicit}
+      named {:mode named :source :explicit}
+      (contains? options :use-function-calling?)
+      {:mode (if (:use-function-calling? options) :function :marker) :source :explicit}
+      (:streaming? options) {:mode :marker :source :default}
+      :else (if-let [compiled (when *strict-by-default?* (strict-contract provider spec options))]
+              {:mode :json-schema :source :default :compiled compiled}
+              {:mode :marker :source :default}))))
+
 (defn- predict-chat
   "Perform one structured provider invocation.
 
@@ -1175,17 +1224,12 @@
         inputs (if validate? (sio/validate-inputs (:inputs spec) inputs) inputs)
         view (prepare-request-inputs (:inputs spec) inputs)
         request-spec (assoc spec :inputs (:inputs view))
-        mode (selected-output-mode provider options)
+        {:keys [mode] default-compiled :compiled} (resolve-request-mode provider spec options)
         strict? (= :json-schema mode)
         paired-function? (= :function-calling mode)
-        compiled (cond strict? (compile-strict-output provider spec options)
+        compiled (cond strict? (or default-compiled (compile-strict-output provider spec options))
                        paired-function? (compile-function-output provider spec options))
-        function-calling?
-        (and (not strict?) (or paired-function? (if (contains? options :use-function-calling?)
-          (:use-function-calling? options)
-          (try
-            (router/supports-function-calling? provider)
-            (catch Exception _ false)))))
+        function-calling? (= :function mode)
         response (try
                    (router/completion
                     provider
@@ -1194,7 +1238,7 @@
                           function-calling? (function-request request-spec (:values view) options)
                           :else (marker-request request-spec (:values view) options)))
                    (catch Exception e
-                     (throw (call-failure provider e))))
+                     (throw (call-failure provider e mode))))
         evidence (provider-evidence provider response)
         observations (provider-observations provider response)]
     (try
@@ -1306,18 +1350,23 @@
       (throw (structured-failure "LLM provider is not configured"
                                  :provider-not-configured
                                  {:provider (provider-name selected)})))
-    (let [output-mode (when-not route (selected-output-mode selected resolved-options))]
+    (let [{:keys [mode compiled source]} (when-not route (resolve-request-mode selected spec resolved-options))
+          output-mode (when (contains? #{:json-schema :function-calling} mode) mode)
+          options (case mode
+                    :json-schema (assoc resolved-options :output-mode :json-schema)
+                    :marker (-> resolved-options (dissoc :output-mode) (assoc :use-function-calling? false))
+                    resolved-options)]
       (if route
         (when (some #(nil? (output-kind (:spec %))) (:outputs spec))
           (throw (structured-failure "Decision provider cannot satisfy the output contract"
                                      :schema-validation-failed
                                      {:provider (provider-name selected)})))
-        (case output-mode
-          :json-schema (compile-strict-output selected spec resolved-options)
+        (case mode
+          :json-schema (or compiled (compile-strict-output selected spec resolved-options))
           :function-calling (compile-function-output selected spec resolved-options)
           nil))
-      {:provider selected :model (or (:model resolved-options) (:model config))
-       :protocol (if route :decision :chat) :output-mode output-mode :options resolved-options})))
+      {:provider selected :model (or (:model options) (:model config))
+       :protocol (if route :decision :chat) :output-mode output-mode :mode-source source :options options})))
 
 (defn predict
   "Perform one structured provider invocation.
