@@ -2337,15 +2337,15 @@
    :node-id node-id
    :judges (vec judges)})
 
-(defn make-set-node-context-command
-  "Create a set-node-context command for self-learning injection."
-  [sheet-id node-id context]
-  {:command/name :sheet/set-node-context
-   :command/id (random-uuid)
-   :command/timestamp (time/now)
-   :sheet-id sheet-id
-   :node-id node-id
-   :context context})
+(defn strip-runtime-keys
+  "Remove the internal runtime keys from an authored node definition and its
+   children, so that authors cannot set runtime state.
+
+   `:orc.runtime/classification` is written only by the researcher wedge
+   (R-Inject); it is never part of a workflow definition."
+  [node]
+  (cond-> (dissoc node :orc.runtime/classification)
+    (seq (:children node)) (update :children #(mapv strip-runtime-keys %))))
 
 (defn make-declare-key-command
   "Create a declare-key command with a Malli schema."
@@ -4183,7 +4183,7 @@
           (= :repl-researcher (:type node))
           (merge (select-keys node [:instruction :reads :writes :model :options :rlm
                                     :mcp-tools :browser-tools :tool-contracts :tool-caller-fn
-                                    :max-iterations :context :judges]))
+                                    :max-iterations :judges]))
           (= :parallel (:type node))
           (merge {:success-policy (or (:success-policy node) :all)
                   :failure-policy (or (:failure-policy node) :any)})
@@ -4640,15 +4640,9 @@
      :writes - Vector of blackboard keys to write (e.g., [:result])
      :retry - {:max-attempts n :backoff-ms [100 500]}
      :judges - Vector of judge names (defined in sheet/judges)
-     :context - Ontology context injection config:
-                {:problem-type \"problem:Classification\"
-                 :include-patterns true
-                 :include-failures true
-                 :tree-id uuid  ;; for self-learning
-                 :self-learning? true}
      :options - Executor options passed through to ORC LLM for this node"
-  [name & {:keys [model instruction reads writes retry judges context options provider fallback-models fallback-policy] :as config}]
-  (validate-model-config-keys! config #{:model :instruction :reads :writes :retry :judges :context :options :provider :fallback-models :fallback-policy})
+  [name & {:keys [model instruction reads writes retry judges options provider fallback-models fallback-policy] :as config}]
+  (validate-model-config-keys! config #{:model :instruction :reads :writes :retry :judges :options :provider :fallback-models :fallback-policy})
   (validate-config!
    (merge (select-keys config [:provider :fallback-models :fallback-policy])
          (cond-> {:node-type :leaf
@@ -4660,7 +4654,6 @@
            :writes (vec writes)}
     retry (assoc :retry retry)
     judges (assoc :judges (vec judges))
-    context (assoc :context context)
     options (assoc :options options)))))
 
 (defn llm-decision
@@ -4869,8 +4862,8 @@
      - (final! {:key value}) - Capture validated output
      - (get-input :key) - Load full input value
      - inputs - Preview map (metadata only)"
-  [name & {:keys [model instruction reads writes mcp-tools tool-contracts tool-caller-fn browser-tools max-iterations rlm judges context options provider fallback-models fallback-policy timeout-ms] :as config}]
-  (validate-model-config-keys! config #{:model :instruction :reads :writes :mcp-tools :tool-contracts :tool-caller-fn :browser-tools :max-iterations :rlm :judges :context :options :provider :fallback-models :fallback-policy :timeout-ms})
+  [name & {:keys [model instruction reads writes mcp-tools tool-contracts tool-caller-fn browser-tools max-iterations rlm judges options provider fallback-models fallback-policy timeout-ms] :as config}]
+  (validate-model-config-keys! config #{:model :instruction :reads :writes :mcp-tools :tool-contracts :tool-caller-fn :browser-tools :max-iterations :rlm :judges :options :provider :fallback-models :fallback-policy :timeout-ms})
   (when (and (some? timeout-ms) (not (pos-int? timeout-ms)))
     (throw (ex-info "Researcher :timeout-ms must be a positive integer"
                     {:timeout-ms timeout-ms})))
@@ -4890,7 +4883,6 @@
     judges (assoc :judges (vec judges))
     tool-contracts (assoc :tool-contracts tool-contracts)
     tool-caller-fn (assoc :tool-caller-fn tool-caller-fn)
-    context (assoc :context context)
     options (assoc :options options)))))
 
 (defn delegate
@@ -5249,7 +5241,6 @@
                    (seq (:reads node)) (assoc :reads (:reads node))
                    (seq (:writes node)) (assoc :writes (:writes node))
                    (:retry node) (assoc :retry (:retry node))
-                   (:context node) (assoc :context (:context node))
                    (= :decision (:executor node))
                    (merge (cond-> {}
                             (:options-from node) (assoc :options-from (:options-from node))
@@ -5291,7 +5282,6 @@
                    (:max-iterations node) (assoc :max-iterations (:max-iterations node))
                    (some? (:timeout-ms node)) (assoc :timeout-ms (:timeout-ms node))
                    (some? (:rlm node)) (assoc :rlm (:rlm node))
-                   (:context node) (assoc :context (:context node))
                    (:options node) (assoc :options (:options node))))
           (= :delegate (:type node))
           (merge (cond-> {}
@@ -5457,9 +5447,8 @@
                 :timeout-ms (:timeout-ms node)
                 :rlm (:rlm node)
                 :judges (:judges node)
-                :context (:context node)
                 :options (:options node)}
-               #{:rlm :context :fallback-models :options})]
+               #{:rlm :fallback-models :options})]
     (if (empty? opts)
       (list (dsl-sym 'repl-researcher) (:name node))
       (apply list (dsl-sym 'repl-researcher) (:name node) opts))))
@@ -6893,8 +6882,8 @@
   (assoc-in state [(:node-id event) :instruction] (:instruction event)))
 
 (defmethod nodes* :sheet/node-context-set
-  [state event]
-  (assoc-in state [(:node-id event) :context] (:context event)))
+  [state _event]
+  state)
 
 (defmethod nodes* :sheet/node-io-set
   [state event]
@@ -8995,8 +8984,7 @@
                                                (:max-ticks snapshot-node))
                        :inherit-ontology? (if (contains? snapshot-node :inherit-ontology?)
                                             (:inherit-ontology? snapshot-node)
-                                            true)
-                       :context (:context snapshot-node)})
+                                            true)})
           child-records (mapcat (fn [i child]
                                   (parse-snapshot-nodes child node-id i (str path "/" i)))
                                 (range)
@@ -10693,49 +10681,6 @@
          "); design for that domain under the parent's shape, do NOT mint a "
          "structural child yourself.\n")
     (str "  - SPECIALIZE — mint a CHILD of the nearest reference (`mint-behavior!` with `:parent <that behavior-id>`) when the top hit is a BROAD shape rather than an exact fit; the child keeps the proven shape, pins your domain, and accrues evidence under the parent. This is the RECOMMENDED move when a match cleared threshold only on shape.\n")))
-
-(defn- apply-ontology-context
-  "If node has :context parameter, inject ontology context into instruction.
-
-   The :context parameter can include:
-   - :problem-type - Problem URI for context lookup
-   - :include-patterns - Include success patterns
-   - :include-failures - Include failure patterns
-   - :tree-id - Enable self-learning mode
-   - :self-learning? - Enable self-learning context
-
-   This requires the ontology component to be available in the context."
-  [node context]
-  (let [ctx-config (:context node)]
-    (if (and ctx-config (:instruction node))
-      (try
-        (let [ontology-ns (integrations/capability :ontology :build-ontology-context)
-              format-fn (integrations/capability :ontology :format-context-for-llm)]
-          (if (and ontology-ns format-fn)
-            (let [
-                  tree-id (or (:tree-id ctx-config)
-                              (when (:self-learning? ctx-config) (:sheet-id context)))
-                  ontology-ctx (ontology-ns context
-                                            (cond-> {:problem-type (:problem-type ctx-config)}
-                                              tree-id (assoc :tree-id tree-id)
-                                              (:self-learning? ctx-config) (assoc :self-learning? true)))
-                  formatted (format-fn ontology-ctx
-                                       {:include (cond-> #{}
-                                                   (:include-patterns ctx-config) (conj :patterns)
-                                                   (:include-failures ctx-config) (conj :failures))
-                                        :max-items 5})]
-              (if (and formatted (not (str/blank? formatted)))
-                (update node :instruction
-                        (fn [inst]
-                          (str "## Ontology Context\n\n"
-                               formatted
-                               "\n\n---\n\n"
-                               inst)))
-                node))
-            node))
-        (catch Exception _e
-          node))
-      node)))
 
 (defn make-bb-write-event
   "Create a tick-scoped blackboard write event (isolated per execution).

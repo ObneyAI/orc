@@ -8,7 +8,7 @@
      (1) classify-task / classify-behaviors return :outcome :uncertain.
      (2) NO :ontology/task-classified event lands (no assign-task-class
          dispatched → no fresh-mint, no class creation/accrual).
-     (3) the node :context is STILL set with the rerank-fallback? caution.
+     (3) the node classification is STILL set with the rerank-fallback? caution.
 
    Detect-and-defer (ADR 0015): :uncertain creates/captures NOTHING.
 
@@ -88,13 +88,13 @@
                      " (for THIS node:" (count this-node-events) ")")
             (println "  >>> NO new assign-task-class event for this node? ="
                      (zero? (count this-node-events)) " <<<")
-            (println "  node :context set? =" (some? (:context result-node)))
+            (println "  node classification set? =" (some? (:orc.runtime/classification result-node)))
             (println "  context structural :rerank-fallback? caution ="
-                     (get-in result-node [:context :r05-classifier :structural :rerank-fallback?]))
+                     (get-in result-node [:orc.runtime/classification :r05-classifier :structural :rerank-fallback?]))
             (println "  context behavioral :rerank-fallback? caution ="
-                     (get-in result-node [:context :r05-classifier :behavioral :rerank-fallback?]))
+                     (get-in result-node [:orc.runtime/classification :r05-classifier :behavioral :rerank-fallback?]))
             (let [pass (and (zero? (count this-node-events))
-                            (some? (:context result-node)))]
+                            (some? (:orc.runtime/classification result-node)))]
               (println "\n=== PROBE VERDICT:" (if pass "PASS — uncertain deferred, NOTHING created, caution surfaced"
                                                   "FAIL — uncertainty still created/assigned") "==="))))))
     (catch Throwable t

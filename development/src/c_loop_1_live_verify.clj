@@ -77,7 +77,7 @@
                     :type :repl-researcher
                     :name "synthetic-prepend-probe"
                     :instruction "(synthetic — exercises the read path only)"
-                    :context {:tree-id target-id
+                    :orc.runtime/classification {:tree-id target-id
                               :r05-classifier
                               {:structural
                                {:assigned-tree-id target-id

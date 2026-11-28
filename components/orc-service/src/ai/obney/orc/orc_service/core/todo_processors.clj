@@ -5216,28 +5216,27 @@
 
 (defn maybe-auto-classify-and-set-context
   "C-2c-2: when the node is an :rlm repl-researcher with
-   :auto-classify? true and no :context already set, run the classifier
-   and inject the resulting :tree-id into the node's :context.
+   :auto-classify? true, run the classifier and store the result on the
+   node under the internal runtime key :orc.runtime/classification.
 
    Behavior:
-     - :context already set on node      → no-op, return node
      - :auto-classify? false or absent   → no-op, return node
      - else                              → call classify-task, dispatch
                                             :ontology/assign-task-class
-                                            command, set :context
+                                            command, set
+                                            :orc.runtime/classification
 
    Context map must carry :sheet-id and :tick-id so the emitted event
    carries the provenance triple needed for downstream auditing.
 
-   Returns the (possibly :context-modified) node map. Side effect: when
+   Returns the (possibly classified) node map. Side effect: when
    the classifier runs, an :ontology/task-classified event lands in the
    store via the dispatched command."
   [node context]
   (let [rlm-config (:rlm node)
         rlm-map? (map? rlm-config)
-        auto? (and rlm-map? (true? (:auto-classify? rlm-config)))
-        already-set? (some? (:context node))]
-    (if (or already-set? (not auto?))
+        auto? (and rlm-map? (true? (:auto-classify? rlm-config)))]
+    (if-not auto?
       node
       (let [threshold (or (:auto-classify-threshold rlm-config) 0.7)
             behavioral-threshold (or (:auto-classify-behavioral-threshold rlm-config)
@@ -5431,7 +5430,7 @@
               (println (format "[DEBUG RLM] node '%s' CONVERGENCE-CAPTURE recorded signature claim for :tree-class %s"
                                (or (:name node) (str (:id node)))
                                (:assigned-tree-id result))))))
-        (assoc node :context
+        (assoc node :orc.runtime/classification
                {:tree-id (:assigned-tree-id result)
                 :r05-classifier
                 {:structural
@@ -5517,10 +5516,11 @@
 
 (defn apply-r05-classifier-context
   "R-Inject: prepend R05's classifier output to the node's :instruction
-   when the wedge has stashed a :r05-classifier payload on :context.
+   when the wedge has stashed a :r05-classifier payload under the internal
+   runtime key :orc.runtime/classification.
 
-   When :r05-classifier is absent (node not auto-classified or :context
-   set manually), returns the node unchanged. Otherwise prepends a
+   When :r05-classifier is absent (node not auto-classified), returns the
+   node unchanged. Otherwise prepends a
    principle-shaped block — structural pattern + behavioral top-3 with
    reasoning + seed :summary guidance — so the model designing the tree
    in Phase 1 sees the corpus's actual examples.
@@ -5532,7 +5532,7 @@
    Pure transformation; the only effect is reading description bodies
    for behavioral seeds via ontology/get-description (3 reads max)."
   [node ctx]
-  (let [payload (get-in node [:context :r05-classifier])]
+  (let [payload (get-in node [:orc.runtime/classification :r05-classifier])]
     (if-not payload
       node
       (let [structural (:structural payload)
@@ -6185,8 +6185,7 @@
                   auto-classification-required?
                   (and (map? (:rlm base-node))
                        (true? (get-in base-node [:rlm :auto-classify?]))
-                       (nil? carried-classification-context)
-                       (nil? (:context base-node)))
+                       (nil? carried-classification-context))
                   classification-timeout-ms
                   (when (and checkpointed? auto-classification-required?)
                     (long
@@ -6239,7 +6238,7 @@
                       carried-classification-context
                       {:value
                        (-> base-node
-                           (assoc :context carried-classification-context)
+                           (assoc :orc.runtime/classification carried-classification-context)
                            (apply-r05-classifier-context wedge-ctx))}
 
                       (and checkpointed? auto-classification-required?)
@@ -6280,7 +6279,7 @@
                                              (cond-> command
                                                (= :classification-outcome kind)
                                                (assoc :classification-context
-                                                      (:context prepared-node))))))
+                                                      (:orc.runtime/classification prepared-node))))))
                                 commit-result
                                 (cp/process-command
                                  (assoc context :command
@@ -6431,7 +6430,7 @@
                                                              (map? (:rlm base-node))
                                                              (true? (get-in base-node
                                                                             [:rlm :auto-classify?])))
-                                                    (:context node))
+                                                    (:orc.runtime/classification node))
                                                   :researcher-effect-claims
                                                   durable-effect-claims
                                                   :claim-researcher-effect!

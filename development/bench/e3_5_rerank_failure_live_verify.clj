@@ -106,7 +106,7 @@
               node {:id (random-uuid)
                     :name "rerank-fallback-probe"
                     :instruction "ORIGINAL INSTRUCTION BODY (sentinel)."
-                    :context
+                    :orc.runtime/classification
                     {:tree-id (:assigned-tree-id structural)
                      :r05-classifier
                      {:structural {:assigned-tree-id (:assigned-tree-id structural)

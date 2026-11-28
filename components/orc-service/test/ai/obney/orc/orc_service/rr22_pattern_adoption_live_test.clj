@@ -79,6 +79,26 @@
            :evidence-event-count 0
            :claim-set-version (ontology/get-claim-set-version ctx :tree-class class-id)})))
 
+(defn- r05-classifier-payload
+  "The wedge's :r05-classifier envelope, committed with the pre-classified
+   occurrence's :ontology/task-classified event (its :classification-context)
+   so `apply-r05-classifier-context` renders it live at Phase 1 without
+   depending on the (async, non-deterministic) auto-classify pipeline —
+   the same payload shape `r_inject_classifier_context_test`'s `mk-node`
+   uses, now exercised through the real executor instead of a direct unit
+   call."
+  [class-id]
+  {:structural {:assigned-tree-id class-id :confidence 0.95 :was-fresh-mint? false
+                :reasoning "matches the draft-then-summarize shape"
+                :top-candidates [{:content "draft-then-summarize"
+                                   :document-id (str ":tree-class:" class-id)
+                                   :document-metadata {:target-id class-id}
+                                   :fitness-score 0.95
+                                   :reasoning "matches the draft-then-summarize shape"
+                                   :rerank-source :reranker}]
+                :rerank-fallback? false}
+   :behavioral {:behaviors [] :rerank-fallback? false}})
+
 (defn- classify!
   "Pre-classify the campaign's REAL occurrence to `class-id` — reused
    verbatim from `rr20_public_lifecycle_test`, possible because
@@ -91,27 +111,9 @@
            :source-sheet-id source-sheet-id :source-tick-id source-tick-id
            :source-node-id source-node-id :assigned-tree-id class-id
            :confidence 0.95 :top-candidates []
-           :reasoning "rr22-pattern-adoption-live" :was-fresh-mint? false})))
-
-(defn- r05-classifier-payload
-  "The wedge's :r05-classifier envelope, stamped STATICALLY on the node's
-   :context at build time (`sheet/repl-researcher`'s :context option) so
-   `apply-r05-classifier-context` renders it live at Phase 1 without
-   depending on the (async, non-deterministic) auto-classify pipeline —
-   the same static-:context shape `r_inject_classifier_context_test`'s
-   `mk-node` uses, now exercised through the real executor instead of a
-   direct unit call."
-  [class-id]
-  {:structural {:assigned-tree-id class-id :confidence 0.95 :was-fresh-mint? false
-                :reasoning "matches the draft-then-summarize shape"
-                :top-candidates [{:content "draft-then-summarize"
-                                   :document-id (str ":tree-class:" class-id)
-                                   :document-metadata {:target-id class-id}
-                                   :fitness-score 0.95
-                                   :reasoning "matches the draft-then-summarize shape"
-                                   :rerank-source :reranker}]
-                :rerank-fallback? false}
-   :behavioral {:behaviors [] :rerank-fallback? false}})
+           :reasoning "rr22-pattern-adoption-live" :was-fresh-mint? false
+           :classification-context {:tree-id class-id
+                                    :r05-classifier (r05-classifier-payload class-id)}})))
 
 (defn- success-bookend-tree-source [events sheet-id tick-id]
   (some (fn [e] (and (= :sheet/rlm-tree-execution-completed (:event/type e))
@@ -146,11 +148,10 @@
                   :max-iterations 4
                   :rlm {:checkpointed? true
                         :recursive? true
+                        :auto-classify? true
                         :timeouts {:provider-ms 1000
                                    :iteration-ms 5000
-                                   :campaign-ms 30000}}
-                  :context {:tree-id class-id
-                            :r05-classifier (r05-classifier-payload class-id)}))
+                                   :campaign-ms 30000}}))
               sheet-id (sheet/build-workflow! ctx definition)
               researcher-id (:id (first (filter #(= "researcher" (:name %))
                                                 (sheet/get-nodes-for-sheet ctx sheet-id))))

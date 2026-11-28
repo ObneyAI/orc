@@ -13,8 +13,8 @@
 (defn- mk-node [payload]
   {:id (random-uuid) :type :repl-researcher :name "rr22-node"
    :instruction "Summarize the document into :summary."
-   :context {:tree-id (get-in payload [:structural :assigned-tree-id])
-             :r05-classifier payload}})
+   :orc.runtime/classification {:tree-id (get-in payload [:structural :assigned-tree-id])
+                                :r05-classifier payload}})
 
 (defn- payload-for [behavior-id]
   {:structural {:assigned-tree-id (random-uuid) :confidence 0.9 :was-fresh-mint? false

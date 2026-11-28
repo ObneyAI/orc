@@ -28,6 +28,7 @@
   (:require [clojure.edn :as edn]
             [clojure.java.io :as io]
             [clojure.pprint :as pp]
+            [clojure.set :as set]
             [clojure.string :as str]
             [ai.obney.orc.orc-service.core.logic :as logic]
             [ai.obney.orc.orc-service.core.todo-processors :as tp]
@@ -97,6 +98,11 @@
   "Replay one R-Inject golden's `inputs` through the current
    `apply-r05-classifier-context` and return the output map.
 
+   The frozen fixtures record the classifier payload under `:context`, where
+   it lived when they were captured. The replay adapter moves it to the
+   internal runtime key `:orc.runtime/classification` the render now reads;
+   the fixtures themselves are never edited.
+
    inputs:
      :node          {:id :type :name :instruction :context {:r05-classifier ..}}
      :ctx           ctx overrides handed to the render (the holdout arms)
@@ -106,7 +112,8 @@
   (let [table (into {} (map (fn [{:keys [granularity target-id body]}]
                               [[granularity target-id] body]))
                     descriptions)
-        payload (get-in node [:context :r05-classifier])
+        node (set/rename-keys node {:context :orc.runtime/classification})
+        payload (get-in node [:orc.runtime/classification :r05-classifier])
         ctx (or ctx {})]
     (with-redefs [ontology/get-description (fn [_ctx granularity target-id]
                                               (get table [granularity target-id]))]
