@@ -1,0 +1,43 @@
+# Behaviour preservation
+
+The separation moves ORC's graph, search and index work into the library without changing what ORC does. ORC behaviour is identical before and after, except for the decided changes listed below. Any other observed difference is a defect, and the slice that caused it does not land.
+
+## Must stay identical, and the harness that proves it
+
+| Behaviour | Proof | Slice |
+|---|---|---|
+| Assembled Living Descriptions and claim sets, including the exact summary text that R-Inject and the claim-holdout arm parse | E13: replay of frozen fixture logs compared field for field with the frozen old-fold outputs, on both the replay path and the live write path | 21 (freeze), 26, 27, 28 |
+| Claim operations: add, support, contradict, edit, retirement at exhausted support, authored validation, enforcement | The existing claim suites, run unchanged against the learning ontology; E13 | 27, 28 |
+| Stale-decision refusal (claim-set version) | Existing refusal tests; E14 (ORC part) | 27 |
+| Classification outcomes: assignment, deferral, walk-down, domain-family landing, minting and covered-seed protection | Existing classifier and domain-family suites, with fixed reranker fakes; the domain-penalty cell fixtures | 21b, 29, 30 |
+| Domain-family "nearest" ranking | A parity test comparing the old hybrid search with library search at the same settings (decay 0.6, depth 2, minimum similarity 0, default weights) | 21b, 23, 30 |
+| R-Inject rendering for a given classifier payload | Golden prepend snapshots captured before the change, compared byte for byte | 21b, 35 |
+| Harvest: ancestor walk, worked-pattern ranking, harvested mint | Existing harvest suites; harvest-body parity on fixtures | 21b, 30 |
+| Consolidation triggering, budgets and outcomes | Existing consolidation suites, unchanged | 27, 33 |
+| Judges and the learning-judge switch | Existing evaluation suites; legacy switch events replay | 20, 22 |
+| Description search rankings | A ranking-parity test on fixtures (ColBERT companion against the old service) | 21b, 24, 31 |
+| Replay of existing learning history under old event names | E17: identical read models, claim-set versions and compare-and-set outcomes | 21, 22 |
+
+## Decided behaviour changes
+
+Each change below comes from a recorded decision, and each has a proving experiment.
+
+| Change | Decision | Proof |
+|---|---|---|
+| A saved researcher node that set `:context` now auto-classifies. Nothing else about it changes. | D5 | E19 |
+| The description index is per tenant. It was previously shared across tenants, which was a defect. | D11 | E9 |
+| A newly written or minted description is searchable on the next search. Previously it became searchable after a threshold or timer rebuild. | D11 | E15 |
+| A retrieval signal that fails is reported, never dropped silently. ORC's classifier asks for a partial search, so its visible fallback behaviour is preserved and each degraded signal is recorded. | Signal failure | E12 |
+| The tree-profile system, A1 builder, static vocabulary initialisation and dead groups are removed. Nothing in production used them. | D6, D7 | Re-grep record; tests |
+
+## Changes that only appear to change behaviour
+
+**RRF fusion weights now take effect.** The only live hybrid-search caller, domain-family "nearest", passes no weights and so uses the default of 1.0. Its results are unchanged. The callers that did pass weights are dead and are removed (slice 36).
+
+## Library behaviour
+
+These changes are visible to other users of the library and are agreed in Step 0:
+- embeddings move off concepts into a derived index
+- revisions advance once per append
+- unknown keys are rejected
+- import options are added, with the defaults keeping today's behaviour

@@ -1,8 +1,11 @@
 -- allium: 3
 -- ontology.allium
 --
--- ORC owns learning, classification and source-extraction coordination.
--- Graph entities and lifecycle belong to the standalone ontology project.
+-- ORC owns learning and classification. Graph entities, lifecycle, schema,
+-- traversal, search and indexes belong to the standalone ontology library.
+-- ORC stores its learning knowledge in one learning ontology per tenant
+-- through the library's public interface (ADR 0009); its own event names are
+-- grouped by mechanism, and the library owns the ontology namespace (ADR 0010).
 
 use "../target/ontology-spec/ontology.allium" as graph
 
@@ -76,35 +79,6 @@ value SearchResult {
     domain_coverage: DomainCoverage?
     domain_label: String?
     domain_reasoning: String?
-}
-
-value BuildConfiguration {
-    base_uri: String
-    similarity_threshold: Decimal
-    emit_same_as: Boolean
-    include_metadata: Boolean
-}
-
-value SourceSpecification {
-    source_uri: String?
-    source_type: SourceType
-    content: String?
-    namespace: String?
-    metadata: Any
-}
-
-value ResolutionSummary {
-    exact_matches: Integer
-    semantic_matches: Integer
-    unmatched: Integer
-}
-
-contract TextEmbedding {
-    embed: (text: String) -> List<Decimal>
-    embed_batch: (texts: List<String>) -> List<List<Decimal>>
-
-    @invariant ComparableDimensions
-        -- Embeddings compared in one search use the same configured model.
 }
 
 contract SemanticReranking {
@@ -391,44 +365,6 @@ contract TaskClassification {
         -- occurrences is surfaced as before (grill C6).
 }
 
-contract OntologyExtraction {
-    extract: (source: SourceSpecification, context: Any) -> Any
-
-    @invariant SourceAwareExtraction
-        -- CSV, JSON, SQL, RDF, and text retain provenance and use their extractor.
-
-    @invariant GraphContributionBoundary
-        -- Extraction emits neutral concepts, relationships, schema, instances,
-        -- source hashes and opaque producer provenance. Each extracted source
-        -- is imported immediately through the demanded graph contribution
-        -- contract; deterministic RDF parsing and resolution belong to that
-        -- provider. ORC owns retries and build status.
-
-    @invariant ContributionAtomicity
-        -- Each accepted source contribution is atomic. A later source failure
-        -- retains previously accepted contributions; the build is not a single
-        -- graph transaction. A failed source commits no partial contribution.
-        -- Final snapshot export follows all successful or skipped sources.
-
-    @invariant DurableBuildOutcome
-        -- Persist build start before source loading or extraction. Exceptions
-        -- durably fail the running build with a reason. Complete only after
-        -- successful final export; never label a partially failed build complete.
-
-    @invariant CsvDefinitionEnrichmentUsesCurrentEntity
-        -- Every detected CSV entity is enriched using its own identity, source
-        -- columns, observed sample values, related entities and current domain.
-        -- Definition generation follows context preparation for that same entity.
-        -- Collected definitions retain the contributing entity identity and the
-        -- actual generated definition, scope note and external alignments.
-        -- One entity's context or generated values must not substitute for another;
-        -- failed or incomplete enrichment cannot publish a complete aggregate.
-
-    @invariant LearnedArtifactModelProvenance
-        -- Model-derived descriptions and source extractions retain the resolved
-        -- model, trace identity, and usage that produced them.
-}
-
 contract CustomOntologyMutation {
     create_concept: (ontology: graph/Ontology, definition: graph/ConceptDefinition) -> graph/Concept
     agent_vocabulary: (scope: ConceptScope, origin: ConceptOriginKind) -> Any
@@ -466,6 +402,79 @@ contract CustomOntologyMutation {
         -- its own provenance audit; idempotency does not erase retry evidence.
 }
 
+-- ADR 0009: ORC keeps its learning knowledge in the ontology library as a true
+-- ontology. ORC remains the author of every learning rule; the library holds
+-- the knowledge, its schema and its indexes.
+contract LearningOntology {
+    learning_ontology: (consumer: OntologyConsumer) -> graph/Ontology
+    living_description: (granularity: DescriptionGranularity, target_identifier: String) -> LivingDescription
+
+    @invariant OneLearningOntologyPerTenant
+        -- Each tenant has exactly one learning ontology. It holds every
+        -- description target: tree classes, domain families, behaviors, node
+        -- types, trees, and node instances that have a description. Targets
+        -- are distinguished by class, and their identities are qualified by
+        -- granularity, so one identifier recorded at two granularities is two
+        -- targets.
+
+    @invariant BehaviorsAreEntities
+        -- A behavior is its own target, never a feature of a shape. It composes
+        -- into any number of tree classes, and a tree class may be composed by
+        -- any number of behaviors. Hierarchy between targets is broader and
+        -- narrower within the one learning ontology.
+
+    @invariant DescriptionClaimsAreLinkedNodes
+        -- Each description claim is a node in the learning ontology linked to
+        -- exactly one description target by the relationship for its kind.
+        -- The kind-specific relationships are refinements of one general
+        -- description-claim relationship, so reading a target's claims of
+        -- every kind is one query. A change of kind replaces one relationship
+        -- with the other in a single commit.
+
+    @invariant EvidenceIsReferencedNotCopied
+        -- A claim's supporting and contradicting evidence is held as references
+        -- to the turns that produced it. No placeholder entity stands in for a
+        -- turn.
+
+    @invariant EvidenceBasisIsWriteOnce
+        -- A claim's evidence basis is fixed when the claim is created. Every
+        -- writer to the learning ontology is held to this, not only ORC.
+
+    @invariant ClaimIdentityIsKnownBeforeCommit
+        -- A new claim's identity is derived deterministically from the decision
+        -- that creates it and the claim's position in that decision, before the
+        -- decision is committed. Claims migrated from earlier history keep the
+        -- identity they were recorded with, and a later delta may name a claim
+        -- by either form.
+
+    @invariant LivingDescriptionIsDerived
+        -- For a target whose description is assembled from claims, the Living
+        -- Description stored on the target always equals the assembly of that
+        -- target's claims that have not been retired. Nobody writes it
+        -- directly. A retired claim remains in the learning ontology, marked
+        -- retired, and takes no part in assembly.
+
+    @invariant WholesaleTargetsKeepTheirBodies
+        -- Targets that receive a whole description body rather than claims keep
+        -- that body as their description. Converting them to claims is not part
+        -- of this contract.
+
+    @invariant DecisionAndKnowledgeCommitTogether
+        -- Every learning decision commits atomically: ORC's record of the
+        -- decision, the resulting changes to the learning ontology and the
+        -- re-derived Living Description appear together or not at all. A minted
+        -- domain family and its birth claims are one such decision.
+
+    @invariant StaleDecisionsAreRefused
+        -- A decision based on a claim set that has changed since it was read is
+        -- refused and recorded as refused, whatever writer changed it, so a
+        -- slow consolidation can never overwrite newer evidence.
+
+    @invariant LearnedArtifactModelProvenance
+        -- Model-derived descriptions and claims retain the resolved model, trace
+        -- identity and usage that produced them.
+}
+
 enum ConceptScope {
     failure | success | problem | node_type | custom | tree_class | behavioral_subtree
 }
@@ -490,9 +499,6 @@ enum ClassificationOutcome {
 -- the domain axis exactly as a reranker fallback defers on the fitness axis.
 enum DomainCoverage { covered | partial | uncovered | unknown }
 
-enum SourceType { csv | json | sql | rdf | text }
-enum BuildMode { batch | incremental }
-enum BuildStatus { running | completed | failed }
 enum DescriptionGranularity { node_type | node_instance | tree_fingerprint | tree_class | behavioral_subtree }
 enum ConceptOriginKind {
     human_authored | agent_authored | source_extracted | imported | system_static
@@ -674,15 +680,6 @@ config {
     family_label_list_bound: Integer = 50
 }
 
-entity TreeProfile {
-    tree_id: String
-    strengths: List<Principle>
-    weaknesses: List<Principle>
-    problem_mappings: Any
-    learned_rules: Any
-    embedding: List<Decimal>?
-}
-
 entity LivingDescription {
     granularity: DescriptionGranularity
     target_identifier: String
@@ -709,9 +706,11 @@ entity LivingDescription {
 
 entity Claim {
     description: LivingDescription
-    -- Deterministic identity derived from the recording event, so a rebuild
-    -- from the log reproduces it byte-identically. This is what a delta's
-    -- target_claim names and what every ordering tie-breaks on.
+    -- Deterministic identity known before the deciding commit (see
+    -- LearningOntology.ClaimIdentityIsKnownBeforeCommit), so a replay
+    -- reproduces it exactly. Claims migrated from earlier history keep the
+    -- identity they were recorded with. This is what a delta's target_claim
+    -- names and what every ordering tie-breaks on.
     claim_id: String
     kind: ClaimKind
     content: String
@@ -768,54 +767,6 @@ entity ConsolidationPolicy {
     -- (min(half the provider context limit, largest clean measured anchor)) --
     -- the derivation is the value; a bare number here would be a spec smell.
     evidence_token_budget: Integer?
-}
-
-entity OntologyBuild {
-    ontology: graph/Ontology
-    mode: BuildMode
-    status: BuildStatus
-    configuration: BuildConfiguration
-    started_at: Timestamp
-    completed_at: Timestamp?
-    failure_reason: String?
-    triple_count: Integer
-    ttl_output: String?
-    checksum: String?
-    resolution: ResolutionSummary?
-
-    transitions status {
-        running -> completed
-        running -> failed
-        terminal: completed, failed
-    }
-
-    source_extractions: SourceExtraction with build = this
-}
-
-entity SourceExtraction {
-    build: OntologyBuild
-    source: SourceSpecification
-    extracted_concept_count: Integer
-    extracted_relationship_count: Integer
-    extracted_schema: Any
-    model_provenance: ModelProvenance?
-}
-
--- Tree profiles are fed only by the consumer-facing strength and weakness
--- recording commands. The automatic feeder that once classified a judged
--- trace into a weakness and a high score into a strength was retired: it was
--- triggered by an evaluation event that no producer ever emitted, and judge
--- feedback reaches the loop through the consolidator's living descriptions
--- instead (grill decision D6).
-
-rule ExtractLearnedRules {
-    when: LearnedRuleExtractionRequested(tree_profile, minimum_confidence)
-    requires: tree_profile.strengths.count + tree_profile.weaknesses.count > 0
-
-    ensures: LearnedRulesExtracted(
-        tree_id: tree_profile.tree_id,
-        rules: infer_condition_action_rules(tree_profile, minimum_confidence)
-    )
 }
 
 rule SeedBaselineDescriptions {
@@ -1353,19 +1304,6 @@ rule MintNovelBehavior {
     )
 }
 
-rule SearchOntologyMemory {
-    when: OntologySearchRequested(consumer, ontology, query, scopes, limit, rerank)
-    requires: limit > 0
-    let graph_candidates = query_graph_library(ontology, query, scopes)
-    let semantic_candidates = embedding_search(ontology, query, scopes)
-    let fused = reciprocal_rank_fusion(graph_candidates, semantic_candidates)
-
-    ensures: OntologySearchCompleted(
-        consumer: consumer,
-        results: optionally_rerank(fused, query, rerank).take(limit)
-    )
-}
-
 rule SearchLivingDescriptions {
     when: DescriptionSearchRequested(consumer, intent, granularities, limit, rerank)
     requires: limit > 0
@@ -1374,115 +1312,6 @@ rule SearchLivingDescriptions {
         consumer: consumer,
         results: search_description_corpus(intent, granularities, rerank).take(limit)
     )
-}
-
-rule StartBatchBuild {
-    when: BuildFromSourcesRequested(consumer, name, scope, sources, configuration)
-    requires: sources.count > 0
-    let ontology = create_graph_ontology(consumer, name, scope, configuration.base_uri)
-
-    ensures: OntologyBuild.created(
-        ontology: ontology,
-        mode: batch,
-        status: running,
-        configuration: configuration,
-        started_at: now,
-        completed_at: null,
-        failure_reason: null,
-        triple_count: 0,
-        ttl_output: null,
-        checksum: null,
-        resolution: null
-    )
-    ensures: SourcesSubmittedForExtraction(build: created, sources: sources)
-}
-
-rule StartIncrementalBuild {
-    when: EvolveOntologyRequested(consumer, ontology, sources, configuration)
-    requires: sources.count > 0
-
-    ensures: OntologyBuild.created(
-        ontology: ontology,
-        mode: incremental,
-        status: running,
-        configuration: configuration,
-        started_at: now,
-        completed_at: null,
-        failure_reason: null,
-        triple_count: 0,
-        ttl_output: null,
-        checksum: null,
-        resolution: null
-    )
-    ensures: SourcesSubmittedForExtraction(build: created, sources: sources)
-}
-
-rule ImportSourceExtraction {
-    when: SourceExtractionCompleted(build, source, concepts, relationships, schema, model_provenance)
-    requires: build.status = running
-    ensures: GraphContributionImportRequested(
-        build: build,
-        contribution: neutral_source_contribution(build, source, concepts, relationships, schema, model_provenance)
-    )
-}
-
-rule RecordSourceExtraction {
-    when: GraphContributionImportCompleted(build, contribution)
-    requires: build.status = running
-    let submitted = submitted_graph(contribution)
-    ensures: SourceExtraction.created(
-        build: build,
-        source: source_specification(contribution),
-        extracted_concept_count: submitted.concepts.count,
-        extracted_relationship_count: submitted.relationships.count,
-        extracted_schema: submitted.schema,
-        model_provenance: producer_model_provenance(contribution)
-    )
-    @guidance
-        -- The durable extraction audit is the accepted contribution's original
-        -- input and source producer provenance. It need not be duplicated as an
-        -- ORC graph event. Producer provenance retains resolved models, trace
-        -- identity and per-call usage; the graph treats that payload as opaque.
-}
-
-rule SnapshotCompletedSourceImports {
-    when: AllBuildSourcesExtracted(build)
-    requires: build.status = running
-    requires: all_source_contributions_committed_or_skipped(build)
-    ensures: TurtleSnapshotRequested(build: build, revision: current_graph_revision(build.ontology))
-}
-
-rule RequestSourceExtraction {
-    when: SourceRegistrationRequested(build, specification, content_hash)
-    requires: build.status = running
-    ensures: SourceExtractionRequested(build: build,
-        source: source_descriptor(build.ontology, specification, content_hash))
-    @guidance
-        -- Re-extraction is caller policy. Source hashes do not globally suppress
-        -- a new interpretation; contribution keys protect graph commit retries.
-}
-
-rule CompleteBuild {
-    when: TurtleSnapshotCreated(build, ttl_output, triple_count, checksum, resolution)
-    requires: build.status = running
-
-    ensures: build.status = completed
-    ensures: build.completed_at = now
-    ensures: build.ttl_output = ttl_output
-    ensures: build.triple_count = triple_count
-    ensures: build.checksum = checksum
-    ensures: build.resolution = resolution
-    ensures: OntologyBuildCompleted(build: build)
-}
-
-rule FailBuild {
-    when: OntologyBuildCannotContinue(build, reason)
-    requires: build.status = running
-
-    ensures: build.status = failed
-    ensures: build.completed_at = now
-    ensures: build.failure_reason = reason
-    ensures: OntologyBuildFailed(build: build, reason: reason)
 }
 
 invariant DescriptionHistoryIsAppendOnly {
@@ -1552,45 +1381,23 @@ invariant ClaimsCarryResolvableProvenance {
         or declared_basis(claim) != judged_occurrences
 }
 
-invariant CompletedBuildHasSnapshot {
-    for build in OntologyBuilds:
-        build.status = completed implies
-            build.ttl_output != null and build.checksum != null and build.completed_at != null
-}
-
 surface SemanticMemory {
     facing consumer: OntologyConsumer
 
     provides:
         BaselineCorpusSeedingRequested(consumer)
-        LearnedRuleExtractionRequested(tree_profile, minimum_confidence)
-        OntologySearchRequested(consumer, ontology, query, scopes, limit, rerank)
         DescriptionSearchRequested(consumer, intent, granularities, limit, rerank)
-        BuildFromSourcesRequested(consumer, name, scope, sources, configuration)
-        EvolveOntologyRequested(consumer, ontology, sources, configuration)
-        SourceRegistrationRequested(build, specification, content_hash)
-        SourceExtractionCompleted(build, source, concepts, relationships, schema, model_provenance)
-        AllBuildSourcesExtracted(build)
-        GraphContributionImportCompleted(build, contribution)
-        TurtleSnapshotCreated(build, ttl_output, triple_count, checksum, resolution)
-        OntologyBuildCannotContinue(build, reason)
 
     exposes:
         graph/Ontology
         graph/Concept
         graph/ConceptRelationship
-        TreeProfile
         LivingDescription
-        graph/RegisteredSource
-        OntologyBuild
-        graph/CanonicalMapping
 
     contracts:
-        demands TextEmbedding
         demands SemanticReranking
-        fulfils OntologyExtraction
+        fulfils LearningOntology
         demands graph/ScopedConceptLookup
-        demands graph/GraphContributions
         demands graph/CustomOntologyMutation
 
     @guarantee ScopedMemory
@@ -1598,26 +1405,34 @@ surface SemanticMemory {
         -- URI lookup never guesses when multiple ontologies contain the URI.
 
     @guarantee TenantBoundary
-        -- Every command, query, statistic, source, learned artifact, build, and
-        -- canonical mapping is evaluated within the caller's tenant. Equal
+        -- Every command, query, statistic, learned artifact and learning-ontology
+        -- read or write is evaluated within the caller's tenant. Equal
         -- identifiers in a shared store never grant cross-tenant visibility.
 
     @guarantee AuditableEvolution
-        -- Graph changes, description versions, sources, resolution decisions,
-        -- and snapshots remain reconstructable from events.
+        -- Learning-ontology changes and every Living Description version remain
+        -- reconstructable from events. Description history is carried by ORC's
+        -- own decision events, each of which records the assembled body.
 
     @guarantee RetrySafeMutation
         -- Graph lifecycle retry safety is supplied by graph/CustomOntologyMutation.
         -- ORC delegates graph operations directly to that public boundary.
 
-    @guarantee UnifiedManualAndExtractedGraph
-        -- Evolution recognizes manually created ontology and concept events;
-        -- manually authored URI identities remain canonical when extracted
-        -- source material refers to the same concept.
-
     @guarantee ReadWriteOptInSeparation
         -- Description retrieval and description-writing consolidation are
         -- independently enabled.
+
+    @guarantee SignalFailureIsNeverSilent
+        -- A retrieval signal that fails during a learning search fails that
+        -- search, unless the learning system explicitly asks for a partial
+        -- search. A partial search records each signal's status with its
+        -- results, so a degraded classification is visible and attributable.
+
+    @guarantee LegacyEventNamesStayReadable
+        -- Learning history recorded under the earlier shared ontology event
+        -- names replays, counts and guards exactly as history recorded under
+        -- the mechanism-specific names does. Learning history cannot be rebuilt
+        -- from sources, so the earlier names stay readable permanently.
 
     @guarantee ExactIdentitySurvivesRerankerFailure
         -- A failed semantic reranker normally leaves classification uncertain.

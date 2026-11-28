@@ -1,0 +1,483 @@
+# Ontology separation: decision ledger
+
+This ledger records each decision settled for the official separation of the ontology from ORC, in the order it was decided. ADRs are written from it once related decisions settle. D1, D2, D10 and D11 are ADR candidates.
+
+## Guiding principles
+
+Every decision is checked against these principles.
+
+- **P1. No workarounds.** Every part of ORC that uses the ontology uses it through the lib's public API, correctly:
+  - no private-namespace calls
+  - no ORC copies of graph or search algorithms
+  - no placeholder concepts
+  - no side indexes that ORC runs for itself
+  - no tenant-wide scans where a scoped read exists
+- **P2. The lib is a general tool.** The ontology lib is a general knowledge store and retrieval tool. It serves ORC's internal learning, the evolutionary builder, and any other application that stores and retrieves information. It makes no assumption that the caller is ORC.
+- **P3. Mechanism in the lib, policy in the consumer.** The lib provides general mechanisms: options, reports and readable history. Each consumer decides policy for its own application with them, for example whose change wins, who may delete, and what counts as a contradiction. The lib never models the consumer's actors or authorisation.
+
+## D1: ColBERT is an optional companion of the ontology lib, not an ORC component
+
+**Decision.** ColBERT moves out of ORC and into the ontology lib repository as an optional companion package. It sits next to the DJL embedder companion. It implements the lib's Index and Reranker plug-in points. ORC, the evolutionary builder and other applications get it from the lib repository.
+
+**Removed from ORC:**
+- the `components/colbert-service` brick
+- `projects/orc-colbert`
+- the `:colbert` provider in the `integrations` registry
+- every `integrations/capability :colbert` call
+
+ORC's ontology layer wires the companion through the lib's plug-in points instead.
+
+**Retrieval signals are independently selectable.** A search uses any subset of the available signals, and fuses two or more of them with weighted reciprocal rank fusion:
+- graph traversal
+- lexical (overlap or BM25)
+- embeddings
+- ColBERT
+
+That allows graph only, embeddings only, ColBERT only, or any combination.
+
+**Signals stay optional on the classpath.** Embeddings and ColBERT come from companions. An application that adds neither has no DJL, PyTorch or ONNX dependency. Existing ORC contract: no model-backed signal unless the application asks for it.
+
+**Missing signals.** If a search explicitly requests a signal whose companion isn't configured, it returns an anomaly naming the missing signal. It never silently drops the signal. With no signal set given, a search uses every configured signal.
+
+**Evidence:**
+- ADR 0002 kept ColBERT out of the ontology component only to keep it optional.
+- ColBERT depends on Grain, DJL OnnxRuntime and tokenizers, plus one registration call into the ORC registry.
+- Every consumer is ontology-related: ORC's description index and domain-penalty rerank, the builder's embed and index step, and orc-sessions' description reindex. The ORC engine never calls it.
+- ADR 0002 already pins ColBERT's DJL version to the ontology's.
+
+**Consequences:**
+- The single lib pull request includes the ColBERT companion in its own directory, with its own `deps.edn` and test alias. Its tests run in their own JVM.
+- ORC and orc-sessions change their ColBERT dependency to the lib repository.
+- ORC ADR 0002 is amended to record the move.
+
+## D2: ORC's learning knowledge lives in a declared learning ontology; the living description is a derived view
+
+**Decision.** ORC uses the lib as a true ontology for its learning knowledge.
+
+- ORC declares a **learning ontology**: classes and registered predicates.
+  - Classes: tree class, behavioural subtree, node type, tree (fingerprint), claim.
+  - Predicates: the `hasFeature` family (`hasCapability`, `hasStrength`, `hasWeakness`, `hasGuard`, `hasRepresentativeUse`), `supportedBy`, `contradictedBy`, `instanceOf`, `composesInto`, and SKOS hierarchy.
+- **A claim is a first-class node** with a deterministic identity, derived as today from the recording event and the delta index. It is linked to its target by a predicate for its kind. It carries:
+  - content, context guard and recommendation
+  - earned support and status
+  - an evidence basis that is written once and never changed
+- **Evidence is referenced, not copied.** Claims point to ORC's execution episodes by their identifiers.
+- **The living description is a derived view.** It is the existing pure `assemble-body` over the target's claims, written as a derived field on the target. The lib indexes it like any other concept field. Individual claims are indexable too.
+- **ORC stays the author.** The learning rules stay in ORC:
+  - earned support and retirement
+  - anti-laundering
+  - enforcement
+  - the consolidation model and judges
+
+  Each decision is one atomic append: ORC's decision event, the graph changes, and the re-derived description.
+- **Node instances** join the graph only when they have claims.
+
+**Replaced option.** Option 1 kept claims outside the graph and stored a pre-assembled description on the concept. It was rejected: the real knowledge would stay outside the ontology, which breaks P1 and P2.
+
+**Requires from the lib:**
+- caller-chosen identifiers (G1)
+- an atomic host-and-graph commit on existing graphs (G2)
+- relationship retraction (G3)
+- write-once fields (G4)
+- typed traversal
+- field-selectable indexes, including derived fields
+- bounded reads at scale (G5)
+
+**Proof and migration.** Replay the existing claim log into the graph. Then assemble every description from the graph. The result must match today's description bodies. Claims cannot be rebuilt from sources, so replay from ORC's own log is the migration.
+
+**Supersedes** the "host document corpus" idea. The lib indexes only graph data.
+
+## D10: The lib owns `:ontology/*`, and ORC names its events by mechanism
+
+**Decision.** The `:ontology/*` keyword namespace belongs to the lib: commands, events, and the `:ontology.*` read models. ORC's current `:ontology/*` names are split by the mechanism that owns them.
+
+| Owner | Moves to | What goes there |
+|---|---|---|
+| The lib | `:ontology/*` | Embedder lifecycle (configure the model, embed concepts, concept embedded), index freshness and lifecycle (ColBERT index records, reindex configuration and state, forced rebuilds), static vocabulary initialisation, concept and ontology reads, export |
+| ORC: Living Descriptions | `:living-description/*` | Description claims and their deltas (recorded, refused), description updates at every granularity, consolidation (requested, skipped, failed), consolidation budgets and thresholds, evidence token budget, reflection and promotion evidence exclusions, claim guard |
+| ORC: classification | `:classification/*` | Task classification and deferral, behaviour minting, domain-child minting |
+| ORC: harvest | `:harvest/*` | Tree-class occurrences, worked-pattern corroboration, shape coherence, judge averages per tree class |
+| Evaluation | `:evaluation/*` | The switch that enables the default learning judges. Evaluation is its only reader |
+| Deleted | — | The description-to-concept projection processors (replaced by D2's single atomic append) and the dead commands: domain knowledge, learned rules, failure subtypes, evaluation-feedback embedding, build context |
+| Pending | — | Tree profiles (D7) and the A1 builder commands (D6) |
+
+**History stays readable.** Grain has no upcasting. New events use the new names, and ORC's projections also accept the old `:ontology/*` names, so existing learning history still replays. Learning history cannot be rebuilt from sources.
+
+**Why:**
+- P2: a general tool cannot have its namespace occupied by one consumer's internals.
+- In D2's single append, the keyword now says which part is ORC's decision and which part is the graph change.
+- Naming each mechanism separately records its owner and readies a later split of `ontology-service` (D9).
+
+**Evidence.** On the port, ORC registers 39 commands, 20 read models and 10 processors under `:ontology`, about 91 keywords. None collides exactly with the lib today. Collisions are imminent with the lib's planned embedder names, which ORC already uses as `concept-embedded` and `embedding-model-configured`. The feature-branch builder redefines `:ontology/create-concept` and `create-relationship`.
+
+## D12: One learning ontology per tenant; behaviours are entities and description claims are features
+
+**Decision.** ORC's learning knowledge lives in one ontology per tenant. It replaces today's separate tree-class and behavioural-subtree graphs. Inside it:
+
+- **Entities.** Tree classes (shapes), domain families, behaviours, node types, trees, and node instances that have claims. Entities are told apart by class or type, not by graph.
+- **Relationships.** Ordinary edges inside the one graph: `composesInto` (behaviour to shape) and SKOS `broader` (hierarchy).
+- **Features.** Description claims are the features of any description target, linked by the `hasFeature` family.
+
+**Why behaviours are not features of shapes:**
+- Behaviours are shared. Every seeded behaviour composes into two or three shapes, and ten shapes are used by two or more behaviours.
+- Each behaviour has its own Living Description, its own parent behaviour, and its own classification, minting and harvest.
+- Modelled as a feature of each shape, a behaviour's evidence would split into drifting copies. A newly minted behaviour would have no home. The classifier could no longer rank behaviours on their own.
+
+**Why one graph:**
+- In the lib, a write loads every ontology connected to its target by cross-ontology edges. It takes a tenant-wide guard whenever more than one ontology is involved (`state.clj` connected-state; `commands.clj` mutation-guard).
+- Today's `behavior:composes-into` edge joins the two learning graphs. So every learning write loads both graphs and conflicts with writes to any graph in the tenant, including unrelated ones.
+- One graph keeps learning writes on that ontology's scoped guard, and never blocks other applications' graphs (P2).
+- ORC's learning knowledge is one domain with one vocabulary. Separate ontologies are for vocabularies that are owned or versioned separately.
+
+**Migration.** D2's replay builds the learning ontology from ORC's logs, so the two existing graphs merge during that replay.
+
+**Follow-on.** Within one ontology, today's guard serialises every concurrent learning write. Lock granularity is D8.
+
+## D8 (G10): The lib locks only what a write read or changed
+
+**Decision.** The lib's write guard becomes fine-grained. A write conflicts only with concurrent changes to its own footprint:
+- the concepts it read or changed
+- the relationships it touched
+- the URI it claims
+- the hierarchy path it validated
+
+**Implementation.** Grain's single compare-and-set query covers the ontology's events since the read head. Its predicate tests overlap with the footprint. Grain needs no change.
+
+**Some writes keep the whole-ontology guard:**
+- registering a predicate policy
+- imports with label or embedding resolution
+- any write the caller pins with `:expected-revision`
+
+**Revision numbers change meaning.** A revision is now counted from the commit order in the event log. Writers no longer stamp it. Without that change, two concurrent writes could both claim the same revision. The change is visible to lib users, so it needs the coworker's agreement.
+
+**Host composition.** The lib exposes its guard so a host can merge its own check with the lib's into one atomic append (D2, G2).
+
+**Why:**
+- After D12, every learning write targets one ontology. Under the whole-ontology guard, concurrent consolidations of unrelated shapes conflict and must re-decide.
+- The fix belongs in the lib for every user (P2). A single writer queue or a retry loop in ORC would be a workaround (P1). Today's managed-graph commit already retries up to 20 times.
+
+**Evidence:**
+- Grain applies one `:cas` per append: a query plus a `:predicate-fn` (`event_store_v3/interface/schemas.clj` `::cas`).
+- Tag filters match events carrying all the given tags (`in_memory.clj` `set/subset?`). A tag-only query therefore cannot express "any of these concepts changed"; the predicate can.
+
+**Needs:** tests for the uniqueness and hierarchy invariants under concurrency, and a probe showing that unrelated concurrent writes no longer conflict.
+
+## G7: The lib supports a general OWL-lite schema layer
+
+**Decision.** The lib supports a declared schema through its own commands, not through imports only.
+
+**Constraining axioms are checked when data is written:**
+- property domain and range
+- functional properties
+- class disjointness
+
+**Implying axioms are applied when data is read or traversed:**
+- subclass hierarchy
+- sub-property hierarchy
+- inverse properties
+- symmetric properties
+- transitive properties
+
+For example, a traversal over `hasDescriptionClaim` also follows `hasStrength` edges. Equivalence links (same-as, equivalent class, equivalent property) are non-destructive. Property chains are deferred and will be export-only.
+
+**What ORC's learning ontology declares:**
+- domain families are a subclass of tree classes
+- `hasCapability`, `hasStrength`, `hasWeakness`, `hasGuard` and `hasRepresentativeUse` are sub-properties of `hasDescriptionClaim`
+- `composesInto` runs from behaviour to tree class
+- a description claim has exactly one target
+- a tree is an instance of exactly one tree class
+
+**Changing a claim's kind.** A description claim's kind can change (ORC's edit operation). The change retracts one edge and adds another in a single commit.
+
+**Why now, when main never needed it.** On main, ORC's own code was the schema. The graph was a skeleton, and the knowledge and its rules lived in ORC read models that nothing else read. D2 moves the knowledge into the graph, which brings four consequences:
+- P1: the rules either travel with the data or every reader re-implements them, and that would be a workaround.
+- P2: the builder, an MCP server and OWL/TTL export must understand ORC's graph without ORC's code.
+- The feature-branch builder already had to add axiom commands to ORC's ontology for real modelling.
+- A smaller set would satisfy ORC alone. The general set is chosen for the builder and for the lib's role as a general tool, and is designed once inside the single lib pull request.
+
+**Evidence.** Today the lib's TBox consists of import-only records: a URI, a label, and a domain or range that is stored and exported but never enforced. The predicate policies are symmetric, inverse, hierarchical and cross-ontology. The lib has no class or property hierarchy, no functional, transitive or disjointness rules, and no equivalence links (`core/schemas.clj` `::api/tbox`, `::api/schema-record`).
+
+## D7: The tree-profile system is removed, with no replacement
+
+**Decision.** The tree-profile system is deleted. It recorded strengths and weaknesses by hand and predates Living Descriptions. The deletion covers:
+- the commands to record tree strengths and weaknesses
+- evaluation classification
+- problem mappings
+- tree-profile embedding
+- node patterns
+- their read models and the eight queries over them
+- the manual-recording steps in `PATTERN-RECORDING.md`
+
+Nothing in ORC's learning reads or writes it. The RR-32 work already retired its automatic feeder, and its similarity search is dead code.
+
+**Authoring knowledge by hand.** If it is ever needed again, the supported path already exists: a description claim with evidence basis `:authored`, from the CC-9d work.
+
+**Consequences:**
+- The orc-sessions end-to-end test that records a tree weakness drops that assertion. That repository belongs to the coworker and is listed under Step 0.
+- Old tree-profile events stay in the log with no reader. Their schemas are kept only if Grain validation needs them to read old events.
+
+## D11 (part 1): Embeddings are derived index data, not concept facts
+
+**Decision.** A vector embedding is no longer stored on the concept. Today it is an `:embedding` and `:embedding-model` field in concept events and graph state. Instead, a vector index holds it, built from concept text by the configured embedder.
+
+- It is rebuilt when the embedder's model changes, with no events written to concepts.
+- `search` and import resolution read the vector index, not concept fields.
+- An application that computes vectors elsewhere supplies them to the index, never as concept facts.
+
+**Why:**
+- An embedding is a function of text and model, not a fact about the concept. Every model-backed signal now follows one rule: derived, rebuildable, never the source of truth. That is already the glossary's rule for ColBERT index artifacts.
+- Storing vectors in the source of truth makes every model change rewrite the graph.
+- It also bloats the event log and graph state: several KB per concept, so hundreds of MB at O*NET scale.
+- Any application can swap embedders without touching its knowledge (P2).
+
+**Consequences:**
+- This is a breaking change to the lib's concept shape, and needs the coworker's agreement.
+- `sormo` migrates from the concept-embeddings read model to the vector index.
+- ORC's `concept-embedded` and `embedding-model-configured` names are removed. They are not moved.
+
+## D11 (part 2): Indexes stay fresh by checkpointed catch-up, triggered by reads and optionally by a host processor
+
+**Decision.** Each derived index records the last graph change it absorbed: vector, ColBERT, lexical and graph adjacency. One catch-up mechanism applies the changes since that checkpoint. It is idempotent per event, so redelivery is harmless.
+
+**When it runs:**
+- **Before a search, by default.** A search asks for `latest` (catch up first, the default) or `available` (search what is ready).
+- **Optionally, in a host processor.** A host with heavy write traffic may run an optional Grain todo-processor adapter that calls the same catch-up continuously, so searches rarely find a backlog.
+
+**ColBERT updates incrementally.** ColBERT indexes gain incremental add and remove: only changed concepts are encoded. Periodic compaction into a new generation is activated atomically.
+
+**Why:**
+- Search is correct by default, with no stale reads and no forced rebuilds after a mint (P1). Today's threshold-and-timer rebuilds and the forced rebuild on mint go away.
+- It works in any application with no host runtime (P2).
+- A busy host stays fast without a second freshness mechanism.
+
+**Replaces:**
+- ORC's reindex processors, reindex configuration and state read models
+- the forced-rebuild-on-mint marker
+- the 10-event and 5-minute rebuild thresholds
+
+## D3: Import conflicts are handled with lib mechanisms and consumer policy
+
+**Decision.** The lib gives imports three mechanisms and leaves the conflict policy to each consumer (P3).
+
+- **`:on-existing`:** what happens when an import supplies a different value for a field that already has one.
+  - `:replace` keeps today's behaviour and stays the default.
+  - `:keep` keeps the stored value.
+  - `:fail` rejects the import.
+- **`:on-deleted`:** what happens when an import names a URI that was deleted earlier.
+  - `:recreate` keeps today's behaviour and stays the default.
+  - `:skip` leaves the URI deleted.
+
+  Deletion is already a fact in the event history, so the lib needs no tombstone storage.
+- **Conflict report.** The import result lists every field whose incoming value differs from the stored value, with both values. It also lists every touched URI that had been deleted, with its deletion event. A consumer records contradictions or applies its own rules without re-reading the graph.
+
+**Writer identity stays out of the lib.** The lib records no author for manual writes. Who did what is the consumer's concern, recorded in its own events. ORC already does this through D2's atomic append. Imports keep their source identifier, which the lib needs for source versions.
+
+**ORC and the builder** import with `:keep` and `:skip`, and record contradictions from the report. That fixes audit finding H1, where extraction overwrote a human-authored concept, at the consumer and without a lib authorship model.
+
+**Rejected:**
+- *Source-aware merge,* where the lib tracks which source set each field. It requires the lib to model identity and authorship, which is application policy.
+- *Keep by default.* It breaks compatibility, and a corrected source could not fix its own data without an override.
+
+**Lifecycle interaction:**
+- **Rename and merge** keep the lib's existing redirect mappings, so a re-import of an old or merged URI lands on the surviving concept, where `:on-existing` applies.
+- **ORC as author.** ORC re-derives a merged target's Living Description in the same commit. It deletes a target's description claims together with the target. G7's rule that a claim has exactly one target forbids orphans.
+- **Indexes** catch up on delete (entries removed), rename (re-keyed) and merge (the target is refreshed).
+
+**Follow-on for the builder port dossier.** An import that removes a source's own concepts when they vanish from the source is a separate capability. Today imports never delete.
+
+## D5: `:context` is retired as an author-written node key
+
+**Decision.** Authors no longer write `:context` on nodes.
+
+- **Legacy keys removed.** `:problem-type`, `:include-patterns`, `:include-failures`, `:tree-id` and `:self-learning?` leave the DSL and docs. Their only reader was the dead `apply-ontology-context`.
+- **No more silent switch-off.** A node's `:context` no longer turns off auto-classify.
+- **R-Inject gets its own key.** It stores the classifier's output under an internal runtime key that authors cannot set. Author input and runtime state no longer share one key.
+- **History stays readable.** Persisted `:sheet/node-context-set` events stay readable and are ignored.
+
+**Graph context for any node is its own step.** A code node queries the ontology through the lib's public API (typed traversal, search, fusion), writes its result to its own blackboard key, and the consuming node reads that key. This is taught by the new ORC skill (Phase 6).
+
+**No "pin a tree class" option is added.** If one is ever needed, it will be an explicit researcher option, not a side effect of another key.
+
+**Behaviour change.** A persisted researcher node that set `:context` starts auto-classifying. Real occurrences are checked before the change lands.
+
+## D6: The old A1 builder is deleted in this arc
+
+**Decision.** Main's original source-to-ontology builder (A1) is deleted now. The deletion covers:
+- `build-from-sources`, `evolve`, `extract-unified`
+- the csv, json, sql, unified and exploration extraction sheets
+- the field-analyzer workflow
+- build-state recording
+- its 46 code-function aliases
+- its command registrations in `orc-dev`
+- its tests, including the real-LLM end-to-end test
+- its docs
+
+The feature-branch evolutionary builder replaces A1.
+
+**Carried forward:** `detect-embedding-fields`, which picks the concept fields worth embedding. Under D11 it becomes a field-selection helper for index definitions. It is the only A1 piece the new builder reuses (`deterministic_skeleton.clj:676`).
+
+**Consequences:**
+- Until the new builder lands, ORC has no source-to-ontology builder. Nothing in production uses one today.
+- Persisted A1 sheets stop resolving. Rebuilding is accepted.
+
+**Evidence:**
+- No production dispatcher: `orc-dev` registers the commands and nothing sends them.
+- No use in sormo, orc-sessions or agent-console.
+- A1 was ruled out earlier ("didn't work").
+
+## Builder positioning (input to the builder port dossier)
+
+The evolutionary builder becomes a **separate tool in its own project**, in the same pattern as the MCP sheet builder. It consumes the ontology lib for its graph, indexes and search, and consumes ORC as a library for workflow execution. It is not an ORC component. The dossier describes the port on those terms: dependencies, its own event namespace (`:evolution/*`, per D10), and its own decision records.
+
+## G2: A general `prepare` for atomic host-and-graph commits
+
+**Decision.** The lib provides a general `prepare` for any batch of lib operations:
+- creating and updating concepts
+- adding, updating and retracting relationships
+- delete, rename and merge
+- import
+- schema changes
+
+All operations in a batch are validated together against current state. `prepare` returns three things:
+- the events
+- the results
+- a combinable concurrency guard: the fine-grained footprint guard from D8
+
+A helper merges the lib's guard with the host's own guard into the single compare-and-set check that Grain allows per append.
+
+**How hosts use it.** A host returns the lib's events, its own events and the merged guard from its own Grain command. Grain's command processor then appends them atomically. ORC does this for every learning decision (D2), and the builder does the same.
+
+**Single-operation functions stay.** `create-concept!` and the other single-operation functions remain as conveniences built on `prepare`, so there is one validation path.
+
+**It generalises** `ai.obney.ontology.grain/prepare-vocabulary`. That function proved the pattern, but it can only create: it skips existing concepts and edges.
+
+**Rejected:**
+- *The lib performs the append itself.* That conflicts with Grain's command model, in which the command processor performs the append.
+- *Separate graph and host appends.* They are not atomic, and a crash between them leaves half a decision.
+
+## G1: Callers may choose identifiers; unknown keys are rejected
+
+**Decision.** A caller may supply the identifier of an ontology, a concept or a relationship. The lib generates one when none is supplied.
+
+- **Collision.** Supplying an identifier that already belongs to a different entity is a conflict.
+- **Retry.** The same identifier with the same payload replays the original result.
+- **Unknown keys.** The lib rejects request keys it does not support, instead of silently dropping them. Today `:ontology-id` and `:concept-id` are silently ignored, confirmed by a live probe.
+
+**Why:**
+- D2's replay migration needs description claims with deterministic identities, derived from the recording event and the delta index. Otherwise replay mints new identities and the parity test cannot pass.
+- The builder needs identifiers derived from drafts and chosen per run, plus stable relationship identifiers for the reified RDF statements of its ADR-0015.
+- Any application keeping its own identifiers needs retries and replays to reproduce identities (P2, P3).
+- The silent drop of unknown keys is a hidden failure (P1).
+
+## G3: Relationships have a full lifecycle
+
+**Decision.** Every relationship has an identifier, including relationships created by an import. The caller supplies it (G1) or the lib generates it. Relationships gain two operations, each with its own event and each usable inside `prepare` (G2):
+- **update metadata**
+- **retract**
+
+**Uniqueness is unchanged.** There is at most one relationship per source, predicate and target.
+
+**Export.** Relationship metadata is written as reified statements whose IRIs derive from the relationship identifier. This meets the builder's ADR-0015.
+
+**Why:**
+- D2 needs it. A description claim's kind change retracts `hasStrength` and adds `hasWeakness` in one commit.
+- Correcting a wrong link, such as a bad `composesInto`, must not require deleting a concept.
+- The builder needs stable relationship identities and metadata history: confidence, evidence, validity period, superseded-by.
+- Today the lib can only create relationships. Imported relationships have no identifier, metadata is never exported, and the only removal is deleting a whole concept.
+
+**Rejected:** *retract-only.* Changing metadata by retract-and-recreate loses the relationship's identity.
+
+## G4: Immutability is declared in the schema and enforced by the lib
+
+**Decision.** G7's schema layer gains two constraining axioms. Both are checked when data is written and enforced against every writer.
+
+- **Write-once properties.** A value may be set once and never changed.
+- **Identity-stable classes.** Instances cannot be renamed, merged or deleted.
+
+Each consumer declares which properties and classes are immutable (P3):
+- **ORC** declares a description claim's evidence basis write-once. This is the anti-laundering rule from the CC-9d work.
+- **The builder** declares its minting-revision pointer and concept kind write-once, and its landed concepts identity-stable (its ADR-0002).
+
+**Why.** Under D2 these values live in a shared lib graph. A rule each consumer enforces only in its own commands can be bypassed by any other writer. Enforcing in the lib makes the rule hold no matter who writes. It is the same pattern as G7's other write-time checks: general, declared by the consumer, enforced by the lib.
+
+**Rejected:**
+- *Consumer-only enforcement:* bypassable.
+- *Hard-coded fields in the lib:* breaks P2 and P3.
+
+## Signal failure: loud by default, partial only by the caller's choice
+
+**Decision.** When a configured signal fails during a search, the search returns an anomaly that names the signal and the cause. Examples: the ColBERT model fails to load, the embedder throws, or a call times out.
+
+A caller that prefers partial results passes `:on-signal-failure :partial`. It then receives the remaining signals' results with a status for each signal, so the gap is visible and can be recorded. ORC's classifier, for example, chooses partial results and records the degraded signal.
+
+**Why:**
+- It is consistent with D1: requesting a signal that cannot be served is an error.
+- It follows the rule against silent fallbacks.
+- It keeps the policy with the consumer (P3).
+
+**Replaces** the glossary's "graceful degradation", under which an absent or failing ColBERT signal silently narrowed the search and never raised an error. The glossary term is now **Partial search**.
+
+## Defaulted (recommendation adopted without a grill; reopen on request)
+
+These mostly serve the builder and general use rather than the split itself.
+
+- **Schema evolution (G8, G9, policy changes), confirmed by the user as option A.** Schema and ontology metadata change through `prepare` (G2). That covers adding, changing or removing predicates, axioms, classes, and metadata such as title, version, licence, creator and description.
+  - A schema change can ride in the same commit as the data that needs it, so model-authored predicates are registered inline.
+  - A change that would make existing data invalid is rejected, with the violating items listed.
+- **Export fidelity (G6).** Export writes the following, with relationship metadata as reified statements (G3):
+  - concept attributes, including typed and QUDT values
+  - language-tagged labels and comments, with `@en` no longer hard-coded
+  - see-also and is-defined-by annotations
+  - the ontology header
+  - custom prefixes
+- **Scale (G5).** This is required work, not a choice: bounded or streaming reads, with no full-state rebuild per read. D2 multiplies node counts, so it lands with the lib work.
+
+## Refinements found while planning
+
+Two adversarial reviews of the consolidated plan, checked against the code, refined the decisions above as follows. None reverses a decision. Where an entry above conflicts with this section, this section wins.
+
+- **D2, claim identity.** Grain assigns `:event/id` only at append (`event_store_v3` `::appendable-event`), so today's `<event-id>#index` claim identity cannot be named inside `prepare`.
+  - A new claim's identity is computed when the batch is prepared, as UUIDv5(target, request id, delta index), and carried in the decision event.
+  - Migrated claims keep their legacy identities. A delta's `:target-claim` accepts both forms.
+- **D2, evidence.** Evidence stays as claim attributes: lists of episode references. There are no `supportedBy` or `contradictedBy` edges, which would need placeholder episode concepts (P1).
+- **D2, identity across granularities.** Concept URIs are qualified by granularity, and each granularity maps to a class.
+  - A tree-class seed recorded under both `:tree-class` and `:tree-fingerprint` therefore yields two distinct targets.
+  - Node instances with wholesale bodies also join the graph.
+- **D2, scope.** Only tree-class targets use claim deltas today. Node-type, node-instance and tree-fingerprint targets (behaviours included) keep wholesale bodies as description fields. Converting them to claims is out of scope.
+- **D2, history and the claim-set version.**
+  - Description history comes from ORC's decision events, each carrying the assembled body.
+  - The claim-set version stays an ORC host guard, defined as "no claim-delta event for this target after read head H". It counts legacy names and merge or delete reactions, and is merged with the lib's footprint guard.
+  - ORC drops laundering edits before `prepare`, so the lib's write-once check is a backstop and never fails a whole batch.
+  - Retired claims stay as nodes with status `:retired`, excluded from the derived view.
+- **D10.**
+  - One alias table generates every `:types` set, every compare-and-set query and every projection, so legacy names keep working everywhere. A lint enforces this.
+  - Legacy command names keep aliases until orc-sessions migrates its own command sends.
+  - Correction to the D10 table: the lib does not gain embedding or forced-rebuild events, because D11 removes them.
+- **D8.**
+  - **Footprints per check:**
+    - hierarchy: the outgoing hierarchical edges of the visited ancestor set, sub-properties included
+    - functional: edges across the sub-property closure
+    - disjointness: the instance's type edges
+  - **Schema and policy writes** take the whole-ontology guard, and every footprint conflicts with any schema or policy event since its read head.
+  - **Revisions** advance once per append, not once per event. A result takes its revision from the log after the append, and a retry reads it from the log.
+- **G2.**
+  - `prepare` accepts an earlier prepared batch (chaining). A mint and its birth claims therefore form one batch.
+  - **The guard-merge helper is specified:**
+    - types are the union (none if any guard has none)
+    - tags are the intersection
+    - `:after` is required on every guard, and the minimum is used
+    - `:limit` and `:reverse?` apply only after each guard re-filters its own view
+    - merged guards can be merged again
+  - It replaces ORC's own composer: `compose-researcher-classification-cas` and `cas-filter-events` in orc-service `logic.clj`.
+- **G7.** The schema adds inverse-functional and exactly-one rules, checked at write time across the subclass and sub-property closure.
+- **D11.**
+  - "Supplying vectors" means the host supplies its own Embedder.
+  - Import resolution embeds incoming text through the Embedder and reads the index caught up to the command's read head.
+  - Legacy `:embedding` fields are stripped when old events are applied, with a read-model version bump.
+  - **Index checkpoints** are stored with the index snapshot, keyed by store, tenant, index definition, model and generation:
+    - writes are atomic and checkpoints never move backwards
+    - there is a lock per key
+    - a new generation is activated by an atomic swap
+    - index lifecycle is not graph state, so it never touches revisions or guards
+    - a stable `:ontology/store-id` is required
+- **D7.** Static vocabulary initialisation is deleted with the tree-profile system, not moved to the lib.
