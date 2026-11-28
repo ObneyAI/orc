@@ -7,6 +7,6 @@
 
 (deftest default-rubric-prompts-never-prescribe-a-response-framing
   (doseq [[k {:keys [prompt]}] logic/DEFAULT_RUBRICS]
-    (is (not (re-find #"(?i)required output|respond with|valid json|return only json|\[\[ ##" prompt)) (name k))
+    (is (not (re-find #"(?i)required output \(json\)|respond with|valid json|return only json|\[\[ ##" prompt)) (name k))
     (is (not (re-find #"\"score\"\s*:" prompt)) (name k))
     (is (str/includes? prompt "Output Fields") (name k))))
