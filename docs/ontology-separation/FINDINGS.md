@@ -170,3 +170,28 @@ Recorded in `prototypes/P-A-merged-guard.md`. One Grain compare-and-set expresse
    - a failed import carries its conflicts
    - a deletion in the same batch has no event to name
    - Three red tests and one sentence each, committed before the handoff.
+
+## From lib slice 07 (import options, conflict report, redirects)
+
+1. **Merged into the lib branch after two rounds.**
+   - Suite: 223 tests, 0 failures. Ledger and lint pass.
+   - A probe of realistic re-imports showed each option behaves as specified, with no bookkeeping fields in the report. A retry returns the same report, and changed options are rejected as a different payload. A replay into a fresh store gives equal snapshots and contributions, and redirects still resolve.
+   - 11 of 12 mutants were killed in round 1. The survivor showed dead code (next item).
+2. **The agent's `:unrecorded?` flag was dead code.** Grain's `->event` assigns no `:event/id`; IDs arrive only at append. So a deletion inside an unappended batch already has no ID to report. Round 2 removed the flag.
+3. **The lib's lint forbids read-model versions other than 1.** The rule comes from Penny, where page subscriptions name read-model versions. It also blocks Grain's documented cache-invalidation mechanism.
+   - Hosts such as ORC keep a persistent projection cache (LMDB), and slice 07 changes a reducer without changing any query. Stale cached state would never gain the redirect index.
+   - Instead of bumping versions or changing the coworker's lint, every projection's cache name now includes a library-wide projection generation, raised whenever a reducer's output changes.
+   - A test with a fake persistent cache proves that no cache entry is read across generations, and a mutant without the generation fails it.
+   - The spec's ScopedIncrementalReads now states this. Raise it with the coworker at PR time.
+4. **The agent wrote the whole slice in one pass,** so it could not show red-to-green per test. Its 14 extra tests were mostly written after the code. Mutation testing shows they are meaningful, and the 08a brief insists on one test at a time.
+5. **The report stores the replaced values in the import event, for retries.** Until slice 15 removes embeddings from concepts, a re-import that changes embeddings reports full vectors. That is transitional, and `:changes` already stores the new values.
+
+## Preparing lib slice 08 (schema constraints)
+
+1. **Class membership was decided with the user:** a concept's class is its entity type (G7 in DECISIONS). It matches the builder and every ORC target, and adds no type relationships.
+2. **Property rules live in predicate policies, and class rules in class declarations.** Imported TBox records stay descriptive, as today. A guard test pins that.
+3. **A newly registered property can never have existing relationships.** So the "existing graph breaks it" check applies only to class declarations, where concepts may already carry the class as their entity type.
+4. **Hierarchies cannot cycle by construction:** superclasses and refined properties must already be declared, and each is declared once. Slice 10's schema evolution must re-check cycles.
+5. **Split into 08a and 08b.** 08a covers declarations, domain and range, functional, inverse-functional and disjointness. 08b covers exactly-once restrictions, which need checks after the whole append and interact with delete, merge and retract. 08b's red tests are committed and its handoff waits for 08a.
+6. **Concurrency gaps the tests expose.** Two writes that each add one value of a functional property read the same subject but change different relationships. Slice 06's footprint therefore lets both commit, so 08a adds a counted-relationship footprint. The same holds for an exactly-once restriction and a concurrent change of class.
+

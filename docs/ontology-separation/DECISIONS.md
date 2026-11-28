@@ -464,8 +464,9 @@ Two adversarial reviews of the consolidated plan, checked against the code, refi
 - **D8.**
   - **Footprints per check:**
     - hierarchy: the outgoing hierarchical edges of the visited ancestor set, sub-properties included
-    - functional: edges across the sub-property closure
-    - disjointness: the instance's type edges
+    - functional and inverse-functional: the counted concept's edges across the sub-property closure
+    - exactly-once: the instance's edges across the sub-property closure, in the restricted direction
+    - disjointness: the instance's class, which is its entity type (see G7, class membership)
   - **Schema and policy writes** take the whole-ontology guard, and every footprint conflicts with any schema or policy event since its read head.
   - **Revisions** advance once per append, not once per event. A result takes its revision from the log after the append, and a retry reads it from the log.
 - **G2.**
@@ -478,6 +479,20 @@ Two adversarial reviews of the consolidated plan, checked against the code, refi
     - merged guards can be merged again
   - It replaces ORC's own composer: `compose-researcher-classification-cas` and `cas-filter-events` in orc-service `logic.clj`.
 - **G7.** The schema adds inverse-functional and exactly-one rules, checked at write time across the subclass and sub-property closure.
+  - **Class membership (decided while preparing slice 08).** A concept's class is its entity type, and declared superclasses make it an instance of those too. There is one class per concept.
+    - Evidence: the builder already types concepts by the entity types its model spec declares, and every ORC learning target has exactly one class.
+    - No type relationships are added. That matters at around 40,000 concepts, and export writes the entity type as `rdf:type`.
+    - Optional type relationships can be added later without breaking this.
+    - Rejected for now: type relationships to class concepts as the only mechanism, because they need one extra relationship per typed concept.
+  - **Managing the schema.**
+    - Classes and properties are declared through the lib's own commands at any time, including in one batch with the data that needs them.
+    - A concept's class changes by updating its entity type, and the change is checked like any other write.
+    - New properties, such as a new claim kind refining the general claim property, are declared when needed.
+    - Changing an existing declaration over existing data is slice 10: the change is rejected with its violations listed.
+  - **Where the axioms live.**
+    - A property's axioms live in its registered predicate policy: refinements, domain, range, and functional or inverse-functional. One declaration per property.
+    - A class's axioms live in its class declaration: superclasses, disjoint classes, and exactly-once restrictions (outgoing or incoming).
+    - Schema records carried by imports stay descriptive and exported, as today. They are not checked.
 - **D11.**
   - "Supplying vectors" means the host supplies its own Embedder.
   - Import resolution embeds incoming text through the Embedder and reads the index caught up to the command's read head.

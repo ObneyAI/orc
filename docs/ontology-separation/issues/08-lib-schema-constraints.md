@@ -17,6 +17,11 @@ Schema gets its own commands: classes and subclasses, properties and sub-propert
 - [ ] E14: a concurrent second target is rejected
 - [ ] E16 (lib part)
 
+## Split (decided while preparing the slice)
+- **08a:** class declarations, property rules in predicate policies (refinements, domain, range, functional, inverse-functional), disjointness, the counted-relationship footprints. Tests: `schema_constraints_test`. Handoff: `handoffs/08a-lib-schema-declarations.md`.
+- **08b:** exactly-once restrictions, checked as each append leaves the graph, including delete, merge, retract and change of class. Tests: `exactly_once_test`. Its handoff is written after 08a lands.
+- A concept's class is its entity type (DECISIONS, G7).
+
 ## Spec obligations covered
 prose.SchemaConstraintsCheckedOnWrite (prose IDs fixed when slice 02 tends the lib spec)
 
