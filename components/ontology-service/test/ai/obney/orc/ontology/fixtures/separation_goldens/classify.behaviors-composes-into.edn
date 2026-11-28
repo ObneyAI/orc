@@ -1,0 +1,117 @@
+{:golden :classify/behaviors-composes-into,
+ :seam ai.obney.orc.ontology.interface/classify-behaviors,
+ :why
+ "classify-behaviors with a :structural-context shell: the behaviour that COMPOSES INTO the shell (200) is moved ahead of the one that does not (201), although the reranker scored 201 higher. Composes-into is a retrieval HINT, not a gate: the non-composer is still returned. The same world is also replayed WITHOUT the structural context to show the reranker's own order.",
+ :inputs
+ {:opts
+  {:task-signature "extract structured fields from a long supplier contract",
+   :threshold 0.7,
+   :structural-context #uuid "00000000-0000-4000-8000-000000000100",
+   :top-n 3},
+  :vocabulary
+  ["recipe"
+   "scale"
+   "batch"
+   "bake"
+   "cookie"
+   "bread"
+   "marathon"
+   "running"
+   "mileage"
+   "week"
+   "race"
+   "chess"
+   "opening"
+   "study"
+   "document"
+   "extract"
+   "date"
+   "summary"
+   "meal"
+   "keto"
+   "plan"
+   "carb"
+   "shopping"
+   "training"],
+  :seed
+  [{:op :record-behavioral-seed,
+    :behavior-id #uuid "00000000-0000-4000-8000-000000000200",
+    :composes-into [#uuid "00000000-0000-4000-8000-000000000100"],
+    :summary "Extraction turns raw text into typed structured items."}
+   {:op :record-behavioral-seed,
+    :behavior-id #uuid "00000000-0000-4000-8000-000000000201",
+    :composes-into [],
+    :summary "Analysis reasons over already-extracted items."}],
+  :colbert-documents
+  [{:document-id ":behavioral-subtree:00000000-0000-4000-8000-000000000201",
+    :granularity :behavioral-subtree,
+    :target-id #uuid "00000000-0000-4000-8000-000000000201",
+    :content "Analysis reasons over already-extracted items.",
+    :score 0.9,
+    :rank 1}
+   {:document-id ":behavioral-subtree:00000000-0000-4000-8000-000000000200",
+    :granularity :behavioral-subtree,
+    :target-id #uuid "00000000-0000-4000-8000-000000000200",
+    :content "Extraction turns raw text into typed structured items.",
+    :score 0.8,
+    :rank 2}],
+  :reranker-answers
+  [{:document-id ":behavioral-subtree:00000000-0000-4000-8000-000000000201",
+    :fitness-score 0.9,
+    :reasoning "Analysis is a plausible second step."}
+   {:document-id ":behavioral-subtree:00000000-0000-4000-8000-000000000200",
+    :fitness-score 0.85,
+    :reasoning "Extraction is the clearest fit for structured fields."}],
+  :fresh-uuid #uuid "00000000-0000-4000-8000-000000009999"},
+ :output
+ {:result
+  {:with-structural-context
+   {:behaviors
+    [{:behavior-id #uuid "00000000-0000-4000-8000-000000000200",
+      :confidence 0.85,
+      :was-fresh-mint? false,
+      :reasoning "Extraction is the clearest fit for structured fields.",
+      :rerank-source :reranker}
+     {:behavior-id #uuid "00000000-0000-4000-8000-000000000201",
+      :confidence 0.9,
+      :was-fresh-mint? false,
+      :reasoning "Analysis is a plausible second step.",
+      :rerank-source :reranker}],
+    :outcome :matched,
+    :rerank-fallback? false},
+   :without-structural-context
+   {:behaviors
+    [{:behavior-id #uuid "00000000-0000-4000-8000-000000000201",
+      :confidence 0.9,
+      :was-fresh-mint? false,
+      :reasoning "Analysis is a plausible second step.",
+      :rerank-source :reranker}
+     {:behavior-id #uuid "00000000-0000-4000-8000-000000000200",
+      :confidence 0.85,
+      :was-fresh-mint? false,
+      :reasoning "Extraction is the clearest fit for structured fields.",
+      :rerank-source :reranker}],
+    :outcome :matched,
+    :rerank-fallback? false}},
+  :calls
+  {:colbert
+   [{:query "extract structured fields from a long supplier contract", :k 36}
+    {:query "extract structured fields from a long supplier contract", :k 36}],
+   :reranker
+   [{:query "extract structured fields from a long supplier contract",
+     :intent
+     "I'm classifying a task to find behavioral subtrees — reusable competencies (analysis / validation / research / design / etc.) — that compose into the structural shape this task needs. Return candidates whose recommended-pattern best fits what the task ACCOMPLISHES, not just what shape it has. Weight domain / subject-matter fit, not only structural shape: if a candidate's avoid-when matches what the task is doing, down-rank it even if its shape fits. Higher fitness = better behavioral match.",
+     :candidate-ids
+     [":behavioral-subtree:00000000-0000-4000-8000-000000000201"
+      ":behavioral-subtree:00000000-0000-4000-8000-000000000200"],
+     :existing-domain-labels [],
+     :model nil}
+    {:query "extract structured fields from a long supplier contract",
+     :intent
+     "I'm classifying a task to find behavioral subtrees — reusable competencies (analysis / validation / research / design / etc.) — that compose into the structural shape this task needs. Return candidates whose recommended-pattern best fits what the task ACCOMPLISHES, not just what shape it has. Weight domain / subject-matter fit, not only structural shape: if a candidate's avoid-when matches what the task is doing, down-rank it even if its shape fits. Higher fitness = better behavioral match.",
+     :candidate-ids
+     [":behavioral-subtree:00000000-0000-4000-8000-000000000201"
+      ":behavioral-subtree:00000000-0000-4000-8000-000000000200"],
+     :existing-domain-labels [],
+     :model nil}],
+   :merge-judge []}}}

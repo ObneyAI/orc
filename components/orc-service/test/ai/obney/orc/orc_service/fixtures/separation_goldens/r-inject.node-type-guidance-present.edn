@@ -1,0 +1,194 @@
+{:golden :r-inject/node-type-guidance-present,
+ :seam ai.obney.orc.orc-service.core.todo-processors/apply-r05-classifier-context,
+ :why
+ "(g) A persisted node-type Living Description is rendered whole beneath the behavioural section.",
+ :inputs
+ {:node
+  {:id #uuid "00000000-0000-4000-8000-000000000008",
+   :type :repl-researcher,
+   :name "golden-node",
+   :instruction
+   "Document available: :yyj_rfp (large RFP, ~280K chars). Task: Produce structured extractions including :summary, :key-dates, :entities.",
+   :context
+   {:tree-id #uuid "00000000-0000-4000-8000-000000000100",
+    :r05-classifier
+    {:structural
+     {:assigned-tree-id #uuid "00000000-0000-4000-8000-000000000100",
+      :confidence 0.92,
+      :was-fresh-mint? false,
+      :reasoning
+      "Top-1 because the task explicitly chunks the large RFP and the candidate's pattern matches the per-chunk extraction shape.",
+      :top-candidates
+      [{:content
+        "ChunkedExtraction pattern: per-chunk :llm extraction then aggregate via :map-each / sequential reduce.",
+        :document-id ":tree-fingerprint:00000000-0000-4000-8000-000000000100",
+        :document-metadata
+        {:granularity :tree-fingerprint, :target-id #uuid "00000000-0000-4000-8000-000000000100"},
+        :fitness-score 0.92,
+        :reasoning
+        "Top-1 because the task explicitly chunks the large RFP and the candidate's pattern matches the per-chunk extraction shape.",
+        :rerank-source :reranker}
+       {:content "SequentialPipeline chains :llm calls where each consumes the previous output.",
+        :document-id ":tree-fingerprint:00000000-0000-4000-8000-000000000101",
+        :document-metadata
+        {:granularity :tree-fingerprint, :target-id #uuid "00000000-0000-4000-8000-000000000101"},
+        :fitness-score 0.81,
+        :reasoning "Plausible alternative: the task also has a downstream summary step.",
+        :rerank-source :reranker}
+       {:content "Below the display floor, never shown.",
+        :document-id ":tree-fingerprint:00000000-0000-4000-8000-000000000102",
+        :document-metadata
+        {:granularity :tree-fingerprint, :target-id #uuid "00000000-0000-4000-8000-000000000102"},
+        :fitness-score 0.41,
+        :reasoning "Weak.",
+        :rerank-source :reranker}],
+      :rerank-fallback? false},
+     :behavioral
+     {:behaviors
+      [{:behavior-id #uuid "00000000-0000-4000-8000-000000000200",
+        :confidence 0.95,
+        :was-fresh-mint? false,
+        :reasoning "Extraction is the clearest fit because the task asks for structured fields.",
+        :rerank-source :reranker}
+       {:behavior-id #uuid "00000000-0000-4000-8000-000000000201",
+        :confidence 0.85,
+        :was-fresh-mint? false,
+        :reasoning "Analysis fits as the downstream step over the extracted items.",
+        :rerank-source :reranker}
+       {:behavior-id #uuid "00000000-0000-4000-8000-000000000202",
+        :confidence 0.78,
+        :was-fresh-mint? false,
+        :reasoning "Synthesis is appropriate for the executive-summary output.",
+        :rerank-source :reranker}],
+      :rerank-fallback? false}}}},
+  :ctx {},
+  :descriptions
+  [{:granularity :tree-class,
+    :target-id #uuid "00000000-0000-4000-8000-000000000100",
+    :body
+    {:capabilities ["bounded-latency extraction over large documents"],
+     :strengths
+     [{:trait "aggregate after the fan-out, never inside it",
+       :good-when "chunks are independent",
+       :recommended-pattern "[:map-each {:reads [:chunks] :writes [:per-chunk]} [:llm ...]]",
+       :confidence 0.88,
+       :evidence-count 9}],
+     :weaknesses
+     [{:trait "chunk boundaries split tables",
+       :avoid-when "tables span page breaks",
+       :recommended-alternative "chunk on layout, not on character count",
+       :confidence 0.7,
+       :evidence-count 3}],
+     :representative-uses ["280K-char RFP extraction"],
+     :avoid-when [],
+     :version 5,
+     :consolidated-from-event-count 9,
+     :summary
+     "ChunkedExtraction pattern: per-chunk :llm extraction then aggregate via :map-each / sequential reduce."}}
+   {:granularity :tree-class,
+    :target-id #uuid "00000000-0000-4000-8000-000000000101",
+    :body
+    {:capabilities [],
+     :strengths [],
+     :weaknesses [],
+     :representative-uses ["multi-stage report generation"],
+     :avoid-when [],
+     :version 1,
+     :consolidated-from-event-count 1,
+     :summary "SequentialPipeline chains :llm calls where each consumes the previous output."}}
+   {:granularity :tree-fingerprint,
+    :target-id #uuid "00000000-0000-4000-8000-000000000200",
+    :body
+    {:capabilities ["extract typed fields from long documents" "chunk then aggregate"],
+     :strengths
+     [{:trait "explicit :output-schemas keep extraction shape-stable",
+       :good-when "the target fields are known up front",
+       :recommended-pattern
+       "[:llm {:reads [:doc] :writes [:items] :output-schemas {:items [:vector :map]}}]",
+       :pattern-reads [:doc],
+       :pattern-writes [:items],
+       :pattern-outputs [:items],
+       :confidence 0.91,
+       :evidence-count 14}
+      {:trait "per-chunk fan-out via :map-each bounds latency",
+       :good-when "documents exceed one context window",
+       :confidence 0.74,
+       :evidence-count 6}
+      {:trait "third strength is capped out of the render",
+       :good-when "never shown",
+       :confidence 0.2,
+       :evidence-count 1}],
+     :weaknesses
+     [{:trait "silently drops fields absent from the schema",
+       :avoid-when "the schema is not exhaustive",
+       :recommended-alternative "add a catch-all :other field",
+       :confidence 0.8,
+       :evidence-count 5}],
+     :representative-uses ["YYJ RFP key-date extraction" "invoice line-item extraction"],
+     :avoid-when ["the input is already structured"],
+     :version 7,
+     :consolidated-from-event-count 14,
+     :summary
+     "Extraction turns raw text into typed structured items. The proven shape uses :llm with explicit :output-schemas as a shape contract. Known weaknesses: drops fields on scanned PDFs; slow on documents above 300K chars. Avoid when: the input is already structured."}}
+   {:granularity :tree-fingerprint,
+    :target-id #uuid "00000000-0000-4000-8000-000000000201",
+    :body
+    {:capabilities ["compare items against criteria"],
+     :strengths
+     [{:trait "criteria-first prompting",
+       :good-when "criteria are explicit",
+       :confidence 0.82,
+       :evidence-count 4}],
+     :weaknesses [],
+     :representative-uses ["contract clause risk scoring"],
+     :avoid-when [],
+     :version 3,
+     :consolidated-from-event-count 4,
+     :summary "Analysis reasons over already-extracted items to produce structured findings."}}
+   {:granularity :tree-fingerprint,
+    :target-id #uuid "00000000-0000-4000-8000-000000000202",
+    :body
+    {:capabilities ["merge findings into an executive summary"],
+     :strengths [],
+     :weaknesses [],
+     :representative-uses ["executive summary drafting"],
+     :avoid-when [],
+     :version 2,
+     :consolidated-from-event-count 3,
+     :summary "Synthesis integrates multiple structured inputs into a single cohesive artifact."}}
+   {:granularity :node-type,
+    :target-id :repl-researcher,
+    :body
+    {:capabilities ["retain evidence"],
+     :strengths [],
+     :weaknesses [],
+     :representative-uses [],
+     :avoid-when ["answering from memory"],
+     :version 7,
+     :consolidated-from-event-count 4,
+     :summary "Use evaluated evidence from the prior execution."}}]},
+ :output
+ {:arm :treatment,
+  :instruction
+  "## Suggested patterns from corpus\n\nThese are concrete EXAMPLES retrieved from the seed corpus based on classification of your task. Each example includes:\n  - WHY the candidate fits (reranker reasoning)\n  - The pattern's prose summary (seed `:summary`)\n  - Capabilities it provides\n  - Proven STRENGTHS — traits observed to work, each with a worked-example DSL snippet you can adapt\n  - Observed WEAKNESSES — failure modes others hit, with the recommended fix\n  - Representative uses where this pattern has shipped\n\nYou always have FOUR moves, and the references below are EVIDENCE for choosing — not a mandate:\n  - ADOPT — use a reference as-is when it is an EXACT fit.\n  - ADAPT — keep a reference's pattern, override the specifics, when it mostly fits.\n  - SPECIALIZE — mint a CHILD of the nearest reference (`mint-behavior!` with `:parent <that behavior-id>`) when the top hit is a BROAD shape rather than an exact fit; the child keeps the proven shape, pins your domain, and accrues evidence under the parent. This is the RECOMMENDED move when a match cleared threshold only on shape.\n  - MINT — mint a fresh behavior (`:parent nil`) when the task is genuinely novel and no reference is a true parent.\nA match clearing threshold does NOT mean adopt/adapt is your only option — weigh each reference's strengths AND its `:avoid-when` against THIS task, then pick the right move. Your job is the RIGHT tree for THIS task; the corpus is evidence, not gospel.\n\n### Structural patterns (top 2 from corpus retrieval)\n#### Top match (confidence: 0.92)\nWhy this fits: Top-1 because the task explicitly chunks the large RFP and the candidate's pattern matches the per-chunk extraction shape.\n\nPattern guidance (seed `:summary`):\nChunkedExtraction pattern: per-chunk :llm extraction then aggregate via :map-each / sequential reduce.\n\nCapabilities:\n  - bounded-latency extraction over large documents\n\nStrengths (proven traits — these patterns have been observed to work; mimic where they fit, adapt as needed):\n  - **Trait:** aggregate after the fan-out, never inside it (confidence 0.88, evidence-count 9)\n    - Good when: chunks are independent\n    - Worked example DSL (corpus reference — adapt to your task):\n      ```clojure\n      [:map-each {:reads [:chunks] :writes [:per-chunk]} [:llm ...]]\n      ```\n\nWeaknesses (observed failure modes — avoid these patterns, apply the recommended fix where applicable):\n  - **Failure mode:** chunk boundaries split tables (confidence 0.70, evidence-count 3)\n    - Avoid when: tables span page breaks\n    - Recommended fix: chunk on layout, not on character count\n\nRepresentative uses (concrete tasks this pattern has shipped on):\n  - 280K-char RFP extraction\n\n#### Alternative #1 (confidence: 0.81)\nWhy this fits: Plausible alternative: the task also has a downstream summary step.\n\nPattern guidance (seed `:summary`):\nSequentialPipeline chains :llm calls where each consumes the previous output.\n\nRepresentative uses (concrete tasks this pattern has shipped on):\n  - multi-stage report generation\n\n### Behavioral competencies (top 3 from corpus retrieval)\n1. Behavioral: Extraction (confidence: 0.95)\n   Why this fits: Extraction is the clearest fit because the task asks for structured fields.\n\n   Guidance (seed `:summary`):\n   Extraction turns raw text into typed structured items. The proven shape uses :llm with explicit :output-schemas as a shape contract. Known weaknesses: drops fields on scanned PDFs; slow on documents above 300K chars. Avoid when: the input is already structured.\n\nCapabilities:\n  - extract typed fields from long documents\n  - chunk then aggregate\n\nStrengths (proven traits — these patterns have been observed to work; mimic where they fit, adapt as needed):\n  - **Trait:** explicit :output-schemas keep extraction shape-stable (confidence 0.91, evidence-count 14)\n    - Good when: the target fields are known up front\n    - Worked example DSL (corpus reference — adapt to your task):\n      ```clojure\n      [:llm {:reads [:doc] :writes [:items] :output-schemas {:items [:vector :map]}}]\n      ```\n    - Reads: :doc · Writes: :items · Outputs: :items — rebind these keys to your task's blackboard; the logic stays as written.\n\n  - **Trait:** per-chunk fan-out via :map-each bounds latency (confidence 0.74, evidence-count 6)\n    - Good when: documents exceed one context window\n\nWeaknesses (observed failure modes — avoid these patterns, apply the recommended fix where applicable):\n  - **Failure mode:** silently drops fields absent from the schema (confidence 0.80, evidence-count 5)\n    - Avoid when: the schema is not exhaustive\n    - Recommended fix: add a catch-all :other field\n\nRepresentative uses (concrete tasks this pattern has shipped on):\n  - YYJ RFP key-date extraction\n  - invoice line-item extraction\n\n   Adopt / adapt / SPECIALIZE / mint-adjacent — use the evidence above, not the score alone:\n   - ADOPT this pattern as-is if it is an EXACT fit for your task.\n   - ADAPT it (keep the shape, override the specifics) if it mostly fits.\n   - SPECIALIZE — if this is a BROAD fit rather than an exact one (its `:summary`/strengths describe a more general shape than your task, or its `:avoid-when` flags your context), mint a domain-specialized CHILD of THIS behavior. The child keeps the parent's proven shape but pins your domain, gets a STABLE derived id, and ACCRUES evidence under the parent (it is retrievable on subsequent classify-behaviors calls):\n\n       (mint-behavior! \"<short-kebab-name>\"\n                       {:capabilities [\"<concrete action verb + object>\"]\n                        :strengths [{:trait \"<what works AND why>\"\n                                     :good-when \"<context guard>\"\n                                     :recommended-pattern \"<concrete DSL snippet>\"\n                                     :confidence 0.7\n                                     :evidence-count 1}]\n                        :weaknesses [{:trait \"<what fails AND why>\"\n                                      :avoid-when \"<context guard>\"\n                                      :recommended-alternative \"<concrete fix>\"\n                                      :confidence 0.7\n                                      :evidence-count 1}]\n                        :representative-uses [\"<concrete task this child shipped on>\"]\n                        :avoid-when [\"<concrete anti-context>\"]\n                        :summary \"<2-3 sentences naming the domain + load-bearing trait + when to prefer this over the parent>\"\n                        :version 1\n                        :consolidated-from-event-count 0}\n                       :parent 00000000-0000-4000-8000-000000000200)\n\n   - MINT-ADJACENT — if your task is related-but-DISTINCT (not a child of this behavior), mint an adjacent behavior the same way with `:parent nil` (or under whichever listed reference is the true nearest parent).\n   :strengths/:weaknesses are VECTORS OF MAPS (principle-shaped: :trait + context-guard + concrete recommended action + :confidence + :evidence-count) — a vector of bare strings fails schema validation; the rejection is returned in iteration history for correction.\n\n2. Behavioral: Analysis (confidence: 0.85)\n   Why this fits: Analysis fits as the downstream step over the extracted items.\n\n   Guidance (seed `:summary`):\n   Analysis reasons over already-extracted items to produce structured findings.\n\nCapabilities:\n  - compare items against criteria\n\nStrengths (proven traits — these patterns have been observed to work; mimic where they fit, adapt as needed):\n  - **Trait:** criteria-first prompting (confidence 0.82, evidence-count 4)\n    - Good when: criteria are explicit\n\nRepresentative uses (concrete tasks this pattern has shipped on):\n  - contract clause risk scoring\n\n   Adopt / adapt / SPECIALIZE / mint-adjacent — use the evidence above, not the score alone:\n   - ADOPT this pattern as-is if it is an EXACT fit for your task.\n   - ADAPT it (keep the shape, override the specifics) if it mostly fits.\n   - SPECIALIZE — if this is a BROAD fit rather than an exact one (its `:summary`/strengths describe a more general shape than your task, or its `:avoid-when` flags your context), mint a domain-specialized CHILD of THIS behavior. The child keeps the parent's proven shape but pins your domain, gets a STABLE derived id, and ACCRUES evidence under the parent (it is retrievable on subsequent classify-behaviors calls):\n\n       (mint-behavior! \"<short-kebab-name>\"\n                       {:capabilities [\"<concrete action verb + object>\"]\n                        :strengths [{:trait \"<what works AND why>\"\n                                     :good-when \"<context guard>\"\n                                     :recommended-pattern \"<concrete DSL snippet>\"\n                                     :confidence 0.7\n                                     :evidence-count 1}]\n                        :weaknesses [{:trait \"<what fails AND why>\"\n                                      :avoid-when \"<context guard>\"\n                                      :recommended-alternative \"<concrete fix>\"\n                                      :confidence 0.7\n                                      :evidence-count 1}]\n                        :representative-uses [\"<concrete task this child shipped on>\"]\n                        :avoid-when [\"<concrete anti-context>\"]\n                        :summary \"<2-3 sentences naming the domain + load-bearing trait + when to prefer this over the parent>\"\n                        :version 1\n                        :consolidated-from-event-count 0}\n                       :parent 00000000-0000-4000-8000-000000000201)\n\n   - MINT-ADJACENT — if your task is related-but-DISTINCT (not a child of this behavior), mint an adjacent behavior the same way with `:parent nil` (or under whichever listed reference is the true nearest parent).\n   :strengths/:weaknesses are VECTORS OF MAPS (principle-shaped: :trait + context-guard + concrete recommended action + :confidence + :evidence-count) — a vector of bare strings fails schema validation; the rejection is returned in iteration history for correction.\n\n3. Behavioral: Synthesis (confidence: 0.78)\n   Why this fits: Synthesis is appropriate for the executive-summary output.\n\n   Guidance (seed `:summary`):\n   Synthesis integrates multiple structured inputs into a single cohesive artifact.\n\nCapabilities:\n  - merge findings into an executive summary\n\nRepresentative uses (concrete tasks this pattern has shipped on):\n  - executive summary drafting\n\n   Adopt / adapt / SPECIALIZE / mint-adjacent — use the evidence above, not the score alone:\n   - ADOPT this pattern as-is if it is an EXACT fit for your task.\n   - ADAPT it (keep the shape, override the specifics) if it mostly fits.\n   - SPECIALIZE — if this is a BROAD fit rather than an exact one (its `:summary`/strengths describe a more general shape than your task, or its `:avoid-when` flags your context), mint a domain-specialized CHILD of THIS behavior. The child keeps the parent's proven shape but pins your domain, gets a STABLE derived id, and ACCRUES evidence under the parent (it is retrievable on subsequent classify-behaviors calls):\n\n       (mint-behavior! \"<short-kebab-name>\"\n                       {:capabilities [\"<concrete action verb + object>\"]\n                        :strengths [{:trait \"<what works AND why>\"\n                                     :good-when \"<context guard>\"\n                                     :recommended-pattern \"<concrete DSL snippet>\"\n                                     :confidence 0.7\n                                     :evidence-count 1}]\n                        :weaknesses [{:trait \"<what fails AND why>\"\n                                      :avoid-when \"<context guard>\"\n                                      :recommended-alternative \"<concrete fix>\"\n                                      :confidence 0.7\n                                      :evidence-count 1}]\n                        :representative-uses [\"<concrete task this child shipped on>\"]\n                        :avoid-when [\"<concrete anti-context>\"]\n                        :summary \"<2-3 sentences naming the domain + load-bearing trait + when to prefer this over the parent>\"\n                        :version 1\n                        :consolidated-from-event-count 0}\n                       :parent 00000000-0000-4000-8000-000000000202)\n\n   - MINT-ADJACENT — if your task is related-but-DISTINCT (not a child of this behavior), mint an adjacent behavior the same way with `:parent nil` (or under whichever listed reference is the true nearest parent).\n   :strengths/:weaknesses are VECTORS OF MAPS (principle-shaped: :trait + context-guard + concrete recommended action + :confidence + :evidence-count) — a vector of bare strings fails schema validation; the rejection is returned in iteration history for correction.\n\n### Current learned guidance for node type `:repl-researcher` (version 7)\nThis is the current persisted Living Description for the executor you are using. Apply it alongside the retrieved corpus examples.\n{:capabilities [\"retain evidence\"], :strengths [], :weaknesses [], :representative-uses [], :avoid-when [\"answering from memory\"], :version 7, :consolidated-from-event-count 4, :summary \"Use evaluated evidence from the prior execution.\"}\n\n---\nDocument available: :yyj_rfp (large RFP, ~280K chars). Task: Produce structured extractions including :summary, :key-dates, :entities.",
+  :injected-candidates
+  [{:axis :structural,
+    :candidate-id "00000000-0000-4000-8000-000000000100",
+    :version 5,
+    :score 0.92}
+   {:axis :structural,
+    :candidate-id "00000000-0000-4000-8000-000000000101",
+    :version 1,
+    :score 0.81}
+   {:axis :behavioral,
+    :candidate-id "00000000-0000-4000-8000-000000000200",
+    :version 7,
+    :score 0.95}
+   {:axis :behavioral,
+    :candidate-id "00000000-0000-4000-8000-000000000201",
+    :version 3,
+    :score 0.85}
+   {:axis :behavioral,
+    :candidate-id "00000000-0000-4000-8000-000000000202",
+    :version 2,
+    :score 0.78}]}}

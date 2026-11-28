@@ -1,0 +1,336 @@
+{:golden :search/descriptions-granularity-exclude,
+ :seam ai.obney.orc.ontology.interface/search-descriptions,
+ :why
+ "search-descriptions: the granularity filter, the family exclusion (CV-E), the tree-class representative fold, and the over-fetch k.",
+ :inputs
+ {:vocabulary
+  ["recipe"
+   "scale"
+   "batch"
+   "bake"
+   "cookie"
+   "bread"
+   "marathon"
+   "running"
+   "mileage"
+   "week"
+   "race"
+   "chess"
+   "opening"
+   "study"
+   "document"
+   "extract"
+   "date"
+   "summary"
+   "meal"
+   "keto"
+   "plan"
+   "carb"
+   "shopping"
+   "training"],
+  :seed
+  [{:op :mint-domain-child,
+    :parent-tree-id #uuid "00000000-0000-4000-8000-000000000090",
+    :child-tree-id #uuid "00000000-0000-4000-8000-000000000301",
+    :domain-label "recipe-scaling",
+    :birth-description "Domain family \"recipe-scaling\". Purpose: scale a tested baking recipe."}
+   {:op :mint-domain-child,
+    :parent-tree-id #uuid "00000000-0000-4000-8000-000000000090",
+    :child-tree-id #uuid "00000000-0000-4000-8000-000000000302",
+    :domain-label "marathon-training-plan",
+    :birth-description
+    "Domain family \"marathon-training-plan\". Purpose: build a running schedule."}],
+  :colbert-documents
+  [{:document-id ":tree-class:00000000-0000-4000-8000-000000000100",
+    :granularity :tree-class,
+    :target-id #uuid "00000000-0000-4000-8000-000000000100",
+    :content "ScalingShape: scale quantities of a fixed formula.",
+    :score 0.95,
+    :rank 1}
+   {:document-id ":tree-fingerprint:00000000-0000-4000-8000-000000000100",
+    :granularity :tree-fingerprint,
+    :target-id #uuid "00000000-0000-4000-8000-000000000100",
+    :content "ScalingShape: scale quantities of a fixed formula.",
+    :score 0.93,
+    :rank 2}
+   {:document-id ":tree-class:00000000-0000-4000-8000-000000000301",
+    :granularity :tree-class,
+    :target-id #uuid "00000000-0000-4000-8000-000000000301",
+    :content "Domain family recipe-scaling.",
+    :score 0.9,
+    :rank 3}
+   {:document-id ":tree-fingerprint:00000000-0000-4000-8000-000000000302",
+    :granularity :tree-fingerprint,
+    :target-id #uuid "00000000-0000-4000-8000-000000000302",
+    :content "Domain family marathon-training-plan (fingerprint row first).",
+    :score 0.85,
+    :rank 4}
+   {:document-id ":tree-class:00000000-0000-4000-8000-000000000302",
+    :granularity :tree-class,
+    :target-id #uuid "00000000-0000-4000-8000-000000000302",
+    :content "Domain family marathon-training-plan.",
+    :score 0.84,
+    :rank 5}
+   {:document-id ":behavioral-subtree:00000000-0000-4000-8000-000000000200",
+    :granularity :behavioral-subtree,
+    :target-id #uuid "00000000-0000-4000-8000-000000000200",
+    :content "Extraction turns raw text into typed items.",
+    :score 0.7,
+    :rank 6}
+   {:document-id ":node-type:00000000-0000-4000-8000-000000000500",
+    :granularity :node-type,
+    :target-id #uuid "00000000-0000-4000-8000-000000000500",
+    :content "The :llm node executes one model call.",
+    :score 0.6,
+    :rank 7}],
+  :reranker-answers
+  [{:document-id ":tree-class:00000000-0000-4000-8000-000000000100",
+    :fitness-score 0.9,
+    :reasoning "Scaling shape fits the recipe task."}
+   {:document-id ":tree-fingerprint:00000000-0000-4000-8000-000000000302",
+    :fitness-score 0.4,
+    :reasoning "Marathon fingerprint row is unrelated."}
+   {:document-id ":tree-class:00000000-0000-4000-8000-000000000302",
+    :fitness-score 0.35,
+    :reasoning "Marathon plan is unrelated."}],
+  :searches
+  [{:name :tree-axes-excluding-families,
+    :opts
+    {:query "scale a bread recipe",
+     :granularity #{:tree-class :tree-fingerprint},
+     :k 4,
+     :exclude? :family-candidate?}}
+   {:name :tree-axes-excluding-families-reranked,
+    :opts
+    {:query "scale a bread recipe",
+     :granularity #{:tree-class :tree-fingerprint},
+     :k 4,
+     :exclude? :family-candidate?,
+     :rerank-with-intent "find the tree-class that best fits a recipe scaling task"}}
+   {:name :tree-class-only-no-exclusion,
+    :opts {:query "scale a bread recipe", :granularity :tree-class, :k 5}}
+   {:name :behavioral-subtree-only,
+    :opts {:query "extract fields", :granularity :behavioral-subtree, :k 2}}
+   {:name :all-granularities-default, :opts {:query "llm node", :k 3}}]},
+ :output
+ {:result
+  {:tree-axes-excluding-families
+   [{:content "ScalingShape: scale quantities of a fixed formula.",
+     :score 0.95,
+     :rank 1,
+     :document-id ":tree-class:00000000-0000-4000-8000-000000000100",
+     :document-metadata
+     {:granularity :tree-class,
+      :target-id "00000000-0000-4000-8000-000000000100",
+      :confidence 1.0,
+      :last-update "2026"}}
+    {:content "ScalingShape: scale quantities of a fixed formula.",
+     :score 0.93,
+     :rank 2,
+     :document-id ":tree-fingerprint:00000000-0000-4000-8000-000000000100",
+     :document-metadata
+     {:granularity :tree-fingerprint,
+      :target-id "00000000-0000-4000-8000-000000000100",
+      :confidence 1.0,
+      :last-update "2026"}}
+    {:content "Domain family marathon-training-plan (fingerprint row first).",
+     :score 0.85,
+     :rank 4,
+     :document-id ":tree-fingerprint:00000000-0000-4000-8000-000000000302",
+     :document-metadata
+     {:granularity :tree-fingerprint,
+      :target-id "00000000-0000-4000-8000-000000000302",
+      :confidence 1.0,
+      :last-update "2026"}}
+    {:content "Domain family marathon-training-plan.",
+     :score 0.84,
+     :rank 5,
+     :document-id ":tree-class:00000000-0000-4000-8000-000000000302",
+     :document-metadata
+     {:granularity :tree-class,
+      :target-id "00000000-0000-4000-8000-000000000302",
+      :confidence 1.0,
+      :last-update "2026"}}],
+   :tree-axes-excluding-families-reranked
+   [{:rerank-source :reranker,
+     :domain-penalty-sans-content 0.0,
+     :positive-signal :good-when,
+     :document-metadata
+     {:granularity :tree-class,
+      :target-id "00000000-0000-4000-8000-000000000100",
+      :confidence 1.0,
+      :last-update "2026"},
+     :domain-label nil,
+     :content "ScalingShape: scale quantities of a fixed formula.",
+     :domain-coverage nil,
+     :rank 1,
+     :reasoning "Scaling shape fits the recipe task.",
+     :cos-good-with-content 0.5773502691896258,
+     :domain-reasoning nil,
+     :cos-good 0.0,
+     :domain-penalty-with-content 0.0,
+     :cos-avoid-with-content 0.0,
+     :score 0.95,
+     :cos-avoid-sans-content 0.0,
+     :fitness-score 0.9,
+     :document-id ":tree-class:00000000-0000-4000-8000-000000000100",
+     :domain-penalty 0.0,
+     :cos-good-sans-content 0.0,
+     :cos-avoid 0.0}
+    {:rerank-source :reranker,
+     :domain-penalty-sans-content 0.0,
+     :positive-signal :good-when,
+     :document-metadata
+     {:granularity :tree-fingerprint,
+      :target-id "00000000-0000-4000-8000-000000000100",
+      :confidence 1.0,
+      :last-update "2026"},
+     :domain-label nil,
+     :content "ScalingShape: scale quantities of a fixed formula.",
+     :domain-coverage nil,
+     :rank 2,
+     :reasoning "Scaling shape fits the recipe task.",
+     :cos-good-with-content 0.5773502691896258,
+     :domain-reasoning nil,
+     :cos-good 0.0,
+     :domain-penalty-with-content 0.0,
+     :cos-avoid-with-content 0.0,
+     :score 0.93,
+     :cos-avoid-sans-content 0.0,
+     :fitness-score 0.9,
+     :document-id ":tree-fingerprint:00000000-0000-4000-8000-000000000100",
+     :domain-penalty 0.0,
+     :cos-good-sans-content 0.0,
+     :cos-avoid 0.0}
+    {:rerank-source :reranker,
+     :domain-penalty-sans-content 0.0,
+     :positive-signal :good-when,
+     :document-metadata
+     {:granularity :tree-class,
+      :target-id "00000000-0000-4000-8000-000000000302",
+      :confidence 1.0,
+      :last-update "2026"},
+     :domain-label nil,
+     :content "Domain family marathon-training-plan.",
+     :domain-coverage nil,
+     :rank 5,
+     :reasoning "Marathon plan is unrelated.",
+     :cos-good-with-content 0.0,
+     :domain-reasoning nil,
+     :cos-good 0.0,
+     :domain-penalty-with-content 0.0,
+     :cos-avoid-with-content 0.0,
+     :score 0.84,
+     :cos-avoid-sans-content 0.0,
+     :fitness-score 0.35,
+     :document-id ":tree-class:00000000-0000-4000-8000-000000000302",
+     :domain-penalty 0.0,
+     :cos-good-sans-content 0.0,
+     :cos-avoid 0.0}
+    {:rerank-source :reranker,
+     :domain-penalty-sans-content 0.0,
+     :positive-signal :good-when,
+     :document-metadata
+     {:granularity :tree-fingerprint,
+      :target-id "00000000-0000-4000-8000-000000000302",
+      :confidence 1.0,
+      :last-update "2026"},
+     :domain-label nil,
+     :content "Domain family marathon-training-plan (fingerprint row first).",
+     :domain-coverage nil,
+     :rank 4,
+     :reasoning "Marathon plan is unrelated.",
+     :cos-good-with-content 0.0,
+     :domain-reasoning nil,
+     :cos-good 0.0,
+     :domain-penalty-with-content 0.0,
+     :cos-avoid-with-content 0.0,
+     :score 0.85,
+     :cos-avoid-sans-content 0.0,
+     :fitness-score 0.35,
+     :document-id ":tree-fingerprint:00000000-0000-4000-8000-000000000302",
+     :domain-penalty 0.0,
+     :cos-good-sans-content 0.0,
+     :cos-avoid 0.0}],
+   :tree-class-only-no-exclusion
+   [{:content "ScalingShape: scale quantities of a fixed formula.",
+     :score 0.95,
+     :rank 1,
+     :document-id ":tree-class:00000000-0000-4000-8000-000000000100",
+     :document-metadata
+     {:granularity :tree-class,
+      :target-id "00000000-0000-4000-8000-000000000100",
+      :confidence 1.0,
+      :last-update "2026"}}
+    {:content "Domain family recipe-scaling.",
+     :score 0.9,
+     :rank 3,
+     :document-id ":tree-class:00000000-0000-4000-8000-000000000301",
+     :document-metadata
+     {:granularity :tree-class,
+      :target-id "00000000-0000-4000-8000-000000000301",
+      :confidence 1.0,
+      :last-update "2026"}}
+    {:content "Domain family marathon-training-plan.",
+     :score 0.84,
+     :rank 5,
+     :document-id ":tree-class:00000000-0000-4000-8000-000000000302",
+     :document-metadata
+     {:granularity :tree-class,
+      :target-id "00000000-0000-4000-8000-000000000302",
+      :confidence 1.0,
+      :last-update "2026"}}],
+   :behavioral-subtree-only
+   [{:content "Extraction turns raw text into typed items.",
+     :score 0.7,
+     :rank 6,
+     :document-id ":behavioral-subtree:00000000-0000-4000-8000-000000000200",
+     :document-metadata
+     {:granularity :behavioral-subtree,
+      :target-id "00000000-0000-4000-8000-000000000200",
+      :confidence 1.0,
+      :last-update "2026"}}],
+   :all-granularities-default
+   [{:content "ScalingShape: scale quantities of a fixed formula.",
+     :score 0.95,
+     :rank 1,
+     :document-id ":tree-class:00000000-0000-4000-8000-000000000100",
+     :document-metadata
+     {:granularity :tree-class,
+      :target-id "00000000-0000-4000-8000-000000000100",
+      :confidence 1.0,
+      :last-update "2026"}}
+    {:content "ScalingShape: scale quantities of a fixed formula.",
+     :score 0.93,
+     :rank 2,
+     :document-id ":tree-fingerprint:00000000-0000-4000-8000-000000000100",
+     :document-metadata
+     {:granularity :tree-fingerprint,
+      :target-id "00000000-0000-4000-8000-000000000100",
+      :confidence 1.0,
+      :last-update "2026"}}
+    {:content "Domain family recipe-scaling.",
+     :score 0.9,
+     :rank 3,
+     :document-id ":tree-class:00000000-0000-4000-8000-000000000301",
+     :document-metadata
+     {:granularity :tree-class,
+      :target-id "00000000-0000-4000-8000-000000000301",
+      :confidence 1.0,
+      :last-update "2026"}}]},
+  :calls
+  {:colbert
+   [{:query "scale a bread recipe", :k 24}
+    {:query "scale a bread recipe", :k 48}
+    {:query "scale a bread recipe", :k 15}
+    {:query "extract fields", :k 6}
+    {:query "llm node", :k 3}],
+   :reranker
+   [{:query "scale a bread recipe",
+     :intent "find the tree-class that best fits a recipe scaling task",
+     :candidate-ids
+     [":tree-class:00000000-0000-4000-8000-000000000100"
+      ":tree-class:00000000-0000-4000-8000-000000000302"],
+     :existing-domain-labels ["marathon-training-plan" "recipe-scaling"],
+     :model nil}],
+   :merge-judge []}}}
