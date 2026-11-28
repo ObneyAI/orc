@@ -472,7 +472,7 @@ Two adversarial reviews of the consolidated plan, checked against the code, refi
   - **The guard-merge helper is specified:**
     - types are the union (none if any guard has none)
     - tags are the intersection
-    - `:after` is required on every guard, and the minimum is used
+    - every guard records its read position as `:after`, and the merge uses the minimum. A guard prepared against an empty history has no `:after` and covers all history, as does any merge containing it. Grain requires a real event id for `:after` and forbids `:as-of` with `:after` (found building slice 05)
     - `:limit` and `:reverse?` apply only after each guard re-filters its own view
     - merged guards can be merged again
   - It replaces ORC's own composer: `compose-researcher-classification-cas` and `cas-filter-events` in orc-service `logic.clj`.

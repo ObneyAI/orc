@@ -27,7 +27,8 @@ Gates slices 05 and 06. It answers three questions:
 (merge-guards g1 g2 ...)
 ;; :types        union, or nil when any child has nil types
 ;; :tags         intersection
-;; :after        required on every child; the minimum is used
+;; :after        the minimum of the children's; absent when any child has
+;;               none (an empty-history or :as-of guard covers all history)
 ;; :predicate-fn realises the events once, then requires every child's own
 ;;               predicate over the child's re-filtered view: its types, tags,
 ;;               :after, then its :limit and :reverse?
@@ -50,7 +51,9 @@ Gates slices 05 and 06. It answers three questions:
 ## Consequences for slices 05 and 06
 
 1. **The merged guard must never carry `:limit`.** The lib's current guard uses `:limit 1` with an emptiness predicate; under a merge, limits apply only per child.
-2. **`:after` is required on every guard.** Today's creation guard, by request tag, has none. `prepare` must give every guard the read head it validated against.
+2. **Every guard records its read position as `:after`.** Today's creation guard, by request tag, has none. `prepare` must give every guard the read head it validated against.
+   - **Correction found in slice 05:** Grain's compare-and-set schema needs a real event id for `:after` and forbids `:as-of` with `:after`. So a guard prepared against an empty history omits `:after` rather than carrying nil, and covers all history, as does any merge containing it.
+   - A child's `:as-of` bound applies to its own view; the merge never carries one.
 3. **Read cost scales with the events since the read head,** not with store size. SQLite streams each type from `(tenant_id, type, id)` starting after the head. Even the worst case above is acceptable, because normal heads are recent.
 4. **Revisions per append are derivable from `:grain/tx` markers.** A naive derivation reads every marker in the tenant, so slice 06 should keep a per-ontology count, or stamp a batch identity during preparation and count distinct batches. Either way the count comes from the log, never from the writer.
 5. **Identifiers that must survive replay are chosen during preparation and recorded in the event body.** This is the slice 04 rule, now confirmed against Grain's source.
