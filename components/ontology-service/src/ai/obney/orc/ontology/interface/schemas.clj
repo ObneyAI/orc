@@ -514,7 +514,7 @@
   {
 
    ;; -------------------------------------------------------------------------
-   ;; Tree Profile Events
+   ;; Legacy Tree Profile Events
    ;; -------------------------------------------------------------------------
 
    :ontology/tree-strength-recorded
@@ -561,6 +561,18 @@
     [:success-rate :double]
     [:execution-count :int]
     [:updated-at :string]]
+
+   :ontology/tree-profile-embedded
+   [:map
+    [:tree-id :uuid]
+    [:text-embedded :string]
+    [:embedding [:vector :double]]
+    [:model-id :string]
+    [:embedded-at :string]]
+
+   ;; -------------------------------------------------------------------------
+   ;; Rule Extraction Events
+   ;; -------------------------------------------------------------------------
 
    :ontology/learned-rule-extracted
    [:map
@@ -859,7 +871,7 @@
     [:set-at :string]]
 
    ;; -------------------------------------------------------------------------
-   ;; Node-Level Learning Events
+   ;; Legacy Node-Level Learning Events
    ;; -------------------------------------------------------------------------
 
    :ontology/node-pattern-learned
@@ -911,14 +923,6 @@
     [:model-id :string]
     [:embedded-at :string]]
 
-   :ontology/tree-profile-embedded
-   [:map
-    [:tree-id :uuid]
-    [:text-embedded :string]
-    [:embedding [:vector :double]]
-    [:model-id :string]
-    [:embedded-at :string]]
-
    :ontology/evaluation-embedded
    [:map
     [:trace-id :uuid]
@@ -966,61 +970,7 @@
 ;; =============================================================================
 
 (defschemas commands
-  {:ontology/record-build-state
-   [:map
-    [:event-type [:enum :evolutionary/build-started :evolutionary/build-completed :evolutionary/build-failed]]
-    [:details [:map [:ontology-id :uuid] [:build-id :uuid]]]]
-
-   :ontology/initialize-static-ontology
-   [:map
-    [:scope {:optional true} ontology-scope]]
-
-   :ontology/record-tree-strength
-   [:map
-    [:tree-id :uuid]
-    [:pattern-uri :string]
-    [:confidence :double]
-    [:evidence-trace-ids [:vector :uuid]]
-    [:avg-score :double]
-    [:context-conditions {:optional true} [:map-of :keyword evidence-value]]
-    [:state-conditions {:optional true} [:map-of :keyword evidence-value]]
-    [:action-taken {:optional true} observed-action]
-    [:domain-type {:optional true} :string]
-    [:expected-outcome {:optional true} :string]]
-
-   :ontology/record-tree-weakness
-   [:map
-    [:tree-id :uuid]
-    [:failure-uri :string]
-    [:subtype-uri {:optional true} :string]
-    [:frequency :double]
-    [:severity severity-level]
-    [:triggers [:vector :string]]
-    [:evidence-trace-ids [:vector :uuid]]
-    [:failure-context {:optional true} [:map-of :keyword evidence-value]]
-    [:failure-conditions {:optional true} [:map-of :keyword evidence-value]]
-    [:attempted-action {:optional true} observed-action]
-    [:domain-type {:optional true} :string]]
-
-   :ontology/record-problem-mapping
-   [:map
-    [:tree-id :uuid]
-    [:problem-uri :string]
-    [:success-rate :double]
-    [:execution-count :int]]
-
-   :ontology/record-node-pattern
-   [:map
-    [:node-id :uuid]
-    [:sheet-id :uuid]
-    [:node-type node-type]
-    [:pattern-type pattern-type]
-    [:effective? :boolean]
-    [:pattern-description :string]
-    [:metrics [:map-of :keyword :double]]
-    [:evidence-trace-ids [:vector :uuid]]]
-
-   :ontology/add-domain-knowledge
+  {:ontology/add-domain-knowledge
    [:map
     [:tree-id :uuid]
     [:node-id {:optional true} :uuid]
@@ -1220,19 +1170,6 @@
     [:domain-type {:optional true} :string]
     [:domain-description {:optional true} :string]]
 
-   :ontology/classify-evaluation
-   [:map
-    [:trace-id :uuid]
-    [:sheet-id :uuid]
-    [:node-id :uuid]
-    [:evaluation-result [:map
-                          [:score :double]
-                          [:dimensions [:vector [:map
-                                                 [:name :string]
-                                                 [:score :double]
-                                                 [:feedback :string]]]]]]
-    [:auto-record? {:optional true} :boolean]]
-
    :ontology/configure-embedding-model
    [:map
     [:scope [:enum :failure :success :problem :node-type :custom :all]]
@@ -1253,46 +1190,12 @@
     [:uris {:optional true} [:vector :string]]
     [:fields {:optional true} [:set [:enum :label :description :indicators :triggers]]]]
 
-   :ontology/embed-tree-profile
-   [:map
-    [:tree-id :uuid]]
-
    :ontology/embed-evaluation-feedback
    [:map
     [:trace-id :uuid]
     [:dimension :string]
     [:feedback :string]
     [:failure-uri {:optional true} :string]]
-
-   :ontology/build-from-sources
-   [:map
-    [:sources [:vector [:map
-                        [:path {:optional true} :string]
-                        [:content {:optional true} :string]
-                        [:type [:enum "csv" "sql" "text" "rdf" "json"]]]]]
-    [:config {:optional true} [:map
-                               [:base-uri {:optional true} :string]
-                               [:similarity-threshold {:optional true} :double]
-                               [:emit-owl-sameAs? {:optional true} :boolean]]]]
-
-   :ontology/evolve
-   [:map
-    [:ontology-id :uuid]
-    [:sources [:vector [:map
-                        [:path {:optional true} :string]
-                        [:content {:optional true} :string]
-                        [:type [:enum "csv" "sql" "text" "rdf" "json"]]]]]
-    [:config {:optional true} [:map
-                               [:prefer-existing-uris? {:optional true} :boolean]
-                               [:similarity-threshold {:optional true} :double]]]]
-
-   :ontology/record-colbert-index
-   [:map
-    [:ontology-id :uuid]
-    [:index-id :uuid]
-    [:index-name :string]
-    [:document-count :int]
-    [:colbert-fields [:vector :keyword]]]
 
    ;; -------------------------------------------------------------------------
    ;; Apartment Search Commands
@@ -1346,36 +1249,10 @@
     [:ontology-id {:optional true} [:or :uuid :string]]
     [:uri :string]]
 
-   :ontology/get-tree-profile
-   [:map
-    [:tree-id :uuid]]
-
-   :ontology/find-similar-trees
-   [:map
-    [:problem-type :string]
-    [:required-patterns {:optional true} [:set :string]]
-    [:min-success-rate {:optional true} :double]
-    [:limit {:optional true} :int]]
-
-   :ontology/find-failure-patterns
-   [:map
-    [:problem-type :string]
-    [:min-frequency {:optional true} :double]]
-
-   :ontology/get-node-type-learnings
-   [:map
-    [:node-type node-type]]
-
    :ontology/export-ttl
    [:map
     [:scope {:optional true} ontology-scope]
-    [:include-instances? {:optional true} :boolean]
     [:base-uri {:optional true} :string]]
-
-   :ontology/build-context
-   [:map
-    [:problem-type :string]
-    [:required-patterns {:optional true} [:set :string]]]
 
    :ontology/semantic-search
    [:map
@@ -1411,7 +1288,7 @@
     [:pattern-type {:optional true} [:enum :navigation :search :extraction :bot-bypass :pagination]]]})
 
 ;; =============================================================================
-;; Evolutionary Ontology Builder - Shared Domain Schemas
+;; Legacy Evolutionary Builder - Shared Schemas
 ;; =============================================================================
 
 (def source-type
@@ -1435,7 +1312,7 @@
   [:enum "turtle" "rdf-xml" "json-ld"])
 
 ;; =============================================================================
-;; Evolutionary Ontology Builder - Event Schemas
+;; Legacy Evolutionary Builder - Event Schemas
 ;; =============================================================================
 
 (def build-event-config
@@ -1567,126 +1444,6 @@
     [:updated-at :string]]})
 
 ;; =============================================================================
-;; Evolutionary Ontology Builder - Command Schemas
-;; =============================================================================
-
-(defschemas evolutionary-commands
-  {
-
-   ;; -------------------------------------------------------------------------
-   ;; Extraction Pipeline Commands
-   ;; -------------------------------------------------------------------------
-
-   :evolutionary/extract-from-csv
-   [:map
-    [:source-id :string]
-    [:csv-path :string]
-    [:config {:optional true} [:map
-                               [:entity-column {:optional true} :string]
-                               [:entity-type {:optional true} :string]
-                               [:description-columns {:optional true} [:vector :string]]
-                               [:relationship-columns {:optional true} [:vector :string]]]]]
-
-   :evolutionary/extract-from-text
-   [:map
-    [:source-id :string]
-    [:text :string]
-    [:config {:optional true} [:map
-                               [:domain {:optional true} :string]
-                               [:extract-causal? {:optional true} :boolean]
-                               [:max-depth {:optional true} :int]]]]
-
-   :evolutionary/extract-from-sql
-   [:map
-    [:source-id :string]
-    [:db-config [:map
-                 [:host :string]
-                 [:port :int]
-                 [:database :string]
-                 [:user {:optional true} :string]
-                 [:password {:optional true} :string]]]
-    [:config {:optional true} [:map
-                               [:include-tables {:optional true} [:vector :string]]
-                               [:exclude-tables {:optional true} [:vector :string]]
-                               [:include-fks? {:optional true} :boolean]]]]
-
-   ;; -------------------------------------------------------------------------
-   ;; Entity Resolution Commands
-   ;; -------------------------------------------------------------------------
-
-   :evolutionary/resolve-entities-batch
-   [:map
-    [:ontology-id :uuid]
-    [:source-ids [:vector :string]]
-    [:config {:optional true} [:map
-                               [:similarity-threshold {:optional true} :double]
-                               [:emit-owl-sameAs? {:optional true} :boolean]
-                               [:use-type-blocking? {:optional true} :boolean]]]]
-
-   :evolutionary/resolve-entities-incremental
-   [:map
-    [:ontology-id :uuid]
-    [:new-source-ids [:vector :string]]
-    [:existing-labels [:vector :string]]
-    [:config {:optional true} [:map
-                               [:similarity-threshold {:optional true} :double]
-                               [:prefer-existing-uris? {:optional true} :boolean]]]]
-
-   ;; -------------------------------------------------------------------------
-   ;; Graph Evolution Commands
-   ;; -------------------------------------------------------------------------
-
-   :evolutionary/merge-sources
-   [:map
-    [:ontology-id :uuid]
-    [:source-ids [:vector :string]]
-    [:resolution-result [:map
-                         [:canonical-map [:map-of :string :string]]
-                         [:alignment-triples {:optional true} [:vector [:tuple :string :string :string]]]]]]
-
-   :evolutionary/generate-ttl-snapshot
-   [:map
-    [:ontology-id :uuid]
-    [:format {:optional true} ttl-format]
-    [:include-metadata? {:optional true} :boolean]]
-
-   ;; -------------------------------------------------------------------------
-   ;; Orchestration Commands
-   ;; -------------------------------------------------------------------------
-
-   :evolutionary/build-from-sources
-   [:map
-    [:sources [:vector [:map
-                        [:path {:optional true} :string]
-                        [:content {:optional true} :string]
-                        [:type source-type]]]]
-    [:config {:optional true} [:map
-                               [:base-uri {:optional true} :string]
-                               [:similarity-threshold {:optional true} :double]
-                               [:emit-owl-sameAs? {:optional true} :boolean]]]]
-
-   :evolutionary/evolve
-   [:map
-    [:ontology-id :uuid]
-    [:sources [:vector [:map
-                        [:path {:optional true} :string]
-                        [:content {:optional true} :string]
-                        [:type source-type]]]]
-    [:config {:optional true} [:map
-                               [:prefer-existing-uris? {:optional true} :boolean]
-                               [:similarity-threshold {:optional true} :double]]]]})
-
-;; =============================================================================
-;; Evolutionary Ontology Builder - Query Schemas
-;; =============================================================================
-
-(defschemas evolutionary-queries
-  {:evolutionary/get-build-history
-   [:map
-    [:ontology-id :uuid]
-    [:limit {:optional true} :int]]})
-
-;; =============================================================================
 ;; Read Model Schemas
 ;; =============================================================================
 
@@ -1696,38 +1453,6 @@
    ;; -------------------------------------------------------------------------
    ;; Original ORC Optimization Read Models
    ;; -------------------------------------------------------------------------
-
-   :ontology/tree-profile
-   [:map
-    [:tree-id :uuid]
-    [:strengths [:vector [:map
-                          [:pattern :string]
-                          [:confidence :double]
-                          [:evidence-count :int]
-                          [:avg-score :double]
-                          [:recorded-at {:optional true} :string]
-                          [:context-conditions {:optional true} [:map-of :keyword evidence-value]]
-                          [:action-taken {:optional true} observed-action]
-                          [:domain-type {:optional true} :string]
-                          [:expected-outcome {:optional true} :string]]]]
-    [:weaknesses [:vector [:map
-                           [:failure :string]
-                           [:subtype {:optional true} :string]
-                           [:frequency :double]
-                           [:severity severity-level]
-                           [:triggers [:vector :string]]
-                           [:recorded-at {:optional true} :string]
-                           [:failure-context {:optional true} [:map-of :keyword evidence-value]]
-                           [:attempted-action {:optional true} observed-action]
-                           [:domain-type {:optional true} :string]]]]
-    [:solves [:vector [:map
-                       [:problem-uri :string]
-                       [:success-rate :double]
-                       [:execution-count :int]]]]
-    [:domain-knowledge [:vector [:map
-                                  [:id :uuid]
-                                  [:description :string]
-                                  [:impact-score {:optional true} :double]]]]]
 
    :ontology/learned-rules
    [:map-of :uuid
@@ -1741,19 +1466,6 @@
               [:problem-type :string]
               [:domain-type {:optional true} :string]
               [:extracted-at :string]]]]
-
-   :ontology/node-experiences
-   [:map-of node-type
-    [:map-of pattern-type
-     [:map
-      [:effective [:vector [:map
-                            [:pattern :string]
-                            [:metrics [:map-of :keyword :double]]
-                            [:evidence-count :int]]]]
-      [:ineffective [:vector [:map
-                              [:pattern :string]
-                              [:metrics [:map-of :keyword :double]]
-                              [:evidence-count :int]]]]]]]
 
    :ontology/claim claim
 

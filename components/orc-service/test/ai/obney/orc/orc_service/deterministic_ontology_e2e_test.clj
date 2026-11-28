@@ -183,70 +183,6 @@
             (is (= 2 (count (ontology/get-description-history
                              ctx :tree-fingerprint id))))))))))
 
-(deftest det-e2e-082-record-strength-flow
-  (testing "strength command reaches the event, profile, retrieval, and injected context"
-    (h/with-async-test-context [ctx]
-      (let [tree-id (random-uuid)
-            trace-id (random-uuid)
-            result (command! ctx :ontology/record-tree-strength
-                             {:tree-id tree-id
-                              :pattern-uri "success:CarefulExtraction"
-                              :confidence 0.91
-                              :evidence-trace-ids [trace-id]
-                              :avg-score 0.88
-                              :context-conditions {:document-kind "invoice"}
-                              :action-taken {:type "validate" :reason "prevent drift"}
-                              :domain-type "document-processing"
-                              :expected-outcome "typed fields"})]
-        (is (not (h/is-anomaly? result)))
-        (is (= :ontology/tree-strength-recorded
-               (:event/type (first (:command-result/events result)))))
-        (is (h/settle-until! #(= 1 (count (:strengths
-                                           (ontology/get-tree-profile ctx tree-id))))))
-        (let [profile (ontology/get-tree-profile ctx tree-id)
-              strength (first (:strengths profile))
-              context (ontology/build-actionable-context
-                       ctx tree-id "problem:InvoiceExtraction")]
-          (is (= "success:CarefulExtraction" (:pattern strength)))
-          (is (= {:document-kind "invoice"} (:context-conditions strength)))
-          (is (= {:type "validate" :reason "prevent drift"}
-                 (:action-taken strength)))
-          (is (:has-patterns? context))
-          (is (= 1 (:strength-count context)))
-          (is (str/includes? (:formatted-context context) "validate"))
-          (is (str/includes? (:formatted-context context) "document-kind=invoice")))))))
-
-(deftest det-e2e-083-record-weakness-flow
-  (testing "weakness command preserves trigger/context and failure classification through injection"
-    (h/with-async-test-context [ctx]
-      (let [tree-id (random-uuid)
-            result (command! ctx :ontology/record-tree-weakness
-                             {:tree-id tree-id
-                              :failure-uri "failure:Grounding"
-                              :subtype-uri "failure:UnsupportedClaim"
-                              :frequency 0.75
-                              :severity :high
-                              :triggers ["missing citation" "ambiguous source"]
-                              :evidence-trace-ids [(random-uuid)]
-                              :failure-context {:source-count 0}
-                              :attempted-action {:type "answer" :reason "rushed"}
-                              :domain-type "research"})]
-        (is (not (h/is-anomaly? result)))
-        (is (= :ontology/tree-weakness-recorded
-               (:event/type (first (:command-result/events result)))))
-        (is (h/settle-until! #(= 1 (count (:weaknesses
-                                           (ontology/get-tree-profile ctx tree-id))))))
-        (let [weakness (first (:weaknesses (ontology/get-tree-profile ctx tree-id)))
-              context (ontology/build-actionable-context ctx tree-id "problem:Research")]
-          (is (= "failure:Grounding" (:failure weakness)))
-          (is (= "failure:UnsupportedClaim" (:subtype weakness)))
-          (is (= ["missing citation" "ambiguous source"] (:triggers weakness)))
-          (is (= {:source-count 0} (:failure-context weakness)))
-          (is (:has-patterns? context))
-          (is (= 1 (:weakness-count context)))
-          (is (str/includes? (:formatted-context context) "Patterns to Avoid"))
-          (is (str/includes? (:formatted-context context) "75%")))))))
-
 (deftest det-e2e-084-ontology-isolation
   (testing "the same concept URI remains independently queryable in two ontologies"
     (h/with-async-test-context [ctx]
@@ -322,13 +258,9 @@
         (is (h/settle-until! #(= 2 (count (ontology/get-concepts
                                            ctx {:ontology-id ontology-id})))))
         (let [first-export (ontology/export-turtle
-                            ctx {:ontology-id ontology-id
-                                 :include-profiles? false
-                                 :include-experiences? false})
+                            ctx {:ontology-id ontology-id})
               second-export (ontology/export-turtle
-                             ctx {:ontology-id ontology-id
-                                  :include-profiles? false
-                                  :include-experiences? false})]
+                             ctx {:ontology-id ontology-id})]
           (is (= first-export second-export))
           (is (ontology/validate-turtle first-export))
           (is (str/includes? first-export "problem:Parent"))

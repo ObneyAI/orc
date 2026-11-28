@@ -1,12 +1,7 @@
 (ns ai.obney.orc.ontology.custom-ontology-lifecycle-test
-  (:require [ai.obney.orc.ontology.core.logic :as logic]
-            [clojure.test :refer [deftest is testing]]
+  (:require [clojure.test :refer [deftest is testing]]
             [ai.obney.orc.ontology.interface :as ontology]
-            [ai.obney.orc.ontology.interface.evolutionary :as evolutionary]
             [ai.obney.orc.ontology.test-helpers :as h]
-            [ai.obney.ontology.interface :as graph]
-            [ai.obney.grain.command-processor-v2.interface :as cp]
-            [ai.obney.grain.time.interface :as time]
             [ai.obney.grain.event-store-v3.interface :as es]))
 
 (defn anomaly? [value]
@@ -172,85 +167,6 @@
       (is (= "One" (:label (ontology/get-concept-by-uri ctx one "urn:collision"))))
       (is (= "Two" (:label (ontology/get-concept-by-uri ctx two "urn:collision")))))))
 
-(deftest manually-created-ontology-can-enter-the-evolutionary-lifecycle
-  (h/with-test-context [ctx]
-    (let [ontology-id (:ontology-id
-                       (ontology/create-ontology!
-                        ctx {:name "Manual then evolved"
-                             :scope :custom
-                             :base-uri "urn:manual:"}))
-          manual (ontology/create-concept!
-                  ctx ontology-id
-                  {:uri "urn:manual:canonical"
-                   :label "Canonical manual concept"
-                   :description "Must keep its stable identity"
-                   :scope :custom
-                   :provenance {:kind :human-authored}})
-          evolved (evolutionary/evolve ctx {:ontology-id ontology-id
-                                             :sources []
-                                             :config {:enable-colbert? false :enable-embeddings? false}})
-          projected (ontology/get-concept-by-uri
-                     ctx ontology-id "urn:manual:canonical")]
-      (is (not (anomaly? evolved)) (pr-str evolved))
-      (is (= (:concept-id manual) (:concept-id projected)))
-      (is (= :human-authored (get-in projected [:provenance :kind]))))))
-
-(deftest registered-rdf-source-evolves-the-manual-graph
-  (h/with-test-context [ctx]
-    (let [ontology-id (:ontology-id
-                       (ontology/create-ontology!
-                        ctx {:name "Sormo source evolution"
-                             :scope :custom
-                             :base-uri "urn:sormo:"}))
-          manual (ontology/create-concept!
-                  ctx ontology-id
-                  {:uri "urn:sormo:canonical"
-                   :label "Principal canonical concept"
-                   :description "Manual identity wins URI resolution"
-                   :scope :custom
-                   :provenance {:kind :human-authored
-                                :created-by "principal:test"}})
-          rdf (str "<urn:sormo:canonical> "
-                   "<http://www.w3.org/2000/01/rdf-schema#label> "
-                   "\"Extracted duplicate label\" .\n"
-                   "<urn:sormo:imported> "
-                   "<http://www.w3.org/2000/01/rdf-schema#label> "
-                   "\"Imported concept\" .\n"
-                   "<urn:sormo:imported> "
-                   "<http://www.w3.org/2004/02/skos/core#definition> "
-                   "\"Imported description\" .\n"
-                   "<urn:sormo:imported> "
-                   "<http://www.w3.org/2004/02/skos/core#broader> "
-                   "<urn:sormo:canonical> .\n")
-          evolved (evolutionary/evolve
-                   ctx {:ontology-id ontology-id
-                        :sources [{:path "memory://sormo-concepts.nt"
-                                   :type "rdf"
-                                   :content rdf}]
-                        :config {:enable-colbert? false :enable-embeddings? false}})
-          manual-after (ontology/get-concept-by-uri
-                        ctx ontology-id "urn:sormo:canonical")
-          imported (ontology/get-concept-by-uri
-                    ctx ontology-id "urn:sormo:imported")]
-      (is (not (anomaly? evolved)) (pr-str evolved))
-      (is (= (:concept-id manual) (:concept-id manual-after)))
-
-      (is (= "Extracted duplicate label" (:label manual-after)))
-      (is (= :source-extracted (get-in manual-after [:provenance :kind])))
-      (is (uuid? (:concept-id imported)))
-      (is (= "Imported concept" (:label imported)))
-      (is (= "Imported description" (:description imported)))
-      (is (= :source-extracted (get-in imported [:provenance :kind])))
-      (is (string? (get-in imported [:provenance :source-reference])))
-      (is (= #{"urn:sormo:canonical"} (:broader imported)))
-      (let [before-replay {:manual manual-after :imported imported}]
-        (ai.obney.grain.read-model-processor-v2.interface/l1-clear!)
-        (is (= before-replay
-               {:manual (ontology/get-concept-by-uri
-                         ctx ontology-id "urn:sormo:canonical")
-                :imported (ontology/get-concept-by-uri
-                           ctx ontology-id "urn:sormo:imported")}))))))
-
 (deftest concept-update-and-relationship-retries-are-idempotent
   (h/with-test-context [ctx]
     (let [ontology-id (:ontology-id
@@ -336,26 +252,3 @@
              (:concept-id (ontology/get-concept-by-uri ctx ontology-id "urn:two")))))))
 
 
-(deftest initialize-static-vocabulary-through-the-command-processor
-  (doseq [scope [nil :failure :success :problem]]
-    (h/with-test-context [ctx]
-      (let [cmd (cond-> {:command/name :ontology/initialize-static-ontology
-                         :command/id (random-uuid) :command/timestamp (time/now)}
-                  scope (assoc :scope scope))
-            run #(cp/process-command (assoc ctx :command-registry (cp/global-command-registry) :command cmd))
-            result (run)
-            oid (get-in result [:command-result/data :ontology-id])
-            expected (if scope (logic/get-concepts-by-scope scope) (logic/get-all-static-concepts))
-            uris (set (map :uri expected))]
-        (is (uuid? oid) (pr-str result))
-        (when oid
-          (let [concepts (graph/get-concept-map ctx {:ontology-id oid})
-                edges (graph/get-relationships ctx oid)
-                revision (graph/get-revision ctx oid)]
-            (is (= uris (set (map :uri (vals concepts)))))
-            (is (every? (fn [{:keys [uri broader]}]
-                          (= (set broader) (set (:broader (get concepts [oid uri]))))) expected))
-            (is (every? #(and (uris (:source-uri %)) (uris (:target-uri %))) edges))
-            (is (some #(= "skos:related" (:predicate %)) edges))
-            (is (empty? (:command-result/events (run))))
-            (is (= revision (graph/get-revision ctx oid)))))))))
