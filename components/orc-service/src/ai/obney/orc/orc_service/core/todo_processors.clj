@@ -2347,12 +2347,13 @@
                                :max-retries :retry-delay-ms :validate? :unparseable-is-schema-error?
                                :model-fallback-callbacks :model-role-context :model-candidate-index :mark-output-exposed!
                                :model-request-callbacks :orc/retained-model-profile :orc/model-replay-only?}
+        streaming-fields? (logic/streaming-fields? stream)
         llm-options (merge {:validate? false
                                :with-metadata? true
-                               :with-provider-evidence? true
-                               :use-function-calling? false}
+                               :with-provider-evidence? true}
                               (apply dissoc options internal-option-keys)
-                              (when (:model node) {:model (:model node)}))
+                              (when (:model node) {:model (:model node)})
+                              (when streaming-fields? {:streaming? true}))
         max-retries (get options :max-retries 1)
         retry-delay-ms (get options :retry-delay-ms 500)
         unparseable-is-schema-error? (boolean (:unparseable-is-schema-error? options))
@@ -2799,7 +2800,8 @@
                         :provider-reservation-context :tick-id :node-attempt :max-node-attempts
                         :exec-context :start-provider-attempt! :complete-provider-attempt!
                         :model-fallback-callbacks :model-role-context :model-request-callbacks}
-            task-options (apply dissoc options host-keys)
+            task-options (cond-> (apply dissoc options host-keys)
+                           (logic/streaming-fields? stream) (assoc :streaming? true))
             module (dissoc (logic/build-module node blackboard) :output-mapping)
             policy (or (:fallback-policy node) :temporary-transport)
             role-context (:model-role-context options)
@@ -3697,7 +3699,6 @@
                          (seq mcp-tools) (assoc :tools (str/join ", " mcp-tools)
                                                 :tool-contracts (logic/bound-tool-contracts node mcp-tools)))
                 llm-options (merge {:validate? false
-                                       :use-function-calling? false
                                        :with-metadata? true}
                                       options
                                       (when (:model node) {:model (:model node)}))

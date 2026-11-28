@@ -885,6 +885,13 @@
                [:temperature :top-p :frequency-penalty :presence-penalty])
        (or (not (contains? o :seed)) (integer? (:seed o)))))
 
+(defn streaming-fields?
+  "True when a caller asked this model call to stream fields or raw text. Such a
+   call uses marker mode for every candidate, because strict replies cannot be
+   streamed field by field."
+  [stream]
+  (boolean (and stream (or (:fields? stream) (:raw? stream)))))
+
 (defn candidate-plan
   "Resolve an ordered request plan. Omitted backup providers always inherit the
    primary provider, not the previous candidate. Shared task options are retained."
@@ -11343,7 +11350,7 @@
   [node provider module options]
   (let [raw (candidate-plan node provider options)
         transient-keys #{:model :orc/explicit-provider? :validate? :with-metadata?
-                         :with-provider-evidence?}
+                         :with-provider-evidence? :streaming?}
         _ (doseq [candidate raw]
             (when-not (model-call-journal-valid-retained-options?
                        (apply dissoc (:options candidate) transient-keys))
@@ -11357,10 +11364,18 @@
                                  (:model candidate) (assoc :model (:model candidate))
                                  explicit? (assoc :orc/explicit-provider? true))]
                       (llm/preflight-provider! (:provider candidate) module opts)))
+        probes (mapv #(preflight %1 %2 nil) (range) raw)
+        chat-probes (filter #(= :chat (:protocol %)) probes)
+        force-marker? (and (seq chat-probes)
+                           (every? #(= :default (:mode-source %)) chat-probes)
+                           (not (apply = (map :output-mode chat-probes))))
         resolved
         (loop [index 0 remaining raw selected-mode :ai.obney.orc.orc-service.core.ordinary-model-plan/unset result []]
           (if-let [candidate (first remaining)]
-            (let [resolved (preflight index candidate (when-not (= :ai.obney.orc.orc-service.core.ordinary-model-plan/unset selected-mode) selected-mode))
+            (let [resolved (preflight index candidate
+                                      (if force-marker?
+                                        :marker
+                                        (when-not (= :ai.obney.orc.orc-service.core.ordinary-model-plan/unset selected-mode) selected-mode)))
                   chat? (= :chat (:protocol resolved))
                   mode (:output-mode resolved)]
               (when (and chat? (not= :ai.obney.orc.orc-service.core.ordinary-model-plan/unset selected-mode) (not= selected-mode mode))
