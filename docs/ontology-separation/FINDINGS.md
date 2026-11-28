@@ -110,3 +110,24 @@ This file records current behaviour observed while working the slices. The froze
 ## Prototype P-A
 
 Recorded in `prototypes/P-A-merged-guard.md`. One Grain compare-and-set expresses a merged lib and host guard with identical behaviour on the in-memory and SQLite stores. Revisions per append are derivable from Grain's `:grain/tx` markers. The worst-case read cost was 74 ms on SQLite for 5,000 later events.
+
+## From lib slice 05 (prepare and merge-guards)
+
+1. **My spec and test demanded a nil read position for an empty-history guard, and Grain rejects nil.** Grain's compare-and-set needs a real event id for `:after`, and it forbids `:as-of` together with `:after`. An empty-history guard therefore omits `:after` and covers all history, as does any merge containing it. The spec, test, DECISIONS and P-A record are corrected.
+2. **Mutation testing found four gaps in my tests:** types intersected, a guard's own read position ignored, `:as-of` ignored, and the minimum read position taken over only the guards that have one. That last mutant allowed a concurrent duplicate creation. A test now kills each.
+3. **The subagent did not follow one-test-at-a-time** and said so. I ran the mutation checks myself.
+
+## From lib slice 06 (footprint guard; one revision per append)
+
+1. **The first revision mechanism read every append marker in the tenant.**
+   - Measured with 20,000 unrelated appends on SQLite: a cold revision read went from 2 to 199 ms and a first write from 4 to 134 ms, about 10 ms per thousand tenant appends.
+   - The spec now bounds revision derivation by the ontology's own appends, with a test that consumes fewer than 50 events against 300 unrelated appends.
+   - Round 2 finds each append's marker with one indexed lookup per ontology append. Cold reads are back to 3 ms, and first writes to 5 ms.
+2. **A retry now reads the ontology's append history to report its original revision.** `ScopedIncrementalReads` was reworded: a committed retry reads its request stream and the ontology's own append history, without rebuilding the graph.
+3. **Existing lib tests encoded per-event revisions and whole-ontology conflicts,** both of which D8 changes. That is 39 assertions across replay, racing-import, vocabulary-revision, my own slice 05 staleness tests, and retry read isolation.
+   - The subagent's edits were blocked by the permission classifier. The proposed changes are reviewed and wait for the user's approval.
+   - My slice 05 tests made a batch stale with an unrelated concept write, which D8 deliberately stops blocking. I should have foreseen that when writing them.
+4. **Mutation testing:**
+   - caught: dropping the hierarchy footprint, endpoint reads, the schema and policy conflict, identifier claims, and counting revisions per event
+   - survived at first: dropping the structural footprint, which would let a delete commit beside a fresh link and leave a relationship to a deleted concept; a new test kills it
+5. **The marker-cut workaround from round 1 was removed.** Per-event marker lookups after the event is read cannot miss a marker, because an append and its marker commit together on both stores.
