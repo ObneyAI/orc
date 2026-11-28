@@ -47,3 +47,29 @@ This file records current behaviour observed while working the slices. The froze
 1. **A lint gap in my slice 21 inspection.** The oracle capture files carried 60 comment-policy violations. My slice 21 inspection did not run the repository lint, and slice 34 found the violations.
    - Fixed by moving the comments into scenario docstrings. The scenario code, coverage sets and fixtures are unchanged, verified by a code diff and a per-scenario coverage comparison.
    - Every later inspection runs `sh scripts/lint.sh` on the merged tree.
+
+## From slice 35 (retire the author-written `:context`)
+
+1. **An authored `:context` is now dropped silently.** The DSL validates unknown keys only when `:fallback-models` is present, so `:context` now behaves like any other unknown key. This DSL leniency predates the arc and is preserved.
+   - Candidate follow-up: have the DSL reject unknown node keys by name, matching the library's unsupported-field rule.
+2. **Persisted `:sheet/node-context-set` events are ignored on replay,** as D5 decided. The `:sheet/set-node-context` command is gone; no sender exists in ORC, orc-sessions, sormo, agent-console or orc-skills.
+3. **A static classification can be authored only through the durable carried-context seam:** the pre-classification event's `:classification-context`, with `:auto-classify? true`. `rr22_pattern_adoption_live_test` moved to that seam with its assertions unchanged.
+4. **The R-Inject goldens replay through a key-rename adapter.** The fixtures record the payload under `:context`; the adapter moves it to `:orc.runtime/classification`. The outputs are byte-identical.
+5. **Development scripts that relied on authored `:context` are now no-ops.** `development/src/c1_live_verify.clj` and `c1_pipeline_probe.clj` are in this group; slice 36 reviews them.
+
+## Arc gate after slices 20, 34 and 35
+
+- All 375 test namespaces of ontology-service, orc-service and evaluation-service load.
+- The focused set passes: 1028 assertions, 0 failures.
+- The oracle and both goldens are unchanged, and the repository lint passes.
+- **The pre-existing failure set is identical to the untouched port:** 8 namespaces, 1394 passes and the same 25 failures at the same lines. They are input identity, delegate surface, lifecycle e2e, researcher effect claim, RLM DSL retry defaults, checkpointed researcher provider failures, model fallback and decision input guide. None involves the ontology.
+
+## From lib slice 03 (caller-chosen identifiers; unsupported fields)
+
+1. **My brief introduced a defect, and the probe caught it.** The handoff suggested reusing a chosen identifier as the retry key. The first implementation did that. A delete followed by a re-create then returned success for a concept that did not exist, and an unrelated request identifier collided with a concept identifier.
+   - The spec now separates entity identity from request identity, and the replacement is a creation fingerprint.
+2. **A false green in my first test.** The update case passed before any implementation existed. The changes schema rejects a change set with no mutable field, so the test never proved that unknown fields were rejected. The strengthened test mixes a real change with the unknown field and requires the message to name it.
+3. **My brief covered only five operations.** Delete, rename, merge, predicate registration and vocabulary preparation still ignored unknown fields. Round 3 adds them.
+4. **Concepts created by an import record no creation fingerprint.** So a later `create-concept!` with the same identifier and definition is a conflict, not a replay. This is consistent with the spec.
+5. **Read-model versions are fixed at 1 by lint, while the state projection gains keys.** This is safe today, because projection caches are keyed by a random per-process store key. Once slice L4 makes the store identifier stable, a cache persisted before an upgrade would lack the retired identifiers. L4 must settle read-model versioning, and the lint rule with it.
+6. **Two entries with the same URI in one import are not specially handled.** This predates the arc and is preserved.

@@ -8,19 +8,20 @@
 `docs/ontology-separation/PRD.md`
 
 ## What to build
-Callers may supply ontology, concept and relationship identifiers; the lib generates one when none is supplied.
+Callers may supply ontology and concept identifiers, including through imports; the lib generates one when none is supplied. Relationship identifiers arrive with slice 04, which gives relationships an identity.
 - An identifier that already belongs to a different entity is a conflict.
 - The same identifier with the same payload replays the earlier result.
 - Unsupported request keys are rejected everywhere, instead of being dropped silently.
 
 ## Acceptance criteria
-- [ ] A supplied identifier is honoured by `create-ontology!`, `create-concept!` and `create-relationship!`
+- [ ] A supplied identifier is honoured by `create-ontology!`, `create-concept!` and import concept entries
+- [ ] A chosen identifier is never a request identifier; a deleted or merged-away identifier is never reused
 - [ ] A collision returns a conflict anomaly; an identical retry returns the original result
 - [ ] An unknown key returns an incorrect anomaly naming the key
 - [ ] The live probe from the audit now passes: a requested identifier is returned, not ignored
 
 ## Spec obligations covered
-prose.CallerChosenIdentifiers, prose.UnknownKeysRejected (prose IDs fixed when slice 02 tends the lib spec)
+prose.CallerChosenIdentifiers, prose.UnsupportedFieldsAreRejected, rule-failure.InitializeOntology.2, rule-failure.AddConcept.7
 
 ## Blocked by
 02

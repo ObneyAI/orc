@@ -18,6 +18,7 @@ Search takes:
 Also included: generic recipes, and the pure helpers ORC still needs promoted to a public namespace.
 
 ## Acceptance criteria
+- [ ] Search and read options follow the unsupported-field rule from slice 03: an unknown option is rejected by name, never ignored
 - [ ] E12 (graph and lexical part): each signal alone and both fused
 - [ ] An explicitly requested missing signal returns an anomaly naming it
 - [ ] A failed signal fails the search unless partial is chosen

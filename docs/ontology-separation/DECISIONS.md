@@ -369,6 +369,13 @@ A helper merges the lib's guard with the host's own guard into the single compar
 - Any application keeping its own identifiers needs retries and replays to reproduce identities (P2, P3).
 - The silent drop of unknown keys is a hidden failure (P1).
 
+**Refinements found while building slice 03:**
+- **Entity identity, not request identity.** A chosen identifier is never a retry key; retries match by request identifier alone. The same identifier and the same definition replay under any request identifier.
+- **Identifiers are never resurrected.** A deleted or merged-away concept's identifier is retired. Reusing it is a conflict, so a reference by identifier can never silently move to a new entity.
+- **Scope.** Ontology identifiers are unique within the tenant, concept identifiers within their ontology.
+- **Imports follow the same rules.** An import entry's `:concept-id` is honoured. An entry that conflicts with an existing identity is a conflict. Nested entries accept only the concept-creation fields; opaque data belongs in `:attributes`.
+- **Command-namespace fields are reserved.** The library replaces them, which preserves the existing payload-cannot-change-the-operation behaviour.
+
 ## G3: Relationships have a full lifecycle
 
 **Decision.** Every relationship has an identifier, including relationships created by an import. The caller supplies it (G1) or the lib generates it. Relationships gain two operations, each with its own event and each usable inside `prepare` (G2):

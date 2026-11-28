@@ -12,6 +12,7 @@ Every relationship gets an identifier, including relationships created by an imp
 
 ## Acceptance criteria
 - [ ] Imported relationships carry identifiers
+- [ ] `create-relationship!` and import relationship entries honour a caller-chosen relationship identifier, under the same rules as concept identifiers (slice 03)
 - [ ] Update-metadata and retract work, are idempotent on retry, and are replayable
 - [ ] Uniqueness of (source, predicate, target) still holds
 - [ ] Lifecycle redirection preserves relationship identifiers
