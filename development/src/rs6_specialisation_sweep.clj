@@ -71,7 +71,7 @@
                                 :tags #{[:description-target child]}})
                       (into [])
                       (filterv #(= tick-id (:source-tick-id %)))))
-        structural (get-in classified-node [:context :r05-classifier :structural])]
+        structural (get-in classified-node [:orc.runtime/classification :r05-classifier :structural])]
     {:slug slug
      :pass pass
      :node-id (:id node)

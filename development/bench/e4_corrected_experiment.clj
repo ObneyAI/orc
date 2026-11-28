@@ -235,7 +235,7 @@
                     tres (classify-task-one ctx instruction)
                     node {:id (random-uuid) :name "e4-fallback-perf-tune"
                           :instruction "ORIGINAL INSTRUCTION BODY (sentinel)."
-                          :context {:tree-id (:assigned-tree-id tres)
+                          :orc.runtime/classification {:tree-id (:assigned-tree-id tres)
                                     :r05-classifier
                                     {:structural {:assigned-tree-id (:assigned-tree-id tres)
                                                   :confidence (:confidence tres)

@@ -195,27 +195,6 @@
         (is (:has-patterns? result) "Should have patterns")))))
 
 
-(deftest test-context-parameter-handling
-  (testing ":context parameter is properly stored in node definition"
-    (let [ctx (make-test-ctx)
-          tree-id (random-uuid)]
-
-      (let [workflow (orc/workflow "context-test"
-                       (orc/blackboard {:input :string :output :string})
-                       (orc/llm "test-node"
-                         :instruction "Test instruction"
-                         :reads [:input]
-                         :writes [:output]
-                         :context {:problem-type "problem:Test"
-                                   :self-learning? true
-                                   :tree-id tree-id}))
-            llm-node (:root-node workflow)]
-
-        (is (some? (:context llm-node)) "Node should have :context parameter")
-        (is (= "problem:Test" (get-in llm-node [:context :problem-type])))
-        (is (true? (get-in llm-node [:context :self-learning?])))))))
-
-
 (deftest test-grain-events-emitted
   (testing "Recording patterns emits proper Grain events"
     (let [ctx (make-test-ctx)

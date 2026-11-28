@@ -151,7 +151,7 @@
                                   :rerank-fallback? (:rerank-fallback? r)}}
             node {:id (random-uuid) :type :repl-researcher :name "verify"
                   :instruction instruction
-                  :context {:tree-id (random-uuid) :r05-classifier payload}}
+                  :orc.runtime/classification {:tree-id (random-uuid) :r05-classifier payload}}
             result (otp/apply-r05-classifier-context node ctx)]
         (println (:instruction result)))
 

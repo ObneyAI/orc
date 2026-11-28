@@ -26,8 +26,8 @@
               :avoid-when [] :version 7 :consolidated-from-event-count 4}
         node {:type :repl-researcher
               :instruction "Answer the question."
-              :context {:r05-classifier {:structural {}
-                                         :behavioral {}}}}
+              :orc.runtime/classification {:r05-classifier {:structural {}
+                                                         :behavioral {}}}}
         result (with-redefs [ontology/get-description
                              (fn [_ctx granularity target-id]
                                (when (= [:node-type :repl-researcher]
@@ -61,15 +61,15 @@
 
 (defn- mk-node
   "Node payload as the pipeline would see after the wedge runs. `payload`
-   slots into :context.:r05-classifier."
+   slots into :orc.runtime/classification.:r05-classifier."
   [instruction payload]
   {:id (random-uuid)
    :type :repl-researcher
    :name "test-node"
    :instruction instruction
-   :context {:tree-id (or (get-in payload [:structural :assigned-tree-id])
-                          (random-uuid))
-             :r05-classifier payload}})
+   :orc.runtime/classification {:tree-id (or (get-in payload [:structural :assigned-tree-id])
+                                              (random-uuid))
+                                :r05-classifier payload}})
 
 
 (deftest happy-path-structural-confident-plus-behavioral-top-3
@@ -299,20 +299,20 @@
 
 
 (deftest no-op-when-r05-classifier-absent
-  (testing "node with no :context → unchanged"
+  (testing "node with no :orc.runtime/classification → unchanged"
     (let [node {:id (random-uuid) :type :repl-researcher
                 :instruction "do the thing"}
           result (tp/apply-r05-classifier-context node {})]
       (is (= node result)
-          "Identity when no :context at all")))
+          "Identity when no classification at all")))
 
-  (testing "node with :context but no :r05-classifier → unchanged"
+  (testing "node with a classification but no :r05-classifier → unchanged"
     (let [node {:id (random-uuid) :type :repl-researcher
                 :instruction "do the thing"
-                :context {:problem-type "problem:Classification"}}
+                :orc.runtime/classification {:problem-type "problem:Classification"}}
           result (tp/apply-r05-classifier-context node {})]
       (is (= node result)
-          "Identity when :context lacks :r05-classifier (manual-context path preserved)"))))
+          "Identity when the classification lacks :r05-classifier"))))
 
 
 (deftest behavioral-cap-at-5
@@ -395,11 +395,11 @@
                   ai.obney.grain.command-processor-v2.interface/process-command
                   (constantly {:command-result/events []})]
       (let [result-node (tp/maybe-auto-classify-and-set-context node wedge-ctx)
-            payload (get-in result-node [:context :r05-classifier])]
+            payload (get-in result-node [:orc.runtime/classification :r05-classifier])]
 
-        (testing ":r05-classifier appears under :context"
+        (testing ":r05-classifier appears under :orc.runtime/classification"
           (is (some? payload)
-              "Wedge stashed the R05 payload on :context"))
+              "Wedge stashed the R05 payload on :orc.runtime/classification"))
 
         (testing "structural envelope is preserved verbatim under :structural"
           (let [s (:structural payload)]
@@ -417,12 +417,12 @@
             (is (= 0.92 (-> b :behaviors first :confidence)))
             (is (false? (:rerank-fallback? b)))))
 
-        (testing ":self-learning? is NOT on :context (no legacy-path payload)"
-          (is (not (contains? (:context result-node) :self-learning?))
+        (testing ":self-learning? is NOT on the classification (no legacy-path payload)"
+          (is (not (contains? (:orc.runtime/classification result-node) :self-learning?))
               ":self-learning? removed (R-Inject explicitly drops it)"))
 
-        (testing ":tree-id stays accessible at top of :context for downstream consumers"
-          (is (= structural-tree-id (get-in result-node [:context :tree-id]))
+        (testing ":tree-id stays accessible at top of :orc.runtime/classification for downstream consumers"
+          (is (= structural-tree-id (get-in result-node [:orc.runtime/classification :tree-id]))
               ":tree-id preserved at the top level for any non-R-Inject reader"))))))
 
 

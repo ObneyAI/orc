@@ -6,7 +6,7 @@
    is :uncertain (a reranker fallback), the wedge SKIPS the
    :ontology/assign-task-class dispatch entirely — no fresh-mint event, no
    class creation/accrual (we do not know the class) — but STILL sets the node
-   :context so the R-Inject reranker-fallback caution surfaces.
+   :orc.runtime/classification so the R-Inject reranker-fallback caution surfaces.
 
    :matched / :novel keep dispatching as today.
 
@@ -87,10 +87,10 @@
                 events (task-classified-events ctx)]
             (is (= 0 (count events))
                 "DEFEAT CONDITION: :uncertain dispatched an assign-task-class command (minted/assigned)")
-            (is (some? (:context result-node))
-                ":context is still set under :uncertain so the caution surfaces")
-            (is (true? (get-in result-node [:context :r05-classifier :structural :rerank-fallback?]))
-                "the structural rerank-fallback? caution is carried on :context")))))))
+            (is (some? (:orc.runtime/classification result-node))
+                ":orc.runtime/classification is still set under :uncertain so the caution surfaces")
+            (is (true? (get-in result-node [:orc.runtime/classification :r05-classifier :structural :rerank-fallback?]))
+                "the structural rerank-fallback? caution is carried on :orc.runtime/classification")))))))
 
 (deftest wedge-skips-assign-when-behavioral-outcome-uncertain
   (testing "structural matched but behavioral :outcome :uncertain → still SKIP assign (defer)"
@@ -110,10 +110,10 @@
                 events (task-classified-events ctx)]
             (is (= 0 (count events))
                 "DEFEAT CONDITION: behavioral :uncertain still dispatched an assign-task-class command")
-            (is (some? (:context result-node))
-                ":context still set so the caution surfaces")
-            (is (true? (get-in result-node [:context :r05-classifier :behavioral :rerank-fallback?]))
-                "the behavioral rerank-fallback? caution is carried on :context")))))))
+            (is (some? (:orc.runtime/classification result-node))
+                ":orc.runtime/classification still set so the caution surfaces")
+            (is (true? (get-in result-node [:orc.runtime/classification :r05-classifier :behavioral :rerank-fallback?]))
+                "the behavioral rerank-fallback? caution is carried on :orc.runtime/classification")))))))
 
 
 (deftest wedge-still-dispatches-when-matched

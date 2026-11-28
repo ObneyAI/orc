@@ -233,7 +233,7 @@
             :name "implement-with-command-line"
             :model "anthropic/claude-sonnet-4.6"
             :instruction base-instruction
-            :context {:tree-id coding-id :r05-classifier payload}}}))
+            :orc.runtime/classification {:tree-id coding-id :r05-classifier payload}}}))
 
 (defn- render
   "Run the REAL render with the fixture bodies in place, returning the block
@@ -358,7 +358,7 @@
         f {:bodies {target-id weakness-first-body}
            :node {:id (random-uuid) :type :repl-researcher :name "n"
                   :instruction base-instruction
-                  :context {:tree-id target-id :r05-classifier payload}}}
+                  :orc.runtime/classification {:tree-id target-id :r05-classifier payload}}}
         header-of (fn [block] (first (filter #(str/starts-with? % "#### ") (str/split-lines block))))
         on (render f {})
         off (render f {:claim-holdout {:enabled? true :fraction 1.0}})]

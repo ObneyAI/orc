@@ -46,7 +46,7 @@
         wedge-ctx (assoc ctx :sheet-id sheet-id :tick-id (random-uuid))
         node (make-node instruction)
         classified (tp/maybe-auto-classify-and-set-context node wedge-ctx)
-        payload (get-in classified [:context :r05-classifier])
+        payload (get-in classified [:orc.runtime/classification :r05-classifier])
         rendered (tp/apply-r05-classifier-context classified wedge-ctx)
         prepend (let [inst (:instruction rendered)
                       parts (str/split inst #"\n---\n" 2)]

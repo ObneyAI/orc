@@ -1385,38 +1385,6 @@
                          :instruction instruction}
                   (:instruction node) (assoc :previous-instruction (:instruction node)))})]})))
 
-(defcommand :sheet set-node-context
-  {:authorized? logic/commands-authenticated?}
-  "Set the ontology context for a node (for self-learning injection).
-
-   Originally restricted to :leaf nodes; relaxed in C-1 to also accept
-   :repl-researcher nodes, since the runtime apply-ontology-context
-   pipeline (todo_processors.clj) reads :context from any node with
-   :instruction and prepends formatted principles to it. The read-model
-   projection is generic so no other change was needed."
-  [{{:keys [sheet-id node-id context]} :command
-    :as ctx}]
-  (let [node (rm/get-node ctx sheet-id node-id)]
-    (cond
-      (not node)
-      {:cognitect.anomalies/category :cognitect.anomalies/not-found
-       :cognitect.anomalies/message "Node not found"}
-
-      (not (#{:leaf :repl-researcher} (:type node)))
-      {:cognitect.anomalies/category :cognitect.anomalies/incorrect
-       :cognitect.anomalies/message "Only :leaf and :repl-researcher nodes can have context"}
-
-      :else
-      {:command-result/events
-       [(->event
-         {:type :sheet/node-context-set
-          :tags #{[:sheet sheet-id]
-                  [:node node-id]}
-          :body (cond-> {:sheet-id sheet-id
-                         :node-id node-id
-                         :context context}
-                  (:context node) (assoc :previous-context (:context node)))})]})))
-
 (defcommand :sheet set-node-io
   {:authorized? logic/commands-authenticated?}
   "Set the reads/writes (blackboard keys) for a leaf node."
@@ -3653,7 +3621,8 @@
   "Recursively build a node and its children. Returns the node-id.
    Node ID is deterministic based on sheet-id and node name (v5 UUID)."
   [ctx sheet-id node parent-id index]
-  (let [node-type (:node-type node)
+  (let [node (logic/strip-runtime-keys node)
+        node-type (:node-type node)
         node-name (:name node)
         node-id (when node-name (logic/node-id-for-name sheet-id node-name))
         create-result (run-build-command! ctx
@@ -3698,10 +3667,7 @@
         (when-let [retry (:retry node)]
           (run-build-command! ctx
             (logic/make-set-node-retry-command sheet-id node-id
-              (:max-attempts retry) (:backoff-ms retry))))
-        (when-let [context (:context node)]
-          (run-build-command! ctx
-            (logic/make-set-node-context-command sheet-id node-id context))))
+              (:max-attempts retry) (:backoff-ms retry)))))
 
       :condition
       (when-let [check (:check node)]
@@ -3727,10 +3693,7 @@
             :browser-tools (:browser-tools node)
             :rlm (:rlm node)
             :timeout-ms (:timeout-ms node)
-            :options (:options node)))
-        (when-let [context (:context node)]
-          (run-build-command! ctx
-            (logic/make-set-node-context-command sheet-id node-id context))))
+            :options (:options node))))
 
       :delegate
       (do
@@ -3908,7 +3871,8 @@
 (defn- import-node!
   "Recursively import a node and its children from exported structure."
   [ctx sheet-id node parent-id index]
-  (let [node-type (:type node)
+  (let [node (logic/strip-runtime-keys node)
+        node-type (:type node)
         create-result (run-command ctx
                         (logic/make-create-node-command sheet-id node-type
                           :parent-id parent-id
@@ -3982,10 +3946,7 @@
               :browser-tools (:browser-tools node)
               :rlm (:rlm node)
               :timeout-ms (:timeout-ms node)
-              :options (:options node))))
-        (when-let [context (:context node)]
-          (run-command ctx
-            (logic/make-set-node-context-command sheet-id node-id context))))
+              :options (:options node)))))
 
       :delegate
       (when (:target-sheet-id node)

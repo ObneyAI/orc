@@ -170,7 +170,7 @@
     (tp/apply-r05-classifier-context
       {:id (random-uuid) :name "n" :type :repl-researcher
        :instruction "ORIGINAL-INSTRUCTION"
-       :context {:tree-id nil :r05-classifier payload}}
+       :orc.runtime/classification {:tree-id nil :r05-classifier payload}}
       {})))
 
 (deftest r-inject-cautions-on-timeout-fallback-behavior

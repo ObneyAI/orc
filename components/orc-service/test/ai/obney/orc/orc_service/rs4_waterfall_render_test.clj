@@ -38,15 +38,15 @@
 
 (defn- mk-node
   "Node payload as the pipeline would see after the wedge runs. `payload`
-   slots into :context.:r05-classifier."
+   slots into :orc.runtime/classification.:r05-classifier."
   [instruction payload]
   {:id (random-uuid)
    :type :repl-researcher
    :name "test-node"
    :instruction instruction
-   :context {:tree-id (or (get-in payload [:structural :assigned-tree-id])
+   :orc.runtime/classification {:tree-id (or (get-in payload [:structural :assigned-tree-id])
                           (random-uuid))
-             :r05-classifier payload}})
+                                 :r05-classifier payload}})
 
 (defn- occurrence-count
   "Non-overlapping occurrences of `needle` in `haystack` — index-of based
@@ -323,7 +323,7 @@
                     ai.obney.grain.command-processor-v2.interface/process-command
                     (constantly {:command-result/events []})]
         (let [result-node (tp/maybe-auto-classify-and-set-context node wedge-ctx)
-              domain (get-in result-node [:context :r05-classifier :structural :domain])]
+              domain (get-in result-node [:orc.runtime/classification :r05-classifier :structural :domain])]
           (is (= :mint-domain-child (:assigned-via domain)))
           (is (= parent-id (:parent-tree-id domain)))
           (is (= child-id (:child-tree-id domain)))
@@ -355,7 +355,7 @@
                     ai.obney.grain.command-processor-v2.interface/process-command
                     (constantly {:command-result/events []})]
         (let [result-node (tp/maybe-auto-classify-and-set-context node wedge-ctx)
-              structural (get-in result-node [:context :r05-classifier :structural])]
+              structural (get-in result-node [:orc.runtime/classification :r05-classifier :structural])]
           (is (not (contains? structural :domain))
               ":domain key is absent, not nil-valued"))))))
 
@@ -387,7 +387,7 @@
                     ai.obney.grain.command-processor-v2.interface/process-command
                     (constantly {:command-result/events []})]
         (let [result-node (tp/maybe-auto-classify-and-set-context node wedge-ctx)
-              structural (get-in result-node [:context :r05-classifier :structural])]
+              structural (get-in result-node [:orc.runtime/classification :r05-classifier :structural])]
           (is (not (contains? structural :domain))
               ":domain key is absent — no child line renders for this case today"))))))
 

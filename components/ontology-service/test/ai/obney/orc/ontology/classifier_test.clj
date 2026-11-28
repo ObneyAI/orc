@@ -634,35 +634,40 @@
             (is (empty? classified-events)
                 "No :ontology/task-classified events emitted")))))))
 
-(deftest wedge-skips-when-manual-context-set
-  (testing "When :context {:tree-id <uuid>} is set, the wedge skips classification regardless of :auto-classify?"
+(deftest wedge-classifies-even-when-node-carries-authored-context
+  (testing "E19: an authored :context no longer switches auto-classification off; the node classifies exactly like one without :context"
     (with-test-ctx [ctx]
-      (let [manual-tree-id (random-uuid)
-            classify-called? (atom false)
-            node {:type :repl-researcher
-                  :id (random-uuid)
+      (let [assigned-tree-id (random-uuid)
+            node-id (random-uuid)
+            base {:type :repl-researcher
+                  :id node-id
                   :instruction "x"
                   :reads [:x]
                   :writes [:y]
-                  :rlm {:auto-classify? true}
-                  :context {:tree-id manual-tree-id
-                            :self-learning? true}}]
-        (with-redefs [ontology/classify-task
-                      (fn [_ctx _opts]
-                        (reset! classify-called? true)
-                        (throw (ex-info "should not be called when manual :context wins" {})))]
-          (let [result-node ((wedge-fn) node (assoc ctx
-                                                    :sheet-id (random-uuid)
-                                                    :tick-id (random-uuid)))]
-            (is (= manual-tree-id (-> result-node :context :tree-id))
-                "Manual :tree-id preserved")
-            (is (false? @classify-called?)
-                "classify-task was NOT invoked"))
-          (let [events (into [] (es/read (:event-store ctx)
-                                          {:tenant-id (:tenant-id ctx)
-                                           :types #{:ontology/task-classified}}))]
-            (is (empty? events)
-                "No :ontology/task-classified events emitted (manual wins)")))))))
+                  :rlm {:auto-classify? true}}
+            classify-count (atom 0)
+            fake-result {:assigned-tree-id assigned-tree-id
+                         :confidence 0.85
+                         :top-candidates [{:document-id "a" :score 0.85}]
+                         :reasoning "Strong fit."
+                         :was-fresh-mint? false}
+            run (fn [node]
+                  (with-redefs [ontology/classify-task
+                                (fn [_ctx _opts] (swap! classify-count inc) fake-result)
+                                ontology/classify-behaviors
+                                (fn [_ _] {:behaviors [] :rerank-fallback? false})]
+                    ((wedge-fn) node (assoc ctx
+                                            :sheet-id (random-uuid)
+                                            :tick-id (random-uuid)))))
+            plain (run base)
+            authored (run (assoc base :context {:tree-id (random-uuid)
+                                                :self-learning? true}))]
+        (is (= 2 @classify-count) "classify-task ran for both nodes")
+        (is (= (get plain :orc.runtime/classification)
+               (get authored :orc.runtime/classification))
+            "the runtime classification matches the node without :context")
+        (is (= assigned-tree-id
+               (get-in authored [:orc.runtime/classification :tree-id])))))))
 
 (deftest wedge-classifies-when-auto-on-and-no-context
   (testing "When :auto-classify? true AND no :context, the wedge calls classify-task, dispatches the command, and sets :context on the node"
@@ -693,12 +698,12 @@
                                                     :tick-id tick-id))]
             (is (some? @classify-opts)
                 "classify-task was invoked")
-            (is (= assigned-tree-id (-> result-node :context :tree-id))
-                ":context.:tree-id populated from classifier")
-            (is (some? (get-in result-node [:context :r05-classifier]))
-                "wedge stamps :r05-classifier payload on :context")
+            (is (= assigned-tree-id (-> result-node :orc.runtime/classification :tree-id))
+                ":orc.runtime/classification.:tree-id populated from classifier")
+            (is (some? (get-in result-node [:orc.runtime/classification :r05-classifier]))
+                "wedge stamps :r05-classifier payload on :orc.runtime/classification")
             (is (= assigned-tree-id
-                   (get-in result-node [:context :r05-classifier :structural :assigned-tree-id]))
+                   (get-in result-node [:orc.runtime/classification :r05-classifier :structural :assigned-tree-id]))
                 "structural envelope carries the assigned tree-id"))
           (Thread/sleep 100)
           (let [events (into [] (es/read (:event-store ctx)

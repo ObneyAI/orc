@@ -93,7 +93,7 @@
   [ctx node]
   (let [ctx+ (assoc ctx :sheet-id (random-uuid) :tick-id (random-uuid))
         out (svc-tp/maybe-auto-classify-and-set-context node ctx+)]
-    (get-in out [:context :r05-classifier :structural])))
+    (get-in out [:orc.runtime/classification :r05-classifier :structural])))
 
 (defn settle
   "Force a ColBERT rebuild so a just-recorded description is searchable, then

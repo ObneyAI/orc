@@ -801,11 +801,6 @@
   [sheet-id node-id judges]
   (logic/make-set-node-judges-command sheet-id node-id judges))
 
-(defn make-set-node-context-command
-  "Create a set-node-context command for self-learning injection."
-  [sheet-id node-id context]
-  (logic/make-set-node-context-command sheet-id node-id context))
-
 ;; =============================================================================
 ;; Factory Functions - Blackboard Commands
 ;; =============================================================================
