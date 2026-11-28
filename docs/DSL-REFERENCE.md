@@ -708,7 +708,7 @@ The system processes incoming sales leads through two parallel tracks:
 
 ### The Complete Workflow
 
-See `development/src/lead_qualification_demo.clj` for the full working implementation.
+The complete workflow follows.
 
 ```clojure
 (def lead-qualification-workflow
@@ -1383,18 +1383,46 @@ Aggregate performance data across executions:
 
 ### Version Management
 
-#### Publishing Versions
-
-Lock in a workflow state for reproducible execution:
+Versioning is exposed as Grain commands and queries, not as `sheet/` functions.
+Run commands with `cp/process-command` and queries with `qp/process-query`; the
+two helpers below add the `:command/id` / `:query/id` and timestamp every
+request needs.
 
 ```clojure
-;; Publish current draft as version 1
-(sheet/publish-version! ctx sheet-id "Initial release")
+(require '[ai.obney.grain.command-processor-v2.interface :as cp]
+         '[ai.obney.grain.query-processor.interface :as qp]
+         '[ai.obney.grain.time.interface :as time])
 
-;; Make changes to draft...
+(defn run-command [ctx command]
+  (cp/process-command
+   (assoc ctx :command (merge {:command/id (random-uuid)
+                               :command/timestamp (time/now)}
+                              command))))
 
-;; Publish as version 2
-(sheet/publish-version! ctx sheet-id "Added error handling")
+(defn run-query [ctx query]
+  (qp/process-query
+   (assoc ctx :query (merge {:query/id (random-uuid)
+                             :query/timestamp (time/now)}
+                            query))))
+```
+
+#### Publishing Versions
+
+Lock in a workflow state for reproducible execution. `:description` is optional;
+the version number is on the `:sheet/version-published` event.
+
+```clojure
+;; Publish the current draft as version 1
+(run-command ctx {:command/name :sheet/publish-version
+                  :sheet-id sheet-id
+                  :description "Initial release"})
+;; => #:command-result{:events [{:event/type :sheet/version-published
+;;                               :version-number 1 :description "Initial release" ...}]}
+
+;; Make changes to the draft, then publish version 2
+(run-command ctx {:command/name :sheet/publish-version
+                  :sheet-id sheet-id
+                  :description "Added error handling"})
 ```
 
 #### Executing Specific Versions
@@ -1406,45 +1434,59 @@ Lock in a workflow state for reproducible execution:
 ;; Execute a specific published version
 (sheet/execute ctx sheet-id inputs :use-version 1)
 
-;; Or use the command directly
-(sheet/execute-version ctx {:sheet-id sheet-id
-                            :version-number 1
-                            :inputs inputs})
+;; Or use the command (:inputs is optional)
+(run-command ctx {:command/name :sheet/execute-version
+                  :sheet-id sheet-id
+                  :version-number 1
+                  :inputs inputs})
+;; => #:command-result{:events [{:event/type :sheet/version-executed ...}]
+;;                     :data {:trace-id ... :status :success :outputs {...}
+;;                            :executed-version 1 ...}}
 ```
 
 #### Comparing Versions
 
+`:sheet/diff-versions` is a query:
+
 ```clojure
-(sheet/diff-versions ctx {:sheet-id sheet-id
-                          :from-version 1
-                          :to-version 2})
-;; => {:node-diff {:added-nodes [...]
-;;                 :removed-nodes [...]
-;;                 :modified-nodes [...]}
-;;     :blackboard-diff {:added [...]
-;;                       :removed [...]
-;;                       :modified [...]}}
+(run-query ctx {:query/name :sheet/diff-versions
+                :sheet-id sheet-id
+                :from-version 1
+                :to-version 2})
+;; => #:query{:result {:from-version 1
+;;                     :to-version 2
+;;                     :node-diff {:added-nodes [...]
+;;                                 :removed-nodes [...]
+;;                                 :modified-nodes [{:id ... :name "..." :path [...]
+;;                                                   :changes [{:field :name :old "..." :new "..."}]}]}
+;;                     :blackboard-diff {:added [...]
+;;                                       :removed [...]
+;;                                       :modified [...]}}}
 ```
 
 ### Batch Execution
 
-Run multiple inputs through the same workflow:
+Run multiple input maps through the same workflow, concurrently. `:inputs` is a
+non-empty vector of input maps; `:version-number` is optional (default: the draft).
 
 ```clojure
-(sheet/batch-execute ctx {:sheet-id sheet-id
-                          :inputs-list [input-1 input-2 input-3 ...]})
-;; => {:results [{:trace-id ... :status :success}
-;;               {:trace-id ... :status :success}
-;;               {:trace-id ... :status :failure}]
-;;     :total-executions 3
-;;     :successful-count 2
-;;     :failed-count 1
-;;     :duration-ms 5430}
+(run-command ctx {:command/name :sheet/batch-execute
+                  :sheet-id sheet-id
+                  :inputs [input-1 input-2 input-3]})
+;; => #:command-result{:events [{:event/type :sheet/batch-executed ...}]
+;;                     :data {:results [{:trace-id ... :status :success ...}
+;;                                      {:trace-id ... :status :success ...}
+;;                                      {:trace-id ... :status :failure ...}]
+;;                            :total-executions 3
+;;                            :successful-count 2
+;;                            :failed-count 1
+;;                            :duration-ms 5430}}
 
-;; With specific version
-(sheet/batch-execute ctx {:sheet-id sheet-id
-                          :version-number 2
-                          :inputs-list inputs})
+;; With a specific version
+(run-command ctx {:command/name :sheet/batch-execute
+                  :sheet-id sheet-id
+                  :version-number 2
+                  :inputs inputs})
 ```
 
 ### Langfuse Integration
