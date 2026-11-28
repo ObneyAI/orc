@@ -158,7 +158,7 @@
     (processors/consolidate! ctx :tree-class target)))
 
 ;; ---------------------------------------------------------------------------
-;; Event capture + serialisation
+;; Event capture & serialisation
 ;; ---------------------------------------------------------------------------
 
 (def ^:private extra-oracle-types
@@ -205,15 +205,19 @@
     file))
 
 ;; ---------------------------------------------------------------------------
-;; Scenarios — registered below, one at a time (TDD cycle list)
+;; Scenarios
 ;; ---------------------------------------------------------------------------
 
 (def scenarios
   "scenario-kw -> {:covers #{...} :drive (fn [ctx])}"
   (atom (sorted-map)))
 
-(defmacro defscenario [kw covers [ctx] & body]
-  `(swap! scenarios assoc ~kw {:covers ~covers :drive (fn [~ctx] ~@body)}))
+(defmacro defscenario
+  "Register scenario `kw`. An optional docstring after `kw` explains what the
+   scenario drives and why; it is documentation only."
+  [kw & more]
+  (let [[doc covers [ctx] & body] (if (string? (first more)) more (cons nil more))]
+    `(swap! scenarios assoc ~kw {:doc ~doc :covers ~covers :drive (fn [~ctx] ~@body)})))
 
 (defn capture-scenario! [kw]
   (let [{:keys [covers drive]} (get @scenarios kw)]
@@ -230,7 +234,7 @@
 (defn capture-all! []
   (mapv capture-scenario! (keys @scenarios)))
 
-;; ---- A. consolidator claim path ------------------------------------------
+;; --- Scenario A consolidator claim path ---
 
 (defscenario :a-consolidator-claim-path
   #{:consolidator/add :consolidator/support :consolidator/contradict :consolidator/edit}
@@ -262,7 +266,7 @@
                    {:operation :add :kind :weakness
                     :content "skips the verification command on trivial edits"}])))
 
-;; ---- B. legacy backfill ----------------------------------------------------
+;; --- Scenario B legacy backfill ---
 
 (def ^:private legacy-body
   "A pre-claim whole-body description, as the legacy writers recorded one."
@@ -282,37 +286,33 @@
    :consolidated-from-event-count 12})
 
 (defscenario :b-legacy-backfill
+  "Steps: a wholesale legacy body lands first (the pre-claim writer) / the first claim-path consolidation converts the body to claims / (maybe-backfill-legacy-body!) and then records its own add"
   #{:consolidator/legacy-backfill :consolidator/add :wholesale/tree-class}
   [ctx]
   (let [target (random-uuid)]
-    ;; a wholesale legacy body lands first (the pre-claim writer)
     (command! ctx :ontology/record-tree-class-description
               {:target-id target :body legacy-body})
     (with-window! ctx target 2)
-    ;; the first claim-path consolidation converts the body to claims
-    ;; (maybe-backfill-legacy-body!) and then records its own add
     (consolidate! ctx target [{:operation :add :kind :strength
                                :content "pastes the verification output"}])))
 
-;; ---- C. classification-time deltas ----------------------------------------
+;; --- Scenario C classification-time deltas ---
 
 (defscenario :c-classification-time-deltas
+  "Steps: CV-1: the REAL private producer in orc-service / a second capture against the same, now claim-bearing, class / family birth claims: the REAL private producer"
   #{:classification/cv1-signature :classification/family-birth-claims}
   [ctx]
   (let [cv1-class (random-uuid)
         family (random-uuid)]
-    ;; CV-1: the REAL private producer in orc-service
     (#'orc-processors/capture-classification-signature!
       ctx cv1-class "task: repair a failing clojure unit test in util.clj")
-    ;; a second capture against the same, now claim-bearing, class
     (#'orc-processors/capture-classification-signature!
       ctx cv1-class "task: add a missing test for the parser")
-    ;; family birth claims: the REAL private producer
     (#'orc-processors/birth-description-claims!
       ctx family "subject matter: invoices; material: pdf; output: json"
       "task: extract line items from a pdf invoice")))
 
-;; ---- D. emitted-tree enrichment + campaign corroboration -------------------
+;; --- Scenario D emitted-tree enrichment & campaign corroboration ---
 
 (defn- last-event-of [ctx type]
   (last (filterv #(= type (:event/type %))
@@ -362,6 +362,7 @@
     (assoc ctx :event verdict-event)))
 
 (defscenario :d-emitted-tree-enrichment-and-corroboration
+  "Steps: success -> :strength add; same source again -> :support / same fingerprint, different exact source -> :edit / failure -> :weakness add; repeat -> :support / a bookend with no fingerprint is a no-op (no event expected) / campaign verdicts corroborate the worked shape (never create one) / a :failure verdict reinforces nothing"
   #{:enrichment/emitted-tree-success :enrichment/emitted-tree-failure
     :enrichment/campaign-corroboration}
   [ctx]
@@ -369,28 +370,19 @@
         occ1 (observe! ctx cls)
         occ2 (observe! ctx cls)
         worked '(sequence (llm "plan") (llm "act"))]
-    ;; success -> :strength add; same source again -> :support
     (enrich! ctx (emit-bookend! ctx occ1 "fp-worked" :success worked (pr-str worked)))
     (enrich! ctx (emit-bookend! ctx occ2 "fp-worked" :success worked (pr-str worked)))
-    ;; same fingerprint, different exact source -> :edit
     (enrich! ctx (emit-bookend! ctx occ2 "fp-worked" :success worked
                                 "(sequence (llm \"plan\") (llm \"act\" :retries 1))"))
-    ;; failure -> :weakness add; repeat -> :support
     (enrich! ctx (emit-bookend! ctx occ1 "fp-failed" :failure '(llm "one-shot") "(llm \"one-shot\")"))
     (enrich! ctx (emit-bookend! ctx occ2 "fp-failed" :failure '(llm "one-shot") "(llm \"one-shot\")"))
-    ;; a bookend with no fingerprint is a no-op (no event expected)
     (enrich! ctx (assoc (emit-bookend! ctx occ1 nil :success worked (pr-str worked))
                         :tree-fingerprint nil))
-    ;; campaign verdicts corroborate the worked shape (never create one)
     (corroborate! ctx (append-occurrence-verdict! ctx cls occ1 :success))
     (corroborate! ctx (append-occurrence-verdict! ctx cls occ2 :success))
-    ;; a :failure verdict reinforces nothing
     (corroborate! ctx (append-occurrence-verdict! ctx cls occ1 :failure))))
 
-;; ---- E. claim lifecycle edges ----------------------------------------------
-;; Driven with `:ontology/record-claim-deltas` directly (the one choke point
-;; every claim writer goes through) so each delta is exact; the consolidator
-;; and mechanical producers are exercised by scenarios A-D.
+;; --- Scenario E claim lifecycle edges ---
 
 (defn- record-deltas!
   "Dispatch `deltas` at the target's CURRENT claim-set version (or `version`)."
@@ -408,6 +400,7 @@
          extra))
 
 (defscenario :e-claim-lifecycle-edges
+  "Driven with `:ontology/record-claim-deltas` directly (the one choke point every claim writer goes through) so each delta is exact; the consolidator and mechanical producers are exercised by scenarios A-D. Steps: creation: a judged guard, a judged weakness, and an AUTHORED guard / (born :validated, no episodes) / PROMOTION: support 2 -> 5 with post-guard episodes earns :validated / DEMOTION: one contradiction drops support under the threshold / RETIREMENT: a second contradiction on a support-2 claim exhausts it / the AUTHORED claim stays :validated at low support (one contradiction) / a second claim is promoted and STAYS :validated, so the frozen end state / shows a promotion as well as the demotion above / STALE-VERSION REFUSAL: a consolidation that reasoned over an old version / EXCLUDED UNGROUNDED DELTA, mixed batch: the grounded add is kept, the / ungrounded one (an occurrence nothing ever judged) is excluded + recorded / EXCLUDED, whole batch: nothing is recorded, the version stands still"
   #{:lifecycle/retirement-at-exhausted-support
     :lifecycle/authored-claim-validated-at-creation
     :lifecycle/status-promotion :lifecycle/status-demotion
@@ -417,8 +410,6 @@
   (let [t (random-uuid)
         [e1 e2 e3 e4 e5 e6] (with-window! ctx t 6)
         id-of #(claim-id-of ctx t %)]
-    ;; creation: a judged guard, a judged weakness, and an AUTHORED guard
-    ;; (born :validated, no episodes)
     (record-deltas! ctx t
                     [(judged-delta :add :guard "do not use on binary files" [e1])
                      (judged-delta :add :weakness "loops on ambiguous tasks" [e1])
@@ -426,39 +417,29 @@
                       :content "never touch the production config"
                       :episodes [] :from-legacy-corpus false
                       :evidence-basis :authored}])
-    ;; PROMOTION: support 2 -> 5 with post-guard episodes earns :validated
     (doseq [e [e2 e3 e4]]
       (record-deltas! ctx t [(judged-delta :support :guard "do not use on binary files" [e]
                                            :target-claim (id-of "do not use on binary files"))]))
-    ;; DEMOTION: one contradiction drops support under the threshold
     (record-deltas! ctx t [(judged-delta :contradict :guard "do not use on binary files" [e5]
                                          :target-claim (id-of "do not use on binary files"))])
-    ;; RETIREMENT: a second contradiction on a support-2 claim exhausts it
     (doseq [e [e5 e6]]
       (record-deltas! ctx t [(judged-delta :contradict :weakness "loops on ambiguous tasks" [e]
                                            :target-claim (id-of "loops on ambiguous tasks"))]))
-    ;; the AUTHORED claim stays :validated at low support (one contradiction)
     (record-deltas! ctx t [(judged-delta :contradict :guard "never touch the production config" [e6]
                                          :target-claim (id-of "never touch the production config"))])
-    ;; a second claim is promoted and STAYS :validated, so the frozen end state
-    ;; shows a promotion as well as the demotion above
     (record-deltas! ctx t [(judged-delta :add :capability "reads large diffs" [e1])])
     (doseq [e [e2 e3 e4]]
       (record-deltas! ctx t [(judged-delta :support :capability "reads large diffs" [e]
                                            :target-claim (id-of "reads large diffs"))]))
-    ;; STALE-VERSION REFUSAL: a consolidation that reasoned over an old version
     (record-deltas! ctx t [(judged-delta :add :strength "reasoned over a stale set" [e1])]
                     (dec (ontology/get-claim-set-version ctx :tree-class t)))
-    ;; EXCLUDED UNGROUNDED DELTA, mixed batch: the grounded add is kept, the
-    ;; ungrounded one (an occurrence nothing ever judged) is excluded + recorded
     (record-deltas! ctx t [(judged-delta :add :strength "kept grounded insight" [e2])
                            (judged-delta :add :strength "never judged insight"
                                          [[(random-uuid) (random-uuid)]])])
-    ;; EXCLUDED, whole batch: nothing is recorded, the version stands still
     (record-deltas! ctx t [(judged-delta :add :weakness "also never judged"
                                          [[(random-uuid) (random-uuid)]])])))
 
-;; ---- F. wholesale bodies, mints, seed subset --------------------------------
+;; --- Scenario F wholesale bodies mints seed subset ---
 
 (defn- wholesale-body [summary & {:as extra}]
   (merge {:capabilities ["a capability"] :strengths [] :weaknesses []
@@ -467,41 +448,34 @@
          extra))
 
 (defscenario :f-wholesale-bodies-mints-and-seeds
+  "Steps: wholesale bodies, one per granularity, through the record-* commands / a second version at the same node-type target: history accumulates / a behavioural-subtree body: a tree-fingerprint write carrying :scope / behavioural-subtree MINT: the real command (audit event + body event) / domain-child MINT: the real command. No birth-description, so no / embedding model is invoked (no model download in this slice). / SEED SUBSET: the real private emitters seed-baseline-corpus! loops over, / applied to the first few seeds of each shipped seed file instead of all 68"
   #{:wholesale/node-type :wholesale/node-instance :wholesale/tree-fingerprint
     :wholesale/behavioral-subtree :wholesale/tree-class
     :mint/behavioral-subtree :mint/domain-child :seed/baseline-subset}
   [ctx]
   (let [sheet (random-uuid) node (random-uuid)]
-    ;; wholesale bodies, one per granularity, through the record-* commands
     (command! ctx :ontology/record-node-type-description
               {:target-id :llm :body (wholesale-body "llm node type")})
     (command! ctx :ontology/record-node-instance-description
               {:target-id [sheet node] :body (wholesale-body "one llm node instance")})
     (command! ctx :ontology/record-tree-description
               {:target-id "sha-structural-1" :body (wholesale-body "a structural fingerprint")})
-    ;; a second version at the same node-type target: history accumulates
     (command! ctx :ontology/record-node-type-description
               {:target-id :llm :body (wholesale-body "llm node type, revised" :version 2)})
-    ;; a behavioural-subtree body: a tree-fingerprint write carrying :scope
     (command! ctx :ontology/record-tree-description
               {:target-id "behavioral-oracle-1"
                :body (wholesale-body "a behavioural subtree"
                                      :scope :behavioral-subtree)})
     (command! ctx :ontology/record-tree-class-description
               {:target-id (random-uuid) :body (wholesale-body "a tree-class")})
-    ;; behavioural-subtree MINT: the real command (audit event + body event)
     (command! ctx :ontology/mint-behavioral-subtree
               {:name "oracle-minted-behavior"
                :parent-behavior "bf47c816-2833-320e-9fbd-6ae109275ab0"
                :body (wholesale-body "a minted subbehavior")
                :provenance :agent-minted})
-    ;; domain-child MINT: the real command. No birth-description, so no
-    ;; embedding model is invoked (no model download in this slice).
     (command! ctx :ontology/mint-domain-child
               {:parent-tree-id (random-uuid) :child-tree-id (random-uuid)
                :domain-label "oracle domain family"})
-    ;; SEED SUBSET: the real private emitters seed-baseline-corpus! loops over,
-    ;; applied to the first few seeds of each shipped seed file instead of all 68
     (let [node-types (logic/read-seeds "seeds/node-types.edn")
           tree-classes (logic/read-seeds "seeds/tree-classes.edn")
           behaviorals (logic/read-seeds "seeds/behavioral-subtrees.edn")
@@ -513,16 +487,16 @@
       (doseq [seed (take 1 behaviorals)] (#'commands/emit-seed! ctx :tree-fingerprint seed))
       (doseq [seed (take 1 children)] (#'commands/emit-behavioral-child! ctx seed)))))
 
-;; ---- G. interleaved targets, accumulating history ---------------------------
+;; --- Scenario G interleaved targets accumulating history ---
 
 (defscenario :g-interleaved-targets-history
+  "Steps: interleave consolidations across two tree-class targets / a WHOLESALE write onto a claim-backed target: replaces :current, leaves / the claims (see the report's findings), then the next claim delta / reassembles :current from the claims again / a tree-fingerprint target mixing a wholesale body and an authored claim"
   #{:history/interleaved-targets :consolidator/add :consolidator/support
     :consolidator/edit :wholesale/tree-class :wholesale/tree-fingerprint}
   [ctx]
   (let [t1 (random-uuid) t2 (random-uuid)]
     (with-window! ctx t1 2)
     (with-window! ctx t2 2)
-    ;; interleave consolidations across two tree-class targets
     (consolidate! ctx t1 [{:operation :add :kind :strength :content "t1 first strength"}
                           {:operation :add :kind :guard :content "t1 first guard"}])
     (consolidate! ctx t2 [{:operation :add :kind :capability :content "t2 first capability"}])
@@ -534,16 +508,12 @@
     (consolidate! ctx t2 [{:operation :edit :kind :strength
                            :target-claim (claim-id-of ctx t2 "t2 first capability")
                            :content "t2 capability reworded as a strength"}])
-    ;; a WHOLESALE write onto a claim-backed target: replaces :current, leaves
-    ;; the claims (see the report's findings), then the next claim delta
-    ;; reassembles :current from the claims again
     (command! ctx :ontology/record-tree-class-description
               {:target-id t1 :body (wholesale-body "wholesale over a claim-backed body"
                                                    :version 9)})
     (with-window! ctx t1 1)
     (consolidate! ctx t1 [{:operation :support
                            :target-claim (claim-id-of ctx t1 "t1 first guard")}])
-    ;; a tree-fingerprint target mixing a wholesale body and an authored claim
     (command! ctx :ontology/record-tree-description
               {:target-id "fp-mixed" :body (wholesale-body "fingerprint body")})
     (command! ctx :ontology/record-claim-deltas

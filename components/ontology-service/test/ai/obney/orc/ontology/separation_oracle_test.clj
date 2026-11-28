@@ -23,25 +23,18 @@
 (def required-write-paths
   "The coverage map: every write path the oracle must freeze. A path missing
    from the union of the scenarios' `:covers` fails the build."
-  #{;; consolidator claim path
-    :consolidator/add :consolidator/support :consolidator/contradict :consolidator/edit
+  #{:consolidator/add :consolidator/support :consolidator/contradict :consolidator/edit
     :consolidator/legacy-backfill
-    ;; classification-time capture
     :classification/cv1-signature :classification/family-birth-claims
-    ;; emitted-tree enrichment + campaign corroboration
     :enrichment/emitted-tree-success :enrichment/emitted-tree-failure
     :enrichment/campaign-corroboration
-    ;; claim lifecycle edges
     :lifecycle/retirement-at-exhausted-support
     :lifecycle/authored-claim-validated-at-creation
     :lifecycle/status-promotion :lifecycle/status-demotion
     :lifecycle/stale-version-refusal :lifecycle/excluded-ungrounded-delta
-    ;; wholesale bodies
     :wholesale/node-type :wholesale/node-instance :wholesale/tree-fingerprint
     :wholesale/behavioral-subtree :wholesale/tree-class
-    ;; mints and seeds
     :mint/behavioral-subtree :mint/domain-child :seed/baseline-subset
-    ;; interleaving
     :history/interleaved-targets})
 
 (defn- scenario-files []
