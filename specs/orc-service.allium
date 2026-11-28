@@ -599,7 +599,10 @@ contract LeafExecutor {
         -- A reply that ends at the provider's length limit before any declared
         -- output field is produced fails as a truncated reply, with the limit
         -- and any reported hidden-reasoning usage in its evidence. It is never
-        -- reported as missing output or missing code.
+        -- reported as missing output or missing code. A strict or paired reply
+        -- that ends at the length limit after its declared fields parse is
+        -- still incomplete: it is never admitted, and fails as a schema
+        -- validation failure, like a refused or filtered strict reply.
 }
 
 contract ProviderAttemptObservation {
