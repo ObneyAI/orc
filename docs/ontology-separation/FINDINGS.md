@@ -145,3 +145,10 @@ Recorded in `prototypes/P-A-merged-guard.md`. One Grain compare-and-set expresse
 5. **Outside readers break silently.** orc-sessions scripts read seven learning events by legacy name only, and read the renamed `:ontology/recent-consolidations` read model. Slice 39 now owns that migration.
 6. **ORC's `development/` scripts still use legacy names.** They are outside the lint scope; the docs and dev slice reviews them.
 7. **Unmapped `:ontology/*` keywords remain:** `:ontology/refused` (a command-result key) and `:ontology/evidence-verifier`. Neither is an event, command or read model; they are recorded for the lib-namespace audit.
+
+## While preparing lib slice 07 (import options)
+
+1. **D3 wrongly called import redirects "existing".** A probe of today's lib shows that re-importing a renamed or merged URI creates a duplicate concept at the old URI. The redirect mappings only follow earlier import-resolution mappings.
+   - D3's outcome, landing on the surviving concept, is what was decided, so slice 07 introduces it as a behaviour change. A live concept holding the URI again wins over the redirect.
+   - DECISIONS is corrected.
+2. **Today's default import replaces human edits (H1)** and the result carries no conflict report. `:on-existing :replace` stays the default and gains the report.

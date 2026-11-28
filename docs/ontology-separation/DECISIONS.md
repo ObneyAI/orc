@@ -279,7 +279,8 @@ Nothing in ORC's learning reads or writes it. The RR-32 work already retired its
 - *Keep by default.* It breaks compatibility, and a corrected source could not fix its own data without an override.
 
 **Lifecycle interaction:**
-- **Rename and merge** keep the lib's existing redirect mappings, so a re-import of an old or merged URI lands on the surviving concept, where `:on-existing` applies.
+- **Rename and merge** redirect later imports, so a re-import of an old or merged URI lands on the surviving concept, where `:on-existing` applies, unless a live concept holds that URI again.
+  - **Correction found writing slice 07:** this is new behaviour, not existing. Today's redirect mappings only follow earlier import-resolution mappings, so a plain re-import of a renamed or merged URI creates a duplicate concept.
 - **ORC as author.** ORC re-derives a merged target's Living Description in the same commit. It deletes a target's description claims together with the target. G7's rule that a claim has exactly one target forbids orphans.
 - **Indexes** catch up on delete (entries removed), rename (re-keyed) and merge (the target is refreshed).
 
