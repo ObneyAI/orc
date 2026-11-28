@@ -177,3 +177,21 @@
               (some? (:feedback command))
               (not (tree-shape-score-exists? ctx request)))
          (conj (logic/legacy-score-event request command)))})))
+
+;; --- Learning-judges switch ---
+
+(cp/defcommand :evaluation set-learning-judges-enabled
+  "Switch the default learning judges on or off. When on, a `:repl-researcher`
+   node with no explicit `:judges` gets the default learning judges (an
+   explicitly attached judge never depends on this switch). Off until set."
+  [{{:keys [enabled?]} :command}]
+  (logic/learning-judges-enabled-set-result enabled?))
+
+;; --- Temporary legacy alias ---
+
+(cp/defcommand :ontology set-living-description-enabled
+  "LEGACY alias of `:evaluation/set-learning-judges-enabled` (same body, same
+   effect; emits `:evaluation/learning-judges-enabled-set`). Pending the
+   namespace slice's alias table and orc-sessions' migration."
+  [{{:keys [enabled?]} :command}]
+  (logic/learning-judges-enabled-set-result enabled?))

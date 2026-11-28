@@ -75,10 +75,10 @@
   `(let [~sym (create-context)]
      (try ~@body (finally (stop-context ~sym)))))
 
-(defn- set-living-description-enabled! [ctx enabled?]
+(defn- set-learning-judges-enabled! [ctx enabled?]
   (cp/process-command
     (assoc ctx :command
-           {:command/name :ontology/set-living-description-enabled
+           {:command/name :evaluation/set-learning-judges-enabled
             :command/id (random-uuid)
             :command/timestamp (time/now)
             :enabled? enabled?}))
@@ -102,7 +102,7 @@
 
 (defn- run-default-judge!
   [ctx {:keys [judge-type judge-name fake-llm-outputs host-writes]}]
-  (set-living-description-enabled! ctx true)
+  (set-learning-judges-enabled! ctx true)
   (let [sheet-id (-> (cp/process-command
                        (assoc ctx :command
                               {:command/name :sheet/create-sheet
@@ -264,7 +264,7 @@
 (deftest rr30-heuristic-structural-dimensions-unchanged-guard
   (testing "heuristic-structural's emitted dimensions are byte-identical to its own pure evaluate-tree-structure output — untouched by the RR-30 LLM-judge projection"
     (with-test-ctx [ctx]
-      (set-living-description-enabled! ctx true)
+      (set-learning-judges-enabled! ctx true)
       (let [tree [:sequence [:llm {}] [:final {}]]
             expected (eval-logic/evaluate-tree-structure tree)
             sheet-id (-> (cp/process-command
@@ -361,7 +361,7 @@
 (deftest rr30-custom-judge-dimensions-unchanged-guard
   (testing "a custom judge's :dimensions pass through unmodified (including the pre-existing default-weight normalization) — untouched by the RR-30 LLM-judge projection"
     (with-test-ctx [ctx]
-      (set-living-description-enabled! ctx true)
+      (set-learning-judges-enabled! ctx true)
       (let [eval-sheet-id (build-rr30-custom-eval-workflow!
                             ctx (str "rr30-guard-custom-" (random-uuid)))
             host-sheet-id (-> (cp/process-command

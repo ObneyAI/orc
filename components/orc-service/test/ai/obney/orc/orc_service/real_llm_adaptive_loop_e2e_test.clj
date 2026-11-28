@@ -9,6 +9,7 @@
             [ai.obney.grain.time.interface :as time]
             [ai.obney.orc.colbert.interface]
             [ai.obney.orc.evaluation.core.commands]
+            [ai.obney.orc.evaluation.interface :as evaluation]
             [ai.obney.orc.evaluation.core.judge-runtime]
             [ai.obney.orc.evaluation.interface.schemas]
             [ai.obney.orc.ontology.core.todo-processors]
@@ -126,7 +127,7 @@
                                     (live/events ctx))]
           (is (= :success (:status first-result)) (pr-str first-result))
           (is (seq (live/assert-live-provenance! ctx first-trace)))
-          (is (ontology/get-living-description-enabled? ctx)
+          (is (evaluation/get-learning-judges-enabled? ctx)
               "the evaluator runtime gate is durably enabled")
           (is host-completion "the host completion event is durable")
           (is (some #(= first-trace (:execution-id %))

@@ -37,7 +37,7 @@
             [ai.obney.grain.kv-store.interface :as kv]
             [ai.obney.grain.kv-store-lmdb.interface :as lmdb]
             [ai.obney.grain.time.interface :as time]
-            [ai.obney.orc.ontology.core.queries :as ontology-queries]))
+            [ai.obney.orc.ontology.core.logic :as ontology-logic]))
 
 (defn- stub-predict-fixture [f]
   (with-redefs [llm/predict
@@ -199,7 +199,7 @@
                  (:recommended-pattern (first (body-pattern-strengths ctx class-id))))
               "with :recommended-pattern = the emitted DSL")
           (is (= (pr-str emitted-tree)
-                 (:recommended-pattern (ontology-queries/harvest-body body 12)))
+                 (:recommended-pattern (ontology-logic/harvest-body body 12)))
               "harvest still ships the real worked pattern")
           (is (some? (some #(clojure.string/includes? % signature)
                            (:representative-uses body)))

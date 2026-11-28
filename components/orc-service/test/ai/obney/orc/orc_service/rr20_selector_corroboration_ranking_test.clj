@@ -181,7 +181,7 @@
           (is (zero? (or (:verdict-corroborations bare-final) 0)))
           (is (= 1 (:verdict-corroborations corroborated-final))))
         (let [desc (ontology/get-description ctx :tree-class class-id)
-              body (ontology-queries/harvest-body desc 12)]
+              body (ontology-logic/harvest-body desc 12)]
           (is (= "corroborated-pattern" (:recommended-pattern body))
               "THE ACCEPTANCE CRITERION: harvest-body offers the CORROBORATED shape
                (lower raw support, 3) over the bare artefact re-emitted more times

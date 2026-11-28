@@ -2,9 +2,7 @@
   (:require [ai.obney.grain.event-store-v3.interface :as es]
             [ai.obney.grain.read-model-processor-v2.interface :as rmp]
             [ai.obney.orc.evaluation.core.logic :as logic]
-            [ai.obney.orc.integrations.interface :as integrations]
-            [ai.obney.orc.orc-service.interface :as orc]
-            [com.brunobonacci.mulog :as u]))
+            [ai.obney.orc.orc-service.interface :as orc]))
 
 ;; --- Assessments ---
 
@@ -308,17 +306,11 @@
 
 ;; --- Judges ---
 
-(defn living-description-enabled?
-  "The optional ontology read model enables default judges. Explicitly
-   attached judges also work in installations without that model."
+(defn learning-judges-enabled?
+  "True when the learning-judges switch is on (default off). The switch gates
+   ONLY the default judges, never an explicitly attached judge."
   [ctx]
-  (let [model :ontology/living-description-enabled]
-    (when-not (contains? (rmp/global-read-model-registry) model)
-      (try (integrations/load-provider! :ontology)
-           (catch Throwable cause
-             (u/log :evaluation/optional-ontology-unavailable :exception cause))))
-    (boolean (and (contains? (rmp/global-read-model-registry) model)
-                  (:enabled? (rmp/project ctx model))))))
+  (boolean (:enabled? (rmp/project ctx :evaluation/learning-judges-enabled))))
 
 (defn get-effective-judges-for-node
   "Return the effective judge list for a node — `[{:judge-name :judge-config}...]`.
@@ -368,7 +360,7 @@
                      (:judges node))))
 
            (and (= :repl-researcher (:type node))
-                (living-description-enabled? ctx))
+                (learning-judges-enabled? ctx))
            logic/default-judges
 
            :else [])]

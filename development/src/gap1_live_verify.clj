@@ -177,7 +177,7 @@
                 :enabled? true}))
       (Thread/sleep 100)
       (println "  → opt-in flag is now:"
-               (ontology/get-living-description-enabled? ctx))
+               (evaluation/get-learning-judges-enabled? ctx))
 
       (println "  → creating sheet, declaring [grounding, reasoning] judges, leaf node, attaching")
       (let [{:keys [sheet-id node-id]} (setup-sheet+judges! ctx)

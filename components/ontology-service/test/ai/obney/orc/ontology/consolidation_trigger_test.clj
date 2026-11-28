@@ -344,45 +344,6 @@
             "Counter ticks once per verdict occurrence, not classification intent")))))
 
 
-(deftest living-description-enabled-defaults-false-when-unset
-  (testing "get-living-description-enabled? returns false when no opt-in event has been emitted"
-    (with-test-ctx [ctx]
-      (is (false? (ontology/get-living-description-enabled? ctx))
-          "Default is false (opt-in only)"))))
-
-(deftest set-living-description-enabled-true-then-query-returns-true
-  (testing "After :ontology/set-living-description-enabled true, the query returns true"
-    (with-test-ctx [ctx]
-      (cp/process-command
-        (assoc ctx :command
-               {:command/name :ontology/set-living-description-enabled
-                :command/id (random-uuid)
-                :command/timestamp (time/now)
-                :enabled? true}))
-      (Thread/sleep 100)
-      (is (true? (ontology/get-living-description-enabled? ctx))
-          "Query reflects the set value"))))
-
-(deftest set-living-description-enabled-false-after-true-flips-it-off
-  (testing "Setting false after true flips the flag back off"
-    (with-test-ctx [ctx]
-      (cp/process-command
-        (assoc ctx :command
-               {:command/name :ontology/set-living-description-enabled
-                :command/id (random-uuid)
-                :command/timestamp (time/now)
-                :enabled? true}))
-      (Thread/sleep 100)
-      (cp/process-command
-        (assoc ctx :command
-               {:command/name :ontology/set-living-description-enabled
-                :command/id (random-uuid)
-                :command/timestamp (time/now)
-                :enabled? false}))
-      (Thread/sleep 100)
-      (is (false? (ontology/get-living-description-enabled? ctx))
-          "After flip-back, query returns false"))))
-
 (deftest threshold-processor-fires-on-verdict-occurrence-for-tree-class
   (testing "Classification does not fire the threshold; threshold-N verdict occurrences do"
     (with-test-ctx [ctx]

@@ -27,8 +27,8 @@
 ;; Harness
 ;; ---------------------------------------------------------------------------
 
-(defn- enable-living-description! [ctx]
-  (h/run-and-apply! ctx {:command/name :ontology/set-living-description-enabled
+(defn- enable-learning-judges! [ctx]
+  (h/run-and-apply! ctx {:command/name :evaluation/set-learning-judges-enabled
                          :command/id (random-uuid)
                          :command/timestamp (time/now)
                          :enabled? true})
@@ -85,7 +85,7 @@
    judge's score event. Returns the host result, the score event (or nil) and
    the captured provider calls."
   [ctx workflow stub-opts & {:keys [await-score?] :or {await-score? true}}]
-  (enable-living-description! ctx)
+  (enable-learning-judges! ctx)
   (let [calls (atom [])]
     (with-redefs [llm/predict (fake-llm calls stub-opts)]
       (let [sheet-id (sheet/build-workflow! ctx workflow)
@@ -159,7 +159,7 @@
 
 (deftest revising-the-rubric-changes-the-next-grading-request
   (h/with-async-test-context [ctx]
-    (enable-living-description! ctx)
+    (enable-learning-judges! ctx)
     (let [calls (atom [])
           stub (fake-llm calls {:judge-outputs {:reasoning "r" :grounded-claims [] :ungrounded-claims []
                                                 :band 3 :feedback "Supported."}})
@@ -253,7 +253,7 @@
 
 (deftest score-only-and-tied-judges-record-no-legacy-score-event
   (h/with-async-test-context [ctx]
-    (enable-living-description! ctx)
+    (enable-learning-judges! ctx)
     (let [requests (atom [])]
       (register-jev! (jev-reply 1.18 {"0" 0.41 "1" 0.01 "2" 0.58}) requests)
       (let [sheet-id (sheet/build-workflow!
@@ -320,7 +320,7 @@
 
 (deftest a-judge-whose-feedback-stays-blank-records-no-score-event
   (h/with-async-test-context [ctx]
-    (enable-living-description! ctx)
+    (enable-learning-judges! ctx)
     (let [calls (atom [])]
       (with-redefs [llm/predict (fake-llm calls {:judge-outputs (assoc grounding-outputs :feedback "   ")})]
         (let [sheet-id (sheet/build-workflow!

@@ -172,8 +172,9 @@ and what does *not*:**
 - The **write side** — judges firing, strength/weakness counts
   incrementing, and the consolidator rewriting a pattern body — is gated
   *separately* by a system-level boolean opt-in,
-  `get-living-description-enabled?` (set via the
-  `:ontology/set-living-description-enabled` command; default `false`).
+  `get-learning-judges-enabled?` in the evaluation component (set via the
+  `:evaluation/set-learning-judges-enabled` command; default `false`; the
+  legacy `:ontology/set-living-description-enabled` name is a temporary alias).
   Reading (`:auto-classify?`) and writing (Living Descriptions) are
   independent: you can prepend from the corpus without evolving it, or
   evolve it without a researcher reading from it. The full loop needs

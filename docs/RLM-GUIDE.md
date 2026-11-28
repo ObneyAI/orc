@@ -1164,7 +1164,7 @@ Consumers can override defaults by explicitly calling `:sheet/set-node-judges` o
 ```clojure
 (cp/process-command
   (assoc ctx :command
-         {:command/name :ontology/set-living-description-enabled
+         {:command/name :evaluation/set-learning-judges-enabled
           :command/id (random-uuid)
           :command/timestamp (time/now)
           :enabled? true}))

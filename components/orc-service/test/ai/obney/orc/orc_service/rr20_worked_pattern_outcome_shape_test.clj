@@ -35,7 +35,7 @@
             [ai.obney.grain.kv-store.interface :as kv]
             [ai.obney.grain.kv-store-lmdb.interface :as lmdb]
             [ai.obney.grain.time.interface :as time]
-            [ai.obney.orc.ontology.core.queries :as ontology-queries]))
+            [ai.obney.orc.ontology.core.logic :as ontology-logic]))
 
 (defn- stub-predict-fixture [f]
   (with-redefs [llm/predict (fn [_provider _module _inputs _options]
@@ -202,7 +202,7 @@
         (is (empty? (pattern-strengths ctx class-id))
             "a failed shape is not offered as a worked pattern")
         (is (nil? (:recommended-pattern
-                   (ontology-queries/harvest-body
+                   (ontology-logic/harvest-body
                     (ontology/get-description ctx :tree-class class-id) 12)))
             "harvest offers nothing when nothing succeeded")
         (is (some #(and (= :weakness (:kind %))
@@ -224,7 +224,7 @@
             "the repaired, successful shape is the class's worked pattern, as exact source")
         (is (= source-b
                (:recommended-pattern
-                (ontology-queries/harvest-body
+                (ontology-logic/harvest-body
                  (ontology/get-description ctx :tree-class class-id) 12)))
             "harvest ships the proven shape")
         (is (some #(and (= :weakness (:kind %)) (= source-a (:recommendation %)))
@@ -247,7 +247,7 @@
               "the later failure neither displaces nor joins the proven pattern")
           (is (= source-a
                  (:recommended-pattern
-                  (ontology-queries/harvest-body
+                  (ontology-logic/harvest-body
                    (ontology/get-description ctx :tree-class class-id) 12))))
           (is (some #(and (= :weakness (:kind %)) (= source-b (:recommendation %)))
                     (ontology/get-claims ctx :tree-class class-id))
