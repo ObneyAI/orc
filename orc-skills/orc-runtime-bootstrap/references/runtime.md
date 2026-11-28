@@ -149,6 +149,8 @@ Choose a disposable `projection-dir` for in-memory experiments and a stable one 
                             :api-key (System/getenv "OPENROUTER_API_KEY")}})
 ```
 
+With no `:output-mode` on the registration or the node, requests through an OpenRouter provider use strict structured output (`response_format` JSON schema) when the declared contract compiles, and marker mode otherwise. Add `:output-mode :marker` to the registration (or to a node's `:options`) to force labelled-section replies, for example for a model whose endpoints do not support strict replies. A request that streams fields always uses marker mode. A strict request rejected as an unknown model or an invalid request fails with a transport failure whose message names that override.
+
 That is a wiring example, not a provider availability guarantee. Do not claim a model call was tested without actually invoking it.
 
 ```clojure

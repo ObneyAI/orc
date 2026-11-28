@@ -276,7 +276,16 @@ Execute an LLM call with structured input/output.
 - `:reads` - Blackboard keys to include as context
 - `:writes` - Blackboard keys to write results to
 - `:retry` - Optional retry configuration
-- `:options` - Optional provider/executor controls. Use
+- `:options` - Optional provider/executor controls. With no request mode
+  named, an OpenRouter node uses strict structured output (a `response_format`
+  JSON schema) when its declared contract compiles, and marker mode otherwise;
+  the mode is chosen before the request and recorded in the node's model
+  profile. `{:output-mode :marker}` (or `{:use-function-calling? false}`)
+  selects marker mode, `{:output-mode :json-schema}` forces strict mode, and a
+  provider registration may set `:output-mode` for all its nodes. A node that
+  streams fields always uses marker mode. A strict request rejected as an
+  unknown model or an invalid request fails with a transport failure whose
+  message names the marker override. Use
   `{:use-function-calling? true}` to request tool-backed structured output and
   add `:force-tool-choice? true` when the provider must call ORC's generated
   `submit_response` tool. Forced choice is opt-in because provider/schema
@@ -320,8 +329,10 @@ When structured output fails, the node remains `:failure` and its trace carries
 an optional machine-readable `:failure-kind`. Current structured failure kinds
 are `:transport-failure`, `:missing-forced-tool-call`,
 `:tool-call-parsing-failed`, `:schema-validation-failed`,
-`:empty-provider-response`, and `:provider-finish-error` (the provider itself
-finished the response with an error). The accompanying `:provider-evidence` is a
+`:empty-provider-response`, `:provider-finish-error` (the provider itself
+finished the response with an error), and `:reply-truncated` (the reply ended at
+the provider's length limit before any declared field was produced; the message
+names `:max-tokens` and any hidden-reasoning tokens). The accompanying `:provider-evidence` is a
 sanitized allowlist containing available provider/model identity, response ID,
 finish reason, the provider's native finish detail when reported, tool-call presence/name, usage, and `:output-truncated?`. It never
 contains tool arguments or an arbitrary raw provider envelope.
