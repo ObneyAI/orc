@@ -1293,7 +1293,15 @@
 
                  (:output-truncated? evidence)
                  (if (or strict? paired-function?)
-                   (throw (reply-truncated-failure options evidence nil))
+                   (let [attempt (try {:value (if paired-function?
+                                                (parse-paired-function compiled parse-response evidence
+                                                                       (:force-tool-choice? options))
+                                                (structured-output/parse-output compiled raw-response))}
+                                      (catch Exception e {:error e}))]
+                     (if (or (:error attempt) (no-field-produced? (:value attempt)))
+                       (throw (reply-truncated-failure options evidence (:error attempt)))
+                       (throw (structured-failure "Provider did not complete the strict response"
+                                                  :schema-validation-failed evidence))))
                    (let [attempt (try {:value (parse-open)}
                                       (catch Exception e {:error e}))]
                      (if (or (:error attempt) (no-field-produced? (:value attempt)))

@@ -56,3 +56,48 @@
                               {:validate? false :with-metadata? true
                                :use-function-calling? false}))]
     (is (= {:answer "Pari"} (:outputs result)))))
+
+(defn- predict-cut-reply [mode-options message]
+  (llm/register-provider! :truncation-test
+                          {:provider :openrouter :model "controlled/model"
+                           :config {:api-key "synthetic-not-sent"}})
+  (let [body (assoc-in truncated-body [:choices 0 :message] message)]
+    (with-redefs [http/post (fn [& _] (future {:status 200 :body body}))]
+      (try (llm/predict :truncation-test spec {}
+                        (merge {:validate? false :with-metadata? true
+                                :with-provider-evidence? true :max-tokens 4096}
+                               mode-options))
+           (catch clojure.lang.ExceptionInfo e e)))))
+
+(defn- tool-call-message [arguments]
+  {:role "assistant" :content nil
+   :tool_calls [{:id "cut-call" :type "function"
+                 :function {:name "submit_response" :arguments arguments}}]})
+
+(deftest truncated-strict-reply-with-complete-json-is-not-admitted
+  (let [failure (predict-cut-reply {:output-mode :json-schema}
+                                   {:role "assistant" :content "{\"answer\": \"Paris\"}"})]
+    (is (instance? clojure.lang.ExceptionInfo failure))
+    (is (= :schema-validation-failed (:failure-kind (ex-data failure))))
+    (is (= "Provider did not complete the strict response" (.getMessage failure)))))
+
+(deftest truncated-strict-reply-with-partial-json-is-truncated
+  (let [failure (predict-cut-reply {:output-mode :json-schema}
+                                   {:role "assistant" :content "{\"answer\": \"Par"})]
+    (is (instance? clojure.lang.ExceptionInfo failure))
+    (is (= :reply-truncated (:failure-kind (ex-data failure))))))
+
+(deftest truncated-paired-reply-with-complete-arguments-is-not-admitted
+  (let [failure (predict-cut-reply {:output-mode :function-calling}
+                                   (tool-call-message "{\"answer\": \"Paris\"}"))]
+    (is (instance? clojure.lang.ExceptionInfo failure))
+    (is (= :schema-validation-failed (:failure-kind (ex-data failure))))
+    (is (= "Provider did not complete the strict response" (.getMessage failure)))))
+
+(deftest truncated-paired-reply-without-usable-arguments-is-truncated
+  (doseq [[label message] [[:no-tool-call {:role "assistant" :content ""}]
+                           [:partial-arguments (tool-call-message "{\"answer\": \"Par")]]]
+    (testing (name label)
+      (let [failure (predict-cut-reply {:output-mode :function-calling} message)]
+        (is (instance? clojure.lang.ExceptionInfo failure))
+        (is (= :reply-truncated (:failure-kind (ex-data failure))))))))
