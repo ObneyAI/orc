@@ -8386,18 +8386,24 @@
             (Thread/sleep 5)
             (recur)))))))
 
-(defn- assemble-execution-trace-owned
-  [{:keys [event event-store] :as context}]
-  (await-event-visible! event-store (:tenant-id context) event)
-  (when-let [trace (commands/build-terminal-trace context event)]
+(defn- publish-trace-in-background!
+  "Build the trace for `terminal` and publish it on the background executor.
+   `terminal` is a tree-tick-completed event or a `cancelled-terminal`."
+  [context terminal publisher]
+  (when-let [trace (commands/build-terminal-trace context terminal)]
     ((or (:orc/submit-background! context)
          (fn [task] (future (task))))
      (fn []
        (try
-         (commands/publish-or-record! context trace :terminal-assembler)
+         (commands/publish-or-record! context trace publisher)
          (catch Exception e
-           (logic/record-trace-publication-failure! trace :terminal-assembler e)))))
+           (logic/record-trace-publication-failure! trace publisher e)))))
     nil))
+
+(defn- assemble-execution-trace-owned
+  [{:keys [event event-store] :as context}]
+  (await-event-visible! event-store (:tenant-id context) event)
+  (publish-trace-in-background! context event :terminal-assembler))
 
 (defn assemble-execution-trace
   "After a tick completes, assemble an execution trace from events and store it.
@@ -8410,6 +8416,22 @@
     (when release!
       (try
         (assemble-execution-trace-owned context)
+        (finally
+          (release!))))))
+
+(defn assemble-cancelled-execution-trace
+  "Publish the one trace of a cancelled execution, from its durable
+   `:sheet/tick-cancelled` event. `commands/cancelled-terminal` decides
+   whether there is a cancelled trace to publish: never for a timeout's own
+   cancellation, never once a terminal event exists."
+  [{:keys [event event-store] :as context}]
+  (let [release! ((or (:orc/acquire-background! context)
+                      (fn [] (fn [] nil))))]
+    (when release!
+      (try
+        (await-event-visible! event-store (:tenant-id context) event)
+        (when-let [terminal (commands/cancelled-terminal context (:tick-id event))]
+          (publish-trace-in-background! context terminal :cancelled-assembler))
         (finally
           (release!))))))
 
@@ -8427,8 +8449,10 @@
                                       :types #{:sheet/tree-tick-completed}})
                             (into [])
                             last)]
-    (when terminal-event
-      (assemble-execution-trace (assoc context :event terminal-event)))))
+    (if terminal-event
+      (assemble-execution-trace (assoc context :event terminal-event))
+      (when-let [terminal (commands/cancelled-terminal context tick-id)]
+        (publish-trace-in-background! context terminal :cancelled-assembler)))))
 
 (defn restore-from-snapshot
   "Restore sheet state from a version or stash snapshot.
@@ -8751,3 +8775,10 @@
   "Assemble and store execution trace from events."
   [context]
   (assemble-execution-trace context))
+
+(defprocessor :sheet assemble-cancelled-execution-trace
+  {:topics #{:sheet/tick-cancelled}}
+  "Assemble and store the trace of a cancelled execution. A timeout's own
+   cancellation publishes nothing here: the timeout trace is its trace."
+  [context]
+  (assemble-cancelled-execution-trace context))

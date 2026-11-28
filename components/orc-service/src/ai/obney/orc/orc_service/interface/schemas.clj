@@ -64,7 +64,7 @@
   [:or ::node-trace
    [:and logic/durable-value
     [:map [:node-id :uuid] [:node-type node-type]
-     [:status [:enum :success :failure :running :partial :timeout :blocked]]
+     [:status [:enum :success :failure :running :partial :timeout :blocked :cancelled]]
      [:started-at trace-timestamp] [:completed-at {:optional true} trace-timestamp]]
     [:fn #(not (contains? % :trace-instance-id))]]])
 
@@ -632,7 +632,7 @@
     [:path [:vector :string]]
     [:child-index {:optional true} :int]
     [:exec-context {:optional true} :map]
-    [:status [:enum :success :failure :running :partial :timeout :blocked]]
+    [:status [:enum :success :failure :running :partial :timeout :blocked :cancelled]]
     [:started-at trace-timestamp]
     [:completed-at {:optional true} trace-timestamp]
     [:duration-ms {:optional true} :int]
@@ -666,7 +666,7 @@
     [:started-at trace-timestamp]
     [:completed-at trace-timestamp]
     [:duration-ms :int]
-    [:status [:enum :success :failure :timeout :partial :blocked]]
+    [:status [:enum :success :failure :timeout :partial :blocked :cancelled]]
     [:configured-max-ticks {:optional true} [:and :int [:> 0]]]
     [:consumed-ticks {:optional true} :int]
     [:terminal-reason {:optional true} :keyword]
@@ -965,7 +965,8 @@
    [:map
     [:sheet-id :uuid]
     [:tick-id :uuid]
-    [:reason {:optional true} [:maybe :string]]]
+    [:reason {:optional true} [:maybe :string]]
+    [:cause {:optional true} [:enum :timeout]]]
 
    :sheet/resume-node-execution
    [:map
@@ -1642,7 +1643,7 @@
              [:map
               [:node-id :uuid]
               [:trace-instance-id :uuid]
-              [:status [:enum :success :failure :running :partial :timeout :blocked]]
+              [:status [:enum :success :failure :running :partial :timeout :blocked :cancelled]]
               [:node-type [:enum :condition :sequence :fallback]]]]]]
 
    :sheet/model-fallback-transition-recorded
@@ -1814,7 +1815,9 @@
    [:map
     [:sheet-id :uuid]
     [:tick-id :uuid]
-    [:reason {:optional true} [:maybe :string]]]
+    [:reason {:optional true} [:maybe :string]]
+    [:cause {:optional true} [:enum :timeout]]
+    [:cut-off-attempts {:optional true} timeout-attempts]]
 
    :sheet/sequence-progress-updated
    [:map
@@ -1886,7 +1889,7 @@
     [:started-at trace-timestamp]
     [:completed-at trace-timestamp]
     [:duration-ms :int]
-    [:status [:enum :success :failure :timeout :partial :blocked]]
+    [:status [:enum :success :failure :timeout :partial :blocked :cancelled]]
     [:configured-max-ticks {:optional true} [:and :int [:> 0]]]
     [:consumed-ticks {:optional true} :int]
     [:terminal-reason {:optional true} :keyword]
@@ -1910,7 +1913,7 @@
     [:started-at trace-timestamp]
     [:completed-at trace-timestamp]
     [:duration-ms :int]
-    [:status [:enum :success :failure :timeout :partial :blocked]]
+    [:status [:enum :success :failure :timeout :partial :blocked :cancelled]]
     [:configured-max-ticks {:optional true} [:and :int [:> 0]]]
     [:consumed-ticks {:optional true} :int]
     [:terminal-reason {:optional true} :keyword]
@@ -2220,7 +2223,7 @@
     [:parent-trace-id {:optional true} :uuid]
     [:root-trace-id :uuid]
     [:child-trace-ids [:vector :uuid]]
-    [:status [:enum :success :failure :timeout :partial :blocked]]
+    [:status [:enum :success :failure :timeout :partial :blocked :cancelled]]
     [:started-at trace-timestamp]
     [:duration-ms :int]
     [:node-count :int]]
@@ -2249,7 +2252,7 @@
    [:map
     [:sheet-id :uuid]
     [:version-number {:optional true} :int]
-    [:status {:optional true} [:enum :success :failure :timeout :partial :blocked]]
+    [:status {:optional true} [:enum :success :failure :timeout :partial :blocked :cancelled]]
     [:node-id {:optional true} :uuid]
     [:since {:optional true} trace-timestamp]
     [:limit {:optional true} :int]]
@@ -2263,7 +2266,7 @@
    :sheet/runs-screen
    [:map
     [:trace-id {:optional true} :uuid]
-    [:status {:optional true} [:enum :success :failure :timeout :partial :blocked]]
+    [:status {:optional true} [:enum :success :failure :timeout :partial :blocked :cancelled]]
     [:limit {:optional true} :int]]
 
    :sheet/runs-screen-result

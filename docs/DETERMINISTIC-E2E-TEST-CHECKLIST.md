@@ -75,7 +75,7 @@ that verifies the stated observable results.
   Time out a deterministic workflow after durable node starts exist. Verify the
   execution trace preserves its durable start, records cancellation separately,
   and reports a duration consistent with those instants; unfinished node traces
-  use cancellation only as completion. Mix equivalent UTC and offset timestamp
+  use the terminal (timeout) instant as completion. Mix equivalent UTC and offset timestamp
   spellings across success, failure, and timeout trace events, then verify
   chronological ordering before limit, `:since`, `:status :timeout`, direct
   trace-ID retrieval, projection replay, and the same contract through the
@@ -1351,3 +1351,4 @@ is weakened.
 ## Traces with an unfinished node
 
 - [x] UNFINISHED-TRACE-1 — A trace whose execution still has a node with no completion publishes immediately. The unfinished node is recorded as `:running` with no `:completed-at` key, through the durable record, the read model and `:sheet/get-trace`. A delegate child that reads parent keys and is cut off by its timeout publishes exactly one `:timeout` trace, in which the cut-off node is `:timeout`, completed at the trace's terminal instant, with its error and attempt evidence. The same trace results whichever of the timeout publisher and the terminal-event assembler saves first, a later refresh removes none of it, a wedge error survives on the trace and the node, and a direct timeout with string-keyed inputs publishes a keyword-keyed trace. A default-policy parallel whose branch fails while a sibling still runs is retrievable within two seconds, and the refreshed trace shows the sibling `:success` after it finishes. Source: `ai.obney.orc.orc-service.unfinished-node-trace-test`.
+- [x] UNFINISHED-TRACE-CANCELLED — A run cancelled mid-step through `sheet/cancel!` publishes exactly one trace with `:status :cancelled`; its cut-off node is `:cancelled` at the cancellation instant with the cancellation reason and any in-flight attempt evidence, completed nodes keep their own statuses, each cancelled delegate child gets its own cancelled trace, and a timeout's own cancellation never publishes one. Verified by `cancelled_execution_trace_test.clj`.

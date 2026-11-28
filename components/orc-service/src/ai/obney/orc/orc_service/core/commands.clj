@@ -772,17 +772,50 @@
 (def ^:private durable-order-key
   :ai.obney.orc.orc-service.core.todo-processors/durable-order)
 
-(defn build-terminal-trace
-  "Build the ONE execution trace for a terminal `:sheet/tree-tick-completed`
-   event from durable events alone. Both trace publishers call this: the
-   terminal-event assembler and `timeout-execution!`, so the stored trace is
-   the same whichever saves first. Returns nil when the tick's execution
-   context is unavailable.
+(defn cancelled-terminal
+  "The terminal input `build-terminal-trace` takes for a cancelled execution,
+   built from the tick's durable `:sheet/tick-cancelled` event: root status
+   :cancelled, the cancellation instant as :event/timestamp, the cancellation
+   reason as :error, and the attempt evidence the cancel recorded.
 
-   On a `:timeout` terminal, a node that started and never completed is
-   recorded as :timeout, completed at the terminal instant, carrying the
-   terminal error and the attempt evidence from the terminal event's
-   :timeout-attempts. Every other terminal leaves it :running with no
+   Returns nil, so no cancelled trace is ever built, when
+   - the tick was not cancelled,
+   - the cancellation was a timeout's own (`:cause :timeout`): a timeout stays
+     a timeout, whatever order its cancel and terminal event become visible in, or
+   - the tick has a terminal `:sheet/tree-tick-completed`: that event owns the
+     trace."
+  [{:keys [event-store] :as context} tick-id]
+  (let [tick-events (into [] (es/read event-store
+                                      {:tenant-id (:tenant-id context)
+                                       :types #{:sheet/tick-cancelled :sheet/tree-tick-completed}
+                                       :tags #{[:tick tick-id]}}))
+        cancel (last (filter #(= :sheet/tick-cancelled (:event/type %)) tick-events))]
+    (when (and cancel
+               (not= :timeout (:cause cancel))
+               (not-any? #(and (= :sheet/tree-tick-completed (:event/type %))
+                               (not= :running (:root-status %)))
+                         tick-events))
+      (cond-> {:tick-id tick-id
+               :sheet-id (:sheet-id cancel)
+               :root-status :cancelled
+               :terminal-reason :cancelled
+               :error (logic/normalize-cancellation-reason (:reason cancel))
+               :event/timestamp (:event/timestamp cancel)}
+        (seq (:cut-off-attempts cancel))
+        (assoc :timeout-attempts (:cut-off-attempts cancel))))))
+
+(defn build-terminal-trace
+  "Build the ONE execution trace for a terminal event from durable events
+   alone: a `:sheet/tree-tick-completed` event, or the `cancelled-terminal` of
+   a cancelled tick. Every trace publisher calls this: the terminal-event
+   assembler, `timeout-execution!` and the cancelled-trace assembler, so the
+   stored trace is the same whichever saves first. Returns nil when the tick's
+   execution context is unavailable.
+
+   On a `:timeout` or `:cancelled` terminal, a node that started and never
+   completed is recorded with that status, completed at the terminal instant,
+   carrying the terminal error and the attempt evidence from the terminal
+   event's :timeout-attempts. Every other terminal leaves it :running with no
    :completed-at."
   [{:keys [event-store] :as context} event]
   (let [tick-id (:tick-id event)
@@ -823,8 +856,11 @@
                                   (snapshot-profile #(not (contains? written-keys %))))
             output-snapshot (snapshot-profile #(contains? written-keys %))
             started-events (filter #(= :sheet/node-execution-started (:event/type %)) tick-events)
-            timeout? (= :timeout root-status)
-            timeout-error (or (:error event) "Execution timed out")
+            cut-off-status (when (contains? #{:timeout :cancelled} root-status) root-status)
+            cut-off-error (or (:error event)
+                              (if (= :cancelled root-status)
+                                (logic/normalize-cancellation-reason nil)
+                                "Execution timed out"))
             timeout-attempts-by-execution
             (into {} (map (juxt (juxt :node-id :exec-context) identity))
                   (:timeout-attempts event))
@@ -995,7 +1031,7 @@
                                       parent-started (when-let [parent-id (:parent-id node)]
                                                        (or (get started-by-execution [parent-id exec-context])
                                                            (get started-by-execution [parent-id {}])))
-                                      timed-out? (and timeout? (nil? completed))
+                                      timed-out? (and cut-off-status (nil? completed))
                                       attempt (when timed-out?
                                                 (get timeout-attempts-by-execution
                                                      [node-id exec-context]))
@@ -1009,11 +1045,11 @@
                                      :path (logic/trace-node-path nodes-by-id node-id)
                                      :exec-context exec-context
                                      :status (or (:status completed)
-                                                 (if timed-out? :timeout :running))
+                                                 (if timed-out? cut-off-status :running))
                                      :started-at (str (:event/timestamp started))}
                               completed (assoc :completed-at (str (:event/timestamp completed)))
                               timed-out? (assoc :completed-at (str completed-at)
-                                                :error timeout-error)
+                                                :error cut-off-error)
                               attempt (merge (dissoc attempt :node-id :exec-context))
                               (some? (:execution-deadline-ms attempt))
                               (assoc :execution-budget-remaining-ms
@@ -1083,6 +1119,7 @@
                            :partial :partial
                            :blocked :blocked
                            :timeout :timeout
+                           :cancelled :cancelled
                            :running :running
                            :tree-generated :tree-generated
                            :failure)
@@ -1144,7 +1181,8 @@
                          :command/timestamp (time/now)
                          :command/name :sheet/cancel-tick
                          :sheet-id sheet-id :tick-id tick-id
-                         :reason error}))
+                         :reason error
+                         :cause :timeout}))
         tick-ctx (rm/get-tick-execution-context context tick-id)
         _terminal (cp/process-command
                    (assoc context :command
@@ -3476,9 +3514,13 @@
 (defcommand :sheet cancel-tick
   {:authorized? logic/commands-authenticated?}
   "Cancel a running tick. Prevents further re-ticks."
-  [{{:keys [sheet-id tick-id reason]} :command
+  [{{:keys [sheet-id tick-id reason cause]} :command
     :as ctx}]
-  (let [reason (logic/normalize-cancellation-reason reason)]
+  (let [reason (logic/normalize-cancellation-reason reason)
+        attempts (into []
+                       (map (fn [[[node-id exec-context] state]]
+                              (assoc state :node-id node-id :exec-context exec-context)))
+                       (logic/attempts-for-tick tick-id))]
     (if (contains? #{:completed :cancelled} (:status (rm/get-tick ctx tick-id)))
       {:command-result/events []}
       {:command-result/events
@@ -3486,9 +3528,11 @@
          {:type :sheet/tick-cancelled
           :tags #{[:sheet sheet-id]
                   [:tick tick-id]}
-          :body {:sheet-id sheet-id
-                 :tick-id tick-id
-                 :reason reason}})]
+          :body (cond-> {:sheet-id sheet-id
+                         :tick-id tick-id
+                         :reason reason}
+                  cause (assoc :cause cause)
+                  (seq attempts) (assoc :cut-off-attempts attempts))})]
        :command-result/cas
        {:types #{:sheet/tree-tick-completed :sheet/tick-cancelled}
         :tags #{[:tick tick-id]}
