@@ -13,7 +13,7 @@
      reverse edge in the concept graph
    - classify-behaviors :structural-context with empty filtered set falls
      back to unfiltered candidates (retrieval hints, not gates)
-   - :ontology/assign-task-class defcommand forwards :behavioral-subtrees
+   - :classification/assign-task-class defcommand forwards :behavioral-subtrees
      onto the emitted task-classified event body
    - C-2c-2 wedge calls classify-behaviors after classify-task and
      forwards :behavioral-subtrees through the command path"
@@ -288,7 +288,7 @@
   [ctx behavior-id shell-ids]
   (cp/process-command
     (assoc ctx :command
-           {:command/name :ontology/record-tree-description
+           {:command/name :living-description/record-tree-description
             :command/id (random-uuid)
             :command/timestamp (time/now)
             :target-id behavior-id
@@ -305,7 +305,7 @@
   (let [handler #'logic/on-behavioral-subtree-description-updated-project-concept]
     (doseq [e (into [] (es/read (:event-store ctx)
                                 {:tenant-id (:tenant-id ctx)
-                                 :types #{:ontology/tree-description-updated}}))]
+                                 :types #{:living-description/tree-description-updated}}))]
       (handler (assoc ctx :event e))))
   (str "behavioral-subtree:" behavior-id))
 
@@ -366,7 +366,7 @@
 (defn- read-task-classified-by-tick [ctx tick-id]
   (->> (into [] (es/read (:event-store ctx)
                          {:tenant-id (:tenant-id ctx)
-                          :types #{:ontology/task-classified}}))
+                          :types #{:classification/task-classified}}))
        (filter #(= tick-id (:source-tick-id %)))
        first))
 
@@ -384,7 +384,7 @@
       (testing "command WITHOUT :behavioral-subtrees → event WITHOUT :behavioral-subtrees (legacy preserved)"
         (cp/process-command
           (assoc ctx :command
-                 {:command/name :ontology/assign-task-class
+                 {:command/name :classification/assign-task-class
                   :command/id (random-uuid)
                   :command/timestamp (time/now)
                   :source-sheet-id sheet-id
@@ -404,7 +404,7 @@
       (testing "command WITH :behavioral-subtrees → event carries the same vector"
         (cp/process-command
           (assoc ctx :command
-                 {:command/name :ontology/assign-task-class
+                 {:command/name :classification/assign-task-class
                   :command/id (random-uuid)
                   :command/timestamp (time/now)
                   :source-sheet-id sheet-id

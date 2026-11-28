@@ -4,7 +4,7 @@
    Covers:
    - Optional :scope, :composes-into, :parent-behavior on description-body
    - :behavioral-subtree value on the ontology-scope enum
-   - Optional :behavioral-subtrees on :ontology/task-classified + :ontology/assign-task-class
+   - Optional :behavioral-subtrees on :classification/task-classified + :classification/assign-task-class
    - Reactive processor projects behavioral-subtree concepts +
      behavior:composes-into edges into :ontology/concepts
    - 11 hand-authored top-level behavioral-subtree seeds with the audit
@@ -161,25 +161,25 @@
    :was-fresh-mint? false})
 
 (deftest task-classified-event-body-accepts-behavioral-subtrees
-  (let [event-schema (get @schema-util/registry* :ontology/task-classified)
-        cmd-schema (get @schema-util/registry* :ontology/assign-task-class)]
+  (let [event-schema (get @schema-util/registry* :classification/task-classified)
+        cmd-schema (get @schema-util/registry* :classification/assign-task-class)]
 
-    (testing ":ontology/task-classified validates WITHOUT :behavioral-subtrees (legacy)"
+    (testing ":classification/task-classified validates WITHOUT :behavioral-subtrees (legacy)"
       (is (m/validate event-schema (valid-task-classified-body))
           "Legacy task-classified events without :behavioral-subtrees remain valid"))
 
-    (testing ":ontology/task-classified validates WITH :behavioral-subtrees"
+    (testing ":classification/task-classified validates WITH :behavioral-subtrees"
       (is (m/validate event-schema
                       (assoc (valid-task-classified-body)
                              :behavioral-subtrees
                              [{:behavior-id (random-uuid) :confidence 0.85}]))
           ":behavioral-subtrees vector of maps is accepted"))
 
-    (testing ":ontology/assign-task-class validates WITHOUT :behavioral-subtrees"
+    (testing ":classification/assign-task-class validates WITHOUT :behavioral-subtrees"
       (is (m/validate cmd-schema (valid-assign-task-class-body))
           "Legacy command without :behavioral-subtrees remains valid"))
 
-    (testing ":ontology/assign-task-class validates WITH :behavioral-subtrees"
+    (testing ":classification/assign-task-class validates WITH :behavioral-subtrees"
       (is (m/validate cmd-schema
                       (assoc (valid-assign-task-class-body)
                              :behavioral-subtrees
@@ -188,13 +188,13 @@
 
 
 (defn- emit-behavioral-subtree-description!
-  "Dispatch :ontology/record-tree-description with a description body
+  "Dispatch :living-description/record-tree-description with a description body
    carrying :scope :behavioral-subtree. The defcommand wraps it; the
    event lands; we then drive the R05a processor over it."
   [ctx target-id {:keys [parent-behavior composes-into]}]
   (cp/process-command
     (assoc ctx :command
-           {:command/name :ontology/record-tree-description
+           {:command/name :living-description/record-tree-description
             :command/id (random-uuid)
             :command/timestamp (time/now)
             :target-id target-id
@@ -212,13 +212,13 @@
 
 (defn- run-behavioral-subtree-processor!
   "Drive the new R05a processor by reading every
-   :ontology/tree-description-updated event in the store and invoking
+   :living-description/tree-description-updated event in the store and invoking
    the handler on each. Mirrors the run-tree-class-processor! pattern."
   [ctx]
   (let [handler #'logic/on-behavioral-subtree-description-updated-project-concept]
     (doseq [e (into [] (es/read (:event-store ctx)
                                 {:tenant-id (:tenant-id ctx)
-                                 :types #{:ontology/tree-description-updated}}))]
+                                 :types #{:living-description/tree-description-updated}}))]
       (handler (assoc ctx :event e)))))
 
 (defn- behavioral-subtree-uri [target-id]
@@ -336,7 +336,7 @@
           c2d1-handler #'logic/on-tree-description-updated-project-concept
           _ (doseq [e (into [] (es/read (:event-store ctx)
                                         {:tenant-id (:tenant-id ctx)
-                                         :types #{:ontology/tree-description-updated}}))]
+                                         :types #{:living-description/tree-description-updated}}))]
               (c2d1-handler (assoc ctx :event e)))
           concepts (logic/get-concept-map ctx)
           tree-class-uri-1 (tree-class-uri behavior-id)
@@ -481,7 +481,7 @@
         r05a #'logic/on-behavioral-subtree-description-updated-project-concept]
     (doseq [e (into [] (es/read (:event-store ctx)
                                 {:tenant-id (:tenant-id ctx)
-                                 :types #{:ontology/tree-description-updated}}))]
+                                 :types #{:living-description/tree-description-updated}}))]
       (c2d1 (assoc ctx :event e))
       (r05a (assoc ctx :event e)))))
 

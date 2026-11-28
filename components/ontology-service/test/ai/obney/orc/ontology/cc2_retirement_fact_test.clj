@@ -102,7 +102,7 @@
   (ground-episodes! ctx deltas)
   (cp/process-command
     (assoc ctx :command
-           {:command/name :ontology/record-claim-deltas
+           {:command/name :living-description/record-claim-deltas
             :command/id (random-uuid)
             :command/timestamp (time/now)
             :granularity :tree-class
@@ -196,7 +196,7 @@
       (record! ctx target [(delta :contradict {:target-claim doomed})])
       (let [events (into [] (es/read (:event-store ctx)
                                      {:tenant-id (:tenant-id ctx)
-                                      :types #{:ontology/claim-deltas-recorded}}))
+                                      :types #{:living-description/claim-deltas-recorded}}))
             rebuilt (logic/descriptions {} events)
             node (get-in rebuilt [:tree-class target])]
         (is (= 7 (count events)) "every delta batch is in the log")

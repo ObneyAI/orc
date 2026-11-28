@@ -658,7 +658,7 @@
       started))))
 
 (defn collect-tick-classification
-  "Query the event store for :ontology/task-classified events tagged with
+  "Query the event store for :classification/task-classified events tagged with
    [:tick tick-id]; if any, return the original as a run-result envelope
    map {:tree-id :confidence :top-candidates :was-fresh-mint?}. Returns
    nil when no classification event exists for this tick."
@@ -667,7 +667,7 @@
     (when-let [event-store (:event-store context)]
       (let [events (->> (es/read event-store
                                   {:tenant-id (:tenant-id context)
-                                   :types #{:ontology/task-classified}
+                                   :types (logic/name-types :classification/task-classified)
                                    :tags #{[:tick tick-id]}})
                         (into []))]
         (when-let [e (first events)]
@@ -3515,10 +3515,10 @@
 (defn- prepare-researcher-classification-effect
   [ctx effect-command]
   (let [command-name (:command/name effect-command)
-        handler (case command-name
+        handler (case (logic/canonical-name command-name)
                   :sheet/record-injection sheet-record-injection
-                  (:ontology/record-claim-deltas :ontology/assign-task-class
-                   :ontology/record-task-classification-deferral :ontology/mint-domain-child)
+                  (:living-description/record-claim-deltas :classification/assign-task-class
+                   :classification/record-task-classification-deferral :classification/mint-domain-child)
                   (when (integrations/load-provider! :ontology)
                     (get-in (cp/global-command-registry) [command-name :handler-fn]))
                   nil)]

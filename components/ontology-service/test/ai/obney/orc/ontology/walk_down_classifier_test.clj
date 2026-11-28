@@ -2,8 +2,8 @@
   "Tests for C-2d-2: walk-down classifier + consolidator parent-inference.
 
    Covers:
-   - :parent-tree-id optionally carried through :ontology/task-classified
-     event + :ontology/assign-task-class command bodies
+   - :parent-tree-id optionally carried through :classification/task-classified
+     event + :classification/assign-task-class command bodies
    - classify-task :walk-down? false preserves legacy behavior
    - classify-task :walk-down? true descends via concepts graph + reranker
      into the deepest child that scores >= auto-classify-threshold
@@ -99,7 +99,7 @@
                  :reasoning         "Matches chunked-extraction."
                  :classified-at     "2026-05-27T12:00:00Z"
                  :was-fresh-mint?   false}
-          schema (get @schema-util/registry* :ontology/task-classified)]
+          schema (get @schema-util/registry* :classification/task-classified)]
       (is (m/validate schema event)
           "Legacy event without :parent-tree-id remains valid")))
 
@@ -114,7 +114,7 @@
                  :classified-at     "2026"
                  :was-fresh-mint?   false
                  :parent-tree-id    (random-uuid)}
-          schema (get @schema-util/registry* :ontology/task-classified)]
+          schema (get @schema-util/registry* :classification/task-classified)]
       (is (m/validate schema event)
           (str "UUID :parent-tree-id should validate. Explain: "
                (pr-str (m/explain schema event))))))
@@ -130,12 +130,12 @@
                  :classified-at     "2026"
                  :was-fresh-mint?   true
                  :parent-tree-id    "seed:tree:ChunkedExtraction"}
-          schema (get @schema-util/registry* :ontology/task-classified)]
+          schema (get @schema-util/registry* :classification/task-classified)]
       (is (m/validate schema event)
           "String fingerprint :parent-tree-id is also accepted")))
 
   (testing ":parent-tree-id is declared in the schema (not just an implicit open-map extra)"
-    (let [schema (get @schema-util/registry* :ontology/task-classified)
+    (let [schema (get @schema-util/registry* :classification/task-classified)
           schema-form (m/form schema)]
       (is (some #{:parent-tree-id} (flatten (vec schema-form)))
           (str ":parent-tree-id should appear in the schema form. Got: "
@@ -151,7 +151,7 @@
                :top-candidates    []
                :reasoning         "x"
                :was-fresh-mint?   false}
-          schema (get @schema-util/registry* :ontology/assign-task-class)]
+          schema (get @schema-util/registry* :classification/assign-task-class)]
       (is (m/validate schema cmd)
           "Legacy command without :parent-tree-id remains valid")))
 
@@ -165,13 +165,13 @@
                :reasoning         "Walked down from parent."
                :was-fresh-mint?   true
                :parent-tree-id    (random-uuid)}
-          schema (get @schema-util/registry* :ontology/assign-task-class)]
+          schema (get @schema-util/registry* :classification/assign-task-class)]
       (is (m/validate schema cmd)
           (str "Command with :parent-tree-id should validate. Explain: "
                (pr-str (m/explain schema cmd))))))
 
   (testing ":parent-tree-id is declared in the assign-task-class schema"
-    (let [schema (get @schema-util/registry* :ontology/assign-task-class)
+    (let [schema (get @schema-util/registry* :classification/assign-task-class)
           schema-form (m/form schema)]
       (is (some #{:parent-tree-id} (flatten (vec schema-form)))
           (str ":parent-tree-id should appear in the schema form. Got: "
@@ -556,7 +556,7 @@
             node-id (random-uuid)
             assigned (random-uuid)
             parent (random-uuid)
-            cmd {:command/name :ontology/assign-task-class
+            cmd {:command/name :classification/assign-task-class
                  :command/id (random-uuid)
                  :command/timestamp (time/now)
                  :source-sheet-id sheet-id
@@ -571,12 +571,12 @@
         (cp/process-command (assoc ctx :command cmd))
         (let [events (into [] (es/read (:event-store ctx)
                                        {:tenant-id (:tenant-id ctx)
-                                        :types #{:ontology/task-classified}}))
+                                        :types #{:classification/task-classified}}))
               event (first events)]
           (is (= 1 (count events)))
           (is (= parent (:parent-tree-id event))
               "Event body carries :parent-tree-id from the command")
-          (let [schema (get @schema-util/registry* :ontology/task-classified)]
+          (let [schema (get @schema-util/registry* :classification/task-classified)]
             (is (m/validate schema event)
                 "Event with :parent-tree-id still validates"))))))
 
@@ -586,7 +586,7 @@
             tick-id (random-uuid)
             node-id (random-uuid)
             assigned (random-uuid)
-            cmd {:command/name :ontology/assign-task-class
+            cmd {:command/name :classification/assign-task-class
                  :command/id (random-uuid)
                  :command/timestamp (time/now)
                  :source-sheet-id sheet-id
@@ -600,7 +600,7 @@
         (cp/process-command (assoc ctx :command cmd))
         (let [events (into [] (es/read (:event-store ctx)
                                        {:tenant-id (:tenant-id ctx)
-                                        :types #{:ontology/task-classified}}))
+                                        :types #{:classification/task-classified}}))
               event (first events)]
           (is (= 1 (count events)))
           (is (not (contains? event :parent-tree-id))
@@ -641,7 +641,7 @@
                 _ (run-wedge! node wedge-ctx)
                 events (into [] (es/read (:event-store ctx)
                                          {:tenant-id (:tenant-id ctx)
-                                          :types #{:ontology/task-classified}}))
+                                          :types #{:classification/task-classified}}))
                 event (first events)]
             (is (= 1 (count events)))
             (is (= parent (:parent-tree-id event))
@@ -670,7 +670,7 @@
                 _ (run-wedge! node wedge-ctx)
                 events (into [] (es/read (:event-store ctx)
                                          {:tenant-id (:tenant-id ctx)
-                                          :types #{:ontology/task-classified}}))
+                                          :types #{:classification/task-classified}}))
                 event (first events)]
             (is (= 1 (count events)))
             (is (not (contains? event :parent-tree-id))

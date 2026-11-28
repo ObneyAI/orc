@@ -4,7 +4,7 @@
 
    Detect-and-defer: when the structural OR behavioral classification outcome
    is :uncertain (a reranker fallback), the wedge SKIPS the
-   :ontology/assign-task-class dispatch entirely — no fresh-mint event, no
+   :classification/assign-task-class dispatch entirely — no fresh-mint event, no
    class creation/accrual (we do not know the class) — but STILL sets the node
    :orc.runtime/classification so the R-Inject reranker-fallback caution surfaces.
 
@@ -12,7 +12,7 @@
 
    The defeat condition is an :uncertain outcome that still mints/assigns a
    class. We assert by READING the event store back (the absent
-   :ontology/task-classified event), not a return value."
+   :classification/task-classified event), not a return value."
   (:require [clojure.test :refer [deftest testing is]]
             [ai.obney.orc.orc-service.core.todo-processors :as tp]
             [ai.obney.orc.ontology.interface :as ontology]
@@ -59,7 +59,7 @@
 (defn- task-classified-events [ctx]
   (into [] (es/read (:event-store ctx)
                     {:tenant-id (:tenant-id ctx)
-                     :types #{:ontology/task-classified}})))
+                     :types #{:classification/task-classified}})))
 
 (defn- node []
   {:id (random-uuid)
@@ -71,7 +71,7 @@
 
 
 (deftest wedge-skips-assign-when-structural-outcome-uncertain
-  (testing "structural :outcome :uncertain → NO :ontology/assign-task-class command, NO task-classified event"
+  (testing "structural :outcome :uncertain → NO :classification/assign-task-class command, NO task-classified event"
     (with-test-ctx [ctx]
       (let [uncertain-structural {:assigned-tree-id nil
                                   :confidence 0.0

@@ -341,7 +341,7 @@
 
 
 (defn- mint-command [parent-id child-id label]
-  {:command/name :ontology/mint-domain-child
+  {:command/name :classification/mint-domain-child
    :command/id (random-uuid)
    :command/timestamp (time/now)
    :parent-tree-id parent-id
@@ -360,7 +360,7 @@
                             :types #{:ontology/concept-created}}))))
 
 (defn- assign-command [result]
-  (merge {:command/name :ontology/assign-task-class
+  (merge {:command/name :classification/assign-task-class
           :command/id (random-uuid)
           :command/timestamp (time/now)
           :source-sheet-id (random-uuid)
@@ -376,7 +376,7 @@
   (testing "a REAL minted family exists tenant-wide; a second, DIFFERENTLY-
             labelled task on an UNRELATED shape is judged (stubbed judge)
             :same as that family -> the classification lands on it, mints
-            NO new concept, and the :ontology/task-classified event carries
+            NO new concept, and the :classification/task-classified event carries
             :merge-verdict"
     (th/with-test-context [base]
       (let [ctx (assoc base :command-registry (cp/global-command-registry))
@@ -397,13 +397,13 @@
                          :threshold 0.7}))
               cmd-result (dispatch! ctx (assign-command result))
               events (:command-result/events cmd-result)
-              classified-ev (some #(when (= :ontology/task-classified (:event/type %)) %) events)]
+              classified-ev (some #(when (= :classification/task-classified (:event/type %)) %) events)]
           (is (= :land-on-domain-child (:assigned-via result)) "sanity: a merge landing")
           (is (= family-id (:assigned-tree-id result)))
           (is (= {:kind :same :family family-id} (:merge-verdict result)))
           (is (= baseline (concept-created-count ctx))
               "a merge landing records NO new concept — no mint")
-          (is (some? classified-ev) "the assign command emitted :ontology/task-classified")
+          (is (some? classified-ev) "the assign command emitted :classification/task-classified")
           (is (= {:kind :same :family family-id} (:merge-verdict classified-ev)))
           (is (= family-id (:assigned-tree-id classified-ev))))))))
 

@@ -39,9 +39,9 @@
 
 (deftest descriptions-preserve-provider-usage-and-reject-invalid-token-counts
   (doseq [[command-name event-type granularity target]
-          [[:ontology/record-node-type-description :ontology/node-type-description-updated :node-type :llm]
-           [:ontology/record-node-instance-description :ontology/node-instance-description-updated :node-instance [(random-uuid) (random-uuid)]]
-           [:ontology/record-tree-description :ontology/tree-description-updated :tree-fingerprint "usage-contract-tree"]]]
+          [[:living-description/record-node-type-description :living-description/node-type-description-updated :node-type :llm]
+           [:living-description/record-node-instance-description :living-description/node-instance-description-updated :node-instance [(random-uuid) (random-uuid)]]
+           [:living-description/record-tree-description :living-description/tree-description-updated :tree-fingerprint "usage-contract-tree"]]]
     (testing (str command-name)
       (h/with-test-context [ctx]
         (let [provenance {:trace-id (random-uuid) :model "fixture-model" :usage rich-usage}
@@ -63,7 +63,7 @@
                                :judge-name "verified-work" :judge-config {} :score 0.8
                                :feedback "The execution preserved the verified evidence and its supporting source."
                                :dimensions []})
-          command {:command/name :ontology/record-claim-deltas
+          command {:command/name :living-description/record-claim-deltas
                    :granularity :tree-class :target-identifier target :claim-set-version 0
                    :model-provenance provenance
                    :deltas [{:operation :add :kind :strength :content "Preserve verified evidence"
@@ -71,13 +71,13 @@
           result (command! ctx command)]
       (is (seq (:command-result/events judge)) (pr-str judge))
       (is (seq (:command-result/events result)) (pr-str result))
-      (is (= provenance (:model-provenance (first (events ctx :ontology/claim-deltas-recorded)))))
+      (is (= provenance (:model-provenance (first (events ctx :living-description/claim-deltas-recorded)))))
       (is (= ["Preserve verified evidence"] (mapv :content (ontology/get-claims ctx :tree-class target))))
       (let [invalid (command! ctx (-> command
                                      (assoc :claim-set-version 1)
                                      (assoc-in [:model-provenance :usage :completion-tokens] 1.5)))]
         (is (not (seq (:command-result/events invalid))) (pr-str invalid))
-        (is (= 1 (count (events ctx :ontology/claim-deltas-recorded))))))))
+        (is (= 1 (count (events ctx :living-description/claim-deltas-recorded))))))))
 
 (deftest successful-reflection-with-cost-produces-a-projected-successor
   (let [fields [:capabilities :strengths :weaknesses :representative-uses :avoid-when :summary]
@@ -94,12 +94,12 @@
       (workflow-h/with-async-test-context
         [ctx {:context {:llm-provider :provenance-usage-fixture
                         :ontology-consolidator-model "fixture-model"}}]
-        (let [seed (command! ctx {:command/name :ontology/record-node-type-description
+        (let [seed (command! ctx {:command/name :living-description/record-node-type-description
                                  :target-id :llm :body body})]
           (is (seq (:command-result/events seed)) (pr-str seed)))
         (processors/consolidate! ctx :node-type :llm)
         (let [history (ontology/get-description-history ctx :node-type :llm)
-              successor (last (events ctx :ontology/node-type-description-updated))
+              successor (last (events ctx :living-description/node-type-description-updated))
               completion (first (events ctx :sheet/node-execution-completed))]
           (is (= :success (:status completion)) (pr-str completion))
           (is (= 2 (count history)))
@@ -112,14 +112,14 @@
                          [:outcome :provider-observations :usage])))
           (is (= "fixture-model" (get-in successor [:model-provenance :model])))
           (is (= (:tick-id completion) (get-in successor [:model-provenance :trace-id])))
-          (is (empty? (events ctx :ontology/description-consolidation-failed))))))))
+          (is (empty? (events ctx :living-description/consolidation-failed))))))))
 
 (deftest absent-and-explicit-null-cost-remain-distinguishable
   (doseq [usage [{:total-tokens 2} {:total-tokens 2 :cost nil :cost-details nil}]]
     (h/with-test-context [ctx]
       (let [provenance {:trace-id (random-uuid) :model "fixture-model" :usage usage}
-            result (command! ctx {:command/name :ontology/record-node-type-description
+            result (command! ctx {:command/name :living-description/record-node-type-description
                                   :target-id :llm :body body :model-provenance provenance})]
         (is (seq (:command-result/events result)) (pr-str result))
-        (is (= usage (get-in (first (events ctx :ontology/node-type-description-updated))
+        (is (= usage (get-in (first (events ctx :living-description/node-type-description-updated))
                             [:model-provenance :usage])))))))

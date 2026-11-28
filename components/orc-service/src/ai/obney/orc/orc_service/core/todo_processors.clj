@@ -2039,7 +2039,7 @@
              (some? tick-id))
         mint-behavior-available?
         (or (nil? command-registry)
-            (contains? command-registry :ontology/mint-behavioral-subtree))
+            (contains? command-registry :classification/mint-behavioral-subtree))
         mint-behavior!-fn
         (fn [name body & kw-args]
           (when-not command-context-ready?
@@ -2106,7 +2106,7 @@
                                         :tick-id tick-id}
                                  tenant-id (assoc :tenant-id tenant-id))
                                :command
-                               (cond-> {:command/name :ontology/mint-behavioral-subtree
+                               (cond-> {:command/name :classification/mint-behavioral-subtree
                                         :command/id (random-uuid)
                                         :command/timestamp (time/now)
                                         :name name
@@ -2135,7 +2135,7 @@
                 minted-event
                 (when-not completed-effect
                   (or (->> (:command-result/events cmd-result)
-                           (filter #(= :ontology/behavioral-subtree-minted
+                           (filter #(logic/same-name? :classification/behavioral-subtree-minted
                                        (:event/type %)))
                            first)
                       recovered-minted-event))
@@ -5093,16 +5093,16 @@
 (defn- researcher-classification-committed?
   [context tick-id node-id ownership-epoch]
   (some (fn [event]
-          (and (contains? #{:ontology/task-classified
-                            :ontology/task-classification-deferred}
+          (and (contains? (logic/name-types :classification/task-classified
+                                       :classification/task-classification-deferred)
                           (:event/type event))
                (= node-id (:source-node-id event))
                (= ownership-epoch (:researcher-ownership-epoch event))))
         (into []
               (es/read (:event-store context)
                        {:tenant-id (:tenant-id context)
-                        :types #{:ontology/task-classified
-                                 :ontology/task-classification-deferred}
+                        :types (logic/name-types :classification/task-classified
+                                            :classification/task-classification-deferred)
                         :tags #{[:tick tick-id]}}))))
 
 (defn- durable-classification-context
@@ -5119,8 +5119,8 @@
         (into []
               (es/read (:event-store context)
                        {:tenant-id (:tenant-id context)
-                        :types #{:ontology/task-classified
-                                 :ontology/task-classification-deferred}
+                        :types (logic/name-types :classification/task-classified
+                                            :classification/task-classification-deferred)
                         :tags #{[:tick tick-id]}}))))
 
 (defn- capture-classification-signature!
@@ -5149,7 +5149,7 @@
    shape hardest to notice and the one this whole arc is about."
   [context class-id signature]
   (let [claim-set-version (integrations/capability :ontology :get-claim-set-version)
-        command {:command/name :ontology/record-claim-deltas
+        command {:command/name :living-description/record-claim-deltas
                  :command/id (random-uuid)
                  :command/timestamp (time/now)
                  :granularity :tree-class
@@ -5186,7 +5186,7 @@
         (str "Domain family born for a task whose subject matter, material "
              "and output kind are: "
              (or domain-reasoning "(no domain reasoning recorded at birth)"))
-        command {:command/name :ontology/record-claim-deltas
+        command {:command/name :living-description/record-claim-deltas
                  :command/id (random-uuid)
                  :command/timestamp (time/now)
                  :granularity :tree-class
@@ -5222,7 +5222,7 @@
    Behavior:
      - :auto-classify? false or absent   → no-op, return node
      - else                              → call classify-task, dispatch
-                                            :ontology/assign-task-class
+                                            :classification/assign-task-class
                                             command, set
                                             :orc.runtime/classification
 
@@ -5230,7 +5230,7 @@
    carries the provenance triple needed for downstream auditing.
 
    Returns the (possibly classified) node map. Side effect: when
-   the classifier runs, an :ontology/task-classified event lands in the
+   the classifier runs, an :classification/task-classified event lands in the
    store via the dispatched command."
   [node context]
   (let [rlm-config (:rlm node)
@@ -5282,7 +5282,7 @@
                                     :colbert-fallback)
                 deferral-command
                 (cond->
-                 {:command/name :ontology/record-task-classification-deferral
+                 {:command/name :classification/record-task-classification-deferral
                   :command/id (random-uuid)
                   :command/timestamp (time/now)
                   :source-sheet-id (:sheet-id context)
@@ -5308,7 +5308,7 @@
                              (:outcome behavioral-result)
                              fallback-source)))
           (let [assignment-command
-                (cond-> {:command/name :ontology/assign-task-class
+                (cond-> {:command/name :classification/assign-task-class
                          :command/id (random-uuid)
                          :command/timestamp (time/now)
                          :source-sheet-id (:sheet-id context)
@@ -5351,7 +5351,7 @@
                 birth-family-mint? (and domain-mint? (some? (:merge-verdict result)))]
             (ensure-classification-active!)
             (when domain-mint?
-              (let [mint-command (cond-> {:command/name :ontology/mint-domain-child
+              (let [mint-command (cond-> {:command/name :classification/mint-domain-child
                                           :command/id (random-uuid)
                                           :command/timestamp (time/now)
                                           :parent-tree-id (:parent-tree-id result)
@@ -5402,7 +5402,7 @@
             (when-let [deferral (:domain-deferral result)]
               (ensure-classification-active!)
               (let [domain-deferral-command
-                    (cond-> {:command/name :ontology/record-task-classification-deferral
+                    (cond-> {:command/name :classification/record-task-classification-deferral
                              :command/id (random-uuid)
                              :command/timestamp (time/now)
                              :source-sheet-id (:sheet-id context)

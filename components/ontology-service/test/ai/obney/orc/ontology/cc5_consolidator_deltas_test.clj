@@ -88,7 +88,7 @@
   (let [sheet-id (random-uuid) tick-id (random-uuid)]
     (cp/process-command
       (assoc ctx :command
-             {:command/name :ontology/assign-task-class
+             {:command/name :classification/assign-task-class
               :command/id (random-uuid) :command/timestamp (time/now)
               :source-sheet-id sheet-id :source-tick-id tick-id
               :source-node-id (random-uuid)
@@ -107,7 +107,7 @@
   (ground-episodes! ctx (mapcat :episodes deltas))
   (cp/process-command
     (assoc ctx :command
-           {:command/name :ontology/record-claim-deltas
+           {:command/name :living-description/record-claim-deltas
             :command/id (random-uuid) :command/timestamp (time/now)
             :granularity :tree-class :target-identifier target :deltas deltas
             :claim-set-version (ontology/get-claim-set-version ctx :tree-class target)})))
@@ -280,7 +280,7 @@
                          :content "claims success on an empty diff"}]
         (processors/consolidate! ctx :tree-class target))
       (let [evs (into [] (es/read (:event-store ctx)
-                                  {:types #{:ontology/claim-deltas-recorded}
+                                  {:types #{:living-description/claim-deltas-recorded}
                                    :tenant-id (:tenant-id ctx)}))
             prov (:model-provenance (first evs))]
         (is (= 1 (count evs))
@@ -302,7 +302,7 @@
                             :content "an authored insight" :episodes [ep]
                             :from-legacy-corpus false}])
       (let [evs (into [] (es/read (:event-store ctx)
-                                  {:types #{:ontology/claim-deltas-recorded}
+                                  {:types #{:living-description/claim-deltas-recorded}
                                    :tenant-id (:tenant-id ctx)}))]
         (is (= 1 (count evs)) "the provenance-less write was accepted")
         (is (not (contains? (first evs) :model-provenance))

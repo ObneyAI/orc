@@ -102,7 +102,7 @@
         (save-yielded-campaign! ctx sheet-id tick-id node-id)
         (cp/process-command
          (assoc ctx :command
-                {:command/name :ontology/assign-task-class
+                {:command/name :classification/assign-task-class
                  :command/id (random-uuid)
                  :command/timestamp (time/now)
                  :source-sheet-id sheet-id
@@ -126,11 +126,11 @@
               (pr-str campaign))
           (is (= [[0 :success]]
                  (mapv (juxt :iteration-index :status) records)))
-          (is (= 1 (count (filter #(= :ontology/task-classified
+          (is (= 1 (count (filter #(= :classification/task-classified
                                       (:event/type %))
                                   (h/read-tick-events ctx tick-id))))
               "the cancelled campaign remains durably classified")
-          (is (not-any? #(= :ontology/tree-class-occurrence-recorded
+          (is (not-any? #(= :harvest/tree-class-occurrence-recorded
                              (:event/type %))
                         (h/read-tick-events ctx tick-id))
               "public cancellation contributes no verdict occurrence")

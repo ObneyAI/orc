@@ -1,9 +1,9 @@
 (ns ai.obney.orc.ontology.rs3-domain-child-birth-test
-  "RS-3 cycle 1 — `:ontology/mint-domain-child` births a domain child
+  "RS-3 cycle 1 — `:classification/mint-domain-child` births a domain child
    through ONE command: the child's tree-class concept exists, carrying
    its judged label; the parent's narrower set contains the child
    (`get-narrower-concepts`, the same graph edge walk-down's own child
-   lookup reads); and `:ontology/domain-child-minted` is emitted.
+   lookup reads); and `:classification/domain-child-minted` is emitted.
    RS-P2's verdict: the COMMAND path (ensure both concepts + dispatch
    `create-relationship`), never a description body write (CC-6).
 
@@ -21,7 +21,7 @@
             [ai.obney.grain.time.interface :as time]))
 
 (defn- mint-command [parent-id child-id label]
-  {:command/name :ontology/mint-domain-child
+  {:command/name :classification/mint-domain-child
    :command/id (random-uuid)
    :command/timestamp (time/now)
    :parent-tree-id parent-id
@@ -44,7 +44,7 @@
 (deftest mint-domain-child-births-the-child-concept-and-parent-edge
   (testing "the child's tree-class concept exists with :label = the domain
             label, the parent's narrower set contains the child, and
-            :ontology/domain-child-minted is emitted"
+            :classification/domain-child-minted is emitted"
     (th/with-test-context [base]
       (let [ctx (assoc base :command-registry (cp/global-command-registry))
             parent-id (random-uuid)
@@ -52,8 +52,8 @@
             r (dispatch! ctx (mint-command parent-id child-id "marathon-training-plan"))
             events (:command-result/events r)
             child-concept (ontology/get-concept-by-uri ctx (tree-class-uri child-id))]
-        (is (some #(= :ontology/domain-child-minted (:event/type %)) events)
-            ":ontology/domain-child-minted was emitted")
+        (is (some #(= :classification/domain-child-minted (:event/type %)) events)
+            ":classification/domain-child-minted was emitted")
         (is (some? child-concept)
             "the child's tree-class concept exists")
         (is (= "marathon-training-plan" (:label child-concept))
@@ -76,7 +76,7 @@
                      :birth-description "Plans a race training schedule.")
           result (with-redefs [logic/embedding-embed-text (constantly [0.25 0.75])]
                    (dispatch! ctx cmd))
-          event (first (filter #(= :ontology/domain-child-minted (:event/type %))
+          event (first (filter #(= :classification/domain-child-minted (:event/type %))
                                (:command-result/events result)))
           concept (ontology/get-concept-by-uri ctx (tree-class-uri child))
           oid (:ontology-id concept)
@@ -111,7 +111,7 @@
                            (catch Throwable t {:thrown t})))
             minted (into [] (es/read (:event-store ctx)
                                      {:tenant-id (:tenant-id ctx)
-                                      :types #{:ontology/domain-child-minted
+                                      :types #{:classification/domain-child-minted
                                                :ontology/concept-created
                                                :ontology/concept-embedded}}))]
         (is (or (:thrown outcome)
@@ -132,7 +132,7 @@
               "re-minting the SAME identity emits nothing new")
           (is (= 1 (count (into [] (es/read (:event-store ctx)
                                             {:tenant-id (:tenant-id ctx)
-                                             :types #{:ontology/domain-child-minted}}))))
+                                             :types #{:classification/domain-child-minted}}))))
               "exactly ONE domain-child-minted event in the store after two mints")
           (is (contains? (ontology/get-narrower-concepts ctx (tree-class-uri parent-id))
                          (tree-class-uri child-id))
@@ -157,7 +157,7 @@
 
 
 (defn- claim-command [ctx child-id content]
-  {:command/name :ontology/record-claim-deltas
+  {:command/name :living-description/record-claim-deltas
    :command/id (random-uuid)
    :command/timestamp (time/now)
    :granularity :tree-class
@@ -226,14 +226,14 @@
                   :representative-uses [] :summary "seed child" :version 1
                   :consolidated-from-event-count 0
                   :parent-tree-id "seed-parent"}]
-        (dispatch! ctx {:command/name :ontology/record-tree-description
+        (dispatch! ctx {:command/name :living-description/record-tree-description
                         :command/id (random-uuid)
                         :command/timestamp (time/now)
                         :target-id child-fp
                         :body body})
         (let [ev (last (into [] (es/read (:event-store ctx)
                                          {:tenant-id (:tenant-id ctx)
-                                          :types #{:ontology/tree-description-updated}})))]
+                                          :types #{:living-description/tree-description-updated}})))]
           (logic/on-tree-description-updated-project-concept (assoc ctx :event ev)))
         (let [children (#'logic/get-tree-class-children ctx "seed-parent")]
           (is (= 1 (count children)))

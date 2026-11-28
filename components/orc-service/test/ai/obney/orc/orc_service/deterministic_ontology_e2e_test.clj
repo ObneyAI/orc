@@ -78,14 +78,14 @@
                                 :created-at "2026-08-06T00:00:00Z"}})]}))
 
 (defn- record-description! [ctx target-id body]
-  (command! ctx :ontology/record-node-type-description
+  (command! ctx :living-description/record-node-type-description
             {:target-id target-id :body body}))
 
 (defn- classify!
   ([ctx sheet-id tick-id class-id]
    (classify! ctx sheet-id tick-id (random-uuid) class-id nil))
   ([ctx sheet-id tick-id node-id class-id behavioral-subtrees]
-   (command! ctx :ontology/assign-task-class
+   (command! ctx :classification/assign-task-class
              (cond-> {:source-sheet-id sheet-id :source-tick-id tick-id
                       :source-node-id node-id :assigned-tree-id class-id
                       :confidence 0.95 :top-candidates [] :reasoning "deterministic"
@@ -109,7 +109,7 @@
                            (into [])
                            last
                            :event/id)]
-    (command! ctx :ontology/record-tree-class-occurrence
+    (command! ctx :harvest/record-tree-class-occurrence
               {:source-sheet-id sheet-id :source-tick-id tick-id
                :source-node-id node-id
                :source-completion-event-id completion-id
@@ -275,12 +275,12 @@
             target-id (derived-mint-id name parent)
             body (assoc description-body :parent-behavior parent)]
         (dotimes [_ 2]
-          (let [result (command! ctx :ontology/mint-behavioral-subtree
+          (let [result (command! ctx :classification/mint-behavioral-subtree
                                  {:name name :parent-behavior parent
                                   :body body :provenance :human-authored})]
             (is (not (h/is-anomaly? result)))
-            (is (= [:ontology/behavioral-subtree-minted
-                    :ontology/tree-description-updated]
+            (is (= [:classification/behavioral-subtree-minted
+                    :living-description/tree-description-updated]
                    (mapv :event/type (:command-result/events result))))))
         (is (h/settle-until!
              #(and (= 2 (count (ontology/get-description-history
@@ -289,7 +289,7 @@
                                           ctx (str "behavioral-subtree:" target-id)))
                                (str "behavioral-subtree:" parent)))))
         (let [audits (filterv #(= target-id (:target-id %))
-                              (events-of-type ctx :ontology/behavioral-subtree-minted))
+                              (events-of-type ctx :classification/behavioral-subtree-minted))
               concept (ontology/get-concept-by-uri
                        ctx (str "behavioral-subtree:" target-id))]
           (is (= 2 (count audits)))
@@ -315,7 +315,7 @@
                                               [:capabilities :strengths :weaknesses
                                                :representative-uses :avoid-when :summary])
                          :usage {:total-tokens 1} :model "deterministic"})]
-          (command! ctx :ontology/request-consolidation
+          (command! ctx :living-description/request-consolidation
                     {:target-type :node-type :target-id :code :on-demand? true})
           (is (h/settle-until!
                #(= "reflected replacement"
@@ -361,7 +361,7 @@
             name "det-e2e-090-mint"
             target-id (derived-mint-id name nil)]
         (with-redefs [colbert-ops/create-index! (index-stub calls)]
-          (command! ctx :ontology/mint-behavioral-subtree
+          (command! ctx :classification/mint-behavioral-subtree
                     {:name name :body description-body :provenance :human-authored})
           (is (h/settle-until! #(= 1 (count @calls))))
           (is (< 1 10))
@@ -385,10 +385,10 @@
                                            :first-observed-at "2026-08-01T00:00:00Z"
                                            :last-reinforced-at "2026-08-06T00:00:00Z"}]
                               :consolidated-from-event-count 10)]
-        (command! ctx :ontology/record-tree-description
+        (command! ctx :living-description/record-tree-description
                   {:target-id parent-id
                    :body (assoc description-body :scope :behavioral-subtree)})
-        (command! ctx :ontology/record-tree-class-description
+        (command! ctx :living-description/record-tree-class-description
                   {:target-id class-id :body class-body})
         (dotimes [i 9]
           (occurrence! ctx class-id (random-uuid) "one-shape" 0.9
@@ -397,7 +397,7 @@
                            :reasoning "deterministic anchor"}])))
         (Thread/sleep 200)
         (is (empty? (filter #(= class-id (:harvested-from-tree-class %))
-                            (events-of-type ctx :ontology/behavioral-subtree-minted))))
+                            (events-of-type ctx :classification/behavioral-subtree-minted))))
         (occurrence! ctx class-id (random-uuid) "one-shape" 0.9)
         (is (h/settle-until!
              #(some? (ontology/get-tree-class-judge-averages ctx class-id))))
@@ -410,13 +410,13 @@
              #(= 1 (count (filter (fn [event]
                                     (= class-id (:harvested-from-tree-class event)))
                                   (events-of-type ctx
-                                                  :ontology/behavioral-subtree-minted))))))
+                                                  :classification/behavioral-subtree-minted))))))
         (ontology-processors/maybe-harvest! ctx class-id)
         (ontology-processors/maybe-harvest! ctx class-id)
         (Thread/sleep 200)
         (is (= 1 (count (filter #(= class-id (:harvested-from-tree-class %))
                                 (events-of-type ctx
-                                                :ontology/behavioral-subtree-minted)))))))))
+                                                :classification/behavioral-subtree-minted)))))))))
 
 (deftest det-e2e-092-cross-observation-baseline
   (testing "aggregate judge baselines retain all historical outcomes across observations"

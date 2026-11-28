@@ -1,7 +1,8 @@
 (ns ai.obney.orc.orc-service.core.logic
   "Behavior tree execution, validation and projection helpers."
   (:refer-clojure :exclude [descendants sequence])
-  (:require [ai.obney.grain.event-store-v3.interface :refer [->event]]
+  (:require [ai.obney.orc.orc-service.core.names :as names]
+            [ai.obney.grain.event-store-v3.interface :refer [->event]]
             [ai.obney.grain.pubsub.interface :as pubsub]
             [ai.obney.grain.time.interface :as time]
             [ai.obney.orc.file-store.interface :as fs]
@@ -32,6 +33,54 @@
            [java.time.format DateTimeFormatter]
            [java.util UUID]
            [java.util.concurrent Callable Future FutureTask]))
+
+;; --- Learning names ---
+
+(def ^:private legacy->new
+  (into {} (mapcat val) names/name-aliases))
+
+(def ^:private new->legacy
+  (into {} (map (fn [[legacy new]] [new legacy])) legacy->new))
+
+(defn canonical-name
+  "The current name for `k`: a mapped legacy name maps to its new name; any
+   other name (a new name, a legacy-only name, a lib-owned name) is returned
+   as is."
+  [k]
+  (get legacy->new k k))
+
+(defn legacy-name
+  "The legacy name recorded history may carry for `k`, or nil when `k` has none."
+  [k]
+  (or (get new->legacy k)
+      (when (contains? legacy->new k) k)))
+
+(defn name-types
+  "The set of every name under which `names` may appear: each given name plus
+   its legacy or new counterpart. Use it for every event-type filter and
+   event-type set so that history under both names is read alike."
+  [& names]
+  (into #{}
+        (mapcat (fn [k]
+                  (let [current (canonical-name k)]
+                    (cond-> [current]
+                      (legacy-name current) (conj (legacy-name current))))))
+        names))
+
+(defn same-name?
+  "True when `a` and `b` name the same thing, whichever generation of name each is."
+  [a b]
+  (= (canonical-name a) (canonical-name b)))
+
+(defn with-legacy-aliases
+  "Given `m` keyed by NEW names of `kind`, also register every mapped legacy
+   name against the same value."
+  [kind m]
+  (into m
+        (keep (fn [[legacy new]]
+                (when (contains? m new) [legacy (get m new)])))
+        (get names/name-aliases kind)))
+
 
 ;; --- Blackboard schema ---
 
@@ -4207,13 +4256,8 @@
 
 (defn researcher-classification-commit-cas
   [tick-id node-id ownership-epoch]
-  {:types #{:rlm/researcher-frontier-claimed
-            :sheet/node-execution-completed
-            :sheet/tick-cancelled
-            :sheet/tree-tick-completed
-            :ontology/task-classified
-            :ontology/task-classification-deferred
-            :rlm/researcher-classification-expired}
+  {:types (into (name-types :classification/task-classified :classification/task-classification-deferred)
+                #{:rlm/researcher-frontier-claimed :sheet/node-execution-completed :sheet/tick-cancelled :sheet/tree-tick-completed :rlm/researcher-classification-expired})
    :tags #{[:tick tick-id]}
    :predicate-fn
    (fn [existing]
@@ -4240,8 +4284,8 @@
            already-settled?
            (some (fn [event]
                    (or
-                    (and (contains? #{:ontology/task-classified
-                                      :ontology/task-classification-deferred}
+                    (and (contains? (name-types :classification/task-classified
+                                                 :classification/task-classification-deferred)
                                     (:event/type event))
                          (= node-id (:source-node-id event))
                          (= ownership-epoch
@@ -4290,16 +4334,16 @@
       selected-types (assoc :types selected-types))))
 
 (def ^:private commands-researcher-classification-outcome-command-names
-  #{:ontology/assign-task-class
-    :ontology/record-task-classification-deferral})
+  (name-types :classification/assign-task-class
+               :classification/record-task-classification-deferral))
 
 (def ^:private researcher-classification-effect-priority
   {
-   :ontology/mint-domain-child 5
-   :ontology/record-claim-deltas 10
+   :classification/mint-domain-child 5
+   :living-description/record-claim-deltas 10
    :sheet/record-injection 20
-   :ontology/assign-task-class 100
-   :ontology/record-task-classification-deferral 100})
+   :classification/assign-task-class 100
+   :classification/record-task-classification-deferral 100})
 
 (def ^:private commands-domain-mint-assignment-vias
   #{:mint-domain-child :mint-sibling-domain-child})
@@ -4310,7 +4354,7 @@
    command with :fallback-source :domain-coverage. By name it looks like a
    second outcome; it is the domain axis of the same outcome."
   [effect]
-  (and (= :ontology/record-task-classification-deferral (:command/name effect))
+  (and (same-name? :classification/record-task-classification-deferral (:command/name effect))
        (= :domain-coverage (:fallback-source effect))))
 
 (defn- researcher-classification-effect-order
@@ -4320,7 +4364,7 @@
   [effect]
   (if (commands-domain-axis-deferral? effect)
     110
-    (get researcher-classification-effect-priority (:command/name effect) 50)))
+    (get researcher-classification-effect-priority (canonical-name (:command/name effect)) 50)))
 
 (defn researcher-classification-commit-error
   [{:keys [sheet-id tick-id node-id ownership-epoch effects]}]
@@ -4348,15 +4392,15 @@
           injections
           (filterv #(= :sheet/record-injection (:command/name %)) effects)
           convergence-captures
-          (filterv #(= :ontology/record-claim-deltas (:command/name %)) effects)
+          (filterv #(same-name? :living-description/record-claim-deltas (:command/name %)) effects)
           convergence-capture (first convergence-captures)
-          assignment? (= :ontology/assign-task-class (:command/name outcome))
+          assignment? (same-name? :classification/assign-task-class (:command/name outcome))
           fresh-mint-assignment?
           (and assignment? (true? (:was-fresh-mint? outcome)))
           domain-mint-assignment?
           (and assignment?
                (contains? commands-domain-mint-assignment-vias (:assigned-via outcome)))
-          mints (filterv #(= :ontology/mint-domain-child (:command/name %)) effects)
+          mints (filterv #(same-name? :classification/mint-domain-child (:command/name %)) effects)
           mint (first mints)
           domain-deferrals (filterv commands-domain-axis-deferral? effects)
           domain-deferral (first domain-deferrals)
@@ -6150,8 +6194,8 @@
 ;; =============================================================================
 
 (def ^:private schemas-researcher-classification-outcome-command-names
-  #{:ontology/assign-task-class
-    :ontology/record-task-classification-deferral})
+  (name-types :classification/assign-task-class
+               :classification/record-task-classification-deferral))
 
 (def ^:private schemas-domain-mint-assignment-vias
   #{:mint-domain-child :mint-sibling-domain-child})
@@ -6163,7 +6207,7 @@
    looks like a second outcome — it is not; it is the domain axis of the
    same outcome."
   [effect]
-  (and (= :ontology/record-task-classification-deferral (:command/name effect))
+  (and (same-name? :classification/record-task-classification-deferral (:command/name effect))
        (= :domain-coverage (:fallback-source effect))))
 
 (defn valid-researcher-classification-commit?
@@ -6178,16 +6222,16 @@
         injections
         (filterv #(= :sheet/record-injection (:command/name %)) effects)
         convergence-captures
-        (filterv #(= :ontology/record-claim-deltas (:command/name %)) effects)
+        (filterv #(same-name? :living-description/record-claim-deltas (:command/name %)) effects)
         fresh-mint-assignment?
-        (and (= :ontology/assign-task-class (:command/name outcome))
+        (and (same-name? :classification/assign-task-class (:command/name outcome))
              (true? (:was-fresh-mint? outcome)))
         convergence-capture (first convergence-captures)
-        assignment? (= :ontology/assign-task-class (:command/name outcome))
+        assignment? (same-name? :classification/assign-task-class (:command/name outcome))
         domain-mint-assignment?
         (and assignment?
              (contains? schemas-domain-mint-assignment-vias (:assigned-via outcome)))
-        mints (filterv #(= :ontology/mint-domain-child (:command/name %)) effects)
+        mints (filterv #(same-name? :classification/mint-domain-child (:command/name %)) effects)
         mint (first mints)
         domain-deferrals (filterv schemas-domain-axis-deferral? effects)
         domain-deferral (first domain-deferrals)
@@ -9993,9 +10037,9 @@
    granularity, NOT :tree-class. Both emission paths stamp
    :target-type :tree-fingerprint on the description-updated event:
      - seed-baseline-corpus! emits behavioral seeds via
-       :ontology/record-tree-description (commands.clj record-tree-
+       :living-description/record-tree-description (commands.clj record-tree-
        description → :target-type :tree-fingerprint)
-     - :ontology/mint-behavioral-subtree emits the same event with
+     - :classification/mint-behavioral-subtree emits the same event with
        :target-type :tree-fingerprint, keyed by the derived stable id.
    (Structural tree-class seeds are DUAL-emitted under :tree-class for the
    structural read path — behavioral ones are not, so a behavioral id read
@@ -13393,10 +13437,10 @@
    of the optional ontology component and prevents the prompt from drifting from
    the schema Grain actually validates."
   [command-registry]
-  (when (contains? command-registry :ontology/mint-behavioral-subtree)
+  (when (contains? command-registry :classification/mint-behavioral-subtree)
     (let [command-form (m/form
                          (m/deref
-                           (m/schema :ontology/mint-behavioral-subtree)))
+                           (m/schema :classification/mint-behavioral-subtree)))
           field-schemas (into {}
                               (keep (fn [entry]
                                       (when (vector? entry)
@@ -13409,7 +13453,7 @@
       (when (seq missing-fields)
         (throw (ex-info
                  "mint-behavior command schema must declare name, body, and parent-behavior fields"
-                 {:command :ontology/mint-behavioral-subtree
+                 {:command :classification/mint-behavioral-subtree
                   :missing-fields missing-fields
                   :schema-form command-form})))
       {:arguments (array-map

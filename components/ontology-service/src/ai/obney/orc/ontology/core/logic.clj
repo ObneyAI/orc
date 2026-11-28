@@ -1,6 +1,7 @@
 (ns ai.obney.orc.ontology.core.logic
   "Ontology data, retrieval, classification and source transformations."
-  (:require [ai.obney.ontology.interface :as ontology-lib]
+  (:require [ai.obney.orc.orc-service.interface :as names]
+            [ai.obney.ontology.interface :as ontology-lib]
             [ai.obney.ontology.core.graph :as graph]
             [ai.obney.ontology.core.entity-resolver :as entity-resolver]
             [ai.obney.grain.time.interface :as time]
@@ -2408,7 +2409,7 @@ whose grounding cannot be established must not become a durable claim.")
                                 `:status`) recorded with it — still a fact
                                 about what happened, never a judge's verdict.
      :campaign-verdict          RR-20: RR-19's durable campaign verdict
-                                (`:ontology/tree-class-occurrence-recorded`
+                                (`:harvest/tree-class-occurrence-recorded`
                                 `:success`) reinforcing a shape claim a
                                 bookend already created — a distinct,
                                 LATER mechanical fact from
@@ -2446,17 +2447,17 @@ whose grounding cannot be established must not become a durable claim.")
        vec))
 
 (def guard-events
-  #{:ontology/promotion-evidence-excluded
-    :ontology/claim-deltas-refused})
+  (names/name-types :living-description/promotion-evidence-excluded
+               :living-description/claim-deltas-refused))
 
 (defmulti claim-guard*
   "Apply one guard event to the claim-guard read-model state.
    State: {granularity {target-id {:excluded-evidence [...] :refusals [...]}}}"
-  (fn [_state event] (:event/type event)))
+  (fn [_state event] (names/canonical-name (:event/type event))))
 
 (defmethod claim-guard* :default [state _event] state)
 
-(defmethod claim-guard* :ontology/promotion-evidence-excluded
+(defmethod claim-guard* :living-description/promotion-evidence-excluded
   [state event]
   (update-in state [(:granularity event) (:target-identifier event) :excluded-evidence]
              (fnil conj [])
@@ -2468,7 +2469,7 @@ whose grounding cannot be established must not become a durable claim.")
               :settled-by (:settled-by event)
               :excluded-at (:excluded-at event)}))
 
-(defmethod claim-guard* :ontology/claim-deltas-refused
+(defmethod claim-guard* :living-description/claim-deltas-refused
   [state event]
   (update-in state [(:granularity event) (:target-identifier event) :refusals]
              (fnil conj [])
@@ -2971,7 +2972,7 @@ whose grounding cannot be established must not become a durable claim.")
 
 (defn- effective-granularity
   "R05b: route per-document granularity by body :scope when set. R05a's
-   behavioral seeds emit via :ontology/record-tree-description (so their
+   behavioral seeds emit via :living-description/record-tree-description (so their
    record-model granularity is :tree-fingerprint) but their body carries
    :scope :behavioral-subtree. The indexer surfaces this as a distinct
    metadata granularity so search-descriptions :granularity
@@ -3305,7 +3306,7 @@ whose grounding cannot be established must not become a durable claim.")
    RR-21: the COHERENCE clause (winning-shape-coherence, the ratio of
    distinct successful terminal shapes to successful campaigns) is computed
    and REPORTED (see `winning-shape-coherence` and the durable
-   :ontology/shape-coherence-reported event) but never gates here — the
+   :harvest/shape-coherence-reported event) but never gates here — the
    spec's `rule PromoteWellScoredClass` carries no coherence `requires`, and
    ADR 0029's dossier note is explicit: a threshold that has never fired
    cannot be distinguished from one that never will, so it is measured
@@ -4289,8 +4290,8 @@ per input candidate."))
 
 (def classify-retrieval-k
   "The classifier's retrieval :k — AND the bound on the audited pre-gate
-   ranking snapshot (:ranked-candidates on :ontology/task-classified /
-   :ontology/task-classification-deferred; the schemas' {:max 5} mirrors
+   ranking snapshot (:ranked-candidates on :classification/task-classified /
+   :classification/task-classification-deferred; the schemas' {:max 5} mirrors
    this number). One value so the retrieval and the audit bound cannot
    drift apart."
   5)
@@ -4717,7 +4718,7 @@ per input candidate."))
    existing domain children of a :tree-class parent, as
    {:target-id :domain-label} maps. Reads the parent's narrower concepts
    (the same graph edge walk-down's own child lookup uses) and each
-   child's CONCEPT :label — RS-3's `:ontology/mint-domain-child` stamps the
+   child's CONCEPT :label — RS-3's `:classification/mint-domain-child` stamps the
    judged domain label directly onto the child's tree-class concept at
    birth (RS-P2: the command path, never a description body write — CC-6).
    A child whose :label is blank, or equals its own id (the generic
@@ -7200,7 +7201,7 @@ per input candidate."))
     :node-type        :sheet/node-execution-completed
     :node-instance    :sheet/node-execution-completed
     :tree-fingerprint :sheet/rlm-tree-execution-completed
-    :tree-class       :ontology/task-classified))
+    :tree-class       :classification/task-classified))
 
 (defn event-matches-target?
   "Filter predicate for an event against a (target-type, target-id) target."
@@ -7282,10 +7283,10 @@ per input candidate."))
    (record-description-command target-type target-id body model-provenance nil))
   ([target-type target-id body model-provenance request-id]
    (let [cmd-name (case target-type
-                    :node-type        :ontology/record-node-type-description
-                    :node-instance    :ontology/record-node-instance-description
-                    :tree-fingerprint :ontology/record-tree-description
-                    :tree-class       :ontology/record-tree-class-description)]
+                    :node-type        :living-description/record-node-type-description
+                    :node-instance    :living-description/record-node-instance-description
+                    :tree-fingerprint :living-description/record-tree-description
+                    :tree-class       :living-description/record-tree-class-description)]
      (cond-> {:command/name cmd-name
               :command/id (random-uuid)
               :command/timestamp (time/now)
@@ -7460,7 +7461,7 @@ per input candidate."))
    blockers rather than a preference.
 
    `:node-type` and `:node-instance` CANNOT join the claim model at all. CC-1's
-   `:ontology/record-claim-deltas` types `:target-identifier` as
+   `:living-description/record-claim-deltas` types `:target-identifier` as
    `[:or :string :uuid]` (so does the recorded event, and so does the spec's
    ClaimDeltasRecorded). A node-type target is a KEYWORD (`:llm`) and a
    node-instance target is a `[sheet-id node-id]` TUPLE. Neither is
@@ -7755,9 +7756,9 @@ per input candidate."))
    Append-only — each event is a new version of the target's description;
    the projection maintains both 'current' (latest body) and 'history'
    (chronological vector of all versions)."
-  #{:ontology/node-type-description-updated
-    :ontology/node-instance-description-updated
-    :ontology/tree-description-updated})
+  (names/name-types :living-description/node-type-description-updated
+               :living-description/node-instance-description-updated
+               :living-description/tree-description-updated))
 
 (def claim-events
   "CC-1 (ADR 0021): events that affect the CLAIM side of the Living
@@ -7768,11 +7769,11 @@ per input candidate."))
    spec's `LivingDescription.claims` relationship. Keeping them in one
    projection means one rebuild, and means a target's claim set and its
    assembled body can never drift into separate cache generations."
-  #{:ontology/claim-deltas-recorded})
+  (names/name-types :living-description/claim-deltas-recorded))
 
 (defmulti descriptions*
   "Apply an event to the Living Description read-model state."
-  (fn [_state event] (:event/type event)))
+  (fn [_state event] (names/canonical-name (:event/type event))))
 
 (defmethod descriptions* :default [state _] state)
 
@@ -7793,13 +7794,13 @@ per input candidate."))
         (update-in [granularity target-id :history]
                    (fnil conj []) history-entry))))
 
-(defmethod descriptions* :ontology/node-type-description-updated [state event]
+(defmethod descriptions* :living-description/node-type-description-updated [state event]
   (apply-description-event state event))
 
-(defmethod descriptions* :ontology/node-instance-description-updated [state event]
+(defmethod descriptions* :living-description/node-instance-description-updated [state event]
   (apply-description-event state event))
 
-(defmethod descriptions* :ontology/tree-description-updated [state event]
+(defmethod descriptions* :living-description/tree-description-updated [state event]
   (apply-description-event state event))
 
 (def ^:private confidence-support-scale
@@ -8464,7 +8465,7 @@ per input candidate."))
             :version (inc (if (int? prev-version) prev-version 0))
             :consolidated-from-event-count (or evidence-event-count 0)})))
 
-(defmethod descriptions* :ontology/claim-deltas-recorded
+(defmethod descriptions* :living-description/claim-deltas-recorded
   [state event]
   (let [granularity (:granularity event)
         target-id   (:target-identifier event)
@@ -8500,11 +8501,11 @@ per input candidate."))
 (defmulti consolidation-thresholds*
   "Apply an event to the threshold-config state map.
    State: {target-type → int}."
-  (fn [_state event] (:event/type event)))
+  (fn [_state event] (names/canonical-name (:event/type event))))
 
 (defmethod consolidation-thresholds* :default [state _] state)
 
-(defmethod consolidation-thresholds* :ontology/consolidation-threshold-set
+(defmethod consolidation-thresholds* :living-description/consolidation-threshold-set
   [state event]
   (assoc state (:target-type event) (:threshold event)))
 
@@ -8519,11 +8520,11 @@ per input candidate."))
   100)
 
 (defmulti consolidation-budgets*
-  (fn [_state event] (:event/type event)))
+  (fn [_state event] (names/canonical-name (:event/type event))))
 
 (defmethod consolidation-budgets* :default [state _] state)
 
-(defmethod consolidation-budgets* :ontology/consolidation-budget-set
+(defmethod consolidation-budgets* :living-description/consolidation-budget-set
   [state event]
   (assoc state (:target-type event) (:budget event)))
 
@@ -8578,17 +8579,17 @@ per input candidate."))
    `largest-clean-anchor-prompt-tokens`.
 
    The min binds at ceiling 2. Raising it is an operator decision through
-   :ontology/set-evidence-token-budget, with the derivation above as the
+   :living-description/set-evidence-token-budget, with the derivation above as the
    thing being consciously overridden."
   (min (quot provider-context-token-limit 2)
        largest-clean-anchor-prompt-tokens))
 
 (defmulti evidence-token-budget*
-  (fn [_state event] (:event/type event)))
+  (fn [_state event] (names/canonical-name (:event/type event))))
 
 (defmethod evidence-token-budget* :default [state _] state)
 
-(defmethod evidence-token-budget* :ontology/evidence-token-budget-set
+(defmethod evidence-token-budget* :living-description/evidence-token-budget-set
   [_state event]
   {:budget-tokens (:budget-tokens event)})
 
@@ -8600,11 +8601,11 @@ per input candidate."))
 (defmulti reflection-evidence-exclusions*
   "State: {[target-type target-id] [exclusion-entry ...]} — entries oldest
    first, one per consolidation-with-exclusions."
-  (fn [_state event] (:event/type event)))
+  (fn [_state event] (names/canonical-name (:event/type event))))
 
 (defmethod reflection-evidence-exclusions* :default [state _event] state)
 
-(defmethod reflection-evidence-exclusions* :ontology/reflection-evidence-excluded
+(defmethod reflection-evidence-exclusions* :living-description/reflection-evidence-excluded
   [state event]
   (update state [(:target-type event) (:target-id event)]
           (fnil conj [])
@@ -8647,20 +8648,20 @@ per input candidate."))
    :index-built? false})
 
 (defmulti reindex-state*
-  (fn [_state event] (:event/type event)))
+  (fn [_state event] (names/canonical-name (:event/type event))))
 
 (defmethod reindex-state* :default [state _] state)
 
-(defmethod reindex-state* :ontology/node-type-description-updated [state _event]
+(defmethod reindex-state* :living-description/node-type-description-updated [state _event]
   (update state :events-since-last-rebuild (fnil inc 0)))
 
-(defmethod reindex-state* :ontology/node-instance-description-updated [state _event]
+(defmethod reindex-state* :living-description/node-instance-description-updated [state _event]
   (update state :events-since-last-rebuild (fnil inc 0)))
 
-(defmethod reindex-state* :ontology/tree-description-updated [state _event]
+(defmethod reindex-state* :living-description/tree-description-updated [state _event]
   (update state :events-since-last-rebuild (fnil inc 0)))
 
-(defmethod reindex-state* :ontology/claim-deltas-recorded [state _event]
+(defmethod reindex-state* :living-description/claim-deltas-recorded [state _event]
   (update state :events-since-last-rebuild (fnil inc 0)))
 
 (defmethod reindex-state* :colbert/index-created [state event]
@@ -8678,7 +8679,7 @@ per input candidate."))
   (reduce reindex-state* (or initial-state initial-reindex-state) events))
 
 (defmulti recent-consolidations*
-  (fn [_state event] (:event/type event)))
+  (fn [_state event] (names/canonical-name (:event/type event))))
 
 (defmethod recent-consolidations* :default [state _] state)
 
@@ -8687,19 +8688,19 @@ per input candidate."))
         ts (or (some-> event :event/timestamp str) (str (java.time.Instant/now)))]
     (update state target-type (fnil conj []) ts)))
 
-(defmethod recent-consolidations* :ontology/node-type-description-updated [state event]
+(defmethod recent-consolidations* :living-description/node-type-description-updated [state event]
   (record-consolidation-timestamp state event))
 
-(defmethod recent-consolidations* :ontology/node-instance-description-updated [state event]
+(defmethod recent-consolidations* :living-description/node-instance-description-updated [state event]
   (record-consolidation-timestamp state event))
 
-(defmethod recent-consolidations* :ontology/tree-description-updated [state event]
+(defmethod recent-consolidations* :living-description/tree-description-updated [state event]
   (record-consolidation-timestamp state event))
 
-(defmethod recent-consolidations* :ontology/claim-deltas-recorded [state event]
+(defmethod recent-consolidations* :living-description/claim-deltas-recorded [state event]
   (record-consolidation-timestamp state (assoc event :target-type (:granularity event))))
 
-(defmethod recent-consolidations* :ontology/description-consolidation-failed [state event]
+(defmethod recent-consolidations* :living-description/consolidation-failed [state event]
   (record-consolidation-timestamp state (assoc event :target-type (:granularity event))))
 
 (defn recent-consolidations
@@ -8717,21 +8718,21 @@ per input candidate."))
   "Every event type that ANSWERS a consolidation request: deltas recorded,
    the ClaimSetUnchanged exclusion shape, a stale refusal, a failure record,
    a description update, or the budget gate's skip."
-  #{:ontology/claim-deltas-recorded
-    :ontology/promotion-evidence-excluded
-    :ontology/claim-deltas-refused
-    :ontology/description-consolidation-failed
-    :ontology/node-type-description-updated
-    :ontology/node-instance-description-updated
-    :ontology/tree-description-updated
-    :ontology/consolidation-skipped})
+  (names/name-types :living-description/claim-deltas-recorded
+               :living-description/promotion-evidence-excluded
+               :living-description/claim-deltas-refused
+               :living-description/consolidation-failed
+               :living-description/node-type-description-updated
+               :living-description/node-instance-description-updated
+               :living-description/tree-description-updated
+               :living-description/consolidation-skipped))
 
 (defn consolidation-request-ledger*
   "Apply one event to the ledger state:
    {:requests {request-id {:target-type … :target-id … :requested-at <str>}}
     :outcomes {request-id [{:event-type … :at <str> (:reason …)} …]}}"
   [state event]
-  (if (= :ontology/consolidation-requested (:event/type event))
+  (if (names/same-name? :living-description/consolidation-requested (:event/type event))
     (assoc-in state [:requests (:event/id event)]
               {:target-type (:target-type event)
                :target-id (:target-id event)
@@ -8757,7 +8758,7 @@ per input candidate."))
       (update-in (conj path :total) (fnil inc 0))))
 
 (defmulti consolidation-delta-counters*
-  (fn [_state event] (:event/type event)))
+  (fn [_state event] (names/canonical-name (:event/type event))))
 
 (defmethod consolidation-delta-counters* :default [state _] state)
 
@@ -8779,13 +8780,13 @@ per input candidate."))
     (bump-counter state [:tree-fingerprint fp])
     state))
 
-(defmethod consolidation-delta-counters* :ontology/tree-class-occurrence-recorded
+(defmethod consolidation-delta-counters* :harvest/tree-class-occurrence-recorded
   [state event]
   (if-let [tree-class-id (:assigned-tree-id event)]
     (bump-counter state [:tree-class tree-class-id])
     state))
 
-(defmethod consolidation-delta-counters* :ontology/consolidation-requested
+(defmethod consolidation-delta-counters* :living-description/consolidation-requested
   [state event]
   (let [target-type (:target-type event)
         target-id   (:target-id event)]
@@ -8840,11 +8841,11 @@ per input candidate."))
           v)))))
 
 (defmulti tree-class-judge-averages*
-  (fn [_state event] (:event/type event)))
+  (fn [_state event] (names/canonical-name (:event/type event))))
 
 (defmethod tree-class-judge-averages* :default [state _] state)
 
-(defmethod tree-class-judge-averages* :ontology/task-classified
+(defmethod tree-class-judge-averages* :classification/task-classified
   [state event]
   (if-let [class-id (:assigned-tree-id event)]
     (-> state
@@ -8852,7 +8853,7 @@ per input candidate."))
         (assoc-in [:occurrence->class [(:source-sheet-id event) (:source-tick-id event)]] class-id))
     state))
 
-(defmethod tree-class-judge-averages* :ontology/tree-class-occurrence-recorded
+(defmethod tree-class-judge-averages* :harvest/tree-class-occurrence-recorded
   [state event]
   (if-let [class-id (:assigned-tree-id event)]
     (update-in state [:class->recent-occurrences class-id]
@@ -9090,7 +9091,7 @@ per input candidate."))
    identity: retries may carry a fresh command id after recovery."
   [events source-sheet-id source-tick-id]
   (reduce (fn [_ event]
-            (if (and (= :ontology/task-classified (:event/type event))
+            (if (and (names/same-name? :classification/task-classified (:event/type event))
                      (= source-sheet-id (:source-sheet-id event))
                      (= source-tick-id (:source-tick-id event)))
               (reduced true)
@@ -9106,7 +9107,7 @@ per input candidate."))
   (let [active-cas (when (some? ownership-epoch)
                      (active-researcher-classification-cas
                       source-tick-id source-node-id ownership-epoch))]
-    {:types (cond-> #{:ontology/task-classified}
+    {:types (cond-> (names/name-types :classification/task-classified)
               active-cas (into (:types active-cas)))
      :tags #{[:tick source-tick-id]}
      :predicate-fn
@@ -9120,7 +9121,7 @@ per input candidate."))
 (defn- tree-class-occurrence-recorded?
   [events source-sheet-id source-tick-id]
   (reduce (fn [_ event]
-            (if (and (= :ontology/tree-class-occurrence-recorded
+            (if (and (names/same-name? :harvest/tree-class-occurrence-recorded
                         (:event/type event))
                      (= source-sheet-id (:source-sheet-id event))
                      (= source-tick-id (:source-tick-id event)))
@@ -9140,7 +9141,7 @@ per input candidate."))
 (defn- matching-classification?
   [events source-sheet-id source-tick-id source-node-id assigned-tree-id]
   (reduce (fn [_ event]
-            (if (and (= :ontology/task-classified (:event/type event))
+            (if (and (names/same-name? :classification/task-classified (:event/type event))
                      (= source-sheet-id (:source-sheet-id event))
                      (= source-tick-id (:source-tick-id event))
                      (= source-node-id (:source-node-id event))
@@ -9205,11 +9206,8 @@ per input candidate."))
 (defn tree-class-occurrence-cas
   [source-sheet-id source-tick-id source-node-id
    source-completion-event-id assigned-tree-id verdict]
-  {:types #{:ontology/tree-class-occurrence-recorded
-            :ontology/task-classified
-            :sheet/tick-cancelled
-            :sheet/tree-tick-completed
-            :sheet/node-execution-completed}
+  {:types (into (names/name-types :harvest/tree-class-occurrence-recorded :classification/task-classified)
+                #{:sheet/tick-cancelled :sheet/tree-tick-completed :sheet/node-execution-completed})
    :tags #{[:tick source-tick-id]}
    :predicate-fn
    (fn [existing]
@@ -9220,7 +9218,7 @@ per input candidate."))
 (defn shape-coherence-reported?
   [events tree-class source-sheet-id source-tick-id]
   (reduce (fn [_ event]
-            (if (and (= :ontology/shape-coherence-reported (:event/type event))
+            (if (and (names/same-name? :harvest/shape-coherence-reported (:event/type event))
                      (= tree-class (:tree-class event))
                      (= source-sheet-id (:source-sheet-id event))
                      (= source-tick-id (:source-tick-id event)))
@@ -9231,7 +9229,7 @@ per input candidate."))
 
 (defn shape-coherence-report-cas
   [tree-class source-sheet-id source-tick-id]
-  {:types #{:ontology/shape-coherence-reported}
+  {:types (names/name-types :harvest/shape-coherence-reported)
    :tags #{[:tick source-tick-id]}
    :predicate-fn
    (fn [existing]
@@ -9244,7 +9242,7 @@ per input candidate."))
   [events source-sheet-id source-tick-id]
   (boolean
    (some (fn [event]
-           (and (= :ontology/task-classification-deferred (:event/type event))
+           (and (names/same-name? :classification/task-classification-deferred (:event/type event))
                 (= :domain-coverage (:fallback-source event))
                 (= source-sheet-id (:source-sheet-id event))
                 (= source-tick-id (:source-tick-id event))))

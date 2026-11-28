@@ -2,15 +2,15 @@
   "Tests for C-2a-1's new description event types + commands + read-model.
 
    Three new event types — one per granularity:
-     :ontology/node-type-description-updated
-     :ontology/node-instance-description-updated
-     :ontology/tree-description-updated
+     :living-description/node-type-description-updated
+     :living-description/node-instance-description-updated
+     :living-description/tree-description-updated
 
    Three new commands (1:1 with events, following the
    record-tree-strength/record-tree-weakness idiom):
-     :ontology/record-node-type-description
-     :ontology/record-node-instance-description
-     :ontology/record-tree-description
+     :living-description/record-node-type-description
+     :living-description/record-node-instance-description
+     :living-description/record-tree-description
 
    All three event types share a common body shape (description-body)
    carrying principle-shaped strengths/weaknesses, capabilities,
@@ -90,23 +90,23 @@
 
 
 (deftest node-type-description-updated-event-schema-validates
-  (testing "A well-formed :ontology/node-type-description-updated event passes its schema"
+  (testing "A well-formed :living-description/node-type-description-updated event passes its schema"
     (let [event {:target-type :node-type
                  :target-id :llm
                  :body sample-description-body
                  :recorded-at "2026-05-26T00:00:00Z"}
-          schema (get @schema-util/registry* :ontology/node-type-description-updated)]
+          schema (get @schema-util/registry* :living-description/node-type-description-updated)]
       (is (some? schema)
-          "The schema for :ontology/node-type-description-updated should be registered in the schema-util registry")
+          "The schema for :living-description/node-type-description-updated should be registered in the schema-util registry")
       (is (m/validate schema event)
           (str "Event should validate. Explanation: "
                (when schema (pr-str (m/explain schema event))))))))
 
 
 (deftest record-node-type-description-command-emits-matching-event
-  (testing "Dispatching :ontology/record-node-type-description writes a matching event"
+  (testing "Dispatching :living-description/record-node-type-description writes a matching event"
     (with-test-ctx [ctx]
-      (let [cmd {:command/name :ontology/record-node-type-description
+      (let [cmd {:command/name :living-description/record-node-type-description
                  :command/id (random-uuid)
                  :command/timestamp (time/now)
                  :target-id :llm
@@ -116,8 +116,8 @@
         (is (= 1 (count events))
             "Exactly one event should be emitted")
         (let [e (first events)]
-          (is (= :ontology/node-type-description-updated (:event/type e))
-              "Event type should be :ontology/node-type-description-updated")
+          (is (= :living-description/node-type-description-updated (:event/type e))
+              "Event type should be :living-description/node-type-description-updated")
           (is (= :node-type (:target-type e))
               "Event should carry the granularity discriminator")
           (is (= :llm (:target-id e))
@@ -135,14 +135,14 @@
             body-v2 (assoc sample-description-body :version 2
                            :summary "Updated summary after consolidation v2")]
         (cp/process-command (assoc ctx :command
-                                   {:command/name :ontology/record-node-type-description
+                                   {:command/name :living-description/record-node-type-description
                                     :command/id (random-uuid)
                                     :command/timestamp (time/now)
                                     :target-id :llm
                                     :body body-v1}))
         (Thread/sleep 50)
         (cp/process-command (assoc ctx :command
-                                   {:command/name :ontology/record-node-type-description
+                                   {:command/name :living-description/record-node-type-description
                                     :command/id (random-uuid)
                                     :command/timestamp (time/now)
                                     :target-id :llm
@@ -166,7 +166,7 @@
                          [1 2 3])]
         (doseq [b bodies]
           (cp/process-command (assoc ctx :command
-                                     {:command/name :ontology/record-node-type-description
+                                     {:command/name :living-description/record-node-type-description
                                       :command/id (random-uuid)
                                       :command/timestamp (time/now)
                                       :target-id :map-each
@@ -181,11 +181,11 @@
 
 
 (deftest record-node-instance-description-fans-out-to-event
-  (testing ":ontology/record-node-instance-description emits the matching event with the [sheet-id node-id] target-id"
+  (testing ":living-description/record-node-instance-description emits the matching event with the [sheet-id node-id] target-id"
     (with-test-ctx [ctx]
       (let [sheet-id (random-uuid)
             node-id (random-uuid)
-            cmd {:command/name :ontology/record-node-instance-description
+            cmd {:command/name :living-description/record-node-instance-description
                  :command/id (random-uuid)
                  :command/timestamp (time/now)
                  :target-id [sheet-id node-id]
@@ -194,15 +194,15 @@
             events (:command-result/events result)]
         (is (= 1 (count events)))
         (let [e (first events)]
-          (is (= :ontology/node-instance-description-updated (:event/type e)))
+          (is (= :living-description/node-instance-description-updated (:event/type e)))
           (is (= :node-instance (:target-type e)))
           (is (= [sheet-id node-id] (:target-id e))))))))
 
 (deftest record-tree-description-fans-out-to-event
-  (testing ":ontology/record-tree-description emits the matching event with the fingerprint string target-id"
+  (testing ":living-description/record-tree-description emits the matching event with the fingerprint string target-id"
     (with-test-ctx [ctx]
       (let [fingerprint "sha-stub-abc123def456"
-            cmd {:command/name :ontology/record-tree-description
+            cmd {:command/name :living-description/record-tree-description
                  :command/id (random-uuid)
                  :command/timestamp (time/now)
                  :target-id fingerprint
@@ -211,15 +211,15 @@
             events (:command-result/events result)]
         (is (= 1 (count events)))
         (let [e (first events)]
-          (is (= :ontology/tree-description-updated (:event/type e)))
+          (is (= :living-description/tree-description-updated (:event/type e)))
           (is (= :tree-fingerprint (:target-type e)))
           (is (= fingerprint (:target-id e))))))))
 
 (deftest record-tree-class-description-fans-out-to-event
-  (testing "C-Loop-1: :ontology/record-tree-class-description emits :ontology/tree-description-updated with :target-type :tree-class"
+  (testing "C-Loop-1: :living-description/record-tree-class-description emits :living-description/tree-description-updated with :target-type :tree-class"
     (with-test-ctx [ctx]
       (let [tree-class-id (random-uuid)
-            cmd {:command/name :ontology/record-tree-class-description
+            cmd {:command/name :living-description/record-tree-class-description
                  :command/id (random-uuid)
                  :command/timestamp (time/now)
                  :target-id tree-class-id
@@ -228,7 +228,7 @@
             events (:command-result/events result)]
         (is (= 1 (count events)))
         (let [e (first events)]
-          (is (= :ontology/tree-description-updated (:event/type e)))
+          (is (= :living-description/tree-description-updated (:event/type e)))
           (is (= :tree-class (:target-type e)))
           (is (= tree-class-id (:target-id e))))
         (Thread/sleep 100)
@@ -249,19 +249,19 @@
             ni-body (assoc sample-description-body :summary "node-instance body")
             tr-body (assoc sample-description-body :summary "tree body")]
         (cp/process-command (assoc ctx :command
-                                   {:command/name :ontology/record-node-type-description
+                                   {:command/name :living-description/record-node-type-description
                                     :command/id (random-uuid)
                                     :command/timestamp (time/now)
                                     :target-id :llm
                                     :body nt-body}))
         (cp/process-command (assoc ctx :command
-                                   {:command/name :ontology/record-node-instance-description
+                                   {:command/name :living-description/record-node-instance-description
                                     :command/id (random-uuid)
                                     :command/timestamp (time/now)
                                     :target-id [sheet-id node-id]
                                     :body ni-body}))
         (cp/process-command (assoc ctx :command
-                                   {:command/name :ontology/record-tree-description
+                                   {:command/name :living-description/record-tree-description
                                     :command/id (random-uuid)
                                     :command/timestamp (time/now)
                                     :target-id fingerprint

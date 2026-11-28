@@ -73,7 +73,7 @@
 
 (defn- failure-events [ctx]
   (into [] (es/read (:event-store ctx)
-                    {:types #{:ontology/description-consolidation-failed}
+                    {:types #{:living-description/consolidation-failed}
                      :tenant-id (:tenant-id ctx)})))
 
 (def ^:private provider-rejection-message
@@ -125,7 +125,7 @@
           calls (atom 0)]
       (cp/process-command
         (assoc ctx :command
-               {:command/name :ontology/set-consolidation-budget
+               {:command/name :living-description/set-consolidation-budget
                 :command/id (random-uuid) :command/timestamp (time/now)
                 :target-type :tree-class :budget 2}))
       (with-redefs [llm/predict (fn [& _]

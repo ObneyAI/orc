@@ -152,9 +152,9 @@
 
 (defn- emit-description-updated! [ctx target-type target-id]
   (let [cmd-name (case target-type
-                   :node-type        :ontology/record-node-type-description
-                   :node-instance    :ontology/record-node-instance-description
-                   :tree-fingerprint :ontology/record-tree-description)
+                   :node-type        :living-description/record-node-type-description
+                   :node-instance    :living-description/record-node-instance-description
+                   :tree-fingerprint :living-description/record-tree-description)
         body {:capabilities ["x"]
               :strengths    [{:trait "t" :good-when "ctx"
                               :recommended-pattern "[:llm {...}]"
@@ -556,12 +556,12 @@
 
 
 (defn- dispatch-mint!
-  "Dispatch :ontology/mint-behavioral-subtree (human-authored to keep the
+  "Dispatch :classification/mint-behavioral-subtree (human-authored to keep the
    command body simple — no sandbox provenance fields)."
   [ctx behavior-name]
   (cp/process-command
     (assoc ctx :command
-           {:command/name :ontology/mint-behavioral-subtree
+           {:command/name :classification/mint-behavioral-subtree
             :command/id (random-uuid)
             :command/timestamp (time/now)
             :name behavior-name
@@ -580,7 +580,7 @@
             :provenance :human-authored})))
 
 (deftest mint-triggers-immediate-rebuild-bypassing-threshold
-  (testing "QP-3: A single :ontology/behavioral-subtree-minted event triggers create-index! immediately even when events-since-last-rebuild is < threshold"
+  (testing "QP-3: A single :classification/behavioral-subtree-minted event triggers create-index! immediately even when events-since-last-rebuild is < threshold"
     (with-test-ctx [ctx]
       (inject-index-created! ctx)
       (Thread/sleep 100)
@@ -620,7 +620,7 @@
       (let [minted-event (reduce (fn [_ e] (reduced e)) nil
                                   (es/read (:event-store ctx)
                                            {:tenant-id (:tenant-id ctx)
-                                            :types #{:ontology/behavioral-subtree-minted}}))
+                                            :types #{:classification/behavioral-subtree-minted}}))
             [calls stub] (stub-create-index!)]
         (is (some? minted-event) "sanity: the mint landed")
         (let [handler-fn (:handler-fn

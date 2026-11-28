@@ -92,7 +92,7 @@
   (ground-episodes! ctx deltas)
   (cp/process-command
     (assoc ctx :command
-           {:command/name :ontology/record-claim-deltas
+           {:command/name :living-description/record-claim-deltas
             :command/id (random-uuid)
             :command/timestamp (time/now)
             :granularity :tree-class
@@ -125,7 +125,7 @@
                discriminator keeps its single meaning"))
         (let [recorded (->> (es/read (:event-store ctx)
                                      {:tenant-id (:tenant-id ctx)
-                                      :types #{:ontology/claim-deltas-recorded}})
+                                      :types #{:living-description/claim-deltas-recorded}})
                             (into []) first)]
           (is (= [:classification-signature]
                  (mapv :evidence-basis (:deltas recorded)))
@@ -198,7 +198,7 @@
       (let [target (random-uuid)]
         (cp/process-command
           (assoc ctx :command
-                 {:command/name :ontology/record-claim-deltas
+                 {:command/name :living-description/record-claim-deltas
                   :command/id (random-uuid)
                   :command/timestamp (time/now)
                   :granularity :tree-class

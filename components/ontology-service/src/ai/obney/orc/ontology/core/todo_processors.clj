@@ -1,6 +1,7 @@
 (ns ai.obney.orc.ontology.core.todo-processors
   "Reactive ontology learning and projection processors."
-  (:require [malli.error :as me]
+  (:require [ai.obney.orc.orc-service.interface :as names]
+            [malli.error :as me]
             [malli.core :as m]
             [ai.obney.orc.orc-service.interface :as orc]
             [ai.obney.orc.ontology.interface.schemas :as schemas]
@@ -22,7 +23,7 @@
   [{:keys [event-store tenant-id]} {:keys [sheet-id tick-id node-id]}]
   (->> (es/read event-store
                          {:tenant-id tenant-id
-                          :types #{:ontology/task-classified}
+                          :types (names/name-types :classification/task-classified)
                           :tags #{[:tick tick-id]}})
        (reduce (fn [_ event]
                  (when (and (= sheet-id (:source-sheet-id event))
@@ -32,7 +33,7 @@
                nil)))
 
 (defn- request-consolidation!
-  "Issue a non-on-demand :ontology/request-consolidation command.
+  "Issue a non-on-demand :living-description/request-consolidation command.
    The command uses CAS on the crossing-uuid tag to enforce exactly-once
    semantics across concurrent processor handlers. A
    :cognitect.anomalies/conflict result is EXPECTED and benign — it
@@ -44,7 +45,7 @@
     (let [result (commands/run-command! context
                    {:command/id (random-uuid)
                     :command/timestamp (time/now)
-                    :command/name :ontology/request-consolidation
+                    :command/name :living-description/request-consolidation
                     :target-type target-type
                     :target-id target-id
                     :on-demand? false})]
@@ -64,7 +65,7 @@
 
 (defn- maybe-fire-consolidation!
   "If the current delta-counter for the target meets or exceeds its
-   configured threshold, emit :ontology/request-consolidation."
+   configured threshold, emit :living-description/request-consolidation."
   [context target-type target-id]
   (let [delta (read-models/get-consolidation-delta context target-type target-id)
         threshold (read-models/get-consolidation-threshold context target-type)]
@@ -132,7 +133,7 @@
           deltas (build-deltas claims)]
       (when (seq deltas)
         (let [result (commands/run-command! context
-                       {:command/name :ontology/record-claim-deltas
+                       {:command/name :living-description/record-claim-deltas
                         :command/id (random-uuid)
                         :command/timestamp (time/now)
                         :granularity :tree-class
@@ -261,7 +262,7 @@
 
 (defn corroborate-worked-patterns-from-occurrence!
   "RR-20 (exact behavioral change 4 — the selector's preference): when a
-   campaign's DURABLE verdict (RR-19's :ontology/tree-class-occurrence-recorded)
+   campaign's DURABLE verdict (RR-19's :harvest/tree-class-occurrence-recorded)
    is :success, REINFORCE (never create) the matching shape claim(s) — one
    :support delta per distinct :success-bookend fingerprint attributed to this
    occurrence.
@@ -309,7 +310,7 @@
    :recorded-at}. Used by the rebuild path to construct the ColBERT
    document collection + per-document metadata."
   [ctx]
-  (let [state (rmp/project ctx :ontology/descriptions)]
+  (let [state (rmp/project ctx :living-description/descriptions)]
     (vec
       (for [[granularity by-target] state
             [target-id {:keys [current history]}] by-target
@@ -425,7 +426,7 @@
 (defn- mint-harvested! [ctx class-id body parent-behavior]
   (cp/process-command
     (assoc ctx :command
-           {:command/name :ontology/mint-behavioral-subtree
+           {:command/name :classification/mint-behavioral-subtree
             :command/id (random-uuid)
             :command/timestamp (time/now)
             :name (logic/harvest-name class-id)
@@ -499,7 +500,7 @@
                    (mint-harvested! ctx class-id body parent))))))))))
 
 (defn report-shape-coherence!
-  "RR-21: dispatch the durable :ontology/report-shape-coherence command for
+  "RR-21: dispatch the durable :harvest/report-shape-coherence command for
    ONE verdict occurrence. `source-occurrence-event-id` is that occurrence
    event's own `:event/id` (UUIDv7, durably time-ordered) — the identity the
    command bounds its measure to (see `harvest/class-occurrences-through`),
@@ -514,7 +515,7 @@
   [ctx class-id source-sheet-id source-tick-id source-occurrence-event-id]
   (cp/process-command
     (assoc ctx :command
-           {:command/name :ontology/report-shape-coherence
+           {:command/name :harvest/report-shape-coherence
             :command/id (random-uuid)
             :command/timestamp (time/now)
             :tree-class class-id
@@ -529,7 +530,7 @@
    return its `:selected` half.
 
    PR-2: a non-empty `:excluded` half lands as ONE durable compact
-   :ontology/reflection-evidence-excluded event (counts + the excluded
+   :living-description/reflection-evidence-excluded event (counts + the excluded
    range's bounds — the excluded set is the contiguous oldest prefix, so the
    bounds identify every member without restating 267-event windows), plus
    the pre-PR-2 log line. Zero exclusions dispatch NOTHING. The dispatch is
@@ -559,7 +560,7 @@
       (try
         (let [result (cp/process-command
                        (assoc ctx :command
-                              (cond-> {:command/name :ontology/record-reflection-evidence-exclusion
+                              (cond-> {:command/name :living-description/record-reflection-evidence-exclusion
                                        :command/id (random-uuid)
                                        :command/timestamp (time/now)
                                        :target-type target-type
@@ -583,7 +584,7 @@
     selected))
 
 (defn- record-consolidation-failure-fact!
-  "Dispatch ONE durable :ontology/description-consolidation-failed record
+  "Dispatch ONE durable :living-description/consolidation-failed record
    with an already-classified {:reason :attempts (:error) (:request-id)}.
    The seam under `record-consolidation-failure!` (which classifies an
    exec-result first), used directly by PR-2's callers whose failure is not
@@ -592,7 +593,7 @@
   [context target-type target-id {:keys [reason attempts error request-id]}]
   (cp/process-command
     (assoc context :command
-           (cond-> {:command/name :ontology/record-consolidation-failure
+           (cond-> {:command/name :living-description/record-consolidation-failure
                     :command/id (random-uuid)
                     :command/timestamp (time/now)
                     :granularity target-type
@@ -604,7 +605,7 @@
 
 (defn- record-consolidation-failure!
   "Emit the durable death certificate for a terminally failed reflection —
-   ONE :ontology/description-consolidation-failed event for the whole
+   ONE :living-description/consolidation-failed event for the whole
    attempt-set, dispatched through the command processor exactly as the
    success paths dispatch their writes. Also keeps the pre-CC-28 log line
    so operators' existing ::consolidate-execution-failed searches keep
@@ -660,7 +661,7 @@
    store), so no opt-in fallback is wired."
   [ctx target-id]
   (let [task-classifieds (->> (es/read (:event-store ctx)
-                                       {:types #{:ontology/task-classified}
+                                       {:types (names/name-types :classification/task-classified)
                                         :tenant-id (:tenant-id ctx)
                                         :tags #{[:description-target target-id]}})
                               (into [])
@@ -755,7 +756,7 @@
     (gather-recent-tree-class-events ctx target-id)
     (let [event-type (logic/source-event-type-for-target target-type)]
       (let [source-events (->> (es/read (:event-store ctx)
-                                        {:types #{event-type}
+                                        {:types (names/name-types event-type)
                                          :tenant-id (:tenant-id ctx)})
                                (into [])
                                (filter #(logic/event-matches-target? target-type target-id %)))
@@ -808,7 +809,7 @@
    caller here needs legacy replay, so no opt-in fallback is wired."
   [ctx target-id]
   (let [task-classifieds (->> (es/read (:event-store ctx)
-                                       {:types #{:ontology/task-classified}
+                                       {:types (names/name-types :classification/task-classified)
                                         :tenant-id (:tenant-id ctx)
                                         :tags #{[:description-target target-id]}})
                               (into [])
@@ -1002,7 +1003,7 @@
   [context target-type target-id deltas evidence-event-count model-provenance]
   (cp/process-command
     (assoc context :command
-           (cond-> {:command/name :ontology/record-claim-deltas
+           (cond-> {:command/name :living-description/record-claim-deltas
                     :command/id (random-uuid)
                     :command/timestamp (time/now)
                     :granularity target-type
@@ -1152,7 +1153,7 @@
                      :request-id (:consolidation-request-id context))
               (cp/process-command
                 (assoc context :command
-                       (cond-> {:command/name :ontology/record-consolidation-skip
+                       (cond-> {:command/name :living-description/record-consolidation-skip
                                 :command/id (random-uuid)
                                 :command/timestamp (time/now)
                                 :target-type target-type
@@ -1255,7 +1256,7 @@
    consolidation attempts — successes AND, per CC-28's
    FailuresConsumeBudget, terminal reflection failures), the consolidation
    is skipped: no LLM call, and (PR-2) a durable
-   :ontology/consolidation-skipped ANSWER — a skip is still not a failure,
+   :living-description/consolidation-skipped ANSWER — a skip is still not a failure,
    but a skip with no event was byte-indistinguishable from the 08-18
    mid-flight death, and the orphan sweep would have converted every
    routine budget skip into a FALSE :caller-interrupted record. The skip
@@ -1281,7 +1282,7 @@
                :recent-count recent-count)
         (cp/process-command
           (assoc context :command
-                 (cond-> {:command/name :ontology/record-consolidation-skip
+                 (cond-> {:command/name :living-description/record-consolidation-skip
                           :command/id (random-uuid)
                           :command/timestamp (time/now)
                           :target-type target-type
@@ -1300,7 +1301,7 @@
    every consolidation request older than the grace period with NO durable
    outcome (the 2026-08-18 shape — mid-flight JVM death between the
    reflection and the outcome append) and convert each into a durable
-   :ontology/description-consolidation-failed record.
+   :living-description/consolidation-failed record.
 
    Reason class: :caller-interrupted — the SIO-4b class, set UNCHANGED at
    five. The SIO-4b forensic identified this exact producer (JVM stopped
@@ -1363,7 +1364,7 @@
     (when-let [classification (completion-classification context event)]
       (commands/run-command!
        context
-       {:command/name :ontology/record-tree-class-occurrence
+       {:command/name :harvest/record-tree-class-occurrence
         :command/id (random-uuid)
         :command/timestamp (time/now)
         :source-sheet-id (:source-sheet-id classification)
@@ -1374,17 +1375,16 @@
         :verdict (:status event)}))))
 
 (tp/defprocessor :ontology on-execution-completed-check-threshold
-  {:topics #{:sheet/node-execution-completed
-             :sheet/rlm-tree-execution-completed
-             :ontology/tree-class-occurrence-recorded}}
+  {:topics (into (names/name-types :harvest/tree-class-occurrence-recorded)
+                 #{:sheet/node-execution-completed :sheet/rlm-tree-execution-completed})}
   "C-2a-3a + RR-19: after each execution-completion or verdict occurrence
    event, check whether the affected target's delta-counter has crossed
-   its configured threshold; emit :ontology/request-consolidation if so."
+   its configured threshold; emit :living-description/request-consolidation if so."
   [{:keys [event] :as context}]
-  (case (:event/type event)
+  (case (names/canonical-name (:event/type event))
     :sheet/node-execution-completed     (on-node-execution-completed context)
     :sheet/rlm-tree-execution-completed (on-rlm-tree-execution-completed context)
-    :ontology/tree-class-occurrence-recorded
+    :harvest/tree-class-occurrence-recorded
     (on-tree-class-occurrence-recorded context)
     nil))
 
@@ -1398,7 +1398,7 @@
   (enrich-tree-class-with-emitted-dsl! context))
 
 (tp/defprocessor :ontology on-campaign-success-corroborate-worked-pattern
-  {:topics #{:ontology/tree-class-occurrence-recorded}}
+  {:topics (names/name-types :harvest/tree-class-occurrence-recorded)}
   "RR-20: reinforce a shape's worked-pattern claim when the campaign's
    durable (RR-19) verdict corroborates it — see
    `corroborate-worked-patterns-from-occurrence!`. Separate processor,
@@ -1408,10 +1408,10 @@
   (corroborate-worked-patterns-from-occurrence! context))
 
 (tp/defprocessor :ontology on-description-updated-maybe-reindex
-  {:topics #{:ontology/node-type-description-updated
-             :ontology/node-instance-description-updated
-             :ontology/tree-description-updated
-             :ontology/claim-deltas-recorded}}
+  {:topics (names/name-types :living-description/node-type-description-updated
+                        :living-description/node-instance-description-updated
+                        :living-description/tree-description-updated
+                        :living-description/claim-deltas-recorded)}
   "C-2b-1: after each description-updated or claim-deltas-recorded event,
    check whether the reindex-state has crossed the threshold OR timer
    trigger; if so, rebuild the ColBERT ontology-descriptions index via
@@ -1420,15 +1420,15 @@
   (maybe-rebuild! context))
 
 (tp/defprocessor :ontology on-behavioral-subtree-minted-force-rebuild
-  {:topics #{:ontology/behavioral-subtree-minted}}
+  {:topics (names/name-types :classification/behavioral-subtree-minted)}
   "QP-3: agent (or hand-authored) mints are low-frequency, authoritative
    contributions — they must surface on the very next classify-behaviors
    call, not after 9 more unrelated description events accumulate to
    cross the threshold-10 gate. This processor subscribes ONLY to the
-   audit-trail :ontology/behavioral-subtree-minted event and forces a
+   audit-trail :classification/behavioral-subtree-minted event and forces a
    ColBERT rebuild unconditionally.
 
-   The companion :ontology/tree-description-updated event the mint
+   The companion :living-description/tree-description-updated event the mint
    defcommand also emits fires the threshold-gated processor above;
    that's fine — the index rebuild this processor dispatches sets
    :index-built? true and resets events-since-last-rebuild to 0, so the
@@ -1459,7 +1459,7 @@
       (force-rebuild! context))))
 
 (tp/defprocessor :ontology on-tree-description-updated-project-concept
-  {:topics #{:ontology/tree-description-updated}}
+  {:topics (names/name-types :living-description/tree-description-updated)}
   "C-2d-1: project :parent-tree-id from tree-description-updated events
    into the standalone concept graph as a skos:broader relationship,
    creating concepts on-demand for both endpoints."
@@ -1467,7 +1467,7 @@
   (logic/on-tree-description-updated-project-concept context))
 
 (tp/defprocessor :ontology on-behavioral-subtree-description-updated-project-concept
-  {:topics #{:ontology/tree-description-updated}}
+  {:topics (names/name-types :living-description/tree-description-updated)}
   "R05a: project :scope :behavioral-subtree tree-description-updated
    events into the standalone concept graph as behavioral-subtree
    concepts + skos:broader (parent-behavior) + behavior:composes-into
@@ -1478,19 +1478,18 @@
 ;; --- Harvest ---
 
 (tp/defprocessor :ontology on-tree-class-check-harvest
-  {:topics #{:sheet/node-execution-completed
-             :sheet/rlm-tree-execution-completed
-             :ontology/tree-class-occurrence-recorded}}
+  {:topics (into (names/name-types :harvest/tree-class-occurrence-recorded)
+                 #{:sheet/node-execution-completed :sheet/rlm-tree-execution-completed})}
   "EL-4 + RR-19 + RR-21: after a verdict occurrence, (1) report the
    winning-shape coherence measure durably — UNCONDITIONALLY, every
    occurrence, no threshold (the spec's rule ReportSuccessfulShapeCoherence
    has none) — then (2) check whether the class has crossed the conservative
    harvest gate; if so (and not already harvested), crystallize it into a
-   durable behavioral-subtree. Only :ontology/tree-class-occurrence-recorded
+   durable behavioral-subtree. Only :harvest/tree-class-occurrence-recorded
    identifies a :tree-class target; the other topics are subscribed for
    symmetry with the threshold processor but are no-ops here."
   [{:keys [event] :as context}]
-  (when (= :ontology/tree-class-occurrence-recorded (:event/type event))
+  (when (names/same-name? :harvest/tree-class-occurrence-recorded (:event/type event))
     (when-let [class-id (:assigned-tree-id event)]
       (try
         (report-shape-coherence! context class-id
@@ -1506,8 +1505,8 @@
 ;; --- Consolidator ---
 
 (tp/defprocessor :ontology consolidate-on-request
-  {:topics #{:ontology/consolidation-requested}}
-  "C-2a-3b: handle :ontology/consolidation-requested by running the
+  {:topics (names/name-types :living-description/consolidation-requested)}
+  "C-2a-3b: handle :living-description/consolidation-requested by running the
    reflection LLM call and emitting the matching :*-description-updated.
 
    PR-2 (EveryConsolidationRequestYieldsAnOutcome): the REQUEST EVENT's id

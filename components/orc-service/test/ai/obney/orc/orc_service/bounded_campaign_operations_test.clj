@@ -36,7 +36,7 @@
         tick-id (random-uuid)
         node-id (random-uuid)
         class-id (random-uuid)
-        assignment {:command/name :ontology/assign-task-class
+        assignment {:command/name :classification/assign-task-class
                     :source-sheet-id sheet-id
                     :source-tick-id tick-id
                     :source-node-id node-id
@@ -46,7 +46,7 @@
                     :reasoning "bound atomic assignment"
                     :was-fresh-mint? false
                     :researcher-ownership-epoch 1}
-        deferral {:command/name :ontology/record-task-classification-deferral
+        deferral {:command/name :classification/record-task-classification-deferral
                   :source-sheet-id sheet-id
                   :source-tick-id tick-id
                   :source-node-id node-id
@@ -58,7 +58,7 @@
                    :sheet-id sheet-id
                    :tick-id tick-id
                    :node-id node-id}
-        convergence {:command/name :ontology/record-claim-deltas
+        convergence {:command/name :living-description/record-claim-deltas
                      :granularity :tree-class
                      :target-identifier class-id}
         base {:sheet-id sheet-id
@@ -153,13 +153,13 @@
             (handler {:command
                       (assoc base :effects [assignment full-injection])})]
         (is (= [:intervention/injection-recorded
-                :ontology/task-classified]
+                :classification/task-classified]
                (mapv :event/type
                      (:command-result/events canonical-result)))
             "the handler publishes the externally visible outcome last")))))
 
 (deftest det-e2e-267-optional-classification-epoch-is-positive-when-present
-  (let [schema (ontology-schemas/commands :ontology/assign-task-class)
+  (let [schema (ontology-schemas/commands :classification/assign-task-class)
         base {:source-sheet-id (random-uuid)
               :source-tick-id (random-uuid)
               :source-node-id (random-uuid)
@@ -223,7 +223,7 @@
           "the shared classification CAS accepts the new epoch after a running bookend")
 
       (advance-to-second-epoch! assign-tick-id)
-      (issue! :ontology/assign-task-class
+      (issue! :classification/assign-task-class
               {:source-sheet-id sheet-id
                :source-tick-id assign-tick-id
                :source-node-id node-id
@@ -235,7 +235,7 @@
                :researcher-ownership-epoch 2})
       (is (= 1
              (count
-              (filter #(= :ontology/task-classified (:event/type %))
+              (filter #(= :classification/task-classified (:event/type %))
                       (h/read-tick-events ctx assign-tick-id))))
           "the legacy classification command's epoch fence has the same semantics"))))
 
@@ -264,7 +264,7 @@
                   :claimed-at "1970-01-01T00:00:01Z"})))
         (let [convergence-command
               (envelope
-               {:command/name :ontology/record-claim-deltas
+               {:command/name :living-description/record-claim-deltas
                 :granularity :tree-class
                 :target-identifier class-id
                 :deltas [{:operation :add
@@ -279,7 +279,7 @@
                 :claim-set-version 0})
               assignment-command
               (envelope
-               {:command/name :ontology/assign-task-class
+               {:command/name :classification/assign-task-class
                 :source-sheet-id sheet-id
                 :source-tick-id tick-id
                 :source-node-id node-id
@@ -295,11 +295,11 @@
                  (fn [event-store args]
                    (if-let [claim-event
                             (and (not @competitor-appended?)
-                                 (some #(when (= :ontology/task-classified
+                                 (some #(when (= :classification/task-classified
                                                    (:event/type %))
                                           true)
                                        (:events args))
-                                 (some #(when (= :ontology/claim-deltas-recorded
+                                 (some #(when (= :living-description/claim-deltas-recorded
                                                    (:event/type %))
                                           %)
                                        (:events args)))]
@@ -333,7 +333,8 @@
               (into []
                     (es/read (:event-store ctx)
                              {:tenant-id (:tenant-id ctx)
-                              :types #{:ontology/claim-deltas-recorded}}))]
+                              :types #{:living-description/claim-deltas-recorded
+                                       :ontology/claim-deltas-recorded}}))]
           (is @competitor-appended?
               "the harness advances the claim-set version in the intended race window")
           (is (= :cognitect.anomalies/conflict
@@ -341,7 +342,7 @@
               (pr-str result))
           (is (= 1 (count claim-events))
               "only the competing claim is durable; the stale batch is atomic")
-          (is (not-any? #(= :ontology/task-classified (:event/type %))
+          (is (not-any? #(= :classification/task-classified (:event/type %))
                         (h/read-tick-events ctx tick-id))
               "the stale batch cannot publish its classification outcome"))))))
 
@@ -638,8 +639,8 @@
                        (h/settle-until!
                         #(some (fn [event]
                                  (contains?
-                                  #{:ontology/task-classified
-                                    :ontology/task-classification-deferred}
+                                  #{:classification/task-classified
+                                    :classification/task-classification-deferred}
                                   (:event/type event)))
                                (h/read-tick-events ctx tick-id))
                         :timeout-ms 500))
@@ -721,7 +722,7 @@
                 (is (= true
                        (deref capture-interrupted 500 ::capture-not-interrupted)))
                 (let [events (h/read-tick-events ctx tick-id)]
-                  (is (not-any? #(= :ontology/task-classified (:event/type %))
+                  (is (not-any? #(= :classification/task-classified (:event/type %))
                                 events)
                       (str "a classification fact became visible before its "
                            "fresh-mint preparation settled: " (pr-str events))))
@@ -813,8 +814,8 @@
                    (h/settle-until!
                     #(some (fn [event]
                              (contains?
-                              #{:ontology/task-classified
-                                :ontology/task-classification-deferred
+                              #{:classification/task-classified
+                                :classification/task-classification-deferred
                                 :intervention/injection-recorded}
                               (:event/type event)))
                            (h/read-tick-events ctx tick-id))
@@ -824,7 +825,7 @@
                    (into []
                          (es/read (:event-store ctx)
                                   {:tenant-id (:tenant-id ctx)
-                                   :types #{:ontology/claim-deltas-recorded}})))
+                                   :types #{:living-description/claim-deltas-recorded}})))
                   "the rejected atomic batch leaves no orphan convergence claim")
               (is (zero? @provider-calls)))
             (finally
@@ -898,17 +899,17 @@
                   (into []
                         (es/read (:event-store ctx)
                                  {:tenant-id (:tenant-id ctx)
-                                  :types #{:ontology/claim-deltas-recorded}}))]
+                                  :types #{:living-description/claim-deltas-recorded}}))]
               (is (= true (deref commit-appended 1000 ::commit-not-appended)))
               (is (= true
                      (deref commit-interrupted 500 ::commit-not-interrupted)))
               (is (= :success (:status result)) (pr-str result))
               (is (= "done" (get-in result [:outputs :summary])))
               (is (= 1 @provider-calls))
-              (is (= 1 (count (filter #(= :ontology/task-classified
+              (is (= 1 (count (filter #(= :classification/task-classified
                                            (:event/type %))
                                       events))))
-              (is (= 1 (count (filter #(= :ontology/claim-deltas-recorded
+              (is (= 1 (count (filter #(= :living-description/claim-deltas-recorded
                                            (:event/type %))
                                       claim-events)))
                   "fresh-mint convergence evidence commits in the same batch")
@@ -1070,7 +1071,7 @@
                                 (es/read
                                  (:event-store ctx)
                                  {:tenant-id (:tenant-id ctx)
-                                  :types #{:ontology/task-classified}
+                                  :types #{:classification/task-classified}
                                   :tags #{[:tick tick-id]}}))))
                       "one yielded campaign contributes one assignment fact")
                   (is (= {:started-at "1970-01-01T00:00:01Z"
@@ -1178,7 +1179,7 @@
                 (into []
                       (es/read (:event-store ctx)
                                {:tenant-id (:tenant-id ctx)
-                                :types #{:ontology/task-classified}
+                                :types #{:classification/task-classified}
                                 :tags #{[:tick tick-id]}}))]
             (is (= 1 (count recovery-results)))
             (is (false?

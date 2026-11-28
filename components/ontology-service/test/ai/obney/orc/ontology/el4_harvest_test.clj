@@ -64,7 +64,7 @@
    `{:processor-names #{:ontology/on-tree-class-check-harvest}}` starts the
    same event store + read-model plumbing with only the processor under test.
    The harvest processor is subscribed to
-   :ontology/task-classified, so in a processor-full context a class
+   :classification/task-classified, so in a processor-full context a class
    auto-harvests the instant it crosses the gate MID-FIXTURE — which makes any
    fixture whose LATER occurrences carry the signal under test untestable (the
    mint fires before the fixture finishes). Read-models are projected on demand
@@ -126,7 +126,7 @@
   ([ctx sheet-id tree-class-id tick-id]
    (cp/process-command
      (assoc ctx :command
-            {:command/name :ontology/assign-task-class
+            {:command/name :classification/assign-task-class
              :command/id (random-uuid)
              :command/timestamp (time/now)
              :source-sheet-id sheet-id
@@ -143,7 +143,7 @@
    (:event-store ctx)
    {:tenant-id (:tenant-id ctx)
     :events [(es/->event
-              {:type :ontology/tree-class-occurrence-recorded
+              {:type :harvest/tree-class-occurrence-recorded
                :tags #{[:tick tick-id] [:description-target class-id]}
                :body {:source-sheet-id sheet-id
                       :source-tick-id tick-id
@@ -251,7 +251,7 @@
   (let [node-id (random-uuid)]
     (cp/process-command
       (assoc ctx :command
-             {:command/name :ontology/assign-task-class
+             {:command/name :classification/assign-task-class
             :command/id (random-uuid)
             :command/timestamp (time/now)
             :source-sheet-id host-sheet
@@ -426,7 +426,7 @@
 (defn- record-tree-class-desc! [ctx class-id body]
   (cp/process-command
     (assoc ctx :command
-           {:command/name :ontology/record-tree-class-description
+           {:command/name :living-description/record-tree-class-description
             :command/id (random-uuid)
             :command/timestamp (time/now)
             :target-id class-id
@@ -435,7 +435,7 @@
 (defn- seed-parent-behavior! [ctx parent-id]
   (cp/process-command
     (assoc ctx :command
-           {:command/name :ontology/record-tree-description
+           {:command/name :living-description/record-tree-description
             :command/id (random-uuid)
             :command/timestamp (time/now)
             :target-id parent-id
@@ -457,7 +457,7 @@
         node-id (random-uuid)]
     (cp/process-command
       (assoc ctx :command
-             (cond-> {:command/name :ontology/assign-task-class
+             (cond-> {:command/name :classification/assign-task-class
                       :command/id (random-uuid)
                       :command/timestamp (time/now)
                       :source-sheet-id sheet-id
@@ -517,7 +517,7 @@
 
 (defn- minted-harvest-events [ctx class-id]
   (->> (into [] (es/read (:event-store ctx)
-                         {:types #{:ontology/behavioral-subtree-minted}
+                         {:types #{:classification/behavioral-subtree-minted}
                           :tenant-id (:tenant-id ctx)}))
        (filter #(and (= :harvested (:provenance %))
                      (= class-id (:harvested-from-tree-class %))))))
@@ -618,7 +618,7 @@
         node-id (random-uuid)]
     (cp/process-command
       (assoc ctx :command
-             (cond-> {:command/name :ontology/assign-task-class
+             (cond-> {:command/name :classification/assign-task-class
                       :command/id (random-uuid)
                       :command/timestamp (time/now)
                       :source-sheet-id host-sheet
@@ -1314,7 +1314,7 @@
     (with-gate-ctx [ctx]
       (let [fx @cc24-durable
             {:keys [class-id]} (seed-real-occurrences! ctx (vec (:occurrence-scores fx)))
-            state (rmp/project ctx :ontology/tree-class-judge-averages)
+            state (rmp/project ctx :harvest/tree-class-judge-averages)
             retained (get-in state [:class->recent-occurrences class-id])]
         (is (= 156 (read-models/get-consolidation-total ctx :tree-class class-id))
             "the whole real history was seeded")
@@ -1414,7 +1414,7 @@
                 node-id (random-uuid)]
             (cp/process-command
               (assoc ctx :command
-                     (cond-> {:command/name :ontology/assign-task-class
+                     (cond-> {:command/name :classification/assign-task-class
                               :command/id (random-uuid)
                               :command/timestamp (time/now)
                               :source-sheet-id host
@@ -1472,7 +1472,7 @@
     (verdict-occurrence! ctx sheet tick node class-id verdict)))
 
 (deftest rr21-coherence-report-is-bounded-to-its-own-occurrence
-  (testing "each :ontology/shape-coherence-reported reflects the measure strictly AS OF its own
+  (testing "each :harvest/shape-coherence-reported reflects the measure strictly AS OF its own
              triggering occurrence's durable position, not the store's CURRENT state at processing
              time — reproduces the scheduling-race finding deterministically: all three occurrence
              events land in the store as a BACKLOG (no processor registered) before the harvest-
@@ -1487,13 +1487,13 @@
         (land-campaign! ctx class-id [["shape-b" :success]] :success)
         (let [occurrences (->> (into [] (es/read (:event-store ctx)
                                                  {:tenant-id (:tenant-id ctx)
-                                                  :types #{:ontology/tree-class-occurrence-recorded}}))
+                                                  :types #{:harvest/tree-class-occurrence-recorded}}))
                                (filter #(= class-id (:assigned-tree-id %))))
               _ (is (= 3 (count occurrences)) "all three occurrence events really landed before any processing")
               _ (doseq [event occurrences] (handler-fn (assoc ctx :event event)))
               reports (->> (into [] (es/read (:event-store ctx)
                                              {:tenant-id (:tenant-id ctx)
-                                              :types #{:ontology/shape-coherence-reported}}))
+                                              :types #{:harvest/shape-coherence-reported}}))
                            (filter #(= class-id (:tree-class %)))
                            (sort-by :verdict-occurrences))]
           (is (= 3 (count reports)) "one durable report per occurrence, even under a backlog")

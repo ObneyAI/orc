@@ -4,7 +4,7 @@
 
    @invariant DeferralIsVisible — a classification that defers (the semantic
    reranker fell back, fitness unknown) leaves a DURABLE
-   :ontology/task-classification-deferred event carrying the source
+   :classification/task-classification-deferred event carrying the source
    occurrence triplet, the fallback source, and the bounded ranking
    snapshot. 'Uncertain' and 'nothing happened' are different facts; the
    deferral rate is a measured number (count-from-store), never an
@@ -120,13 +120,13 @@
 
 
 (deftest deferral-leaves-durable-event-on-colbert-fallback
-  (testing "reranker fell back (:colbert-fallback) → ONE durable :ontology/task-classification-deferred event with the source triplet, fallback source, bounded ranking, reasoning + stamp; NO task-classified event"
+  (testing "reranker fell back (:colbert-fallback) → ONE durable :classification/task-classification-deferred event with the source triplet, fallback source, bounded ranking, reasoning + stamp; NO task-classified event"
     (with-test-ctx [ctx]
       (let [n (node)]
         (with-rerank-fallback nil
           (tp/maybe-auto-classify-and-set-context n ctx))
-        (let [deferred (events-of ctx :ontology/task-classification-deferred)
-              classified (events-of ctx :ontology/task-classified)
+        (let [deferred (events-of ctx :classification/task-classification-deferred)
+              classified (events-of ctx :classification/task-classified)
               event (first deferred)]
           (is (= 1 (count deferred))
               "EXACTLY ONE durable deferral event lands in the store")
@@ -156,7 +156,7 @@
           (is (string? (:deferred-at event)) "the event carries a stamp")
           (is (= 1 (count (into [] (es/read (:event-store ctx)
                                             {:tenant-id (:tenant-id ctx)
-                                             :types #{:ontology/task-classification-deferred}
+                                             :types #{:classification/task-classification-deferred}
                                              :tags #{[:tick (:tick-id ctx)]}}))))
               "the deferral is queryable by its [:tick tick-id] tag"))))))
 
@@ -173,7 +173,7 @@
         node-id (random-uuid)]
     (cp/process-command
      (assoc ctx :command
-            {:command/name :ontology/assign-task-class
+            {:command/name :classification/assign-task-class
              :command/id (random-uuid)
              :command/timestamp (gtime/now)
              :source-sheet-id sheet-id
@@ -206,7 +206,7 @@
                             :tags #{[:tick tick-id]}}))))]
       (cp/process-command
        (assoc ctx :command
-              {:command/name :ontology/record-tree-class-occurrence
+              {:command/name :harvest/record-tree-class-occurrence
                :command/id (random-uuid)
                :command/timestamp (gtime/now)
                :source-sheet-id sheet-id
@@ -234,7 +234,7 @@
                             {:document-id "doc-c" :reasoning "close but below-gate class" :fitness-score 0.8}
                             {:document-id "doc-b" :reasoning "weak" :fitness-score 0.4}]
         (tp/maybe-auto-classify-and-set-context (node) ctx))
-      (let [events (->> (events-of ctx :ontology/task-classified)
+      (let [events (->> (events-of ctx :classification/task-classified)
                         (remove #(= tree-class-id-c (:assigned-tree-id %))))
             event (first events)]
         (is (= 1 (count events)) "exactly one classification event for this tick")
@@ -272,7 +272,7 @@
                             {:document-id "doc-b" :reasoning "poor fit" :fitness-score 0.15}
                             {:document-id "doc-c" :reasoning "poor fit" :fitness-score 0.1}]
         (tp/maybe-auto-classify-and-set-context (node) ctx))
-      (let [events (events-of ctx :ontology/task-classified)
+      (let [events (events-of ctx :classification/task-classified)
             event (first events)]
         (is (= 1 (count events)) "exactly one classification event")
         (is (true? (:was-fresh-mint? event)) "sanity: the mint branch fired")
@@ -308,7 +308,7 @@
                                                :reasoning (str "fit " i)
                                                :fitness-score (- 0.95 (* 0.05 i))})))]
         (tp/maybe-auto-classify-and-set-context (node) ctx))
-      (let [event (first (events-of ctx :ontology/task-classified))
+      (let [event (first (events-of ctx :classification/task-classified))
             entries (:ranked-candidates event)]
         (is (some? event) "sanity: a classification event landed")
         (is (seq entries) "sanity: the snapshot is non-empty")
@@ -328,7 +328,7 @@
                     colbert/search (fn [_ctx _opts] six-colbert-candidates)
                     ontology-logic/reranker-rerank! (fn [_ctx _opts] nil)]
         (tp/maybe-auto-classify-and-set-context (node) ctx))
-      (let [event (first (events-of ctx :ontology/task-classification-deferred))
+      (let [event (first (events-of ctx :classification/task-classification-deferred))
             entries (:ranked-candidates event)]
         (is (some? event) "sanity: a deferral event landed")
         (is (seq entries) "sanity: the snapshot is non-empty")
@@ -379,8 +379,8 @@
                                       (matched-result)))
                           ontology/classify-behaviors (fn [_ _] behavioral)]
               (tp/maybe-auto-classify-and-set-context (node) tick-ctx))))
-        (let [deferred (events-of ctx :ontology/task-classification-deferred)
-              classified (events-of ctx :ontology/task-classified)]
+        (let [deferred (events-of ctx :classification/task-classification-deferred)
+              classified (events-of ctx :classification/task-classified)]
           (is (= 2 (count deferred))
               "M deferrals → EXACTLY M deferral events counted from the store")
           (is (= 3 (count classified))
@@ -419,9 +419,9 @@
         (with-redefs [ontology/classify-task (fn [_ _] matched-structural)
                       ontology/classify-behaviors (fn [_ _] uncertain-behavioral)]
           (tp/maybe-auto-classify-and-set-context (node) ctx))
-        (let [deferred (events-of ctx :ontology/task-classification-deferred)
+        (let [deferred (events-of ctx :classification/task-classification-deferred)
               event (first deferred)]
-          (is (= 0 (count (events-of ctx :ontology/task-classified)))
+          (is (= 0 (count (events-of ctx :classification/task-classified)))
               "sanity: assignment was withheld (EL-3 behavior unchanged)")
           (is (= 1 (count deferred))
               "the behavioral-only deferral is NOT a silent tick — it leaves an event")
@@ -437,7 +437,7 @@
     (with-test-ctx [ctx]
       (with-rerank-fallback (with-meta [] {:rerank-timeout? true})
         (tp/maybe-auto-classify-and-set-context (node) ctx))
-      (let [deferred (events-of ctx :ontology/task-classification-deferred)]
+      (let [deferred (events-of ctx :classification/task-classification-deferred)]
         (is (= 1 (count deferred)) "ONE deferral event")
         (is (= :timeout-fallback (:fallback-source (first deferred)))
             "'infra was slow' is recorded distinctly from 'reranker could not rank'")))))
