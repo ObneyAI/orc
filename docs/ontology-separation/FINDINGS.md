@@ -131,6 +131,13 @@ Recorded in `prototypes/P-A-merged-guard.md`. One Grain compare-and-set expresse
    - caught: dropping the hierarchy footprint, endpoint reads, the schema and policy conflict, identifier claims, and counting revisions per event
    - survived at first: dropping the structural footprint, which would let a delete commit beside a fresh link and leave a relationship to a deleted concept; a new test kills it
 5. **The marker-cut workaround from round 1 was removed.** Per-event marker lookups after the event is read cannot miss a marker, because an append and its marker commit together on both stores.
+6. **Merged into the lib branch** after the user approved the test edits.
+   - Suite: 198 tests, 0 failures. Ledger and lint pass. A cold revision read takes 2 ms after 20,000 unrelated appends.
+   - All five mutants are now killed, including the hierarchy footprint by the subagent's visited-ancestor test, and the structural footprint by the new structural test.
+   - The race test kills a marker-ordering mutant.
+   - The one survivor, keeping events whose marker isn't found, is an equivalent mutant. Grain assigns event IDs inside the serialised write on all three stores (in-memory, SQLite and Postgres). The as-of bound is always a revision's marker ID, so the branch is unreachable.
+7. **Read-model caches key on query and version, not on the reducer.** Slice 06 changed its reducers together with its query shapes, so hosts' persistent caches were not reused stale.
+   - A reducer change with unchanged queries needs a `:version` bump. Slice 07's brief requires one.
 
 ## From slice 22 (D10 namespace move)
 
@@ -152,3 +159,14 @@ Recorded in `prototypes/P-A-merged-guard.md`. One Grain compare-and-set expresse
    - D3's outcome, landing on the surviving concept, is what was decided, so slice 07 introduces it as a behaviour change. A live concept holding the URI again wins over the redirect.
    - DECISIONS is corrected.
 2. **Today's default import replaces human edits (H1)** and the result carries no conflict report. `:on-existing :replace` stays the default and gains the report.
+3. **Today's re-import quirks stay under the default.**
+   - A relationship entry without metadata removes the stored metadata and resets the relationship's `created-at`.
+   - A lib-defaulted entity type overwrites a stored one.
+   - The report now shows both: a field's incoming value is the value replacing would store.
+4. **The spec gained edge cases before dispatch:**
+   - redirects follow identities, never URI chains
+   - a URI whose survivor was deleted counts as deleted
+   - redirects and skips reach parent links and relationships
+   - a failed import carries its conflicts
+   - a deletion in the same batch has no event to name
+   - Three red tests and one sentence each, committed before the handoff.
