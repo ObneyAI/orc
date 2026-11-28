@@ -1621,7 +1621,7 @@ Exports a sheet as an EDN structure.
 ;; => new-sheet-id
 ```
 
-Imports an exported sheet, creating a new sheet.
+Imports an exported sheet, creating a new sheet, and returns its id. The exported `:sheet :name` must not already exist: a name conflict throws `ex-info` with `:existing-sheet-id`, so rename (`(assoc-in exported [:sheet :name] "copy")`) when importing into the same tenant.
 
 #### `sheet/export-to-dsl`
 ```clojure

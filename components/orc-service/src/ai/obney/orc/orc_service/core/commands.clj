@@ -4408,6 +4408,8 @@
   "Import a sheet from an exported EDN structure.
 
    Creates a new sheet with the same structure. Returns the new sheet-id.
+   The exported name must not already be in use: a name conflict throws
+   ex-info (with :existing-sheet-id) instead of returning nil.
 
    Example:
      (import-sheet ctx exported-data)"
@@ -4420,6 +4422,12 @@
 
         sheet-result (run-command ctx
                        (logic/make-create-sheet-command :name sheet-name))
+        _ (when (anomalies/anomaly? sheet-result)
+            (throw (ex-info (str "import-sheet failed: "
+                                 (:cognitect.anomalies/message sheet-result))
+                            (select-keys sheet-result
+                                         [:cognitect.anomalies/category
+                                          :existing-sheet-id]))))
         sheet-id (-> sheet-result :command-result/events first :sheet-id)]
 
     (doseq [[key-name schema] blackboard-schema]
