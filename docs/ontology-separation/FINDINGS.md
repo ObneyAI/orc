@@ -86,3 +86,27 @@ This file records current behaviour observed while working the slices. The froze
 4. **A re-import still replaces `:created-at` and drops metadata the entry does not repeat.** This predates the arc and is preserved; slice 07's `:on-existing` options govern it.
 5. **`merge-keeps-the-identifier-of-a-redirected-relationship` was green before implementation.** Merge already moved the whole stored edge, so the test guards existing behaviour; it is not red-to-green proof.
 6. **My spec edit briefly merged an existing invariant into the new one.** The obligation diff showed `ExplicitConceptLifecycle` as obsolete, and I restored it before committing.
+
+## From slice 36 (dead groups)
+
+1. **Removing ontology-service's `sqlite-jdbc` line would silently downgrade the dev and test driver** from 3.47.0.0 to the 3.46.1.3 that Grain brings. The line stays to preserve behaviour. Its proper home is the brick or project that uses SQLite; moving it is a clean-up for the release slice.
+2. **Only one capability key was dead,** `:format-context-for-llm`; the issue expected two. `:search-descriptions` is live through `classify-behaviors`.
+3. **`apply-temporal-scoring` has no callers but uses lib internals.** Slice 23 removes it with the other private-require users.
+4. **The `ontology-id-scoping` test issues the `get-concepts` and `get-concept` queries by name,** so they stay. Five queries with no issuer are gone.
+5. **The subagent's own mis-step:** a grep filter hid an unqualified call, so it deleted `search-descriptions` and then restored it when the load check failed. The load check is a gate for exactly this reason.
+6. **The docs still link the deleted MCP doc and describe deleted commands:** `docs/README.md` and the ontology-service README. The docs slice handles them.
+7. **Arc gate after the merge:**
+   - all 375 test namespaces load; the focused set passes (1307 assertions)
+   - the pre-existing failures match the port exactly (25)
+   - `orc-dev` loads, lint passes, and `poly check` passes
+   - the two `poly check` 207 warnings (file stores, `colbert-service`) predate the arc
+
+## From lib slice 04, round 2
+
+1. **My probe misread export.** `export-snapshot` returns logical views, so one symmetric or inverse relationship exports as two records. I read "2 in export" as two stored edges, and my first count assertion encoded that misreading. The subagent caught it, and the assertion now counts distinct identifiers.
+   - The defect itself was real: retracting the visible identifier left the relationship visible under another identifier. The retraction assertions are what discriminate it.
+2. **Mutation tests:** dropping retirement on retract, or on delete and merge, and ignoring views on import are each caught. Dropping the existing-identifier fallback on re-import is an equivalent mutant, because the in-import match yields the same identifier.
+
+## Prototype P-A
+
+Recorded in `prototypes/P-A-merged-guard.md`. One Grain compare-and-set expresses a merged lib and host guard with identical behaviour on the in-memory and SQLite stores. Revisions per append are derivable from Grain's `:grain/tx` markers. The worst-case read cost was 74 ms on SQLite for 5,000 later events.
