@@ -73,3 +73,16 @@ This file records current behaviour observed while working the slices. The froze
 4. **Concepts created by an import record no creation fingerprint.** So a later `create-concept!` with the same identifier and definition is a conflict, not a replay. This is consistent with the spec.
 5. **Read-model versions are fixed at 1 by lint, while the state projection gains keys.** This is safe today, because projection caches are keyed by a random per-process store key. Once slice L4 makes the store identifier stable, a cache persisted before an upgrade would lack the retired identifiers. L4 must settle read-model versioning, and the lint rule with it.
 6. **Two entries with the same URI in one import are not specially handled.** This predates the arc and is preserved.
+
+## From lib slice 04 (relationship identifiers, metadata update, retraction)
+
+1. **Imports created duplicate stored edges for symmetric and inverse relationships.** This predates the arc. Importing `b→a` after `a→b` on a symmetric predicate stored a second edge. Reads hid it, because views dedupe, but export emitted both. `create-relationship!` already rejected the same duplicate.
+   - Once retraction existed, the duplicate became a silent failure: retracting the visible ID left the relationship visible under the other ID.
+   - Imports now resolve an entry through symmetric and inverse views to the existing relationship. This is the same view identity merge uses for collisions.
+   - The one observable change is that export no longer contains the duplicate statement.
+2. **A cross-ontology relationship could not be addressed from its target ontology,** although that ontology's reads showed its ID. Identifiers are now unique in every connected ontology, and either one can address the relationship.
+3. **Legacy lifecycle events lose relationship-ID continuity.** An edge redirected by a rename or merge recorded before identifiers existed gets an ID derived from its new key, and its old derived ID is retired. Edges redirected by new code keep their IDs.
+   - Only stores written by lib main's lifecycle operations before this change are affected. Rebuilding from sources is acceptable.
+4. **A re-import still replaces `:created-at` and drops metadata the entry does not repeat.** This predates the arc and is preserved; slice 07's `:on-existing` options govern it.
+5. **`merge-keeps-the-identifier-of-a-redirected-relationship` was green before implementation.** Merge already moved the whole stored edge, so the test guards existing behaviour; it is not red-to-green proof.
+6. **My spec edit briefly merged an existing invariant into the new one.** The obligation diff showed `ExplicitConceptLifecycle` as obsolete, and I restored it before committing.
