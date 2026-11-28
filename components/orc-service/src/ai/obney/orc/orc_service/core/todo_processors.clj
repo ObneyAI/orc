@@ -2350,7 +2350,8 @@
         streaming-fields? (logic/streaming-fields? stream)
         llm-options (merge {:validate? false
                                :with-metadata? true
-                               :with-provider-evidence? true}
+                               :with-provider-evidence? true
+                               :orc/default-request-mode :marker}
                               (apply dissoc options internal-option-keys)
                               (when (:model node) {:model (:model node)})
                               (when streaming-fields? {:streaming? true}))
@@ -2800,7 +2801,7 @@
                         :provider-reservation-context :tick-id :node-attempt :max-node-attempts
                         :exec-context :start-provider-attempt! :complete-provider-attempt!
                         :model-fallback-callbacks :model-role-context :model-request-callbacks}
-            task-options (cond-> (apply dissoc options host-keys)
+            task-options (cond-> (assoc (apply dissoc options host-keys) :orc/default-request-mode :marker)
                            (logic/streaming-fields? stream) (assoc :streaming? true))
             module (dissoc (logic/build-module node blackboard) :output-mapping)
             policy (or (:fallback-policy node) :temporary-transport)
@@ -3699,7 +3700,8 @@
                          (seq mcp-tools) (assoc :tools (str/join ", " mcp-tools)
                                                 :tool-contracts (logic/bound-tool-contracts node mcp-tools)))
                 llm-options (merge {:validate? false
-                                       :with-metadata? true}
+                                       :with-metadata? true
+                                       :orc/default-request-mode :marker}
                                       options
                                       (when (:model node) {:model (:model node)}))
 

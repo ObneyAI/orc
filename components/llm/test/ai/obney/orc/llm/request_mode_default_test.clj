@@ -6,6 +6,7 @@
             [clojure.string :as str]
             [cheshire.core :as json]
             [hato.client :as http]
+            [litellm.router :as router]
             [ai.obney.orc.llm.core :as core]
             [ai.obney.orc.llm.interface :as llm]))
 
@@ -57,22 +58,33 @@
   (register! :mode-default)
   (is (= :marker (wire-mode (sent-request :mode-default uncompilable-spec {})))))
 
-(deftest a-provider-without-strict-support-sends-marker
-  (llm/register-provider! :mode-anthropic
-                          {:provider :anthropic :model "controlled/model"
+(defn- openai-request [options]
+  (llm/register-provider! :mode-openai
+                          {:provider :openai :model "controlled/model"
                            :config {:api-key "synthetic-not-sent"}})
   (let [captured (atom nil)]
-    (with-redefs [http/post (fn [_ request]
+    (with-redefs [router/supports-function-calling? (constantly true)
+                  http/post (fn [_ request]
                               (reset! captured (json/parse-string (:body request) true))
-                              (future {:status 200
-                                       :body {:id "r" :model "m" :type "message" :role "assistant"
-                                              :content [{:type "text"
-                                                         :text "[[ ## answer ## ]]\nok\n\n[[ ## completed ## ]]"}]
-                                              :stop_reason "end_turn"
-                                              :usage {:input_tokens 1 :output_tokens 1}}}))]
-      (is (= {:answer "ok"} (llm/predict :mode-anthropic spec {} {:validate? false}))))
-    (is (not (contains? @captured :response_format)))
-    (is (empty? (:tools @captured)))))
+                              (future {:status 200 :body marker-body}))]
+      (try (llm/predict :mode-openai spec {} (merge {:validate? false} options))
+           (catch clojure.lang.ExceptionInfo _ nil)))
+    @captured))
+
+(deftest a-non-openrouter-provider-keeps-the-callers-previous-default
+  (testing "a direct predict with no mode still uses function calling where the provider supports it"
+    (is (seq (:tools (openai-request {})))))
+  (testing "the step runner's default is marker, and it is not an explicit setting"
+    (let [request (openai-request {:orc/default-request-mode :marker})]
+      (is (empty? (:tools request)))
+      (is (not (contains? request :response_format)))
+      (is (not (contains? request :orc/default-request-mode))))))
+
+(deftest a-caller-default-never-overrides-strict-when-strict-applies
+  (register! :mode-default)
+  (is (= :strict (wire-mode (sent-request :mode-default spec {:orc/default-request-mode :marker}))))
+  (let [r (llm/preflight-provider! :mode-default spec {:orc/default-request-mode :marker})]
+    (is (= :default (:mode-source r)))))
 
 (deftest explicit-settings-win-over-the-default
   (register! :mode-default)

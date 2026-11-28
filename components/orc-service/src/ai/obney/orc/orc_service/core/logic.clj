@@ -11350,7 +11350,7 @@
   [node provider module options]
   (let [raw (candidate-plan node provider options)
         transient-keys #{:model :orc/explicit-provider? :validate? :with-metadata?
-                         :with-provider-evidence? :streaming?}
+                         :with-provider-evidence? :streaming? :orc/default-request-mode}
         _ (doseq [candidate raw]
             (when-not (model-call-journal-valid-retained-options?
                        (apply dissoc (:options candidate) transient-keys))

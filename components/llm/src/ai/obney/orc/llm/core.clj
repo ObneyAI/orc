@@ -36,6 +36,7 @@
                   :generic-tool-description?
                   :output-mode
                   :streaming?
+                  :orc/default-request-mode
                   :on-chunk
                   :debounce-ms
                   :timeout-ms)
@@ -1191,6 +1192,17 @@
    makes this true; tests bind it to exercise the default."
   false)
 
+(defn- caller-default-mode
+  "The mode a caller used before strict mode became the default, for requests
+   where strict does not apply. The ORC step runner and researcher name marker
+   through :orc/default-request-mode; a direct predict uses function calling
+   when the provider supports it. This is a default, never an explicit setting."
+  [provider options]
+  (or (:orc/default-request-mode options)
+      (if (try (router/supports-function-calling? provider) (catch Exception _ false))
+        :function
+        :marker)))
+
 (defn- resolve-request-mode
   "Choose the request mode once, before the request is sent. A mode named on the
    request or the provider wins, including :marker; so does an explicit
@@ -1209,7 +1221,7 @@
       (:streaming? options) {:mode :marker :source :default}
       :else (if-let [compiled (when *strict-by-default?* (strict-contract provider spec options))]
               {:mode :json-schema :source :default :compiled compiled}
-              {:mode :marker :source :default}))))
+              {:mode (caller-default-mode provider options) :source :default}))))
 
 (defn- predict-chat
   "Perform one structured provider invocation.
@@ -1355,6 +1367,7 @@
           options (case mode
                     :json-schema (assoc resolved-options :output-mode :json-schema)
                     :marker (-> resolved-options (dissoc :output-mode) (assoc :use-function-calling? false))
+                    :function (assoc resolved-options :use-function-calling? true)
                     resolved-options)]
       (if route
         (when (some #(nil? (output-kind (:spec %))) (:outputs spec))
