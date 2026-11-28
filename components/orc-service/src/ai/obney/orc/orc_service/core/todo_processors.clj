@@ -3221,6 +3221,7 @@
                         (str "Tool " tool-name
                              " is not declared :checkpoint-safe? for resumable execution")
                         {:tool tool-name :checkpoint-safe? false})))
+              (logic/validate-contract! (:tool-contracts node) tool-name)
               (logic/validate-arguments! (:tool-contracts node) tool-name args)
               (let [ordinal (swap! action-ordinal inc)
                     attempt-ordinal (get iteration-attempts @current-iteration 0)

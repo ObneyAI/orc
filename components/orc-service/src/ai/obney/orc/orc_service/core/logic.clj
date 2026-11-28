@@ -2079,6 +2079,22 @@
                              " violate the declared contract at "
                              (pr-str (failing-paths schema value)))))))))
 
+(defn validate-contract!
+  "Throw {:orc.tool/outcome :invalid-contract} when a declared side of the
+   stored contract for `tool` is not a valid schema, before the tool runs. A
+   contract saved by an older ORC can still carry `:untyped`; current authoring
+   refuses it. No-op for an undeclared side."
+  [contracts tool]
+  (doseq [side [:arguments :result]
+          :let [schema (declared contracts tool side)]
+          :when (some? schema)]
+    (when-not (try (m/schema schema) true (catch Exception _ false))
+      (throw (outcome :invalid-contract tool
+                      (str "Tool `" tool "` has an invalid " (name side) " contract: "
+                           (if (= :untyped schema)
+                             "`:untyped` is no longer supported; omit the side"
+                             "the declared value is not a valid schema")))))))
+
 (defn validate-arguments!
   "Throw {:orc.tool/outcome :invalid-arguments} unless `args` honour the
    declared argument contract of `tool`. No-op without a declared contract."
@@ -2125,7 +2141,9 @@
     call-tool-fn
     (let [guarded (fn [tool args invoke]
                     (let [typed? (contracted? contracts tool)]
-                      (when typed? (validate-arguments! contracts tool args))
+                      (when typed?
+                        (validate-contract! contracts tool)
+                        (validate-arguments! contracts tool args))
                       (let [result (if wrap-tool-errors?
                                      (try
                                        (invoke)
