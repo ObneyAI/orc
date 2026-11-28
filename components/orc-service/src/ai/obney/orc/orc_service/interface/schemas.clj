@@ -199,7 +199,7 @@
 (def structured-failure-kind
   [:enum :transport-failure :missing-forced-tool-call
    :tool-call-parsing-failed :schema-validation-failed
-   :empty-provider-response :provider-finish-error
+   :empty-provider-response :provider-finish-error :reply-truncated
    :provider-not-configured
    :budget-history-unavailable
    :model-plan-incompatible

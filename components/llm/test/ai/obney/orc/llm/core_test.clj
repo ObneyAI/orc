@@ -329,7 +329,7 @@
                                    {:force-tool-choice? true :with-metadata? true})
                       (catch clojure.lang.ExceptionInfo e e))
             data (ex-data failure)]
-        (is (= :missing-forced-tool-call (:failure-kind data)))
+        (is (= :reply-truncated (:failure-kind data)))
         (is (= {:provider "openrouter"
                 :model "test-model"
                 :response-id "resp-123"
@@ -1008,11 +1008,11 @@
                        :choices [{:finish-reason :stop
                                   :message {:content "[[ ## answer ## ]]\nParis\n[[ ## completed ## ]]"}}]}
                       {:fc? false})))))
-  (testing "length truncation is not reclassified as a finish error"
+  (testing "length truncation is not reclassified as a finish error; it is a truncated reply"
     (let [r (predict-failure
              {:id "l" :choices [{:finish-reason :length :message {:content nil}}]}
              {:force-tool-choice? true})]
-      (is (= :missing-forced-tool-call (:failure-kind (ex-data r))))
+      (is (= :reply-truncated (:failure-kind (ex-data r))))
       (is (true? (get-in (ex-data r) [:provider-evidence :output-truncated?]))))))
 
 (deftest receipt-82-replay-is-a-provider-finish-error

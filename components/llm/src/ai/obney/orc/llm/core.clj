@@ -609,6 +609,33 @@
         finish-reason (or (:finish-reason choice) (:finish_reason choice))]
     (= "error" (diagnostic-string finish-reason))))
 
+(defn- reasoning-token-count [usage]
+  (let [details (or (:completion-tokens-details usage) (:completion_tokens_details usage))]
+    (or (:reasoning-tokens details) (:reasoning_tokens details))))
+
+(defn- reply-truncated-failure
+  "A reply that ended at the provider's length limit before any declared output
+   field was produced. The evidence names the limit asked for and any hidden
+   reasoning the provider reported, so the caller can raise :max-tokens."
+  [options evidence cause]
+  (let [limit (:max-tokens options)
+        reasoning (reasoning-token-count (:usage evidence))
+        completion (get-in evidence [:usage :completion-tokens])]
+    (structured-failure
+     (str "Reply was cut off at the provider's length limit before any output field was produced"
+          (cond limit (str " (:max-tokens " limit ")")
+                completion (str " (" completion " completion tokens)"))
+          (when reasoning (str "; hidden reasoning used " reasoning " tokens"))
+          ". Raise :max-tokens.")
+     :reply-truncated
+     (cond-> evidence
+       limit (assoc :max-tokens limit)
+       reasoning (assoc :reasoning-tokens reasoning))
+     cause)))
+
+(defn- no-field-produced? [parsed]
+  (or (nil? parsed) (not (map? parsed)) (every? nil? (vals parsed))))
+
 (defn- provider-observations
   "Allowlisted normalized provider observations, separate from authored outputs.
    Copy by presence; never decode opaque details or infer absent evidence."
@@ -1179,30 +1206,8 @@
                                      (:tool_calls message))
                            response))
         raw-response (-> response :choices first :message :content)
-        parsed-result (cond
-                 (provider-finish-error? response)
-                 (throw (structured-failure
-                         (str "Provider finished with an error"
-                              (when-let [detail (:native-finish-reason evidence)]
-                                (str ": " detail)))
-                         :provider-finish-error evidence))
-
-                 (and (or strict? paired-function?)
-                      (or (:output-truncated? evidence)
-                          (some? (get-in response [:choices 0 :message :refusal]))
-                          (= "content_filter" (:finish-reason evidence))))
-                 (throw (structured-failure "Provider did not complete the strict response"
-                                            :schema-validation-failed evidence))
-
-                 paired-function?
-                 (parse-paired-function compiled parse-response evidence (:force-tool-choice? options))
-
-                 strict?
-                 (try (structured-output/parse-output compiled raw-response)
-                      (catch Exception error
-                        (throw (structured-failure "Strict response violates the output contract"
-                                                   :schema-validation-failed evidence error))))
-
+        parse-open (fn []
+               (cond
                  (and function-calling? (empty? (:choices response)))
                  (throw (structured-failure "Provider returned an empty structured response"
                                             :empty-provider-response evidence))
@@ -1221,7 +1226,40 @@
                                                 :tool-call-parsing-failed evidence e))))
 
                  :else
-                 (sio/parse-output raw-response (wire-spec-outputs spec)))
+                 (sio/parse-output raw-response (wire-spec-outputs spec))))
+        parsed-result (cond
+                 (provider-finish-error? response)
+                 (throw (structured-failure
+                         (str "Provider finished with an error"
+                              (when-let [detail (:native-finish-reason evidence)]
+                                (str ": " detail)))
+                         :provider-finish-error evidence))
+
+                 (:output-truncated? evidence)
+                 (if (or strict? paired-function?)
+                   (throw (reply-truncated-failure options evidence nil))
+                   (let [attempt (try {:value (parse-open)}
+                                      (catch Exception e {:error e}))]
+                     (if (or (:error attempt) (no-field-produced? (:value attempt)))
+                       (throw (reply-truncated-failure options evidence (:error attempt)))
+                       (:value attempt))))
+
+                 (and (or strict? paired-function?)
+                      (or (some? (get-in response [:choices 0 :message :refusal]))
+                          (= "content_filter" (:finish-reason evidence))))
+                 (throw (structured-failure "Provider did not complete the strict response"
+                                            :schema-validation-failed evidence))
+
+                 paired-function?
+                 (parse-paired-function compiled parse-response evidence (:force-tool-choice? options))
+
+                 strict?
+                 (try (structured-output/parse-output compiled raw-response)
+                      (catch Exception error
+                        (throw (structured-failure "Strict response violates the output contract"
+                                                   :schema-validation-failed evidence error))))
+
+                 :else (parse-open))
         parsed (if (and function-calling?
                         (:tool-call-present? evidence)
                         (seq (-> parse-response :choices first :message :tool-calls))

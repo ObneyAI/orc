@@ -3894,6 +3894,7 @@
                     (dbg ":code length:" (count (:code llm-result)))
                     (dbg ":code (full):" (:code llm-result)))
                 _ (dbg "========================================\n")
+                reply-truncated? (= :reply-truncated (:failure-kind llm-result))
                 code (let [raw (or (:code llm-result) (get-in llm-result [:outputs :code]))]
                        (cond
                          (string? raw)
@@ -3939,12 +3940,14 @@
                 {:status :running :researcher-frontier-conflict? true}
 
                 (str/blank? code)
-                (if-let [terminal-error (or (:error llm-result)
-                                            (when checkpointed?
-                                              (some-> (:throwable provider-call)
-                                                      str))
-                                            (when-not recursive-mode?
-                                              "LLM did not generate code"))]
+                (if-let [terminal-error (if reply-truncated?
+                                          (when-not recursive-mode? (:error llm-result))
+                                          (or (:error llm-result)
+                                              (when checkpointed?
+                                                (some-> (:throwable provider-call)
+                                                        str))
+                                              (when-not recursive-mode?
+                                                "LLM did not generate code")))]
                   (if-let [timeout-kind (:timeout-kind llm-result)]
                     (retry-result iteration history timeout-kind terminal-error
                                   attempt-start-ms)
@@ -3978,7 +3981,9 @@
                                             :provider-usage (logic/normalize-usage (:usage llm-result))
                                             :result nil
                                             :stdout nil
-                                            :error "LLM did not generate code"
+                                            :error (if reply-truncated?
+                                                     (:error llm-result)
+                                                     "LLM did not generate code")
                                             :vars-created []})]
                     (or (checkpoint-result (inc iteration) next-history
                                            attempt-start-ms)
