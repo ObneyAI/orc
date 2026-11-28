@@ -609,6 +609,27 @@
         finish-reason (or (:finish-reason choice) (:finish_reason choice))]
     (= "error" (diagnostic-string finish-reason))))
 
+(defn- provider-observations
+  "Allowlisted normalized provider observations, separate from authored outputs.
+   Copy by presence; never decode opaque details or infer absent evidence."
+  [provider response]
+  (cond-> (merge {:provider (provider-name provider)}
+                (select-keys response [:model :usage]))
+    (contains? response :id) (assoc :response-id (:id response))
+    (contains? response :choices)
+    (assoc :choices
+           (mapv (fn [choice]
+                   (merge (select-keys choice [:index :finish-reason])
+                          (select-keys (:message choice)
+                                       [:reasoning-content :reasoning-details :refusal])))
+                 (:choices response)))))
+
+(defn- structured-failure [message failure-kind evidence & [cause]]
+  (ex-info message
+           {:failure-kind failure-kind
+            :provider-evidence evidence}
+           cause))
+
 (defn- reasoning-token-count [usage]
   (let [details (or (:completion-tokens-details usage) (:completion_tokens_details usage))]
     (or (:reasoning-tokens details) (:reasoning_tokens details))))
@@ -635,27 +656,6 @@
 
 (defn- no-field-produced? [parsed]
   (or (nil? parsed) (not (map? parsed)) (every? nil? (vals parsed))))
-
-(defn- provider-observations
-  "Allowlisted normalized provider observations, separate from authored outputs.
-   Copy by presence; never decode opaque details or infer absent evidence."
-  [provider response]
-  (cond-> (merge {:provider (provider-name provider)}
-                (select-keys response [:model :usage]))
-    (contains? response :id) (assoc :response-id (:id response))
-    (contains? response :choices)
-    (assoc :choices
-           (mapv (fn [choice]
-                   (merge (select-keys choice [:index :finish-reason])
-                          (select-keys (:message choice)
-                                       [:reasoning-content :reasoning-details :refusal])))
-                 (:choices response)))))
-
-(defn- structured-failure [message failure-kind evidence & [cause]]
-  (ex-info message
-           {:failure-kind failure-kind
-            :provider-evidence evidence}
-           cause))
 
 (defn- provider-not-configured?
   "True when the router refused the call because no configuration is registered
