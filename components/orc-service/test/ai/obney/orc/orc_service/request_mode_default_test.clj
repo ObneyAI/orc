@@ -6,13 +6,9 @@
             [clojure.string :as str]
             [cheshire.core :as json]
             [hato.client :as http]
-            [ai.obney.orc.llm.core :as llm-core]
             [ai.obney.orc.llm.interface :as llm]
             [ai.obney.orc.orc-service.core.logic :as logic]
             [ai.obney.orc.orc-service.core.todo-processors :as processors]))
-
-(clojure.test/use-fixtures :each
-  (fn [run] (binding [llm-core/*strict-by-default?* true] (run))))
 
 (def provider :request-mode-service-test)
 

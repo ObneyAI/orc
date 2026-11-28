@@ -1189,8 +1189,8 @@
 
 (def ^:dynamic *strict-by-default?*
   "Whether a request that names no mode uses strict mode when it can. ADR 0010
-   makes this true; tests bind it to exercise the default."
-  false)
+   makes this true."
+  true)
 
 (defn- caller-default-mode
   "The mode a caller used before strict mode became the default, for requests

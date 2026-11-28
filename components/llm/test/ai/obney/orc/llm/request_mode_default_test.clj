@@ -7,11 +7,8 @@
             [cheshire.core :as json]
             [hato.client :as http]
             [litellm.router :as router]
-            [ai.obney.orc.llm.core :as core]
             [ai.obney.orc.llm.interface :as llm]))
 
-(clojure.test/use-fixtures :each
-  (fn [run] (binding [core/*strict-by-default?* true] (run))))
 
 (def spec {:instructions "Answer." :inputs [] :outputs [{:name :answer :spec :string}]})
 
