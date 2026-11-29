@@ -59,7 +59,7 @@
           (is (= 1 (lib/get-revision fresh (first ids))))))
       (testing "each tenant has its own"
         (let [other (assoc ctx :tenant-id (random-uuid))]
-          (is (= :cognitect.anomalies/not-found (category (lib/get-ontology other oid))))
+          (is (nil? (lib/get-ontology other oid)) "another tenant does not see it")
           (is (some? (learning-id other))))))))
 
 (deftest targets-are-distinguished-by-class-and-qualified-by-granularity
@@ -142,3 +142,17 @@
       (let [other-write (grain/prepare ctx [[:create-concept {:ontology-id other :uri "urn:y" :label "y" :description "y"}]])]
         (is (ok? (learn! ctx [(create-op oid (target :tree-class "t10"))])))
         (is (ok? (commit! ctx other-write)) "nor does a learning write block one")))))
+
+(deftest a-tree-is-an-instance-of-at-most-one-tree-class
+  (with-ctx [ctx]
+    (let [oid (learning-id ctx)
+          uri ontology/learning-target-uri
+          instance-of ontology/instance-of-property]
+      (is (ok? (learn! ctx (mapv #(create-op oid %) [(target :tree-fingerprint "f1") (target :tree-fingerprint "f2")
+                                                     (target :tree-class "t1") (target :tree-class "t2")]))))
+      (is (ok? (learn! ctx [(link-op oid (uri :tree-fingerprint "f1") instance-of (uri :tree-class "t1"))])))
+      (is (some? (category (learn! ctx [(link-op oid (uri :tree-fingerprint "f1") instance-of (uri :tree-class "t2"))])))
+          "a second tree class")
+      (is (some? (category (learn! ctx [(link-op oid (uri :tree-class "t1") instance-of (uri :tree-class "t2"))])))
+          "only a tree is an instance of a tree class")
+      (is (some? (lib/get-concept-by-uri ctx oid (uri :tree-fingerprint "f2"))) "a tree not yet classified is allowed"))))

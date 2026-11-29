@@ -19,6 +19,7 @@
             [ai.obney.ontology.core.graph :as graph]
             [ai.obney.orc.integrations.interface :as integrations]
             [ai.obney.orc.ontology.core.commands :as commands]
+            [ai.obney.orc.ontology.core.learning-ontology :as learning-ontology]
             [ai.obney.orc.ontology.core.logic :as logic]
             [ai.obney.orc.orc-service.interface :as names]
             [ai.obney.orc.ontology.core.queries :as queries]
@@ -1201,3 +1202,54 @@
  :ontology
  {'ai.obney.orc.ontology.core.field-analyzer/extract-field-metadata #'logic/extract-field-metadata
   'ai.obney.orc.ontology.core.field-analyzer/filter-embeddable-fields #'logic/filter-embeddable-fields})
+
+(defn learning-ontology!
+  "Return `{:ontology-id uuid}` of the tenant's learning ontology, creating it with
+   its whole schema in one append the first time. Idempotent and race-safe: callers
+   racing on a new tenant create exactly one ontology. Any other failure is returned
+   as the anomaly."
+  [ctx]
+  (commands/learning-ontology! ctx))
+
+(defn learning-target-uri
+  "The identity of a description target: the granularity name, a colon and the
+   identifier, so one identifier at two granularities is two targets."
+  [granularity id]
+  (logic/learning-target-uri granularity id))
+
+(defn learning-target-class
+  "The learning ontology class of the description targets at a granularity:
+   :node-type, :node-instance, :tree-fingerprint, :tree-class or :behavioral-subtree."
+  [granularity]
+  (logic/learning-target-class granularity))
+
+(def learning-claim-class
+  "The learning ontology class of a description claim."
+  learning-ontology/learning-claim-class)
+
+(def learning-domain-family-class
+  "The learning ontology class of a domain family, a kind of tree class."
+  learning-ontology/learning-domain-family-class)
+
+(def description-claim-property
+  "The general relationship from a description target to its claims of every kind."
+  learning-ontology/description-claim-property)
+
+(defn claim-property
+  "The relationship linking a claim of a kind to its target. Kinds are :capability,
+   :strength, :weakness, :guard and :representative-use; each refines
+   `description-claim-property`."
+  [kind]
+  (logic/claim-property kind))
+
+(def composes-into-property
+  "The relationship from a behavioral subtree to a tree class it composes into."
+  learning-ontology/composes-into-property)
+
+(def composed-of-property
+  "The relationship from a tree class to a behavioral subtree composed into it."
+  learning-ontology/composed-of-property)
+
+(def instance-of-property
+  "The relationship from a tree fingerprint to its tree class."
+  learning-ontology/instance-of-property)
