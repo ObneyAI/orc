@@ -59,3 +59,25 @@
                                             false)]
     (is (= :success (:status result)) (pr-str result))
     (is (= value (get-in result [:outputs :entry])))))
+
+(def keyword-blackboard
+  {:question {:key :question :schema :string :value "q" :version 1}
+   :reads {:key :reads :schema [:vector :keyword] :value nil :version 0}})
+
+(deftest a-keyword-list-field-with-no-mode-is-strict-and-stored-as-keywords
+  (register!)
+  (let [requests (atom [])
+        result (with-redefs [http/post (fn [_ request]
+                                         (swap! requests conj (json/parse-string (:body request) true))
+                                         (future {:status 200
+                                                  :body {:id "r" :model "controlled/resolved"
+                                                         :usage {:prompt_tokens 1 :completion_tokens 1 :total_tokens 2}
+                                                         :choices [{:finish_reason "stop"
+                                                                    :message {:role "assistant"
+                                                                              :content "{\"reads\":[\"read\",\"write\"]}"}}]}}))]
+                 (processors/execute-ai {:type :llm :name "step" :instruction "List" :reads [:question]
+                                         :writes [:reads] :model "controlled/model"}
+                                        keyword-blackboard provider :options {:max-retries 0}))]
+    (is (some? (:response_format (first @requests))))
+    (is (= :success (:status result)) (pr-str result))
+    (is (= [:read :write] (get-in result [:outputs :reads])))))

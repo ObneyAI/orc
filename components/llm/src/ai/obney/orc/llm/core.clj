@@ -148,8 +148,76 @@
            (m/schema-walker
             (fn [s] (if (= :map (m/type s)) (m/-update-properties s assoc :closed true) s))))))
 
+(def ^:private plain-base-types
+  {'int? :int 'pos-int? :int 'nat-int? :int 'neg-int? :int 'integer? :int
+   'string? :string 'boolean? :boolean 'double? :double 'float? :double 'number? :double
+   'keyword? :string 'uuid? :string
+   :keyword :string :qualified-keyword :string :simple-keyword :string :uuid :string
+   :re :string})
+
+(def ^:private wire-property-keys
+  {:string #{:description :min :max} :int #{:description :min :max}
+   :double #{:description :min :max} :vector #{:description :min :max}
+   :map-of #{:description :min :max} :map #{:description :closed}
+   :multi #{:description :dispatch}
+   :enum #{:description :descriptions :ordered-bands}})
+
+(defn- wire-properties [schema-type props]
+  (select-keys props (get wire-property-keys schema-type #{:description})))
+
+(defn- plain-node
+  "One schema node, children already converted, rewritten to its plain JSON
+   form. A shape with no exact plain form (`:fn`, `:tuple`, anything unknown)
+   is returned as declared so the strict compiler still refuses it."
+  [schema]
+  (let [schema-type (m/type schema)
+        props (m/properties schema)
+        children (m/children schema)
+        retype (fn [form-type]
+                 (let [kept (wire-properties form-type props)]
+                   (m/schema (if (seq kept) [form-type kept] form-type))))]
+    (cond
+      (contains? plain-base-types schema-type) (retype (get plain-base-types schema-type))
+      (contains? #{:set :sequential} schema-type)
+      (let [kept (wire-properties :vector props)]
+        (m/schema (if (seq kept)
+                    [:vector kept (m/form (first children))]
+                    [:vector (m/form (first children))])))
+      (= :and schema-type)
+      (let [base (first children)
+            described (select-keys props [:description])]
+        (if (and (seq described) (not (:description (m/properties base))))
+          (m/-update-properties base merge described)
+          base))
+      (= :map schema-type)
+      (m/schema (into (if (seq (wire-properties :map props)) [:map (wire-properties :map props)] [:map])
+                      (for [[k entry child] children]
+                        (let [kept (select-keys entry [:optional :description])]
+                          (if (seq kept) [k kept (m/form child)] [k (m/form child)])))))
+      (contains? wire-property-keys schema-type)
+      (let [kept (wire-properties schema-type props)]
+        (if (= kept props)
+          schema
+          (m/-update-properties schema (constantly (not-empty kept)))))
+      :else schema)))
+
+(defn plain-json-reply-form
+  "A reply-contract schema with every type that has a plain JSON form replaced
+   by it: keywords and UUIDs as text, sets and sequences as lists, and a
+   constrained value as its base type, dropping only the schema properties the
+   strict compiler cannot take. Declared checks are not lost: the reply is
+   still decoded and validated against the declared schema on arrival. Accepts
+   a schema form or object and returns a form."
+  [schema]
+  (m/form (m/walk (m/schema schema)
+                  (m/schema-walker plain-node))))
+
 (defn- close-field-spec [field]
   (cond-> field (some? (:spec field)) (update :spec close-reply-maps)))
+
+(defn- wire-contract-field [field]
+  (cond-> (close-field-spec field)
+    (some? (:spec field)) (update :spec plain-json-reply-form)))
 
 (defn- wire-output
   "A flattened top-level output field, as it will be offered to the
@@ -787,7 +855,7 @@
                               (let [description (:orc/strict-description field)]
                                 (cond-> (dissoc field :description :orc/strict-description)
                                   (some? description) (assoc :description description)))
-                              field)) (mapv close-field-spec fields)))))
+                              field)) (mapv wire-contract-field fields)))))
           (:orc/output-groups spec))
          (catch Exception error
            (throw (structured-failure
