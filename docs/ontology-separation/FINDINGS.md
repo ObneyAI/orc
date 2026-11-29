@@ -477,3 +477,28 @@ Merged after slice 28's round 2: the lib suite passes (356 tests) and the ledger
 
    `collect-current-descriptions` (the ColBERT rebuild's enumeration of every target) stays on the read model until the slice that replaces that rebuild.
 
+## Slice 28 merged
+
+1. **One source.** Every read of a current description, the claims, the retired claims or the enforcing claims, including the consolidation processors, evidence resolution, `claims-for-inference` and the retrieval penalty, reads the learning ontology. History and the claim-set version read ORC's decision events.
+   - A guard test (`learning_single_source_test`) fails if any source outside `read_models.clj` reads them from the description read model. A reverted retrieval-penalty site made it fail.
+   - `collect-current-descriptions`, the ColBERT rebuild's enumeration, still projects the read model until that rebuild is replaced. It does not use the guarded readers.
+2. **Placement.** The effectful learning readers live in `read_models.clj`; the pure mapping, `enforcing-claims` and `assemble-body` stay in `logic.clj`.
+3. **Inspection.**
+   - The gate matches the baseline exactly: wide 7 failures, port 25, oracle and goldens 246 of 246, the focused run 563 of 563, all namespaces load, and lint, the lint rule test, poly check and the pinned spec check are clean.
+   - All 4 mutants were killed: a reader still reading the read model, the enforcing order changed, retired claims leaking into the claims, and the current body from the wrong field.
+4. **The agent reported its own vacuous first parity check honestly.** Appends had been silently failing, so both sides were empty and "equal". It fixed the check and showed it is not vacuous.
+
+## Lib slice 13b merged
+
+1. **Design.** `IndexStore/append-changes!`. Each catch-up's changes go to a change file in the current generation, followed by an atomic pointer move. The pointer names the generation, the change count, the entries changed and the base size.
+   - Changes fold into a new generation at 50 change files, or when the changes outnumber the snapshot. The newest two generations are kept.
+   - Each store instance caches the snapshot and reads only change files that are new to it.
+   - `catch-up!` recomputes only the touched concepts, each read on its own. It rebuilds the whole ontology on the first catch-up, on a class, predicate or schema change, or when the changes touch more than a quarter of the index (at least 100 concepts).
+2. **Round 2.** The first version rebuilt above a fixed 100 touched concepts, so a 101-concept catch-up on a 40k index rewrote everything. The limit is now relative to the index size, and a red-first test covers it: 150 of 3000 appends.
+3. **Inspection.**
+   - The lib suite passes (372 tests), and so does the companion's.
+   - All 8 mutants were killed: a fold dropping entries, a stale cache, no removals, a class change not treated as whole, an empty change not recorded, vectors never reused, a backwards checkpoint, and the fixed limit restored.
+   - In a real two-OS-process run on SQLite, each change was applied once (30 and 31, plus the ontology's creation), each text was embedded once, and 60 of 60 concepts were indexed.
+4. **Host guidance.** A store instance holds its cache, so a host should create one `directory-index-store` per process and reuse it. A store made per request still works, but it reads the snapshot and every change file each time.
+5. **Mutant not run: the pointer moved before its change file is written.** A live reader retries through the gap, so only a crash between the two moves would show it. The code writes the change file first.
+
