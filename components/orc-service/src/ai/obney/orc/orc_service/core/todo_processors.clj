@@ -1611,7 +1611,9 @@
                                 (throw (ex-info "Historical model request receipts have an ambiguous attempt gap"
                                                 {:failure-kind :model-plan-incompatible
                                                  :reason :historical-operation-ambiguous})))]
-                        (if (and (or (< attempt max-retries) replay-next?)
+                        (if (and (or (and (< attempt max-retries)
+                                          (not (logic/permanent-transport-failure? outcome)))
+                                     replay-next?)
                                  (= :transport-failure (:failure-kind outcome)))
                           (do
                             (when (pos? (long (or (get-in candidate [:options :retry-delay-ms]) 0)))
@@ -2671,7 +2673,9 @@
                    :duration-ms (- (System/currentTimeMillis) start-time) :usage total-usage}
             admission-failure-kind (assoc :failure-kind admission-failure-kind))
 
-          (and error (not @output-exposed?) (not (contains? logic/non-retryable-failure-kinds failure-kind)) (< attempt max-retries))
+          (and error (not @output-exposed?) (not (contains? logic/non-retryable-failure-kinds failure-kind))
+               (not (logic/permanent-transport-failure? {:failure-kind failure-kind :provider-evidence provider-evidence}))
+               (< attempt max-retries))
           (let [backoff (backoff-for attempt)
                 remaining (logic/remaining-ms deadline-ms)]
             (if (and remaining (<= remaining backoff))

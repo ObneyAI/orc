@@ -840,6 +840,15 @@
       (and (integer? http-status) (<= 500 http-status 599))
       false))))
 
+(defn permanent-transport-failure?
+  "True when `outcome` is a transport failure whose transport evidence is not a
+   temporary failure: an invalid request, failed authentication or permission,
+   an unknown model or endpoint, an exhausted quota or a content filter. Another
+   attempt at the same request cannot succeed, so a retry loop ends the call."
+  [{:keys [failure-kind provider-evidence]}]
+  (and (= :transport-failure failure-kind)
+       (not (temporary-transport? (:transport provider-evidence)))))
+
 (defn admission
   "Classify the actual final candidate completion, never error prose."
   [policy completion]
@@ -14093,7 +14102,9 @@
      retry-config - {:max-attempts n :backoff-ms [100 500 2000]}
      node - (optional) the node map, for retry-attempt observability
 
-   Returns the result of execute-fn, retrying on failure up to max-attempts."
+   Returns the result of execute-fn, retrying on failure up to max-attempts.
+   A permanent transport failure (see `permanent-transport-failure?`) ends the
+   call on its first attempt."
   ([execute-fn retry-config]
    (execute-with-retry execute-fn retry-config nil))
   ([execute-fn retry-config node]
@@ -14102,6 +14113,7 @@
        (let [result (execute-fn)]
          (if (or (contains? #{:success :timeout :blocked} (:status result))
                  (false? (:retryable? result))
+                 (permanent-transport-failure? result)
                  (>= (inc attempt) max-attempts))
            result
            (do
