@@ -389,7 +389,8 @@
         (let [e (predict-failure #(llm/predict provider route-spec {:request "x"}))]
           (is (= :transport-failure (:failure-kind (ex-data e))))
           (is (= (cond-> {:provider "decision-test-status-boundary"}
-                   valid? (assoc :transport {:http-status status}))
+                   valid? (assoc :transport {:type ({429 :litellm/rate-limit} status :litellm/provider-error)
+                                             :http-status status}))
                  (:provider-evidence (ex-data e))))
           (is (= (str "Decision transport failed" (when valid? (str " (HTTP " status ")")))
                  (ex-message e)))

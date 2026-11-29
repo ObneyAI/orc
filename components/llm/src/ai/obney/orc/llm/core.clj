@@ -8,6 +8,7 @@
             [clojure.data.json :as json]
             [clojure.string :as str]
             [hato.client :as http]
+            [litellm.errors :as litellm-errors]
             [litellm.router :as router]
             [litellm.streaming :as streaming]
             [ai.obney.orc.llm.core.partial-json :as partial-json]
@@ -1306,13 +1307,40 @@
       (and (some? in) (some? out)) (assoc :total_tokens (+ in out))
       (some? cost) (assoc :cost cost))))
 
-(defn- decision-call-failure [base-evidence ^Throwable e]
+(defn- status-transport-type
+  "The failure type litellm gives an HTTP status on a chat call. Only the status
+   and the body (for the quota reading of a 429) are passed in; the error's
+   message, provider and cause are not read."
+  [status body]
+  (let [type (:type (ex-data (litellm-errors/http-status->error
+                              status "decision-transport" "decision-transport" :body body)))]
+    (when (transport-error-types type) type)))
+
+(defn- caused-by-io-exception?
+  "True when an IOException appears anywhere in the cause chain. Cycle guarded."
+  [^Throwable throwable]
+  (loop [e throwable seen #{}]
+    (cond
+      (or (nil? e) (contains? seen e)) false
+      (instance? java.io.IOException e) true
+      :else (recur (.getCause e) (conj seen e)))))
+
+(defn- decision-call-failure
+  "A decision transport failure with the same typed evidence a chat call's has:
+   an explicit litellm type, else a deadline, else the type of the HTTP status,
+   else a connection error for an IOException in the cause chain, else untyped.
+   No exception text, body or cause is carried."
+  [base-evidence ^Throwable e]
   (let [data (ex-data e)
         raw-status (or (:http-status data) (:status data))
         status (when (and (integer? raw-status) (<= 100 raw-status 599)) raw-status)
+        type (cond
+               (transport-error-types (:type data)) (:type data)
+               (and (nil? (:type data)) (transport-timeout? e)) :litellm/timeout
+               status (status-transport-type status (:body data))
+               (caused-by-io-exception? e) :litellm/connection-error)
         transport (cond-> {}
-                    (transport-error-types (:type data)) (assoc :type (:type data))
-                    (and (nil? (:type data)) (transport-timeout? e)) (assoc :type :litellm/timeout)
+                    type (assoc :type type)
                     status (assoc :http-status status))]
     (structured-failure
      (str "Decision transport failed" (when status (str " (HTTP " status ")")))
