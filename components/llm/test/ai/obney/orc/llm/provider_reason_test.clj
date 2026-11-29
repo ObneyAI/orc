@@ -30,6 +30,7 @@
     (is (= :transport-failure (:failure-kind data)))
     (is (str/includes? (ex-message failure) "too many parameters with union types"))
     (is (str/includes? (ex-message failure) ":output-mode :marker"))
+    (is (str/includes? (ex-message failure) "(limit: 16 parameters with unions). To proceed,"))
     (is (str/includes? (get-in data [:provider-evidence :transport :provider-error :upstream-message])
                        "too many parameters with union types"))
     (let [evidence (pr-str (:provider-evidence data))]

@@ -886,7 +886,8 @@
       (let [{:keys [type http-status provider-error] :as transport} (transport-evidence e)
             strict-hint? (and (= :json-schema request-mode)
                               (contains? strict-mode-hint-types type))
-            reason (or (:upstream-message provider-error) (:message provider-error))
+            reason (some-> (or (:upstream-message provider-error) (:message provider-error))
+                           (str/replace #"[\s.]+$" ""))
             routing-filter? (and reason (= "Filter by Parameters" (:failed-routing-step provider-error)))]
         (structured-failure
          (str "LLM provider call failed"
