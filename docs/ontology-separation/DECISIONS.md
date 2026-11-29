@@ -529,3 +529,21 @@ Two adversarial reviews of the consolidated plan, checked against the code, refi
 - **D7.** Static vocabulary initialisation is deleted with the tree-profile system, not moved to the lib.
 
 - **Behaviour preservation for Living Descriptions.** Moving descriptions into the learning ontology keeps today's behaviour exactly, including the edge cases the slice-21 oracle froze. One such edge case: a whole body written to a claim-backed target stands until the next claim decision re-assembles the description.
+
+## Open questions for the end-of-arc grill
+
+- **G6 export encodings (slice 14).** Today's export writes only a concept's label, alt labels, entity type and a `:definition` key that concepts do not have. It drops `:description` and `:attributes`, and it tags every label `@en`.
+  - The lib's concepts and ontologies have no fields yet for:
+    - language-tagged labels and comments
+    - see-also and is-defined-by annotations
+    - header fields beyond name, description, scope and base URI (version, licence, creator)
+    - custom prefixes
+  - Slice 14 must pick how each is held and encoded. Proposals, each a general RDF choice:
+    - **Description:** `skos:definition` as a plain literal.
+    - **Scalar attributes:** one statement each under the ontology's base IRI, as an XSD-typed literal.
+    - **Nested or collection attributes:** an `rdf:JSON` literal.
+    - **Language tags:** a concept may hold `{lang text}` labels. Plain strings are exported untagged, with no `@en` default.
+    - **Annotations and the header:** first-class optional fields, exported with their standard RDFS, OWL or Dublin Core predicates.
+    - **Custom prefixes:** an ontology-level prefix map used to expand compact IRIs. N-Triples itself has no prefixes.
+  - The round trip is: export, then `import-rdf!` into a fresh ontology, then export again; the two exports are identical and the concepts are equal.
+
