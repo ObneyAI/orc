@@ -48,6 +48,8 @@ values. Function-call replies do not stream yet.
   keywords and UUIDs as text, sets and sequences as lists, and a constrained value as its base type, with the full
   declared schema checked after conversion. Only a custom function check or a fixed-position tuple keeps a request in
   marker mode.
+- An author who wants a reply map to tolerate extra keys marks it `{:closed false}`. The request still asks for
+  exactly its declared keys, and the reply's extra keys reach the consumer, which judges each item itself.
 - A marker-mode reply that carries a key its reply contract does not declare is a contract miss and goes through the
   normal repair attempt.
 - A run whose model plan was recorded in marker mode resumes in marker mode.

@@ -600,8 +600,11 @@ contract LeafExecutor {
 
     @invariant ReplyMapsAdmitOnlyDeclaredKeys
         -- Every map in a model's reply contract admits exactly its declared
-        -- keys, in every request mode, whether or not the author marked it
-        -- closed. A reply carrying an undeclared key is a contract miss.
+        -- keys, in every request mode, unless the author explicitly marks it
+        -- open (closed false). A reply carrying an undeclared key in any other
+        -- map is a contract miss. An explicitly open map admits extra keys on
+        -- arrival so that its consumer can judge each item; the request still
+        -- asks for exactly its declared keys.
         -- Values from tools, code, a researcher's own code writes and
         -- application inputs are validated against the author's schema as
         -- declared.
