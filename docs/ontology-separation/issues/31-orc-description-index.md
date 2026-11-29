@@ -36,6 +36,11 @@ The description corpus becomes a lib index over the derived description field, o
     - `:document-id` in the old format
     - `:document-metadata {:granularity :target-id :confidence :last-update}`, with granularity routed by the body's `:scope`
   - **The pipeline after recall is unchanged.**
+  - **Metadata parity: the LLM reranker's prompt includes each candidate's `:document-metadata`.**
+    - `:confidence` is the average confidence of the body's strengths.
+    - `:last-update` is `(str recorded-at)` of the description's last history entry.
+    - A claim-backed target carries that time as the `:description-updated-at` attribute.
+    - A wholesale target carries none today, so ORC's learning representation must carry it for wholesale targets too, from the last history entry's `:recorded-at`. Check this against the replay-parity and read-path tests.
   - **Proof.**
     - A parity test runs the old ColBERT index and the new lib index, both real, over the same descriptions and queries: rows, order, scores and content must be identical.
     - The goldens' search stub moves to the new recall seam and records the same `k` values.
