@@ -775,3 +775,33 @@ Merged after slice 28's round 2: the lib suite passes (356 tests) and the ledger
    - One finding was mine: Grain records a `:grain/tx` for an empty command, so "the second mint appends nothing" counts domain events only.
 5. **For slice 33.** In a tenant not yet replayed, a mint of a family it minted before emits again, because the fence is now the learning ontology. The cutover's replay must come first, and it must be idempotent over a repeated mint.
 6. **Process.** The agent did not watch the main test red, and one of its edits briefly duplicated a file; it reverted that and redid the edit.
+
+## Main merged (PRs 50–60: the service-component restructure, strict replies, temporary-failure retries)
+
+1. **Why.** Main moved on by 78 commits after the arc's base (`b881031a6`):
+   - Add-on components no longer link ORC bricks in `:deps`, enforced by the new package-disjointness lint.
+   - ColBERT's capabilities are declared as data.
+   - Strict JSON-schema replies are the default, reply maps are closed, and reply values travel as plain JSON.
+   - Only temporary provider failures are retried, and the agent-browser brick is retired.
+
+   The ontology library repository did not change.
+2. **Conflicts (5), resolved so that both sides' decisions hold:**
+   - **ontology-service `deps.edn`:** main's add-on layout. The engine bricks are in the test alias. The library stays in `:deps`, since the lint counts only ORC bricks, and the ColBERT companion is in the test alias. The lint passes.
+   - **orc-service `logic.clj` and `dsl_roundtrip_test`:** both retired researcher fields go, `:context` (D5) and `:browser-tools` (main).
+   - **`scripts/lint.sh`:** both new lints run.
+   - **`specs/COVERAGE.md`:** the arc's wording with main's counts.
+3. **The new baseline**, measured on main itself first:
+   - Main's run of the wide namespaces it shares with the arc (90) and of the port list (8) has 0 failures. The 7 and 25 failures the arc inherited are fixed on main.
+   - After the merge, every measure is clean:
+
+     | Measure | Result |
+     |---|---|
+     | Wide (97 namespaces) | 0 failures |
+     | Port | 0 failures |
+     | Oracle and goldens | 246 |
+     | Learning runner | 138 tests, 0 failures |
+     | Lint, poly, load | clean |
+     | Spec | 12 files: 0 errors, 35 warnings, 109 info (agent-browser's spec retired with its brick) |
+4. **Main's 67 changed test namespaces:** 1 failure, in `unfinished_node_trace_test` `a-cut-off-node-reports-the-budget-left-at-the-cut-off`.
+   - It asserts that a starting allowance is strictly greater than the budget remaining, in milliseconds. Under load both read 59998.
+   - The test passes alone, on main and on the merge, 4 of 4 each. It is a timing race in main's test, not a merge regression, and the arc does not touch trace code.
