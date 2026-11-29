@@ -16,6 +16,10 @@ _Avoid_: serializable value, plain data
 How a model leaf asks for its structured answer: strict mode (a JSON schema the provider enforces), function mode (a single structured function call) or marker mode (field markers in the prompt, parsed from text).
 _Avoid_: transport, protocol
 
+**Reply contract**:
+The fields a model must return for one request, with their types and meanings. Every map in a reply contract admits exactly its listed keys, whether or not its schema is marked closed.
+_Avoid_: output schema, response format
+
 **Input field**:
 A field of a model leaf's declared input contract. It remains an input field when a particular request does not carry it.
 _Avoid_: argument, parameter

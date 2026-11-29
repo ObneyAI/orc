@@ -587,13 +587,34 @@ contract LeafExecutor {
 
     @invariant RequestModeFollowsCapability
         -- A model leaf or researcher request that names no request mode uses
-        -- strict mode when its provider supports strict structured output and
-        -- its declared contract compiles within that provider's limits, and
-        -- marker mode otherwise. The mode is chosen before the request is sent
-        -- and recorded with it; a failed request is never retried in another
-        -- mode. An explicitly configured request mode always applies. The
-        -- request's instructions describe field values and never prescribe a
-        -- framing that contradicts its request mode.
+        -- strict mode when its provider is OpenRouter and its declared reply
+        -- contract compiles to a strict schema, and marker mode otherwise. A
+        -- caller that streams the reply uses the same mode a non-streaming
+        -- caller would. The mode is chosen before the request is sent and
+        -- recorded with it; a failed request is never retried in another mode.
+        -- An endpoint that refuses a strict request fails visibly, naming the
+        -- explicit marker setting as the remedy. An explicitly configured
+        -- request mode always applies. The request's instructions describe
+        -- field values and never prescribe a framing that contradicts its
+        -- request mode.
+
+    @invariant ReplyMapsAdmitOnlyDeclaredKeys
+        -- Every map in a model's reply contract admits exactly its declared
+        -- keys, in every request mode, whether or not the author marked it
+        -- closed. A reply carrying an undeclared key is a contract miss.
+        -- Values from tools, code, a researcher's own code writes and
+        -- application inputs are validated against the author's schema as
+        -- declared.
+
+    @invariant StreamedReplyFieldsAreStructured
+        -- While a strict or marker reply streams, each field event carries the
+        -- reply's values as they have arrived: text and numbers may be
+        -- unfinished, and a list or map is always a structured value whose item
+        -- in progress carries the fields it has so far, never a fragment of raw
+        -- text. The raw stream carries exactly the text the model sent. The
+        -- final answer is validated against the whole reply contract when the
+        -- reply ends. A function-call reply is not streamed; its caller
+        -- receives the final answer only.
 
     @invariant LengthTruncatedRepliesAreExplained
         -- A reply that ends at the provider's length limit before any declared
@@ -794,8 +815,11 @@ contract WorkflowDefinitionConstruction {
         -- Exporting, rendering as public DSL, evaluating, or importing a
         -- researcher definition preserves every behavior-affecting public
         -- configuration field exactly. Tool contracts, consumer tool gates,
-        -- browser tools, ontology context, and execution options never
-        -- disappear or widen permissions at a serialization boundary.
+        -- ontology context, and execution options never disappear or widen
+        -- permissions at a serialization boundary. A stored definition that
+        -- carries an empty browser tool list still loads; a definition that
+        -- names browser tools is refused when built, directing the author to
+        -- supply a browser as an ordinary tool.
         -- An explicitly positive total-work timeout reaches persisted researcher
         -- configuration and survives fresh and changed builds, public data
         -- export/import and executable source rendering. Omission retains the
