@@ -157,6 +157,15 @@
           "and the failure wrote no description — 'never answered' stays a
            distinct fact from knowledge"))))
 
+(deftest a-provider-stated-refusal-reason-keeps-the-transport-failure-class
+  (let [full (inc @#'logic/reflection-max-retries)]
+    (doseq [error ["LLM provider call failed [invalid-request]: Schemas contains too many parameters with union types (20 parameters with type arrays or anyOf). Reduce the number of nullable or union-typed parameters (limit: 16 parameters with unions). To proceed, use a model that accepts this reply contract, or set :output-mode :marker for this node or provider."
+                   "LLM provider call failed [model-not-found] (HTTP 404): this model has no endpoint that supports the requested parameters (No endpoints found that can handle the requested parameters). To proceed, use a model that accepts this reply contract, or set :output-mode :marker for this node or provider."]]
+      (is (= {:reason :retries-exhausted :attempts full}
+             (logic/classify-reflection-failure
+              {:status :failure :failure-kind :transport-failure :error error}))
+          "the reason text added to the message does not move the class"))))
+
 (deftest structured-failure-kinds-classify-exactly
   (let [c logic/classify-reflection-failure
         full (inc @#'logic/reflection-max-retries)]

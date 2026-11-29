@@ -828,38 +828,78 @@
               (instance? java.util.concurrent.TimeoutException e)) true
           :else (recur (.getCause ^Throwable e) (conj seen e)))))))
 
+(def ^:private provider-error-keys
+  [:message :failed-routing-step :provider-name :upstream-message])
+
+(def ^:private provider-error-string-cap 500)
+
+(defn- provider-error-evidence
+  "The provider's stated reason for a refusal, from the sanitized
+   :provider-error map the provider layer attaches: only its four reason keys,
+   strings capped. The raw response body is never read."
+  [data]
+  (let [reason (:provider-error data)]
+    (when (map? reason)
+      (not-empty
+       (reduce (fn [acc k]
+                 (let [v (get reason k)]
+                   (if (and (string? v) (not (str/blank? v)))
+                     (assoc acc k (subs v 0 (min (count v) provider-error-string-cap)))
+                     acc)))
+               {}
+               provider-error-keys)))))
+
 (defn- transport-evidence [^Exception e]
-  (let [{:keys [type http-status]} (ex-data e)]
+  (let [data (ex-data e)
+        {:keys [type]} data
+        http-status (or (:http-status data) (get-in data [:context :http-status]))
+        provider-error (provider-error-evidence data)]
     (not-empty
      (cond-> {}
        (contains? transport-error-types type) (assoc :type type)
        (and (nil? type) (transport-timeout? e)) (assoc :type :litellm/timeout)
        (and (integer? http-status) (<= 100 http-status 599))
-       (assoc :http-status http-status)))))
+       (assoc :http-status http-status)
+       provider-error (assoc :provider-error provider-error)))))
 
 (def ^:private strict-mode-hint-types
   #{:litellm/model-not-found :litellm/invalid-request})
 
+(def ^:private marker-remedy
+  "use a model that accepts this reply contract, or set :output-mode :marker for this node or provider.")
+
 (defn- call-failure
   "The failure of one provider invocation. A provider that was never configured
    is its own kind, so a caller can say how to configure one; every other
-   failure of the call is a transport failure. A strict request that the
-   provider layer reports as an unknown model or an invalid request names the
-   marker override, because the pinned provider layer drops the response body
-   that would say which of the two it was."
+   failure of the call is a transport failure. When the provider states why it
+   refused the request, the message carries that reason (its upstream message,
+   else its own), and a strict request adds the remedy: use a model that
+   accepts the reply contract, or set :output-mode :marker. A routing filter
+   that found no endpoint reads as the model having no endpoint that supports
+   the requested parameters. Without a stated reason, a strict request names
+   the marker override as one of two possible causes."
   [provider ^Exception e & [request-mode]]
   (let [evidence {:provider (provider-name provider)}]
     (if (provider-not-configured? e)
       (structured-failure "LLM provider is not configured; register it, or declare a model the runtime can reach"
                           :provider-not-configured evidence)
-      (let [{:keys [type http-status] :as transport} (transport-evidence e)
+      (let [{:keys [type http-status provider-error] :as transport} (transport-evidence e)
             strict-hint? (and (= :json-schema request-mode)
-                              (contains? strict-mode-hint-types type))]
+                              (contains? strict-mode-hint-types type))
+            reason (or (:upstream-message provider-error) (:message provider-error))
+            routing-filter? (and reason (= "Filter by Parameters" (:failed-routing-step provider-error)))]
         (structured-failure
          (str "LLM provider call failed"
               (when type (str " [" (name type) "]"))
               (when http-status (str " (HTTP " http-status ")"))
-              (when strict-hint?
+              (cond
+                reason
+                (str ": "
+                     (if routing-filter?
+                       (str "this model has no endpoint that supports the requested parameters (" reason ")")
+                       reason)
+                     (when strict-hint? (str ". To proceed, " marker-remedy)))
+                strict-hint?
                 (str " in strict mode. If this model has no provider endpoint that supports strict structured"
                      " replies, or the provider rejects this output contract, set :output-mode :marker"
                      " for this node or provider.")))

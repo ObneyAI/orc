@@ -205,6 +205,17 @@
    :model-plan-incompatible
    :undecided])
 
+(def provider-error-reason
+  "The provider's stated reason for refusing a request: a non-empty map of
+   capped strings, never a payload, header, credential or raw body."
+  [:and
+   [:map {:closed true}
+    [:message {:optional true} [:string {:max 500}]]
+    [:failed-routing-step {:optional true} [:string {:max 500}]]
+    [:provider-name {:optional true} [:string {:max 500}]]
+    [:upstream-message {:optional true} [:string {:max 500}]]]
+   [:fn seq]])
+
 (def provider-transport-evidence
   [:and
    [:map {:closed true}
@@ -217,7 +228,8 @@
       :litellm/server-error :litellm/provider-error
       :litellm/invalid-response :litellm/streaming-error :litellm/content-filter
       :litellm/internal-error :litellm/resource-exhausted]]
-    [:http-status {:optional true} [:int {:min 100 :max 599}]]]
+    [:http-status {:optional true} [:int {:min 100 :max 599}]]
+    [:provider-error {:optional true} provider-error-reason]]
    [:fn seq]])
 
 (def provider-failure-evidence
