@@ -1,6 +1,6 @@
 # Jev through registered ORC providers
 
-The integrated adapter at ORC `1851212396cced2fc4533fda30b824bd4b691390` supports boolean Noul and finite Choice. Recheck provider availability and protocol using [TypeSafe API](https://docs.typesafe.ai/api) and [OpenRouter native integration](https://openrouter.ai/docs/guides/community/jev). Native Score, multilabel policy and unrestricted writing remain separate integrations.
+The integrated adapter at ORC `1851212396cced2fc4533fda30b824bd4b691390` supports boolean Noul, finite Choice and ordered Score bands (`llm-decision` with `:bands-from`). Recheck provider availability and protocol using [TypeSafe API](https://docs.typesafe.ai/api) and [OpenRouter native integration](https://openrouter.ai/docs/guides/community/jev). Multilabel policy and unrestricted writing remain separate integrations.
 
 ## Register and select
 
