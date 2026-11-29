@@ -266,6 +266,12 @@
 
 (def fallback logic/fallback)
 
+(def temporary-transport?
+  "True for a transport failure worth retrying: a rate limit, a timeout, a
+   dropped connection or a server error. Model fallback and step retries share
+   this classification."
+  logic/temporary-transport?)
+
 (def parallel logic/parallel)
 
 (def map-each logic/map-each)

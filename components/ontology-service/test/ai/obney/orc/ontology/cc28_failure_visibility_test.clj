@@ -29,6 +29,9 @@
             [ai.obney.orc.ontology.core.logic :as logic]
             [ai.obney.orc.ontology.core.commands :as commands]
             [clojure.test :refer [deftest is]]
+            [hato.client :as http]
+            [ai.obney.orc.orc-service.interface :as orc]
+            [ai.obney.orc.orc-service.test-helpers :as orc-helpers]
             [ai.obney.orc.llm.interface :as llm]
             [ai.obney.orc.ontology.interface :as ontology]
             [ai.obney.orc.ontology.interface.schemas]
@@ -157,14 +160,78 @@
           "and the failure wrote no description — 'never answered' stays a
            distinct fact from knowledge"))))
 
-(deftest a-provider-stated-refusal-reason-keeps-the-transport-failure-class
+(def ^:private refusal-messages
+  ["LLM provider call failed [invalid-request] (HTTP 400): Schemas contains too many parameters with union types (20 parameters with type arrays or anyOf). Reduce the number of nullable or union-typed parameters (limit: 16 parameters with unions). To proceed, use a model that accepts this reply contract, or set :output-mode :marker for this node or provider."
+   "LLM provider call failed [model-not-found] (HTTP 404): this model has no endpoint that supports the requested parameters (No endpoints found that can handle the requested parameters). To proceed, use a model that accepts this reply contract, or set :output-mode :marker for this node or provider."])
+
+(deftest a-permanent-provider-refusal-is-provider-rejected-with-the-one-attempt-made
+  (doseq [transport [{:type :litellm/invalid-request :http-status 400}
+                     {:type :litellm/model-not-found :http-status 404}
+                     {:type :litellm/authentication-error :http-status 401}
+                     {:type :litellm/authorization-error :http-status 403}
+                     {:type :litellm/quota-exceeded :http-status 429}
+                     {:type :litellm/content-filter}]
+          error refusal-messages]
+    (is (= {:reason :provider-rejected :attempts 1}
+           (logic/classify-reflection-failure
+            {:status :failure :failure-kind :transport-failure :error error
+             :provider-evidence {:transport transport}}))
+        (pr-str transport))))
+
+(deftest the-transport-evidence-decides-never-the-message
   (let [full (inc @#'logic/reflection-max-retries)]
-    (doseq [error ["LLM provider call failed [invalid-request]: Schemas contains too many parameters with union types (20 parameters with type arrays or anyOf). Reduce the number of nullable or union-typed parameters (limit: 16 parameters with unions). To proceed, use a model that accepts this reply contract, or set :output-mode :marker for this node or provider."
-                   "LLM provider call failed [model-not-found] (HTTP 404): this model has no endpoint that supports the requested parameters (No endpoints found that can handle the requested parameters). To proceed, use a model that accepts this reply contract, or set :output-mode :marker for this node or provider."]]
+    (doseq [transport [{:type :litellm/server-error :http-status 503}
+                       {:type :litellm/rate-limit :http-status 429}
+                       {:type :litellm/timeout}
+                       {:type :litellm/connection-error}]
+            error refusal-messages]
+      (is (= {:reason :retries-exhausted :attempts full}
+             (logic/classify-reflection-failure
+              {:status :failure :failure-kind :transport-failure :error error
+               :provider-evidence {:transport transport}}))
+          "a temporary failure was retried, so the message wording cannot make it a refusal"))
+    (doseq [error refusal-messages]
       (is (= {:reason :retries-exhausted :attempts full}
              (logic/classify-reflection-failure
               {:status :failure :failure-kind :transport-failure :error error}))
-          "the reason text added to the message does not move the class"))))
+          "without transport evidence the reason text does not move the class"))))
+
+(deftest a-failed-reflection-terminal-carries-the-failed-nodes-provider-evidence
+  (let [evidence {:transport {:type :litellm/invalid-request :http-status 400}}
+        terminal (with-redefs [ai.obney.orc.orc-service.interface/execute
+                               (fn [& _] {:status :failure :error "refused" :trace-id #uuid "00000000-0000-0000-0000-000000000001"})
+                               ai.obney.orc.orc-service.interface/value-log-read-tick-events
+                               (fn [_ _ tick-id]
+                                 (is (= #uuid "00000000-0000-0000-0000-000000000001" tick-id))
+                                 [{:event/type :sheet/node-execution-completed :status :success}
+                                  {:event/type :sheet/node-execution-completed :status :failure
+                                   :failure-kind :transport-failure :provider-evidence evidence}])]
+                   (logic/execute-reflection {:tenant-id (random-uuid)} (random-uuid) {}))]
+    (is (= evidence (:provider-evidence terminal)))
+    (is (= {:reason :provider-rejected :attempts 1}
+           (logic/classify-reflection-failure terminal)))))
+
+(deftest a-real-refused-reflection-call-is-sent-once-and-recorded-with-the-one-attempt
+  (llm/register-provider! :cc28-refusal {:provider :openrouter :model "controlled/model"
+                                         :config {:api-key "synthetic-api-key-not-sent"}})
+  (let [requests (atom 0)]
+    (try
+      (with-redefs [http/post (fn [_ _]
+                                (swap! requests inc)
+                                (future {:status 400 :body "{\"error\":{\"message\":\"refused\"}}"}))]
+        (orc-helpers/with-async-test-context
+          [ctx {:context {:llm-provider :cc28-refusal :tenant-id (random-uuid)}}]
+          (let [sheet-id (orc/build-workflow! ctx
+                           (orc/workflow "refusal" (orc/blackboard {:q :string :a :string})
+                             (orc/llm "a" :model "controlled/model" :instruction "Answer."
+                               :reads [:q] :writes [:a]
+                               :options {:max-retries @#'logic/reflection-max-retries
+                                         :retry-delay-ms 1})))
+                terminal (logic/execute-reflection ctx sheet-id {:q "hi"})]
+            (is (= 1 @requests))
+            (is (= {:reason :provider-rejected :attempts 1}
+                   (logic/classify-reflection-failure terminal))))))
+      (finally (litellm.router/unregister! :cc28-refusal)))))
 
 (deftest structured-failure-kinds-classify-exactly
   (let [c logic/classify-reflection-failure
