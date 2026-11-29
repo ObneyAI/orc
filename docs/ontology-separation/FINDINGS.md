@@ -419,3 +419,25 @@ Merged after slice 27b.
 2. **ORC still reads the read model in internal callers that bypass the interface:** the consolidation processors and the retrieval-penalty query. Round 2 switches them, so ORC has one source for descriptions and claims.
 3. **A public test seam (`learning-assembled-body`) is being removed** from ORC's interface. Tests inside the component call the logic function directly.
 
+## E18 first measurement (before slice 13)
+
+**The probe:** `prototypes/E18-read-write-scale-probe.clj`. It builds a learning-ontology-shaped graph: targets, each with four claims linked by `hasClaim`. The context has no read cache, and timings are the median of 5 after one warm-up. Concepts total 4k, 20k and 40k.
+
+| ms per call | in-memory 4k | 20k | 40k | SQLite 4k | 20k | 40k |
+|---|---|---|---|---|---|---|
+| concept by URI | 0.37 | 0.21 | 0.16 | 0.32 | 0.28 | 0.20 |
+| a target's claims (relationship selection) | 0.28 | 0.20 | 0.13 | 7.4 | 5.5 | 5.5 |
+| neighbours, one hop | 0.36 | 0.18 | 0.14 | 6.3 | 5.3 | 5.5 |
+| every concept of a class | 12 | 54 | 117 | 7.4 | 50 | 124 |
+| create one concept | 3.1 | 13 | 37 | 4.0 | 17 | 41 |
+
+1. **I was wrong about reads.** From the code, I expected a relationship selection to rebuild the ontology's state on each call without a cache. In a running process the projection is maintained incrementally, so point reads, a target's claims and one-hop neighbours stay flat from 4k to 40k. That holds on both backends; SQLite's flat ~5.5 ms is its per-read event query.
+2. **Reading every concept of a class grows with the result,** 32k claims at 40k. That is the expected cost of returning n items, not a defect.
+3. **Writes grow with the graph,** from 3 ms to 37 ms per concept between 4k and 40k.
+   - **Profile at 40k:** 397 of 417 ms for 10 writes is in `streams/event-tags`, mostly `changed-keys`. For every non-delta event it diffs the whole `:concepts` and `:edges` maps before and after, building a set of every key in both, to find which concepts and edges changed.
+   - Every learning decision is such a write, so each decision costs O(learning ontology).
+   - **The fix belongs to slice 13:** derive the touched keys from the mutation itself, guarded by a test that the tags equal the whole-state diff on generated sequences.
+4. **Still to measure in slice 13:**
+   - a cold first read after a process start, which replays everything without an L2 cache
+   - the index catch-up cost per change found in slice 15a
+
