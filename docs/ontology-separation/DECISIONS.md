@@ -547,3 +547,18 @@ Two adversarial reviews of the consolidated plan, checked against the code, refi
     - **Custom prefixes:** an ontology-level prefix map used to expand compact IRIs. N-Triples itself has no prefixes.
   - The round trip is: export, then `import-rdf!` into a fresh ontology, then export again; the two exports are identical and the concepts are equal.
 
+## Found while building slice 29b: behaviors compose into observed trees too
+
+- **The data the managed graphs hold:**
+  - `:parent-tree-id` and `:behavioral-subtree-ids` are set only on tree-fingerprint descriptions.
+  - The managed tree-class graph files an observed tree as a `tree-class:<id>` node under its tree class, conflating the two kinds.
+  - The consolidator's inferred behaviors compose into that observed tree.
+  - A behavior's own `:composes-into` names tree classes (seeds).
+- **What changes, under preserve-behaviour-by-default.** The learning schema is refined so today's data fits:
+  - A new class `learning:Shape` sits over `TreeClass` and `TreeFingerprint`.
+  - `composesInto` ranges over shapes.
+  - `BehavioralSubtree ⊑ TreeFingerprint`, since a behavior's description is a tree-fingerprint description.
+  - An observed tree's parent tree class is `instanceOf`, which is functional, so a move replaces the link.
+  - Other links stay add-only, as the managed graphs' links are.
+- **Spec.** `BehaviorsAreEntities` is tended accordingly.
+
