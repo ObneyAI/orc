@@ -42,8 +42,8 @@
   (when ex
     (let [data (ex-data ex)]
       (is (= :colbert-unavailable (:error data)) (str via ": :error names the condition"))
-      (is (= 'ai.obney.orc.colbert.interface (:missing-component data))
-          (str via ": the missing component is named in ex-data"))
+      (is (= :domain-penalty-model (:missing-context-key data))
+          (str via ": the missing context key is named in ex-data"))
       (is (= {:scorer :embedding} (:alternative data))
           (str via ": the :scorer :embedding alternative is named in ex-data"))
       (is (re-find #"(?i)colbert" (ex-message ex)) (str via ": message names colbert"))

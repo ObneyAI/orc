@@ -26,10 +26,10 @@
    :linear/:sigmoid configs only, so those are what these tests pin."
   (:require [ai.obney.orc.ontology.core.logic :as logic]
             [clojure.test :refer [deftest testing is]]
-            [ai.obney.orc.colbert.interface :as colbert]))
+            [ai.obney.ontology.late-interaction :as li]))
 
 (defn- process-default ^double []
-  (/ 1.0 (double (colbert/normalize-colbert-score 1.0))))
+  (/ 1.0 (double (logic/normalize-colbert-score 1.0))))
 
 (def ^:private task "refactor: extract a pure helper from the request handler")
 
@@ -63,8 +63,8 @@
   [limit score-by-content]
   (binding [logic/*colbert-resolver*
             (constantly {:rerank (stub-rerank limit score-by-content)
-                         :normalize colbert/normalize-colbert-score
-                         :ceiling colbert/results-maxsim-ceiling})]
+                         :normalize logic/normalize-colbert-score
+                         :ceiling logic/results-maxsim-ceiling})]
     (logic/colbert-scorer nil (linear-cfg))))
 
 (deftest linear-normalization-uses-the-ceiling-of-the-encoding-that-produced-the-score
@@ -80,7 +80,7 @@
                     "GOOD-GUARD" good-raw
                     "CONTENT" 1.0}
             probe ((stub-rerank limit scores) nil {:documents ["AVOID-GUARD"]})
-            _ (is (= (double limit) (colbert/results-maxsim-ceiling probe))
+            _ (is (= (double limit) (logic/results-maxsim-ceiling probe))
                   "the stubbed truncation report is readable by the real seam")
             _ (is (> good-raw p) "both probe scores sit above the process ceiling")
             {:keys [cos-avoid cos-good]} ((scorer-at limit scores) candidate task)]
@@ -127,8 +127,8 @@
                   "CONTENT" 1.0}
           lookup (binding [logic/*colbert-resolver*
                            (constantly {:rerank (stub-rerank limit scores)
-                                        :normalize colbert/normalize-colbert-score
-                                        :ceiling colbert/results-maxsim-ceiling})]
+                                        :normalize logic/normalize-colbert-score
+                                        :ceiling logic/results-maxsim-ceiling})]
                    ((logic/batch-colbert-scorer nil (linear-cfg)) [candidate] task))
           {:keys [cos-avoid cos-good]} (lookup candidate)]
       (is (= (/ avoid-raw limit) cos-avoid)
@@ -140,16 +140,27 @@
       (is (> cos-avoid cos-good)
           "the avoid/good contrast survives (the clamp collapses it to 0.0)"))))
 
+(defn- rows-model
+  "A late-interaction model whose query has `n` rows and whose every text is one passage."
+  [n]
+  (reify li/LateInteractionModel
+    (model-id [_] "rows")
+    (encode-documents [_ texts]
+      (mapv (fn [t] [{:rows [(float-array [(double (count t)) 1.0])] :skip (boolean-array 1)}]) texts))
+    (encode-query [_ _] {:rows (vec (repeat n (float-array [1.0 0.0])))})))
+
 (deftest the-real-resolver-carries-the-per-encoding-ceiling-fn
-  (testing "the default *colbert-resolver* (the real requiring-resolve impl)
-            resolves CC-25's results-maxsim-ceiling alongside rerank/normalize,
-            so the production 2-arity constructors get the per-encoding ceiling
-            without any caller wiring it"
-    (let [{:keys [rerank normalize ceiling] :as fns} (logic/*colbert-resolver*)]
-      (is (some? fns) "colbert is on this classpath — the resolver must resolve")
-      (is (= (resolve 'ai.obney.orc.colbert.interface/rerank) rerank)
-          ":rerank is the exact interface var")
-      (is (= (resolve 'ai.obney.orc.colbert.interface/normalize-colbert-score) normalize)
-          ":normalize is the exact interface var")
-      (is (= (resolve 'ai.obney.orc.colbert.interface/results-maxsim-ceiling) ceiling)
-          ":ceiling is the exact CC-25 seam var — consumed, not re-invented"))))
+  (testing "the default *colbert-resolver*, given a context holding the domain-penalty model,
+            resolves rerank, normalize and the per-encoding ceiling, so the production 2-arity
+            constructors get the ceiling without any caller wiring it"
+    (let [ctx {:domain-penalty-model (rows-model 7)}
+          {:keys [rerank normalize ceiling] :as fns} (logic/*colbert-resolver* ctx)]
+      (is (some? fns) "a context holding the model resolves")
+      (is (= #'logic/normalize-colbert-score normalize) ":normalize is ORC's normalization var")
+      (is (= #'logic/results-maxsim-ceiling ceiling) ":ceiling is ORC's per-encoding ceiling var")
+      (let [results (rerank ctx {:query "a task" :documents ["a guard" "a much longer guard"]})]
+        (is (= ["a much longer guard" "a guard"] (mapv :content results)) "by score, highest first")
+        (is (= [1 2] (mapv :rank results)) "ranked from 1")
+        (is (= 7.0 (ceiling results)) "the ceiling is the encoding's own query rows, a double as before"))))
+  (testing "without the model in the context, nothing resolves"
+    (is (nil? (logic/*colbert-resolver* {})))))

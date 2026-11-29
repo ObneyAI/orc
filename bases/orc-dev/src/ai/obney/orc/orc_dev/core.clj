@@ -180,18 +180,32 @@
 (defmethod ig/halt-key! ::description-encoder [_ encoder]
   (.close ^java.lang.AutoCloseable encoder))
 
+(defn- with-query-row-override
+  "`settings` with the operator's `-Dcolbert.query.max-tokens` as the query rows, when set: the
+   override the retired colbert-service honoured, applied to both the description and the
+   domain-penalty model."
+  [settings]
+  (if-let [rows (System/getProperty "colbert.query.max-tokens")]
+    (assoc settings :maximum-query-tokens (Long/parseLong rows))
+    settings))
+
 (defmethod ig/init-key ::context [_ {:keys [ontology-embedder description-encoder] :as context}]
-  (-> context
-      (dissoc :ontology-embedder :description-encoder)
-      (assoc :ontology/store-id (ontology-store-id)
-             :ontology/index-store (index-store/directory-index-store
-                                    (java.io.File. ^String (ontology-index-root)))
-             :ontology/indexes {ontology/family-index-id
-                                (ontology/family-index-definition ontology-embedder)
-                                ontology/description-index-id
-                                (ontology/description-index-definition
-                                 (colbert/model description-encoder
-                                                ontology/description-model-settings))})))
+  (let [description-model (colbert/model description-encoder
+                                         (with-query-row-override ontology/description-model-settings))]
+    (-> context
+        (dissoc :ontology-embedder :description-encoder)
+        (assoc :ontology/store-id (ontology-store-id)
+               :ontology/index-store (index-store/directory-index-store
+                                      (java.io.File. ^String (ontology-index-root)))
+               :ontology/indexes {ontology/family-index-id
+                                  (ontology/family-index-definition ontology-embedder)
+                                  ontology/description-index-id
+                                  (ontology/description-index-definition description-model)}
+               :domain-penalty-model (colbert/model description-encoder
+                                                    (with-query-row-override
+                                                      ontology/domain-penalty-model-settings))
+               :description-query-truncation (fn [text]
+                                               (colbert/query-truncation description-model text))))))
 
 ;; =============================================================================
 ;; Public API
