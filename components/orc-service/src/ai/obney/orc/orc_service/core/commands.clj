@@ -3524,7 +3524,7 @@
                   nil)]
     (if (and handler
              (m/validate (:command/name effect-command) effect-command))
-      (handler (assoc ctx :command effect-command))
+      (handler (assoc ctx :command effect-command :defer-learning-writes true))
       {:cognitect.anomalies/category :cognitect.anomalies/incorrect
        :cognitect.anomalies/message
        (str "Unsupported or invalid researcher classification effect: "
@@ -3539,7 +3539,10 @@
   "Atomically publish a fully prepared checkpointed classification under the
    active campaign epoch.  Timeout/cancellation and this append contend on the
    same durable CAS, so an interruption-ignoring worker cannot publish late or
-   leave convergence/injection facts without its classification outcome."
+   leave convergence/injection facts without its classification outcome. The effects leave
+   their learning-ontology writes to the commit, which prepares those of every decision once
+   under the `:ontology :learning-writes` capability, so a target several effects touch is
+   created once and the commit's guard covers the effects' guards and the learning guard."
   [{:keys [command] :as ctx}]
   (if-let [boundary-error (logic/researcher-classification-commit-error command)]
     {:cognitect.anomalies/category :cognitect.anomalies/incorrect
@@ -3558,17 +3561,22 @@
          :cognitect.anomalies/message "Researcher classification convergence capture was stale"}
 
         :else
-        (let [guards (into [(logic/researcher-classification-commit-cas
-                             tick-id node-id ownership-epoch)]
-                           (keep :command-result/cas)
-                           results)
-              merged (apply (integrations/capability :ontology :merge-guards)
-                            guards)]
-          (if (:cognitect.anomalies/category merged)
-            merged
-            {:command-result/events
-             (into [] (mapcat :command-result/events) results)
-             :command-result/cas merged}))))))
+        (let [events (into [] (mapcat :command-result/events) results)
+              learning (if (seq events)
+                         ((integrations/capability :ontology :learning-writes) ctx events)
+                         {:command-result/events []})]
+          (if (:cognitect.anomalies/category learning)
+            learning
+            (let [guards (into [(logic/researcher-classification-commit-cas
+                                 tick-id node-id ownership-epoch)]
+                               (keep :command-result/cas)
+                               (conj results learning))
+                  merged (apply (integrations/capability :ontology :merge-guards)
+                                guards)]
+              (if (:cognitect.anomalies/category merged)
+                merged
+                {:command-result/events (into events (:command-result/events learning))
+                 :command-result/cas merged}))))))))
 
 (defcommand :sheet expire-researcher-classification
   {:authorized? logic/commands-authenticated?}

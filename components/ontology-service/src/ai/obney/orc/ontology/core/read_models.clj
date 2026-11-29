@@ -552,6 +552,34 @@
                      (ontology-lib/get-relationships ctx oid {:property learning/description-claim-property
                                                               :concept uri}))})))
 
+(defn read-target-state
+  "A target's stored class and stored links, read through the library's public reads: the
+   class of its concept and the `[predicate target-uri]` of every hierarchy and composition
+   link it states, with the relationship identifier of each as `:link-ids`. Nil when the
+   target has no concept."
+  [ctx granularity target-id]
+  (let [oid learning/learning-ontology-id
+        uri (logic/learning-target-uri granularity target-id)
+        concept (ontology-lib/get-concept-by-uri ctx oid uri)
+        linked #{"skos:broader" learning/composes-into-property learning/instance-of-property}
+        relationships (when (and (map? concept) (not (:cognitect.anomalies/category concept)))
+                        (ontology-lib/get-relationships ctx oid {:concept uri :direction :outgoing}))]
+    (when (and (map? concept) (not (:cognitect.anomalies/category concept)))
+      {:class (:entity-type concept)
+       :concept-id (:concept-id concept)
+       :link-ids (if (sequential? relationships)
+                   (into {} (comp (filter #(= uri (:source-uri %)))
+                                  (filter #(contains? linked (:predicate %)))
+                                  (map (juxt (juxt :predicate :target-uri) :relationship-id)))
+                         relationships)
+                   {})
+       :links (if (sequential? relationships)
+                (into #{} (comp (filter #(= uri (:source-uri %)))
+                                (filter #(contains? linked (:predicate %)))
+                                (map (juxt :predicate :target-uri)))
+                      relationships)
+                #{})})))
+
 (defn learning-description
   "A target's description as the learning ontology holds it, shaped as today's fold
    value: `{:current :claims :retired-claims :updated-at}` for a claim-backed target and

@@ -37,11 +37,11 @@
    :representative-use "learning:hasRepresentativeUse"})
 
 (def composes-into-property
-  "The relationship from a behavior to a tree class it composes into."
+  "The relationship from a behavior to a shape it composes into: a tree class or an observed tree."
   "learning:composesInto")
 
 (def composed-of-property
-  "The relationship from a tree class to a behavior that composes into it."
+  "The relationship from a shape to a behavior that composes into it."
   "learning:composedOf")
 
 (def instance-of-property
@@ -52,15 +52,21 @@
   "The class of every description target."
   "learning:DescriptionTarget")
 
+(def shape-class
+  "The class of the targets a behavior composes into: tree classes and observed trees."
+  "learning:Shape")
+
 (def schema-operations
   "The schema as ordered library operations, each `[operation request]` without its
    ontology identifier. Predicates follow the classes they name, and the exactly-once
    restriction on a claim follows the property it counts."
   [[:declare-class {:class target-class}]
-   [:declare-class {:class (:tree-class learning-target-classes) :super-classes [target-class]}]
-   [:declare-class {:class (:behavioral-subtree learning-target-classes) :super-classes [target-class]}]
+   [:declare-class {:class shape-class :super-classes [target-class]}]
+   [:declare-class {:class (:tree-class learning-target-classes) :super-classes [shape-class]}]
    [:declare-class {:class (:node-type learning-target-classes) :super-classes [target-class]}]
-   [:declare-class {:class (:tree-fingerprint learning-target-classes) :super-classes [target-class]}]
+   [:declare-class {:class (:tree-fingerprint learning-target-classes) :super-classes [shape-class]}]
+   [:declare-class {:class (:behavioral-subtree learning-target-classes)
+                    :super-classes [(:tree-fingerprint learning-target-classes)]}]
    [:declare-class {:class (:node-instance learning-target-classes) :super-classes [target-class]}]
    [:declare-class {:class learning-domain-family-class :super-classes [(:tree-class learning-target-classes)]}]
    [:declare-class {:class learning-claim-class :disjoint-with [target-class]
@@ -74,10 +80,10 @@
    [:register-predicate {:predicate (:representative-use claim-properties) :policy {:refines [description-claim-property]}}]
    [:register-predicate {:predicate composes-into-property
                          :policy {:domain (:behavioral-subtree learning-target-classes)
-                                  :range (:tree-class learning-target-classes)
+                                  :range shape-class
                                   :inverse composed-of-property}}]
    [:register-predicate {:predicate composed-of-property
-                         :policy {:domain (:tree-class learning-target-classes)
+                         :policy {:domain shape-class
                                   :range (:behavioral-subtree learning-target-classes)
                                   :inverse composes-into-property}}]
    [:register-predicate {:predicate instance-of-property
