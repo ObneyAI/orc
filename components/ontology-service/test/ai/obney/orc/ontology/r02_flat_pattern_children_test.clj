@@ -18,6 +18,8 @@
             [ai.obney.orc.ontology.core.read-models]
             [ai.obney.orc.ontology.core.queries]
             [ai.obney.orc.ontology.core.commands]
+            [ai.obney.orc.ontology.core.learning-ontology :as learning]
+            [ai.obney.ontology.interface :as lib]
             [clojure.test :refer [deftest testing is]]
             [malli.core :as m]
             [ai.obney.orc.ontology.interface :as ontology]
@@ -216,24 +218,28 @@
         (doseq [c (.listFiles f)] (.delete c))
         (.delete f)))))
 
-(defn- run-tree-class-processor!
-  "Synchronously invoke the C-2d-1 reactive processor handler over every
-   :living-description/tree-description-updated event currently in the store.
-   Mirrors the pattern from tree-class-hierarchy-test — avoids the
-   async tp/start race that produced non-deterministic projection."
-  [ctx]
-  (let [handler #'logic/on-tree-description-updated-project-concept]
-    (doseq [e (into [] (es/read (:event-store ctx)
-                                {:tenant-id (:tenant-id ctx)
-                                 :types #{:living-description/tree-description-updated}}))]
-      (handler (assoc ctx :event e)))))
-
 (defmacro with-test-ctx [[sym] & body]
   `(let [~sym (create-context)]
      (try ~@body (finally (stop-context ~sym)))))
 
-(defn- tree-class-uri [target-id]
-  (str "tree-class:" target-id))
+(defn- tree-class-uri
+  "The learning ontology's tree-class target for a parent."
+  [target-id]
+  (logic/learning-target-uri :tree-class target-id))
+
+(defn- child-uri
+  "The learning ontology's tree-fingerprint target for a seeded child."
+  [target-id]
+  (logic/learning-target-uri :tree-fingerprint target-id))
+
+(defn- children-of
+  "The tree-fingerprint targets that are an instance of the tree class `parent-id`
+   (`learning:instanceOf`, the learning ontology's form of a seed's :parent-tree-id)."
+  [ctx parent-id]
+  (into #{} (comp (filter #(and (= learning/instance-of-property (:predicate %))
+                                (= (tree-class-uri parent-id) (:target-uri %))))
+                  (map :source-uri))
+        (lib/get-relationships ctx learning/learning-ontology-id)))
 
 (def ^:private all-r02-child-ids
   "The 11 R02 child task-class UUIDs in registration order."
@@ -250,43 +256,36 @@
    seeds/comparative-summary-task-class-id])
 
 (deftest seed-all-projects-all-r02-children-with-broader-links
-  (testing "After seed-all! + sync processor drive, every R02 child has its tree-class concept AND its :broader link"
+  (testing "After seed-all!, every R02 child has its target in the learning ontology AND its parent link"
     (with-test-ctx [ctx]
       (seeds/seed-all! ctx)
-      (run-tree-class-processor! ctx)
-      (let [tree-classes (->> (ontology/get-concepts ctx)
-                              (filter #(= :tree-class (:scope %)))
-                              (map (juxt :uri identity))
-                              (into {}))
-            missing (filter #(not (contains? tree-classes (tree-class-uri %)))
-                            all-r02-child-ids)]
+      (let [targets (into #{} (map :uri) (lib/get-concepts ctx {:ontology-id learning/learning-ontology-id}))
+            missing (filter #(not (contains? targets (child-uri %))) all-r02-child-ids)]
         (is (empty? missing)
-            (str "Every R02 child must have a tree-class concept. Missing: "
-                 (mapv str missing) " — All known tree-class URIs: "
-                 (sort (keys tree-classes))))
+            (str "Every R02 child must be a learning target. Missing: " (mapv str missing)))
 
-        (testing "sequential-pipeline has 3 R02 children in :narrower"
-          (let [sp-narrower (get-in tree-classes [(tree-class-uri seeds/sequential-pipeline-fp) :narrower])]
-            (is (contains? sp-narrower (tree-class-uri seeds/etl-pipeline-task-class-id)))
-            (is (contains? sp-narrower (tree-class-uri seeds/iterative-refinement-task-class-id)))
-            (is (contains? sp-narrower (tree-class-uri seeds/scheduling-task-class-id)))))
+        (testing "sequential-pipeline has 3 R02 children"
+          (let [sp (children-of ctx seeds/sequential-pipeline-fp)]
+            (is (contains? sp (child-uri seeds/etl-pipeline-task-class-id)))
+            (is (contains? sp (child-uri seeds/iterative-refinement-task-class-id)))
+            (is (contains? sp (child-uri seeds/scheduling-task-class-id)))))
 
-        (testing "validation-loop has 2 R02 children in :narrower"
-          (let [vl-narrower (get-in tree-classes [(tree-class-uri seeds/validation-loop-fp) :narrower])]
-            (is (contains? vl-narrower (tree-class-uri seeds/producer-validator-task-class-id)))
-            (is (contains? vl-narrower (tree-class-uri seeds/draft-critique-task-class-id)))))
+        (testing "validation-loop has 2 R02 children"
+          (let [vl (children-of ctx seeds/validation-loop-fp)]
+            (is (contains? vl (child-uri seeds/producer-validator-task-class-id)))
+            (is (contains? vl (child-uri seeds/draft-critique-task-class-id)))))
 
-        (testing "fallback-recovery has 2 R02 children in :narrower"
-          (let [fr-narrower (get-in tree-classes [(tree-class-uri seeds/fallback-recovery-fp) :narrower])]
-            (is (contains? fr-narrower (tree-class-uri seeds/primary-backup-task-class-id)))
-            (is (contains? fr-narrower (tree-class-uri seeds/model-cascade-task-class-id)))))
+        (testing "fallback-recovery has 2 R02 children"
+          (let [fr (children-of ctx seeds/fallback-recovery-fp)]
+            (is (contains? fr (child-uri seeds/primary-backup-task-class-id)))
+            (is (contains? fr (child-uri seeds/model-cascade-task-class-id)))))
 
-        (testing "map-reduce has 2 R02 children in :narrower"
-          (let [mr-narrower (get-in tree-classes [(tree-class-uri seeds/map-reduce-fp) :narrower])]
-            (is (contains? mr-narrower (tree-class-uri seeds/parallel-sum-task-class-id)))
-            (is (contains? mr-narrower (tree-class-uri seeds/parallel-classify-aggregate-task-class-id)))))
+        (testing "map-reduce has 2 R02 children"
+          (let [mr (children-of ctx seeds/map-reduce-fp)]
+            (is (contains? mr (child-uri seeds/parallel-sum-task-class-id)))
+            (is (contains? mr (child-uri seeds/parallel-classify-aggregate-task-class-id)))))
 
-        (testing "research-then-synthesize has 2 R02 children in :narrower"
-          (let [rts-narrower (get-in tree-classes [(tree-class-uri seeds/research-then-synth-fp) :narrower])]
-            (is (contains? rts-narrower (tree-class-uri seeds/briefing-generation-task-class-id)))
-            (is (contains? rts-narrower (tree-class-uri seeds/comparative-summary-task-class-id)))))))))
+        (testing "research-then-synthesize has 2 R02 children"
+          (let [rts (children-of ctx seeds/research-then-synth-fp)]
+            (is (contains? rts (child-uri seeds/briefing-generation-task-class-id)))
+            (is (contains? rts (child-uri seeds/comparative-summary-task-class-id)))))))))

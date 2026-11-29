@@ -228,42 +228,34 @@
                            (:command-result/cas prepared))))))))
 
 (cp/defcommand :classification mint-domain-child
-  "Prepare the parent, child, edge and audit record for one append, and the family's target,
-   kind and link in the learning ontology. The birth description is embedded by the derived
-   family index, never into the managed graph."
+  "Mint one domain family: its decision event, and the family's target, kind, label, birth
+   description and parent link in the learning ontology, born together. The learning
+   ontology's own writes are the de-duplication fence: when they would change nothing, because
+   the family already exists with its kind, label, description and link, the mint emits
+   nothing. Outside a classification commit the writes and their guard ride on the result;
+   inside one (`:defer-learning-writes`) only the decision is emitted and the commit prepares
+   the writes under its own guard. No managed graph is written."
   [{{:keys [parent-tree-id child-tree-id domain-label birth-description
             source-sheet-id source-tick-id source-node-id]} :command :as ctx}]
-  (let [parent-uri (str "tree-class:" parent-tree-id)
-        child-uri (str "tree-class:" child-tree-id)
-        definition (logic/managed-graph-definition :tree-class)
-        parent {:uri parent-uri :scope :tree-class :label (str parent-tree-id)
-                :description (str "Tree-class concept for " parent-tree-id)
-                :provenance {:kind :system-static}}
-        child {:uri child-uri :scope :tree-class :label domain-label
-               :description (or birth-description (str "Domain child of " parent-tree-id))
-               :provenance {:kind :agent-authored}}
-        prepare (fn [c]
-                  (logic/checked-graph-result (grain/prepare-vocabulary ctx
-                    {:ontology definition :concepts [parent c]
-                     :relationships [{:source-uri child-uri :target-uri parent-uri
-                                      :predicate "skos:broader"}]})))
-        plan (prepare child)
-        now (logic/now-str)]
-    (if (empty? (:command-result/events plan)) plan
-      (->> (-> plan
-          (assoc :command-result/data {:parent-tree-id parent-tree-id :child-tree-id child-tree-id
-                                       :domain-label domain-label})
-          (update :command-result/events
-                  conj (es/->event
-                        {:type :classification/domain-child-minted
-                         :tags #{[:tree-class-child child-tree-id] [:description-target child-tree-id]}
-                         :body (cond-> {:parent-tree-id parent-tree-id :child-tree-id child-tree-id
-                                        :domain-label domain-label :minted-at now}
-                                 (seq birth-description) (assoc :birth-description birth-description)
-                                 source-sheet-id (assoc :source-sheet-id source-sheet-id)
-                                 source-tick-id (assoc :source-tick-id source-tick-id)
-                                 source-node-id (assoc :source-node-id source-node-id))})))
-          (learning-decision ctx)))))
+  (let [now (logic/now-str)
+        decision (es/->event
+                  {:type :classification/domain-child-minted
+                   :tags #{[:tree-class-child child-tree-id] [:description-target child-tree-id]}
+                   :body (cond-> {:parent-tree-id parent-tree-id :child-tree-id child-tree-id
+                                  :domain-label domain-label :minted-at now}
+                           (seq birth-description) (assoc :birth-description birth-description)
+                           source-sheet-id (assoc :source-sheet-id source-sheet-id)
+                           source-tick-id (assoc :source-tick-id source-tick-id)
+                           source-node-id (assoc :source-node-id source-node-id))})
+        writes (learning-writes ctx [decision])]
+    (cond
+      (:cognitect.anomalies/category writes) writes
+      (empty? (:command-result/events writes)) {:command-result/events []}
+      :else (learning-decision
+             ctx
+             {:command-result/events [decision]
+              :command-result/data {:parent-tree-id parent-tree-id :child-tree-id child-tree-id
+                                    :domain-label domain-label}}))))
 
 (cp/defcommand :ontology configure-embedding-model
   "Configure an embedding model for a specific ontology scope.

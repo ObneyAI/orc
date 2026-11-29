@@ -12,6 +12,8 @@
    - Every seed body is queryable via `get-description` post-load (round-trip)
    - Idempotency: re-running re-emits cleanly without crashing"
   (:require [ai.obney.orc.ontology.core.logic :as logic]
+            [ai.obney.orc.ontology.core.learning-ontology :as learning]
+            [ai.obney.ontology.interface :as lib]
             [ai.obney.orc.ontology.core.todo-processors]
             [ai.obney.orc.ontology.core.read-models]
             [ai.obney.orc.ontology.core.queries]
@@ -145,18 +147,6 @@
                      (pr-str target-id) ", got " (count history)))))))))
 
 
-(defn- drive-behavioral-projector!
-  "Synchronously drive the R05a behavioral-subtree concept projector over every
-   :living-description/tree-description-updated event in the store (mirrors the bench
-   runner's drive-projectors!), so the skos:broader edges are deterministically
-   present without depending on async pubsub timing in the test."
-  [ctx]
-  (let [r05a #'logic/on-behavioral-subtree-description-updated-project-concept]
-    (doseq [e (into [] (es/read (:event-store ctx)
-                                {:tenant-id (:tenant-id ctx)
-                                 :types #{:living-description/tree-description-updated}}))]
-      (r05a (assoc ctx :event e)))))
-
 (deftest e3-children-have-stable-derived-ids-not-random
   (testing "E3: each authored child mints at the DERIVED stable id nameUUIDFromBytes(mint:name:parent) — re-running seed-baseline-corpus! lands the SAME id (accrues, never scatters); a random-uuid would produce a new id each run"
     (with-test-ctx [ctx]
@@ -178,22 +168,24 @@
                      (count history)))))))))
 
 (deftest e3-children-link-to-parent-via-skos-broader
-  (testing "E3: each child is wired to its abstract parent behavior with a skos:broader edge in the concepts graph"
+  (testing "E3: each child is wired to its abstract parent behavior with a skos:broader link in the learning ontology"
     (with-test-ctx [ctx]
       (ontology/seed-baseline-corpus! ctx)
       (Thread/sleep 200)
-      (drive-behavioral-projector! ctx)
       (doseq [{:keys [name parent-behavior]} (:behavioral-subtree-children
                                               (ontology/baseline-seeds))]
         (let [derived-id (derive-child-id name parent-behavior)
-              child-uri (str "behavioral-subtree:" derived-id)
-              parent-uri (str "behavioral-subtree:" parent-behavior)
-              concept (ontology/get-concept-by-uri ctx child-uri)]
+              child-uri (logic/learning-target-uri :tree-fingerprint derived-id)
+              parent-uri (logic/learning-target-uri :tree-fingerprint parent-behavior)
+              concept (lib/get-concept-by-uri ctx learning/learning-ontology-id child-uri)
+              broader (into #{} (comp (filter #(and (= child-uri (:source-uri %)) (= "skos:broader" (:predicate %))))
+                                      (map :target-uri))
+                            (lib/get-relationships ctx learning/learning-ontology-id))]
           (is (some? concept)
-              (str "Child concept exists at " child-uri))
-          (is (contains? (:broader concept) parent-uri)
+              (str "Child target exists at " child-uri))
+          (is (contains? broader parent-uri)
               (str "Child " (pr-str name) " has skos:broader -> " parent-uri
-                   "; actual :broader = " (pr-str (:broader concept)))))))))
+                   "; actual broader = " (pr-str broader))))))))
 
 (deftest e3-children-only-specialize-the-overmatching-parents
   (testing "E3 granularity discipline (RG-2): children specialize ONLY the over-matching parents (Code-building, Transformation, Investigation) — no per-micro-task children, and no child for add-function/refactor/add-endpoint (they share Code-building's shape)"

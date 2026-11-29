@@ -78,7 +78,21 @@
    :reads [] :writes []
    :rlm {:auto-classify? true}})
 
-(defn- tree-class-uri [id] (str "tree-class:" id))
+(defn- tree-class-uri
+  "A tree class's target in the learning ontology."
+  [id] (ontology-logic/learning-target-uri :tree-class id))
+
+(defn- family-concept
+  "The family's concept in the learning ontology."
+  [ctx id]
+  (graph/get-concept-by-uri ctx learning/learning-ontology-id (tree-class-uri id)))
+
+(defn- narrower-of
+  "The URIs the learning ontology states as narrower than `uri`."
+  [ctx uri]
+  (into #{} (comp (filter #(and (= uri (:source-uri %)) (= "skos:narrower" (:predicate %))))
+                  (map :target-uri))
+        (graph/get-relationships ctx learning/learning-ontology-id)))
 
 
 (defn- tree-class-candidate
@@ -153,12 +167,12 @@
                   "CV-A: a genuine family birth records capability + representative-use + guard")
               (is (= #{:capability :representative-use} (set (map :kind claims))))))
           (testing "the parent's narrower set (the SKOS edge)"
-            (is (contains? (ontology/get-narrower-concepts ctx (tree-class-uri class-id))
+            (is (contains? (narrower-of ctx (tree-class-uri class-id))
                            (tree-class-uri child-id))
                 "the child is reachable as a child of its parent"))
           (testing "the child concept carries the judged label from birth"
             (is (= "marathon-training-plan"
-                   (:label (ontology/get-concept-by-uri ctx (tree-class-uri child-id)))))))))))
+                   (:label (family-concept ctx child-id))))))))))
 
 
 (deftest same-task-again-lands-on-existing-child-no-second-mint
@@ -245,10 +259,10 @@
           (is (true? (:was-fresh-mint? second-event)))
           (is (= 2 (count minted)) "two mint events, one per child")
           (is (= #{(tree-class-uri first-child) (tree-class-uri second-child)}
-                 (ontology/get-narrower-concepts ctx (tree-class-uri class-id)))
+                 (narrower-of ctx (tree-class-uri class-id)))
               "both children hang under the parent")
           (is (= "ketogenic-meal-plan"
-                 (:label (ontology/get-concept-by-uri ctx (tree-class-uri second-child)))))
+                 (:label (family-concept ctx second-child))))
           (is (= 2 (count (ontology/get-claims ctx :tree-class first-child))))
           (is (= 2 (count (ontology/get-claims ctx :tree-class second-child)))
               "the second family is born described, like the first")))))))
@@ -286,7 +300,7 @@
                 "the reasoning names the domain axis"))
           (testing "no child, no edge, no claim"
             (is (= 0 (count minted)) "no domain-child-minted event")
-            (is (= #{} (ontology/get-narrower-concepts ctx (tree-class-uri class-id)))
+            (is (= #{} (narrower-of ctx (tree-class-uri class-id)))
                 "no edge added to the parent")
             (is (= 0 (count (ontology/get-claims ctx :tree-class class-id)))
                 "no representative-use claim recorded")))))))
@@ -371,8 +385,8 @@
           (is (= 1 (count minted)))
           (is (= child-id (:child-tree-id (first minted))))
           (is (= "marathon-training-plan"
-                 (:label (ontology/get-concept-by-uri ctx (tree-class-uri child-id)))))
-          (is (contains? (ontology/get-narrower-concepts ctx (tree-class-uri class-id))
+                 (:label (family-concept ctx child-id))))
+          (is (contains? (narrower-of ctx (tree-class-uri class-id))
                          (tree-class-uri child-id)))
           (is (= 2 (count (ontology/get-claims ctx :tree-class child-id)))
               "CV-A: the checkpointed commit publishes the 3-claim birth description")

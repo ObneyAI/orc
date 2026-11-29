@@ -22,6 +22,8 @@
             [ai.obney.orc.ontology.test-support.c2d-ood-stress-test :as ood]
             [clojure.java.io :as io]
             [clojure.pprint :as pp]
+            [ai.obney.orc.ontology.core.logic :as ontology-logic]
+            [ai.obney.orc.ontology.core.learning-ontology :as learning]
             [clojure.string :as str]))
 
 (def corpus-dir "development/bench/ood-corpus")
@@ -56,7 +58,8 @@
        :representative-uses (:representative-uses body)
        :claim-count (count claims)
        :claim-kinds (frequencies (map :kind claims))
-       :concept-label (:label (ontology/get-concept-by-uri ctx (str "tree-class:" child-id)))})))
+       :concept-label (:label (ontology/get-concept-by-uri ctx learning/learning-ontology-id
+                                            (ontology-logic/learning-target-uri :tree-class child-id)))})))
 
 (defn- tree-node-count [tree]
   (if (sequential? tree)

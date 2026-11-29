@@ -307,22 +307,6 @@
 ;; Public API
 ;; =============================================================================
 
-(defn drive-projectors!
-  "PUBLIC (RS-7): synchronously drive BOTH the C-2d-1 tree-class projector
-   AND the R05a behavioral-subtree projector over every
-   :ontology/tree-description-updated event in the store. Mirrors the
-   c2e-behavioral-live-verify orchestrator pattern. `rs7_traffic_sweep.clj`'s
-   `restore!` calls this after replaying a snapshot into a fresh context, so
-   the concept graph reflects the replayed events synchronously rather than
-   racing the live pubsub-subscribed processors."
-  [ctx]
-  (doseq [event (into [] (es/read (:event-store ctx)
-                                  {:tenant-id (:tenant-id ctx)
-                                   :types #{:ontology/tree-description-updated}}))]
-    (let [context (assoc ctx :event event)]
-      (ontology-logic/on-tree-description-updated-project-concept context)
-      (ontology-logic/on-behavioral-subtree-description-updated-project-concept context))))
-
 (defn- emit-synthetic-padding!
   "Emit N synthetic placeholder node-instance descriptions so the
    ColBERT FAISS clustering has enough documents to build. R05e learned
@@ -354,8 +338,8 @@
 
 (defn- seed-corpus!
   "Seed the description corpus (R05a's 22 + 11 + 12 = 45 seeds + 80
-   synthetic padding entries for FAISS) and drive both concept-graph
-   projectors. A description search catches its index up first, so the
+   synthetic padding entries for FAISS). Recording a description writes the
+   learning ontology in the same command. A description search catches its index up first, so the
    wedge's classify-task + classify-behaviors find the seeds with no
    rebuild step."
   [ctx]
@@ -364,8 +348,6 @@
   (println "Seeding description corpus (45 hand-authored seeds)...")
   (ontology/seed-baseline-corpus! ctx)
   (Thread/sleep 1000)
-  (println "Driving concept-graph projectors...")
-  (drive-projectors! ctx)
   :seeded)
 
 (defn- tenant-has-events?
@@ -386,8 +368,8 @@
    When the connected store ALREADY holds events for the given tenant (the
    normal case on resuming a killed run against a persistent Postgres
    store), the corpus and padding documents are NOT re-seeded: instead the
-   existing events are projected (`drive-projectors!`, the same path
-   `rs7-traffic-sweep/restore!` uses); a search catches the description
+   existing events stand as they are (the learning ontology already holds
+   what they wrote); a search catches the description
    index up to the restored state. A fresh/empty store (the default in-memory case, or a brand-new Postgres
    database) still seeds normally. Every existing zero-arg caller keeps
    working unchanged.
@@ -408,8 +390,7 @@
      (if (tenant-has-events? ctx)
        (do
          (println "RS7-PS: existing events found for tenant" (:tenant-id ctx)
-                   "— resuming without reseeding.")
-         (drive-projectors! ctx))
+                   "— resuming without reseeding."))
        (seed-corpus! ctx)))
    (println "\n" (apply str (repeat 60 "=")) "\n")
    (println "  ORC RLM Benchmark Runner started (corpus seeded)")

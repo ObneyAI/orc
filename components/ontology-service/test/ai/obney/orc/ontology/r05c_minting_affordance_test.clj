@@ -15,6 +15,8 @@
    - Skos:broader link projected when :parent-behavior provided
    - Hand-authored mint path with :provenance :human-authored works"
   (:require [ai.obney.orc.ontology.core.logic :as logic]
+            [ai.obney.orc.ontology.core.learning-ontology :as learning]
+            [ai.obney.ontology.interface :as lib]
             [ai.obney.orc.ontology.core.todo-processors]
             [ai.obney.orc.ontology.core.read-models]
             [clojure.test :refer [deftest testing is]]
@@ -255,15 +257,7 @@
               "Handler stamps :scope :behavioral-subtree even when caller omits it"))))))
 
 
-(defn- drive-r05a-processor! [ctx]
-  (let [handler #'logic/on-behavioral-subtree-description-updated-project-concept]
-    (doseq [e (into [] (es/read (:event-store ctx)
-                                {:tenant-id (:tenant-id ctx)
-                                 :types #{:living-description/tree-description-updated}}))]
-      (handler (assoc ctx :event e)))))
-
-
-(deftest mint-projects-via-r05a-processor
+(deftest mint-writes-to-the-learning-ontology
   (with-test-ctx [ctx]
     (let [parent-name "parent-behavior"
           parent-result (cp/process-command
@@ -289,31 +283,34 @@
                 :minted-by-sheet-id (random-uuid)
                 :minted-by-tick-id (random-uuid)}))
 
-      (drive-r05a-processor! ctx)
-
-      (let [concepts (logic/get-concept-map ctx)
+      (let [lid learning/learning-ontology-id
+            concepts (into {} (map (juxt :uri identity)) (lib/get-concepts ctx {:ontology-id lid}))
+            broader-edges (into #{} (comp (filter #(= "skos:broader" (:predicate %)))
+                                          (map (juxt :source-uri :target-uri)))
+                                (lib/get-relationships ctx lid))
             child-events (filter #(= "child-behavior" (:name %))
                                  (into [] (es/read (:event-store ctx)
                                                    {:tenant-id (:tenant-id ctx)
                                                     :types #{:classification/behavioral-subtree-minted}})))
             child-id (:target-id (first child-events))
-            parent-uri (str "behavioral-subtree:" parent-id)
-            child-uri (str "behavioral-subtree:" child-id)]
+            parent-uri (logic/learning-target-uri :tree-fingerprint parent-id)
+            child-uri (logic/learning-target-uri :tree-fingerprint child-id)]
 
-        (testing "parent behavioral-subtree concept exists in graph"
+        (testing "parent behavioral-subtree target exists in the learning ontology"
           (is (contains? concepts parent-uri)
-              "Parent minted concept projected to concept graph"))
+              "Parent minted target written to the learning ontology"))
 
-        (testing "child behavioral-subtree concept exists in graph"
+        (testing "child behavioral-subtree target exists in the learning ontology"
           (is (contains? concepts child-uri)
-              "Child minted concept projected to concept graph"))
+              "Child minted target written to the learning ontology"))
 
         (testing "child carries skos:broader link to parent"
-          (is (contains? (get-in concepts [child-uri :broader]) parent-uri)
-              "Child's :broader set includes parent's URI (skos:broader projected)"))
+          (is (contains? broader-edges [child-uri parent-uri])
+              "Child's skos:broader link to the parent is stated in the learning ontology"))
 
-        (testing "child concept scope is :behavioral-subtree"
-          (is (= :behavioral-subtree (get-in concepts [child-uri :scope]))))))))
+        (testing "child target kind is BehavioralSubtree"
+          (is (= (:behavioral-subtree learning/learning-target-classes)
+                 (:entity-type (get concepts child-uri)))))))))
 
 
 (deftest hand-authored-mint-path

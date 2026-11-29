@@ -1154,7 +1154,6 @@
   :existing-domain-families #'existing-domain-families
   :get-behavior-mint-by-logical-action #'get-behavior-mint-by-logical-action
   :get-claim-set-version #'get-claim-set-version
-  :get-concept-by-uri #'get-concept-by-uri
   :get-description #'get-description
   :get-narrower-concepts #'get-narrower-concepts
   :hybrid-search #'hybrid-search

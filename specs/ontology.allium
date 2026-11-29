@@ -905,10 +905,12 @@ rule MintDomainFamily {
     -- (same shape, same label) cannot be minted; the domain axis defers.
     requires: domain_family(canonical_label) = null or domain_family(canonical_label).uri != child_uri
 
-    -- The family's concept, its parent edge, its rich birth description and its
-    -- embedding are born together, before anything references it; minting the
-    -- same identity again creates nothing. A shape that already has families
-    -- mints a new one the same way (the verdict decided it is a new domain).
+    -- The family's target in the learning ontology, its kind, its parent link
+    -- and its rich birth description are born together, before anything
+    -- references it; minting the same identity again creates nothing. Its
+    -- meaning is indexed from its description, never stored on it. A shape
+    -- that already has families mints a new one the same way (the verdict
+    -- decided it is a new domain).
     ensures: graph/Concept.created(
         ontology: shape_class.ontology,
         uri: child_uri,
@@ -918,7 +920,6 @@ rule MintDomainFamily {
         provenance: agent_authored_provenance(occurrence),
         broader_uris: [shape_class.uri],
         indicators: [],
-        embedding: concept_embedding(birth_description(occurrence, shape_class, canonical_label)),
         created_at: now,
         updated_at: null
     )
