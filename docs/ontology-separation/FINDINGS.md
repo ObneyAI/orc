@@ -255,3 +255,11 @@ Recorded in `prototypes/P-A-merged-guard.md`. One Grain compare-and-set expresse
    - My three surviving mutants are killed by the new tests.
    - The in-change check for view-shaping keys is now a second line of defence behind the command schema.
 
+## From slice 22b (ORC consumes the separation lib)
+
+1. **No issue owned the plan's switch to `:local/root`.** It fell between O1a and the issue split, so I added slice 22b before slice 25.
+2. **The switch changes nothing observable.** The arc gate matches the baseline exactly, with the new lib proven on the classpath.
+   - The lib's decided breaking changes (one revision per append, unknown keys rejected, footprint guards) touch no tested ORC path.
+   - ORC's lib write surface is small and sends only supported keys: `create-ontology!`, `create-concept!`, `update-concept!` and `create-relationship!` for the two managed graphs, plus `grain/prepare-vocabulary`. D12 replaces those writes.
+3. **Residual risk:** the wide run covers 97 ontology-related namespaces, not all 376. Untested ORC paths are audited statically above. Slice 23 (S0) re-audits every lib call.
+
