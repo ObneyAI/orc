@@ -16,6 +16,10 @@ Write-once properties and identity-stable classes are enforced against every wri
 - [ ] An invalidating schema change is rejected with its violations
 - [ ] Inline predicates commit with their data
 
+## Split (decided while preparing the slice)
+- **10a:** write-once fields and identity-stable classes. Tests: `immutability_test`. Handoff: `handoffs/10a-lib-immutability.md`.
+- **10b:** changing existing class declarations and predicate policies, validated against existing data with every violation listed; cycle checks for changed hierarchies; updating ontology metadata through `prepare`. Its handoff is written after 10a lands.
+
 ## Spec obligations covered
 prose.WriteOnceProperties, prose.IdentityStableClasses, prose.SchemaEvolutionValidated (prose IDs fixed when slice 02 tends the lib spec)
 

@@ -493,6 +493,11 @@ Two adversarial reviews of the consolidated plan, checked against the code, refi
     - A property's axioms live in its registered predicate policy: refinements, domain, range, and functional or inverse-functional. One declaration per property.
     - A class's axioms live in its class declaration: superclasses, disjoint classes, and exactly-once restrictions (outgoing or incoming).
     - Schema records carried by imports stay descriptive and exported, as today. They are not checked.
+- **G4 (refined while preparing slice 10a).**
+  - A write-once "property" is a path into the concept, declared per class: a mutable concept field such as the entity type (the builder's concept kind), or one attribute key (ORC's evidence basis, the builder's minting pointer).
+  - Write-once and identity-stable rules bind instances of the class and its subclasses, and instances that existed before the declaration.
+  - An identity-stable concept cannot be renamed, merged away or deleted, or move to a class without the rule. Merging another concept into it keeps its identity and is allowed.
+  - Slice 10 is split. 10a covers write-once and identity-stable; 10b covers changing existing declarations, with violations listed, and updating ontology metadata.
 - **D11.**
   - "Supplying vectors" means the host supplies its own Embedder.
   - Import resolution embeds incoming text through the Embedder and reads the index caught up to the command's read head.
