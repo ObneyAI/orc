@@ -694,3 +694,21 @@ Merged after slice 28's round 2: the lib suite passes (356 tests) and the ledger
 6. **Test churn.**
    - Eleven test files that fed `search-descriptions` through `colbert/search` now stub `recall-descriptions` with the same rows. No assertion changed.
    - The dead `list-indexes` fakes are gone.
+
+## Slice 31b (the domain penalty and the query budget on host-supplied models), merged
+
+1. **What changed.**
+   - **The penalty's ColBERT backend** scores guards through `:domain-penalty-model`, a late-interaction model the host puts in the context: whole texts at 464 query rows, as the old rerank did. It uses ORC's own `penalty-model-rerank`, `normalize-colbert-score` and `results-maxsim-ceiling` (the ceiling is the encoding's query rows).
+   - **The resolver takes the context.** Absent the model, the default config degrades to embeddings, and an explicit `:scorer :colbert` is the precise unavailable error, now naming `:missing-context-key :domain-penalty-model`.
+   - **The consolidator's query budget** comes from `:description-query-truncation`.
+   - **orc-dev** builds both from the one encoder and honours `-Dcolbert.query.max-tokens`. Checked live: with 96, both models run at 96 rows.
+   - ORC's components no longer reach colbert-service for scoring.
+2. **Parity.** The 31a frozen fixture holds the real penalty's scores from colbert-service. The parity test passes with the penalty on the companion.
+3. **Inspection.**
+   - The gate matches the baseline exactly: wide 7 (identical set), oracle and goldens 246, port 25, the learning runner at 138, load, lint, poly and the spec.
+   - Of 10 code mutants, 7 were killed at once. The 3 survivors made no difference in the parity world's data, and each now has a test:
+     - **A split penalty model.** No guard there is longer than a passage; a real long guard now scores as its cut form.
+     - **The linear clamp dropped.** Unit rows keep scores inside the ceiling. ORC's ported normalization now has its own tests, which colbert-service's would have been before slice 24 deletes them.
+     - **The result sort dropped.** The penalty reads scores by text, but the documented result order is now pinned.
+4. **A test of mine was wrong.** I asserted the ceiling as `7` where colbert-service always returned a double. The agent dropped the double to satisfy it; I restored the double and corrected the test.
+5. **Process.** The agent wrote the penalty, resolver and error change in one pass and said so.
