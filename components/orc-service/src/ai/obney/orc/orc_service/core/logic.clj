@@ -4299,40 +4299,6 @@
             (not terminal?)
             (not already-settled?))))})
 
-(defn- cas-filter-events
-  "Recreate one Grain CAS guard's filtered view from a wider transactional
-   view. Tags retain Grain's all-tags (set-subset) semantics."
-  [events {:keys [types tags after as-of reverse? limit]}]
-  (let [matches (filter (fn [event]
-                          (and (or (nil? types) (contains? types (:event/type event)))
-                               (or (nil? tags) (every? (:event/tags event) tags))
-                               (or (nil? after) (pos? (compare (:event/id event) after)))
-                               (or (nil? as-of) (not (pos? (compare (:event/id event) as-of))))))
-                        events)]
-    (cond->> matches reverse? reverse limit (take limit))))
-
-(defn compose-researcher-classification-cas
-  "Compose the campaign fence with every prepared effect's own CAS.
-
-   Grain evaluates one filtered CAS view per append. Classification spans the
-   tick stream and, for a fresh mint, a disjoint ontology claim-target stream,
-   so the composed guard reads the union of their event types transactionally
-   and recreates each child view before invoking its predicate."
-  [guards]
-  (let [guards (vec guards)
-        all-type-filtered? (every? :types guards)
-        selected-types (when all-type-filtered?
-                         (into #{} (mapcat :types) guards))]
-    (cond->
-     {:predicate-fn
-      (fn [existing]
-        (let [events (into [] existing)]
-          (every?
-           (fn [{:keys [predicate-fn] :as guard}]
-             (predicate-fn (cas-filter-events events guard)))
-           guards)))}
-      selected-types (assoc :types selected-types))))
-
 (def ^:private commands-researcher-classification-outcome-command-names
   (name-types :classification/assign-task-class
                :classification/record-task-classification-deferral))
