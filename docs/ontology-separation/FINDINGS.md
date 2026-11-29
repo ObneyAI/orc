@@ -590,3 +590,26 @@ Merged after slice 28's round 2: the lib suite passes (356 tests) and the ledger
    - The gate matches the baseline exactly: wide 7, port 25, oracle and goldens 246 (all goldens green), the learning runner of 138 at baseline, load, lint and poly.
    - All 5 mutants were killed: observed trees dropped from the narrower set, families dropped, composers from one form only, the walk stopping after one step, and a UUID after a step.
 
+## Lib slice 12c (signal scores) and slice 30c (nearest families), merged
+
+1. **12c.** Every search result carries `:signal-scores`, each ranking signal's own score.
+   - It was needed because my 30c brief wrongly assumed a single-signal search's `:score` is the cosine. It is the fused rank score.
+   - The 30c agent's first version re-embedded the query and every candidate on each call to recover the cosine. Round 2 replaced that with `:signal-scores`.
+2. **30c mirrors the managed ranking through the public API:**
+   - `expand` over both views of `skos:broader` and `learning:instanceOf`, weights 0.9 up and 0.85 down, decay 0.6, depth 2;
+   - both forms of each candidate id as seeds;
+   - an embedding signal from the family index with the 0.0 floor applied to its own score;
+   - `fuse` with k = 60 and weights 1.0.
+
+   `expand` needs the inverse view names in `:properties`; the agent found this.
+3. **The golden comparison is exact.** The family rankings with and without the proposed family match, and so do every fused score and per-signal rank, matched by id.
+   - Only the golden's record of the removed hybrid-search call is re-recorded (`:hybrid-search` becomes `:fused`).
+   - The harness gives every golden world the family index with the golden's own fixed-vocabulary vectors. Every other golden is unchanged.
+4. **A decided behaviour change.** A family whose birth description cannot be embedded used to be refused at the mint. Now it is born with its description, and a search by meaning fails loudly naming the embedding signal until the embedder works. This follows D11 (embeddings are derived index data).
+   - The tests that pinned the managed birth embedding were rewritten to the new contract by me, keeping their intent: rs3 birth, rs3 durable, and the rs7 nearest test (now on the real MiniLM embedder through the index).
+   - The rs8 stub-based bound tests are now built on real families.
+5. **Inspection.**
+   - All 4 mutants were killed: one seed form, no floor, proposed not first, and an inverse weight equal to the forward one.
+   - The weight mutant survived until I added a test where a fused tie hinges on one graph rank.
+   - The gate matches the baseline exactly: wide 7, port 25, oracle and goldens 246, load, poly and spec clean.
+
