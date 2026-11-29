@@ -710,6 +710,44 @@
                       concept))))
           links)))
 
+(defn- learning-incoming-source-ids
+  "The identifiers of the sources of incoming `property` links on the learning target
+   `target-uri`, in the id types the sources carry. A tenant with no learning ontology yet
+   holds none. A failed read propagates."
+  [ctx property target-uri]
+  (into []
+        (map (comp learning-target-uri->target-id :source-uri))
+        (learning-read
+         (ontology-lib/get-relationships ctx learning/learning-ontology-id
+                                         {:property property
+                                          :concept target-uri
+                                          :direction :incoming})
+         [])))
+
+(defn structural-composers
+  "The ids of the behaviors that compose into the structural context `structural-context`: the
+   sources of incoming `learning:composesInto` on the tree class of that id and on the observed
+   tree of that id. The managed graph conflated the two, so a composer of either counts."
+  [ctx structural-context]
+  (into #{}
+        (mapcat #(learning-incoming-source-ids ctx "learning:composesInto"
+                                               (learning-target-uri % structural-context)))
+        [:tree-class :tree-fingerprint]))
+
+(defn learning-behavior-parent-id
+  "The identifier, as a String, of the behavior that the behavior `behavior-id` is `skos:broader`
+   in the learning ontology, nil when it has no parent behavior."
+  [ctx behavior-id]
+  (let [concept (learning-read
+                 (ontology-lib/get-concept-by-uri ctx learning/learning-ontology-id
+                                                  (learning-target-uri :tree-fingerprint behavior-id))
+                 nil)
+        prefix "learning-target:tree-fingerprint:"]
+    (when (map? concept)
+      (some #(when (and (string? %) (str/starts-with? % prefix))
+               (subs % (count prefix)))
+            (:broader concept)))))
+
 ;; --- Task classifier ---
 
 (def default-classify-behaviors-top-n
@@ -4450,14 +4488,14 @@ per input candidate."))
       (keep (fn [child-uri]
               (let [child-id (uri->target-id child-uri)]
                 (when (non-family-child? ctx child-id)
-                  (let [tree-class-desc (get-description ctx :tree-class child-id)
-                        scope (if tree-class-desc :tree-class :tree-fingerprint)
-                        desc (or tree-class-desc
-                                 (get-description ctx :tree-fingerprint child-id))]
-                    (when desc
-                      {:target-id child-id
-                       :scope scope
-                       :description desc})))))
+                (let [tree-class-desc (get-description ctx :tree-class child-id)
+                      scope (if tree-class-desc :tree-class :tree-fingerprint)
+                      desc (or tree-class-desc
+                               (get-description ctx :tree-fingerprint child-id))]
+                  (when desc
+                    {:target-id child-id
+                     :scope scope
+                     :description desc})))))
             child-uris))))
 
 (defn- pick-best-child
@@ -9407,9 +9445,22 @@ per input candidate."))
   (full-export ctx opts))
 
 (defn get-narrower-concepts
-  "Get all concepts that are narrower than the given URI."
+  "Get all concepts that are narrower than the given URI.
+
+   For a `tree-class:<id>` URI the answer comes from the learning ontology: the observed trees
+   that are `learning:instanceOf` the tree class, plus the `learning:DomainFamily` targets that
+   are `skos:broader` it, each as `tree-class:<child-id>`. A tenant with no learning ontology
+   reads as empty. For any other URI the answer is the managed concept graph's, which is legacy
+   and goes with the managed graphs."
   [ctx uri]
-  (get-in (get-concept-map ctx) [uri :narrower] #{}))
+  (if (and (string? uri) (str/starts-with? uri tree-class-uri-prefix))
+    (let [parent-id (tree-class-uri->target-id uri)
+          instances (learning-incoming-source-ids ctx "learning:instanceOf"
+                                                  (learning-target-uri :tree-class parent-id))
+          families (map #(learning-target-uri->target-id (:uri %))
+                        (learning-parent-family-concepts ctx parent-id))]
+      (into #{} (map #(str tree-class-uri-prefix %)) (concat instances families)))
+    (get-in (get-concept-map ctx) [uri :narrower] #{})))
 
 (defn get-broader-concepts
   "Get all concepts that are broader than the given URI."
@@ -9944,13 +9995,10 @@ per input candidate."))
                       :k (* 2 top-n)
                       :model model})
         filtered (if structural-context
-                   (let [concepts (get-concept-map ctx)
-                         shell-uri (str "tree-class:" structural-context)
-                         composer-uris (get-in concepts [shell-uri :composed-by] #{})
+                   (let [composer-ids (into #{} (map str) (structural-composers ctx structural-context))
                          composer? (fn [c]
-                                     (contains? composer-uris
-                                                (str "behavioral-subtree:"
-                                                     (-> c :document-metadata :target-id))))
+                                     (contains? composer-ids
+                                                (str (-> c :document-metadata :target-id))))
                          composers (filterv composer? candidates)
                          non-composers (filterv (complement composer?) candidates)]
                      (vec (distinct (concat composers non-composers))))

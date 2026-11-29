@@ -789,19 +789,12 @@
    rather than creating an orphan."
   [ctx class-id]
   (when-let [behavior-id (latest-classified-behavior-id ctx class-id)]
-    (let [concepts (logic/get-concept-map ctx)]
-      (loop [uri (logic/harvest-behavioral-subtree-uri behavior-id)
-             id  behavior-id
-             seen #{}]
-        (let [parent-uri (->> (get-in concepts [uri :broader])
-                              (filter #(and (string? %)
-                                            (str/starts-with? % "behavioral-subtree:")))
-                              first)]
-          (if (and parent-uri (not (contains? seen parent-uri)))
-            (recur parent-uri
-                   (subs parent-uri (count "behavioral-subtree:"))
-                   (conj seen uri))
-            id))))))
+    (loop [id behavior-id
+           seen #{}]
+      (let [parent-id (logic/learning-behavior-parent-id ctx id)]
+        (if (and parent-id (not (contains? seen parent-id)))
+          (recur parent-id (conj seen (str id)))
+          id)))))
 
 (defn already-harvested?
   "Fire-once guard, keyed on the STABLE class-id (independent of any name or
