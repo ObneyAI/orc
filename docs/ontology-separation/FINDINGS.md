@@ -756,3 +756,22 @@ Merged after slice 28's round 2: the lib suite passes (356 tests) and the ledger
    - The gate matches the baseline exactly. The goldens are unchanged: the fused record's `:embedding` key is ORC's own label for its meaning list, and the word-count fake ranks the golden families as before.
    - All 4 mutants were killed: the learned field dropped, the signal back to embedding, the floor removed, and the fused weights changed.
 6. **Process.** The agent re-pointed four tests, keeping their assertions, and said it did not watch red-to-green.
+
+## Slice 31e (learning writes go to the learning ontology alone), merged
+
+1. **The mint.**
+   - `:classification/mint-domain-child` builds the same decision event and computes its learning-ontology writes. When those writes are empty, because the family already exists with its kind, label, description and link, it emits nothing.
+   - That replaces the managed-graph prepare, which was the old de-duplication fence. The guard is the learning prepare's, which the classification commit already merges.
+   - The managed tree-class graph is no longer written.
+2. **Deleted.** The tree-class and behavioral-subtree projection processors, the inline composes-into dispatch in `consolidate-body!`, the managed-graph helpers, and two dead functions. The generic whole-tenant read API is kept. Existing managed data stays, unread.
+3. **Tests.**
+   - 15 files assert the same facts in the learning ontology: kinds, labels, `skos:broader`, `instanceOf`, `composesInto`/`composedOf`.
+   - The projector tests are deleted with the behaviour.
+   - The commit's concurrent-conflict case now uses a concurrent mint of the same family.
+   - The golden harness's seed operations no longer call the projectors; the goldens are unchanged.
+4. **Inspection.**
+   - The gate matches the baseline: wide 7 (identical set), oracle and goldens 246, port 25, the learning runner at 138, load, lint, poly and the spec. The changed development files load.
+   - All 4 mutants were killed: the fence dropped, the fence inverted, the commit's learning guard not merged, and the mint's writes left out outside a commit.
+   - One finding was mine: Grain records a `:grain/tx` for an empty command, so "the second mint appends nothing" counts domain events only.
+5. **For slice 33.** In a tenant not yet replayed, a mint of a family it minted before emits again, because the fence is now the learning ontology. The cutover's replay must come first, and it must be idempotent over a repeated mint.
+6. **Process.** The agent did not watch the main test red, and one of its edits briefly duplicated a file; it reverted that and redid the edit.
