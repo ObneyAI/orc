@@ -44,3 +44,8 @@ These are the Core disciplines from the global CLAUDE.md, copied verbatim:
 **Behaviour preservation.** Behaviour stays identical except for the decided changes listed in `BEHAVIOR-PRESERVATION.md`. Any other observed change is a defect.
 
 **Generality (lib slices).** Tests use a non-ORC domain fixture. No ORC vocabulary or assumption enters the lib (P2).
+
+## Split (from the first E18 measurement)
+- **13a: bounded writes.** Event tagging diffs whole state maps on every non-delta write, so a write grows from 3 ms to 37 ms between 4k and 40k concepts. Reads are already flat in a running process.
+- **13b: incremental index catch-up and persistence.** Each catch-up recomputes every covered entry and rewrites the whole index snapshot, at 275 ms per change at 20k concepts. It needs change files over a base generation, with compaction, keeping the P-B atomicity and cross-process locking.
+
