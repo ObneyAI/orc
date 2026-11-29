@@ -3558,14 +3558,17 @@
          :cognitect.anomalies/message "Researcher classification convergence capture was stale"}
 
         :else
-        {:command-result/events
-         (into [] (mapcat :command-result/events) results)
-         :command-result/cas
-         (logic/compose-researcher-classification-cas
-          (into [(logic/researcher-classification-commit-cas
-                  tick-id node-id ownership-epoch)]
-                (keep :command-result/cas)
-                results))}))))
+        (let [guards (into [(logic/researcher-classification-commit-cas
+                             tick-id node-id ownership-epoch)]
+                           (keep :command-result/cas)
+                           results)
+              merged (apply (integrations/capability :ontology :merge-guards)
+                            guards)]
+          (if (:cognitect.anomalies/category merged)
+            merged
+            {:command-result/events
+             (into [] (mapcat :command-result/events) results)
+             :command-result/cas merged}))))))
 
 (defcommand :sheet expire-researcher-classification
   {:authorized? logic/commands-authenticated?}

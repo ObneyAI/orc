@@ -477,7 +477,7 @@ Two adversarial reviews of the consolidated plan, checked against the code, refi
     - every guard records its read position as `:after`, and the merge uses the minimum. A guard prepared against an empty history has no `:after` and covers all history, as does any merge containing it. Grain requires a real event id for `:after` and forbids `:as-of` with `:after` (found building slice 05)
     - `:limit` and `:reverse?` apply only after each guard re-filters its own view
     - merged guards can be merged again
-  - It replaces ORC's own composer: `compose-researcher-classification-cas` and `cas-filter-events` in orc-service `logic.clj`.
+  - It replaced ORC's own composer, which is deleted. A checkpointed classification commit merges its guards through the `:ontology :merge-guards` capability.
 - **G7.** The schema adds inverse-functional and exactly-one rules, checked at write time across the subclass and sub-property closure.
   - **Class membership (decided while preparing slice 08).** A concept's class is its entity type, and declared superclasses make it an instance of those too. There is one class per concept.
     - Evidence: the builder already types concepts by the entity types its model spec declares, and every ORC learning target has exactly one class.

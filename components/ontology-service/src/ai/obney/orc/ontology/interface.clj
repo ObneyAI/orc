@@ -17,6 +17,7 @@
    - Hybrid search combining graph BFS + embeddings via RRF"
   (:require [ai.obney.ontology.interface :as ontology-lib]
             [ai.obney.ontology.core.graph :as graph]
+            [ai.obney.ontology.grain :as ontology-grain]
             [ai.obney.orc.integrations.interface :as integrations]
             [ai.obney.orc.ontology.core.commands :as commands]
             [ai.obney.orc.ontology.core.learning-ontology :as learning-ontology]
@@ -1190,6 +1191,13 @@
   [ctx ontology-id]
   (read-models/get-colbert-index-for-ontology ctx ontology-id))
 
+(defn merge-guards
+  "Merge Grain CAS guards into one that rejects exactly when at least one input
+   would. Forwards to the ontology library's merge helper; returns an anomaly on
+   an invalid input."
+  [& guards]
+  (apply ontology-grain/merge-guards guards))
+
 (integrations/register-capabilities!
  :ontology
  {:build-task-signature #'logic/build-task-signature
@@ -1203,6 +1211,7 @@
   :get-description #'get-description
   :get-narrower-concepts #'get-narrower-concepts
   :hybrid-search #'hybrid-search
+  :merge-guards #'merge-guards
   :rerank-fallback-sources #'logic/rerank-fallback-sources
   :search-descriptions #'search-descriptions})
 
