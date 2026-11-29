@@ -364,4 +364,18 @@ Recorded in `prototypes/P-A-merged-guard.md`. One Grain compare-and-set expresse
    - a key without the tenant: my tenant test used different ontology ids, but ORC's learning ontology uses one fixed id in every tenant, so the gap was real
    - The agent added `index-status` and a test that catches the tenant-key mutant.
 3. **Catch-up recomputes the ontology's covered entries on every catch-up that has new events,** reusing vectors by text. That is correct, but it costs a state read and O(concepts) work per catch-up. Bounded reads (slice 13) should make catch-up cost proportional to the changes.
+3. **Root causes found in round 2, all confirmed by reproduction:**
+   - **(A)** The handler read today's read model through `rmp/project`, which needs a cache many ORC command contexts lack. That produced the UUID and Numbers errors and broke the mint and researcher paths.
+   - **(B)** Learning-target URIs equalled the managed graphs' URIs, and ORC's tenant-wide URI-keyed readers broke when one URI appeared in two ontologies. Target URIs are now `learning-target:<granularity>:<id>`.
+   - **(C)** Nine assertions pinned a command's exact event list or the store's concept events. These change by design (DecisionAndKnowledgeCommitTogether). I updated them to count ORC's decision events and to check that the rest are the learning ontology's writes, which keeps their intent.
+   - Two of my three guessed causes were wrong: the handler's bootstrap append and the merged guard broke nothing.
+4. **Round 3 bounded the read.**
+   - Round 2's first fix read every description and claim event in the tenant on each decision, an unbounded scan of the shape that once hung the survey.
+   - The handler now reads only the touched target's events through its tags. A test bounds the reads with 20 other targets present.
+   - `mint-behavioral-subtree` tags its body event with the raw target id, while `record-tree-description` uses a derived uuid for the same granularity. The handler queries both.
+5. **Merged.** The gate matches the baseline exactly: wide 7 failures, port 25, oracle and goldens 246 of 246, 380 namespaces, lint, poly check. Both of my mutants (claim deltas or mint skipping the learning write) were killed.
+
+## Lib slice 15a merged
+
+Merged after slice 27b.
 
