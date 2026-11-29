@@ -17,7 +17,7 @@
             [ai.obney.orc.ontology.interface.schemas]
             [ai.obney.orc.ontology.test-helpers :as th]
             [ai.obney.orc.ontology.core.learning-ontology :as learning]
-            [ai.obney.ontology.embedder :as embedder]
+            [ai.obney.ontology.late-interaction :as li]
             [ai.obney.ontology.index-store :as index-store]
             [ai.obney.grain.command-processor-v2.interface :as cp]
             [ai.obney.grain.event-store-v3.interface :as es]
@@ -45,15 +45,21 @@
 (defn- tree-class-uri [id] (str "tree-class:" id))
 
 (defn- with-family-index
-  "The context with the family index of birth descriptions, embedded by `e`."
-  [ctx e]
+  "The context with the family index of full descriptions, encoded by the late-interaction `model`."
+  [ctx model]
   (assoc ctx :ontology/store-id (random-uuid)
          :ontology/index-store (index-store/directory-index-store
                                 (.toFile (java.nio.file.Files/createTempDirectory "rs3-family-index-" (make-array java.nio.file.attribute.FileAttribute 0))))
-         :ontology/indexes {logic/family-index-id (logic/family-index-definition e)}))
+         :ontology/indexes {logic/family-index-id (logic/family-index-definition model)}))
 
-(defn- constant-embedder [v]
-  (reify embedder/Embedder (model-id [_] "constant") (embed-texts [_ texts] (mapv (constantly v) texts))))
+(defn- constant-model
+  "A late-interaction model that gives every text the one row `v`, as one passage."
+  [v]
+  (let [rows (fn [] [(float-array v)])]
+    (reify li/LateInteractionModel
+      (model-id [_] "constant")
+      (encode-documents [_ texts] (mapv (fn [_] [{:rows (rows) :skip (boolean-array 1)}]) texts))
+      (encode-query [_ _] {:rows (rows)}))))
 
 (deftest mint-domain-child-births-the-child-concept-and-parent-edge
   (testing "the child's tree-class concept exists with :label = the domain
@@ -84,11 +90,11 @@
 
 (deftest graph-api-can-find-the-born-family-by-identity-and-meaning
   (testing "the born family is found by identity in the graph API, and by meaning through the
-            derived index of birth descriptions (embeddings are index data, never stored on
+            derived index of full descriptions (rows are index data, never stored on
             a concept)"
     (th/with-test-context [base]
       (let [ctx (with-family-index (assoc base :command-registry (cp/global-command-registry))
-                  (constant-embedder [0.25 0.75]))
+                  (constant-model [0.25 0.75]))
             child (random-uuid)
             cmd (assoc (mint-command (random-uuid) child "race-planning")
                        :birth-description "Plans a race training schedule.")
@@ -108,20 +114,21 @@
         (is (= "Plans a race training schedule."
                (:description (graph/get-concept-by-uri ctx learning/learning-ontology-id family-uri))))
         (is (= family-uri (:uri (first (graph/search ctx learning/learning-ontology-id
-                                                     {:query-text "training" :signals #{:embedding}
-                                                      :index logic/family-index-id :limit 1})))))
+                                                     {:query-text "training" :signals #{:late-interaction}
+                                                      :late-interaction-index logic/family-index-id :limit 1})))))
         (let [revision (graph/get-revision ctx oid)]
           (is (empty? (:command-result/events (dispatch! ctx (assoc cmd :command/id (random-uuid))))))
           (is (= revision (graph/get-revision ctx oid))))))))
 
-(deftest a-family-whose-birth-description-cannot-be-embedded-is-born-and-searching-it-by-meaning-fails-loudly
-  (testing "embeddings are derived index data: the family is born with its birth description,
-            and a search by meaning fails loudly, naming the embedding signal, until the
-            embedder works; there is never a family without its description"
+(deftest a-family-whose-birth-description-cannot-be-encoded-is-born-and-searching-it-by-meaning-fails-loudly
+  (testing "the index rows are derived data: the family is born with its birth description,
+            and a search by meaning fails loudly, naming the late-interaction signal, until the
+            model works; there is never a family without its description"
     (th/with-test-context [base]
-      (let [broken (reify embedder/Embedder
+      (let [broken (reify li/LateInteractionModel
                      (model-id [_] "broken")
-                     (embed-texts [_ _] (throw (ex-info "the embedder is down" {}))))
+                     (encode-documents [_ _] (throw (ex-info "the model is down" {})))
+                     (encode-query [_ _] (throw (ex-info "the model is down" {}))))
             ctx (with-family-index (assoc base :command-registry (cp/global-command-registry)) broken)
             child-id (random-uuid)
             cmd (assoc (mint-command (random-uuid) child-id "marathon-training-plan")
@@ -132,9 +139,10 @@
                                                        (logic/learning-target-uri :tree-class child-id)))))
         (is (empty? (into [] (es/read (:event-store ctx) {:tenant-id (:tenant-id ctx) :types #{:ontology/concept-embedded}}))))
         (let [r (graph/search ctx learning/learning-ontology-id
-                              {:query-text "marathon" :signals #{:embedding} :index logic/family-index-id})]
+                              {:query-text "marathon" :signals #{:late-interaction}
+                               :late-interaction-index logic/family-index-id})]
           (is (= :cognitect.anomalies/fault (:cognitect.anomalies/category r)))
-          (is (re-find #"embedding" (str (:cognitect.anomalies/message r)))))))))
+          (is (re-find #"late-interaction" (str (:cognitect.anomalies/message r)))))))))
 
 (deftest mint-domain-child-is-idempotent-on-the-same-identity
   (testing "minting the same child identity again emits nothing new"

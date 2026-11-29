@@ -29,7 +29,7 @@
             [ai.obney.grain.command-processor-v2.interface :as cp]
             [ai.obney.grain.event-store-v3.interface :as es]
             [ai.obney.grain.time.interface :as time]
-            [ai.obney.ontology.embedder :as embedder]
+            [ai.obney.ontology.late-interaction :as li]
             [ai.obney.ontology.index-store :as index-store]))
 
 
@@ -159,19 +159,21 @@
   (cp/process-command (assoc ctx :command command)))
 
 (defn- with-family-index
-  "The context with the family index of birth descriptions, embedded by `e`."
-  [ctx e]
+  "The context with the family index of full descriptions, encoded by the late-interaction `model`."
+  [ctx model]
   (assoc ctx :ontology/store-id (random-uuid)
          :ontology/index-store (index-store/directory-index-store
                                 (.toFile (java.nio.file.Files/createTempDirectory "family-index-" (make-array java.nio.file.attribute.FileAttribute 0))))
-         :ontology/indexes {logic/family-index-id (logic/family-index-definition e)}))
+         :ontology/indexes {logic/family-index-id (logic/family-index-definition model)}))
 
-(defn- signed-embedder
+(defn- signed-model
   "Texts naming \"unrelated\" point away from every query; all others point toward it."
   []
-  (reify embedder/Embedder
-    (model-id [_] "fixture-signed")
-    (embed-texts [_ texts] (mapv #(if (re-find #"unrelated" (str %)) [-1.0 0.0] [1.0 0.0]) texts))))
+  (let [rows (fn [t] [(float-array (if (re-find #"unrelated" (str t)) [-1.0 0.0] [1.0 0.0]))])]
+    (reify li/LateInteractionModel
+      (model-id [_] "fixture-signed")
+      (encode-documents [_ texts] (mapv (fn [t] [{:rows (rows t) :skip (boolean-array 1)}]) texts))
+      (encode-query [_ t] {:rows (rows t)}))))
 
 (defn- born! [ctx parent child label description]
   (cp/process-command (assoc ctx :command (assoc (mint-command parent child label) :birth-description description))))
@@ -181,7 +183,7 @@
             the proposed one -> nearest-families still returns the proposed family, at the
             bound (5), with one of the 'other' candidates dropped to make room"
     (th/with-test-context [base]
-      (let [ctx (with-family-index (assoc base :command-registry (cp/global-command-registry)) (signed-embedder))
+      (let [ctx (with-family-index (assoc base :command-registry (cp/global-command-registry)) (signed-model))
             shape (random-uuid) elsewhere (random-uuid) proposed-id (random-uuid)
             other-ids (vec (repeatedly 6 random-uuid))]
         (doseq [[i id] (map-indexed vector other-ids)]
@@ -198,7 +200,7 @@
 (deftest nearest-families-does-not-duplicate-an-already-shown-proposed-family
   (testing "when the search DID surface the proposed family, it is not inserted a second time"
     (th/with-test-context [base]
-      (let [ctx (with-family-index (assoc base :command-registry (cp/global-command-registry)) (signed-embedder))
+      (let [ctx (with-family-index (assoc base :command-registry (cp/global-command-registry)) (signed-model))
             shape (random-uuid) proposed-id (random-uuid)]
         (born! ctx shape proposed-id "proposed-family" "A family close to the task")
         (let [found (logic/nearest-families ctx {:signature "x" :reasoning "y"

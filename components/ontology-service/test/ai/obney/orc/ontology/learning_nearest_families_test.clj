@@ -1,7 +1,7 @@
 (ns ai.obney.orc.ontology.learning-nearest-families-test
   "Domain-family nearest reads the learning ontology through the library's public API: a graph
-   signal spread from the ranking's tree classes over hierarchy links, and an embedding signal
-   over a derived index of the families' birth descriptions, fused by reciprocal rank as before.
+   signal spread from the ranking's tree classes over hierarchy links, and a late-interaction
+   signal over a derived index of the families' full descriptions, fused by reciprocal rank as before.
    The mint no longer embeds into the managed graph. Derived from DomainFamilyDescribesItselfFromBirth,
    DomainFamilyMergeIsJudged and DerivedIndexes."
   (:require [ai.obney.orc.ontology.core.read-models]
@@ -13,7 +13,7 @@
             [ai.obney.orc.ontology.core.learning-ontology :as learning]
             [ai.obney.orc.ontology.core.logic :as logic]
             [ai.obney.ontology.interface :as lib]
-            [ai.obney.ontology.embedder :as embedder]
+            [ai.obney.ontology.late-interaction :as li]
             [ai.obney.ontology.index-store :as index-store]
             [ai.obney.grain.command-processor-v2.interface :as cp]
             [ai.obney.grain.event-store-v3.interface :as es]
@@ -27,13 +27,27 @@
 
 (def ^:private vocabulary ["recipe" "bake" "batch" "scale" "marathon" "running" "race" "chess" "opening"])
 
-(defn- word-embedder
-  "A deterministic embedder over a fixed vocabulary: dimension i is 1.0 when the text has word i."
+(defn- rows-model
+  "A late-interaction model whose rows for a text are `(rows-of text)`, a vector of float arrays.
+   Each text is one passage."
+  [model-name rows-of]
+  (reify li/LateInteractionModel
+    (model-id [_] model-name)
+    (encode-documents [_ texts]
+      (mapv (fn [t] (let [rows (rows-of t)] [{:rows rows :skip (boolean-array (count rows))}])) texts))
+    (encode-query [_ text] {:rows (rows-of text)})))
+
+(defn- word-model
+  "A deterministic late-interaction model over a fixed vocabulary: one one-hot row per vocabulary
+   word the text has, or a single zero row; MaxSim counts the query's words that a passage has."
   []
-  (reify embedder/Embedder
-    (model-id [_] "fixture-words")
-    (embed-texts [_ texts]
-      (mapv (fn [t] (let [low (str/lower-case (str t))] (mapv #(if (str/includes? low %) 1.0 0.0) vocabulary))) texts))))
+  (rows-model "fixture-words"
+              (fn [t]
+                (let [low (str/lower-case (str t))
+                      rows (keep (fn [w] (when (str/includes? low w)
+                                           (float-array (map #(if (= w %) 1.0 0.0) vocabulary))))
+                                 vocabulary)]
+                  (if (seq rows) (vec rows) [(float-array (count vocabulary))])))))
 
 (defn- fresh-ctx []
   (let [cache-dir (str "/tmp/learning-nearest-" (random-uuid))]
@@ -42,9 +56,7 @@
      :ontology/store-id (random-uuid)
      :ontology/index-store (index-store/directory-index-store
                             (.toFile (java.nio.file.Files/createTempDirectory "learning-nearest-index-" (make-array java.nio.file.attribute.FileAttribute 0))))
-     :ontology/indexes {logic/family-index-id {:kind :vector :fields [:description]
-                                               :classes [learning/learning-domain-family-class]
-                                               :embedder (word-embedder)}}
+     :ontology/indexes {logic/family-index-id (logic/family-index-definition (word-model))}
      :cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test"}))
      :tenant-id (random-uuid)
      :command-registry (cp/global-command-registry)
@@ -139,15 +151,14 @@
 
 (deftest a-family-below-the-similarity-floor-is-not-ranked-by-meaning
   (with-ctx [base]
-    (let [signed (reify embedder/Embedder
-                   (model-id [_] "fixture-signed")
-                   (embed-texts [_ texts] (mapv #(if (str/includes? (str %) "opposite") [-1.0 0.0] [1.0 0.0]) texts)))
-          ctx (assoc-in base [:ontology/indexes logic/family-index-id :embedder] signed)
+    (let [signed (rows-model "fixture-signed"
+                             (fn [t] [(float-array (if (str/includes? (str t) "opposite") [-1.0 0.0] [1.0 0.0]))]))
+          ctx (assoc-in base [:ontology/indexes logic/family-index-id :model] signed)
           near (random-uuid) far (random-uuid)]
       (mint! ctx (random-uuid) near "near-family" "a near family")
       (mint! ctx (random-uuid) far "far-family" "an opposite family")
       (is (= [near] (ids (logic/nearest-families ctx {:signature "a query" :reasoning "" :ranking []})))
-          "a family whose similarity is below 0.0 is not a candidate, as before"))))
+          "a family whose meaning score is below 0.0 is not a candidate, as before"))))
 
 (deftest the-mint-embeds-the-birth-description-into-the-family-index-only
   (with-ctx [ctx]
@@ -157,7 +168,7 @@
       (is (not-any? :embedding (lib/get-concepts ctx {})) "no concept carries a stored vector")
       (lib/catch-up-index! ctx learning/learning-ontology-id logic/family-index-id)
       (is (= 3 (:indexed (lib/index-status ctx learning/learning-ontology-id logic/family-index-id)))
-          "the three families' birth descriptions are indexed")
+          "the three families are indexed")
       (is (some? recipe)))))
 
 (deftest without-a-family-index-the-graph-signal-alone-ranks
@@ -174,10 +185,10 @@
       (let [id #(java.util.UUID/fromString (format "00000000-0000-4000-8000-%012d" %))
             vectors {"c-one" [1.0 0.0] "c-two" [0.9 0.4358898943540674] "c-three" [0.8 0.6]
                      "y-family" [0.7 0.714142842854285] "b-family" [-1.0 0.0]}
-            ranked (reify embedder/Embedder
-                     (model-id [_] "fixture-ranked")
-                     (embed-texts [_ texts] (mapv #(get vectors (str %) [1.0 0.0]) texts)))
-            ctx (assoc-in base [:ontology/indexes logic/family-index-id :embedder] ranked)
+            ranked (rows-model "fixture-ranked"
+                               (fn [t] [(float-array (or (some (fn [[k v]] (when (str/includes? (str t) k) v)) vectors)
+                                                         [1.0 0.0]))]))
+            ctx (assoc-in base [:ontology/indexes logic/family-index-id :model] ranked)
             shape (id 90) parent (id 80) b (id 101) y (id 201) c1 (id 301) c2 (id 302) c3 (id 303)]
         (command! ctx :living-description/record-tree-class-description {:target-id shape :body (body "the shape")})
         (command! ctx :living-description/record-tree-description

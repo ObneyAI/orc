@@ -51,7 +51,7 @@
             [ai.obney.grain.command-processor-v2.interface :as cp]
             [ai.obney.grain.event-store-v3.interface :as es]
             [ai.obney.grain.time.interface :as time]
-            [ai.obney.ontology.embedder :as embedder]
+            [ai.obney.ontology.late-interaction :as li]
             [ai.obney.ontology.index-store :as index-store]
             [ai.obney.ontology.interface :as lib]))
 
@@ -126,14 +126,23 @@
       ([text _opts] (embed text)))))
 
 
-(defn- fake-index-embedder
-  "The same fixed-vocabulary vectors as `fake-embedder`, as the library's Embedder, for the
-   derived index of the families' birth descriptions."
+(defn- fake-index-model
+  "A late-interaction model over the same FIXED vocabulary, for the derived index of the
+   families' full descriptions: one row per vocabulary word the lower-cased text contains (a
+   one-hot row), or one zero row, so MaxSim counts the query's vocabulary words a description
+   holds. The vocabulary is part of each golden's inputs, so the rows are fully recorded."
   [vocabulary]
-  (let [embed (fake-embedder vocabulary)]
-    (reify embedder/Embedder
-      (model-id [_] "golden-fixed-vocabulary")
-      (embed-texts [_ texts] (mapv embed texts)))))
+  (let [rows (fn [text]
+               (let [low (str/lower-case (str text))
+                     hits (keep (fn [w] (when (str/includes? low w)
+                                          (float-array (map #(if (= w %) 1.0 0.0) vocabulary))))
+                                vocabulary)]
+                 (if (seq hits) (vec hits) [(float-array (count vocabulary))])))]
+    (reify li/LateInteractionModel
+      (model-id [_] "golden-fixed-vocabulary-rows")
+      (encode-documents [_ texts]
+        (mapv (fn [t] (let [r (rows t)] [{:rows r :skip (boolean-array (count r))}])) texts))
+      (encode-query [_ text] {:rows (rows text)}))))
 
 (defn- dispatch! [ctx command]
   (let [result (cp/process-command (assoc ctx :command (merge {:command/id (random-uuid)
@@ -309,7 +318,7 @@
                                                   (.toFile (java.nio.file.Files/createTempDirectory
                                                             "golden-family-index-" (make-array java.nio.file.attribute.FileAttribute 0))))
                            :ontology/indexes {logic/family-index-id
-                                              (logic/family-index-definition (fake-index-embedder vocabulary))})
+                                              (logic/family-index-definition (fake-index-model vocabulary))})
                     (merge ctx))
           calls (atom {:colbert [] :reranker [] :merge-judge []})
           raw (colbert-docs->raw colbert-documents)]

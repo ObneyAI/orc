@@ -1220,13 +1220,13 @@
   learning-ontology/instance-of-property)
 
 (def family-index-id
-  "The id of the derived vector index of the domain families' birth descriptions, the key a
-   host defines in `:ontology/indexes`."
+  "The id of the derived late-interaction index of the domain families' full descriptions
+   (birth description plus learned summary), the key a host defines in `:ontology/indexes`."
   logic/family-index-id)
 
 (def family-index-definition
-  "The definition of the family index for an embedder: the `:description` of every
-   `learning:DomainFamily`. A host puts it in `:ontology/indexes` under `family-index-id`."
+  "The definition of the family index for a late-interaction model: the birth description and
+   learned summary of every `learning:DomainFamily`. A host puts it in `:ontology/indexes` under `family-index-id`."
   logic/family-index-definition)
 
 (def description-index-id

@@ -38,7 +38,6 @@
             [ai.obney.orc.langfuse.interface]
 
             [ai.obney.ontology.colbert :as colbert]
-            [ai.obney.ontology.embed-djl :as embed-djl]
             [ai.obney.ontology.index-store :as index-store]
 
             [integrant.core :as ig]
@@ -75,8 +74,6 @@
 (def system
   {::logger {}
 
-   ::ontology-embedder {}
-
    ::description-encoder {}
 
    ::event-store {:logger (ig/ref ::logger)
@@ -101,7 +98,6 @@
               :event-store (ig/ref ::event-store)
               :cache (ig/ref ::cache)
               :event-pubsub (ig/ref ::event-pubsub)
-              :ontology-embedder (ig/ref ::ontology-embedder)
               :description-encoder (ig/ref ::description-encoder)
               :command-registry (cp/global-command-registry)
               :query-registry (qp/global-query-registry)
@@ -159,12 +155,6 @@
 (defmethod ig/halt-key! ::periodic-tasks [_ triggers]
   (pt/stop-periodic-triggers! triggers))
 
-(defmethod ig/init-key ::ontology-embedder [_ _]
-  (embed-djl/embedder))
-
-(defmethod ig/halt-key! ::ontology-embedder [_ embedder]
-  (.close ^java.lang.AutoCloseable embedder))
-
 (defn- description-encoder-options
   "The ColBERT encoder's checkpoint location: the `-Dcolbert.model.path` directory when set,
    otherwise ORC's own cache of the default checkpoint, so no new download is needed."
@@ -189,16 +179,16 @@
     (assoc settings :maximum-query-tokens (Long/parseLong rows))
     settings))
 
-(defmethod ig/init-key ::context [_ {:keys [ontology-embedder description-encoder] :as context}]
+(defmethod ig/init-key ::context [_ {:keys [description-encoder] :as context}]
   (let [description-model (colbert/model description-encoder
                                          (with-query-row-override ontology/description-model-settings))]
     (-> context
-        (dissoc :ontology-embedder :description-encoder)
+        (dissoc :description-encoder)
         (assoc :ontology/store-id (ontology-store-id)
                :ontology/index-store (index-store/directory-index-store
                                       (java.io.File. ^String (ontology-index-root)))
                :ontology/indexes {ontology/family-index-id
-                                  (ontology/family-index-definition ontology-embedder)
+                                  (ontology/family-index-definition description-model)
                                   ontology/description-index-id
                                   (ontology/description-index-definition description-model)}
                :domain-penalty-model (colbert/model description-encoder
