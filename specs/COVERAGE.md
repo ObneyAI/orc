@@ -117,7 +117,6 @@ are represented in a checked Allium specification.
 
 | Component | Domain | Spec | Status |
 |---|---|---|---|
-| `agent-browser` | Agent-oriented browser interaction | `agent-browser.allium` | Distilled and checked |
 | `colbert-service` | Late-interaction indexing and retrieval | `colbert.allium` | Distilled and checked |
 | `evaluation-service` | Rubrics, judges, scoring, and feedback | `evaluation.allium` | Distilled and checked |
 | `file-store` | Storage contract | `file-storage.allium` | Distilled and checked |
@@ -260,14 +259,13 @@ full live-portability obligations remain separate. Structural/process analysis
 remains at 39 warnings/114 information diagnostics, not a clean baseline.
 
 The final audit enumerated every Clojure namespace under each component's
-`src/` tree. The twelve specifications cover 145 product namespaces across the 16
+`src/` tree. The eleven specifications cover 143 product namespaces across the 15
 non-empty product components. The one additional namespace belongs to
 `grain-test-utils`, whose public purpose is test-fixture construction and is
 explicitly excluded above.
 
 | Specification | Source namespaces represented |
 |---|---:|
-| `agent-browser.allium` | 2 |
 | `colbert.allium` | 11 |
 | `evaluation.allium` | 11 |
 | `file-storage.allium` | 6 across contract, local, and S3 components |
@@ -517,7 +515,7 @@ classification, evolution, and mint-capable Phase-1 execution.
 
 The public export, DSL rendering/evaluation, and EDN import boundaries must preserve
 every behavior-affecting researcher field. DET-E2E-164 tracks tool contracts, the
-consumer tool gate, browser tools, ontology context, and execution options through
+consumer tool gate, ontology context, and execution options through
 all three boundaries through the real command/event/projection path. It also preserves
 explicit empty `:rlm {}` and `:context {}` choices, which respectively select recursive
 mode and suppress automatic context classification. The complete DSL round-trip
