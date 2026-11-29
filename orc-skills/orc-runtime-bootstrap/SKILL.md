@@ -59,7 +59,7 @@ Use [orc-repl-researcher](../orc-repl-researcher/SKILL.md) when the runtime incl
 
 When the experiment adds domain commands, projections or queries, read [orc-grain-application](../orc-grain-application/SKILL.md) before declaring them, even in a disposable fixture. It covers generated-Var collisions, direct-processor authorization and effect concurrency boundaries; runtime wiring alone does not supply these contracts.
 
-Before paid calls, compile the actual registered generation output contracts through the consuming SIO path. Mocking the ORC executor can prove tree control while hiding invalid provider schemas. On the documented strict repair stack, nested generated objects must explicitly declare `:closed true`. Use [model contract preflight](../orc-model-sio/references/contract-preflight.md), then verify exact live requests and parsed writes.
+Before paid calls, run `ai.obney.orc.llm.interface/preflight-provider!` on the actual registered generation output contracts. It makes no network call; `:output-mode :json-schema` in its result means a strict request, and it throws when a named strict mode cannot compile. Mocking the ORC executor can prove tree control while hiding invalid provider schemas. ORC closes every unmarked reply map itself, so nested generated objects need no explicit `:closed true`. Use [model contract preflight](../orc-model-sio/references/contract-preflight.md), then verify exact live requests and parsed writes.
 
 ## Standard-node fallback revision
 

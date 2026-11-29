@@ -288,10 +288,12 @@ Execute an LLM call with structured input/output.
   profile. `{:output-mode :marker}` (or `{:use-function-calling? false}`)
   selects marker mode, `{:output-mode :json-schema}` forces strict mode, and a
   provider registration may set `:output-mode` for all its nodes. A node that
-  streams fields uses the same mode as any other node. Every map in the node's
-  reply contract admits exactly its listed keys, whether or not it is marked
-  `{:closed true}`; values from tools, code leaves and application inputs keep
-  the author's schema. A strict request that the provider
+  streams fields uses the same mode as any other node. A map in the node's
+  reply contract with no `:closed` property is closed by ORC, and so is a map
+  marked `{:closed true}`: an extra key in either is a contract miss. A map
+  marked `{:closed false}` admits extra keys when the reply arrives, while the
+  strict request still lists exactly its declared keys. Values from tools,
+  code leaves and application inputs keep the author's schema. A strict request that the provider
   refuses fails with a transport failure whose message states the provider's
   own reason (for example Haiku's limit of sixteen nullable-union parameters)
   and the remedy: use a model that accepts the reply contract, or set

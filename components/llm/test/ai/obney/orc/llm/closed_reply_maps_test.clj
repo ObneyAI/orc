@@ -4,7 +4,8 @@
   (:require [clojure.test :refer [deftest testing is]]
             [cheshire.core :as json]
             [hato.client :as http]
-            [ai.obney.orc.llm.interface :as llm]))
+            [ai.obney.orc.llm.interface :as llm]
+            [sio.structured-output :as structured-output]))
 
 (def open-list-spec
   {:instructions "List." :inputs []
@@ -117,3 +118,24 @@
         schema (get-in request [:response_format :json_schema :schema])]
     (is (seq (all-objects schema)))
     (is (every? #(false? (:additionalProperties %)) (all-objects schema)))))
+
+(def keyword-in-unmarked-map-spec
+  {:instructions "Describe." :inputs []
+   :outputs [{:name :entry :spec [:map [:kind :keyword]
+                                  [:detail [:map [:note :string]]]]}]})
+
+(deftest preflight-reports-a-strict-request-where-a-raw-compile-refuses
+  (register! :preflight-vs-raw)
+  (testing "preflight-provider! with no mode named reports a strict request"
+    (is (= :json-schema
+           (:output-mode (llm/preflight-provider! :preflight-vs-raw keyword-in-unmarked-map-spec {})))))
+  (testing "the authored contract compiled directly is refused: its map is not closed and its keyword is not plain JSON"
+    (is (thrown? Exception (structured-output/compile-contract keyword-in-unmarked-map-spec)))))
+
+(deftest preflight-throws-when-a-named-strict-mode-cannot-compile
+  (register! :preflight-unsupported)
+  (is (thrown? Exception
+               (llm/preflight-provider! :preflight-unsupported
+                                        {:instructions "Describe." :inputs []
+                                         :outputs [{:name :entry :spec [:fn {:error/message "x"} any?]}]}
+                                        {:output-mode :json-schema}))))
