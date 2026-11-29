@@ -331,3 +331,15 @@ Recorded in `prototypes/P-A-merged-guard.md`. One Grain compare-and-set expresse
    - graph candidates are limited to concepts of the searched ontology before fusion (before, a cross-ontology parent could take a rank slot and then be dropped)
    - a request's `:ontology-id` is accepted and ignored, as the boundary tests require
 
+## From slice 27a (learning-ontology representation, read and replay)
+
+1. **Merged.** The replay-parity harness (E13) passes on all seven frozen scenarios and the legacy baseline.
+   - The arc gate matches the baseline exactly: 379 namespaces load, wide run, oracle and goldens, port baseline, lint, poly check. That gate also serves as the post-12a ORC regression.
+2. **Design:** today's fold stays the single source of meaning, and the learning ontology stores its value faithfully.
+   - Replay writes only the difference from what the ontology holds.
+   - It is idempotent by resuming: it finds each target's last fold step already held and applies only what follows. The agent found that a plain per-event difference would write intermediate states back over the final one on a second replay.
+3. **Fidelity verified on SQLite as well as in memory:** nil values, vectors with nils and duplicates, ratios, sets, nested maps and offset timestamp strings all survive a reopened store.
+4. **Mutation testing:** every mutant was killed: reversed claim order, no resume point, retirement as a status, dropped nil attributes, a kind change that keeps the old relationship.
+5. **Write-once and nil.** The library's write-once rule treats nil as no value, so nil may become a value. That is the general rule. ORC's anti-laundering rule (a basis declared nil never changes) is ORC policy, enforced in ORC's difference computation, as G4 intended.
+6. **TDD discipline slipped again:** two of the agent's tests and the harness went green without being watched red. The mutation battery compensates.
+
