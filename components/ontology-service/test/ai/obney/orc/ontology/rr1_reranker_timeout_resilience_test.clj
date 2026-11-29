@@ -12,7 +12,8 @@
 
    Assertions read the classifier/search read-back, never a bare return
    value of the thing under test where a read-back exists."
-  (:require [ai.obney.orc.ontology.core.todo-processors :as processors]
+  (:require [ai.obney.orc.ontology.core.queries :as queries]
+            [ai.obney.orc.ontology.core.todo-processors :as processors]
             [ai.obney.orc.ontology.core.read-models :as read-models]
             [ai.obney.orc.ontology.core.logic :as logic]
             [ai.obney.orc.ontology.core.commands :as commands]
@@ -78,14 +79,9 @@
                         :confidence 0.6 :last-update "2026"}}])
 
 
-(defn- fake-list-indexes [_ctx & _opts]
-  [{:index-name "ontology-descriptions"
-    :index-id   (random-uuid)
-    :created-at "2026-05-28T00:00:00Z"}])
 
-(defmacro with-discoverable-index [& body]
-  `(with-redefs [colbert/list-indexes fake-list-indexes]
-     ~@body))
+
+
 
 (def ^:private colbert-candidates
   [{:content "chunked extraction over long documents"
@@ -171,8 +167,8 @@
   (testing "first attempt times out, retry succeeds → results are stamped :reranker with real fitness/reasoning; NO timeout marker leaks"
     (with-test-ctx [ctx]
       (let [attempts (atom 0)]
-        (with-discoverable-index
-          (with-redefs [colbert/search (fn [_ctx _opts] colbert-candidates)
+        (do
+          (with-redefs [queries/recall-descriptions (fn [_ctx _opts] (mapv logic/normalize-search-result colbert-candidates))
                         orc/execute (fn [_ctx _sheet-id _inputs & _opts]
                                       (if (= 1 (swap! attempts inc))
                                         (timeout-result)
@@ -197,8 +193,8 @@
   (testing "when the retry ALSO times out, every fallback result is stamped :rerank-source :timeout-fallback"
     (with-test-ctx [ctx]
       (let [attempts (atom 0)]
-        (with-discoverable-index
-          (with-redefs [colbert/search (fn [_ctx _opts] colbert-candidates)
+        (do
+          (with-redefs [queries/recall-descriptions (fn [_ctx _opts] (mapv logic/normalize-search-result colbert-candidates))
                         orc/execute (fn [_ctx _sheet-id _inputs & _opts]
                                       (swap! attempts inc)
                                       (timeout-result))]
@@ -218,8 +214,8 @@
 (deftest genuine-failure-still-stamps-colbert-fallback
   (testing "a genuine rerank failure (throw / nil / empty) keeps stamping :colbert-fallback — distinguishable from the timeout case in this same suite"
     (with-test-ctx [ctx]
-      (with-discoverable-index
-        (with-redefs [colbert/search (fn [_ctx _opts] colbert-candidates)]
+      (do
+        (with-redefs [queries/recall-descriptions (fn [_ctx _opts] (mapv logic/normalize-search-result colbert-candidates))]
           (testing "reranker THROWS"
             (with-redefs [logic/reranker-rerank! (fn [& _] (throw (ex-info "synthetic rerank failure" {})))]
               (let [results (ontology/search-descriptions ctx
@@ -255,8 +251,8 @@
 (deftest classify-defers-on-timeout-fallback-just-like-colbert-fallback
   (testing "structural: a rerank timeout (after retry) derives :outcome :uncertain, assigns NOTHING, and the timeout reason survives onto the surfaced candidates"
     (with-test-ctx [ctx]
-      (with-discoverable-index
-        (with-redefs [colbert/search (fn [_ctx _opts] colbert-candidates)
+      (do
+        (with-redefs [queries/recall-descriptions (fn [_ctx _opts] (mapv logic/normalize-search-result colbert-candidates))
                       orc/execute (fn [_ctx _sheet-id _inputs & _opts] (timeout-result))]
           (let [result (ontology/classify-task ctx
                          {:task-signature "read a long contract and pull the obligations"
@@ -275,8 +271,8 @@
 
   (testing "behavioral: same defer, same distinguishable reason"
     (with-test-ctx [ctx]
-      (with-discoverable-index
-        (with-redefs [colbert/search (fn [_ctx _opts] behavioral-colbert-candidates)
+      (do
+        (with-redefs [queries/recall-descriptions (fn [_ctx _opts] (mapv logic/normalize-search-result behavioral-colbert-candidates))
                       orc/execute (fn [_ctx _sheet-id _inputs & _opts] (timeout-result))]
           (let [result (ontology/classify-behaviors ctx
                          {:task-signature "read a long contract and pull the obligations"

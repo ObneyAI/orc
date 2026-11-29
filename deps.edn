@@ -35,6 +35,10 @@
                                                                     :git/sha "dbf5b5229aad09785e40f71e96adf65c90f971d5"
                                                                     :deps/root "projects/grain-event-store-postgres-v3"}
 
+                              ;; ColBERT companion of the ontology library: the model behind
+                              ;; the description index (a host dependency, not a component's).
+                              ai.obney/ontology-colbert {:local/root "../ontology-orc-support/companions/colbert"}
+
                               ;; Base
                               orc/orc-dev           {:local/root "bases/orc-dev"}
 

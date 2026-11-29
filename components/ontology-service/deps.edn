@@ -26,7 +26,11 @@
                   ;; uses, so the *test* classpath needs evaluation. Neither
                   ;; changes what consumers of orc-ontology pull in (`:deps`):
                   ;; the shipped component resolves both lazily.
-                  :extra-deps {orc/colbert-service {:local/root "../colbert-service"}
+                  ;; TEST-ONLY: the library's ColBERT companion, the model of the
+                  ;; description index the description-search tests build. The shipped
+                  ;; component reaches a model only through the index definition.
+                  :extra-deps {ai.obney/ontology-colbert {:local/root "../../../ontology-orc-support/companions/colbert"}
+                               orc/colbert-service {:local/root "../colbert-service"}
                                orc/evaluation-service {:local/root "../evaluation-service"}
                                obneyai/grain-event-store-sqlite-v3
                                {:git/url "https://github.com/ObneyAI/grain.git"

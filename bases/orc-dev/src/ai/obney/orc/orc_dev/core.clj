@@ -37,10 +37,12 @@
             [ai.obney.orc.mcp-sheet-builder.interface.schemas]
             [ai.obney.orc.langfuse.interface]
 
+            [ai.obney.ontology.colbert :as colbert]
             [ai.obney.ontology.embed-djl :as embed-djl]
             [ai.obney.ontology.index-store :as index-store]
 
             [integrant.core :as ig]
+            [clojure.java.io :as io]
             [config.core :refer [env]]))
 
 ;; =============================================================================
@@ -75,6 +77,8 @@
 
    ::ontology-embedder {}
 
+   ::description-encoder {}
+
    ::event-store {:logger (ig/ref ::logger)
                   :event-pubsub (ig/ref ::event-pubsub)
                   :conn {:type :in-memory}}
@@ -98,6 +102,7 @@
               :cache (ig/ref ::cache)
               :event-pubsub (ig/ref ::event-pubsub)
               :ontology-embedder (ig/ref ::ontology-embedder)
+              :description-encoder (ig/ref ::description-encoder)
               :command-registry (cp/global-command-registry)
               :query-registry (qp/global-query-registry)
               :llm-provider (when-let [p (:llm-provider env)]
@@ -160,14 +165,33 @@
 (defmethod ig/halt-key! ::ontology-embedder [_ embedder]
   (.close ^java.lang.AutoCloseable embedder))
 
-(defmethod ig/init-key ::context [_ {:keys [ontology-embedder] :as context}]
+(defn- description-encoder-options
+  "The ColBERT encoder's checkpoint location: the `-Dcolbert.model.path` directory when set,
+   otherwise ORC's own cache of the default checkpoint, so no new download is needed."
+  []
+  (if-let [model-dir (System/getProperty "colbert.model.path")]
+    {:model-dir model-dir}
+    {:cache-dir (io/file (System/getProperty "user.home") ".cache" "orc" "colbert"
+                         "answerai-colbert-small-v1")}))
+
+(defmethod ig/init-key ::description-encoder [_ _]
+  (colbert/encoder (description-encoder-options)))
+
+(defmethod ig/halt-key! ::description-encoder [_ encoder]
+  (.close ^java.lang.AutoCloseable encoder))
+
+(defmethod ig/init-key ::context [_ {:keys [ontology-embedder description-encoder] :as context}]
   (-> context
-      (dissoc :ontology-embedder)
+      (dissoc :ontology-embedder :description-encoder)
       (assoc :ontology/store-id (ontology-store-id)
              :ontology/index-store (index-store/directory-index-store
                                     (java.io.File. ^String (ontology-index-root)))
              :ontology/indexes {ontology/family-index-id
-                                (ontology/family-index-definition ontology-embedder)})))
+                                (ontology/family-index-definition ontology-embedder)
+                                ontology/description-index-id
+                                (ontology/description-index-definition
+                                 (colbert/model description-encoder
+                                                ontology/description-model-settings))})))
 
 ;; =============================================================================
 ;; Public API

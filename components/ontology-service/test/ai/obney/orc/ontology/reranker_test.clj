@@ -5,7 +5,8 @@
    (query, intent, candidates) and returns reordered top-N with
    per-candidate :reasoning + :fitness-score. Activated by
    `:rerank-with-intent` on `ontology/search-descriptions`."
-  (:require [ai.obney.orc.ontology.core.todo-processors :as processors]
+  (:require [ai.obney.orc.ontology.core.queries :as queries]
+            [ai.obney.orc.ontology.core.todo-processors :as processors]
             [ai.obney.orc.ontology.core.read-models :as read-models]
             [ai.obney.orc.ontology.core.logic :as logic]
             [ai.obney.orc.ontology.core.commands :as commands]
@@ -212,7 +213,7 @@
                                                   :target-id "validate"
                                                   :confidence 0.8
                                                   :last-update "2026-05-27"}}]]
-        (with-redefs [colbert/search (fn [_ctx _opts] colbert-results)
+        (with-redefs [queries/recall-descriptions (fn [_ctx _opts] (mapv logic/normalize-search-result colbert-results))
                       logic/reranker-rerank! (fn [_ctx _opts]
                                           (reset! rerank-called? true)
                                           [])]
@@ -251,7 +252,7 @@
             fake-rerank [{:document-id "c" :reasoning "best fit"   :fitness-score 0.95}
                          {:document-id "a" :reasoning "good fit"   :fitness-score 0.6}
                          {:document-id "b" :reasoning "weak fit"   :fitness-score 0.3}]]
-        (with-redefs [colbert/search (fn [_ctx _opts] colbert-results)
+        (with-redefs [queries/recall-descriptions (fn [_ctx _opts] (mapv logic/normalize-search-result colbert-results))
                       logic/reranker-rerank! (fn [_ctx opts]
                                           (reset! captured-args opts)
                                           fake-rerank)]
@@ -282,9 +283,7 @@
       (inject-index-created! ctx)
       (Thread/sleep 100)
       (let [captured-colbert-k (atom nil)]
-        (with-redefs [colbert/search (fn [_ctx opts]
-                                        (reset! captured-colbert-k (:k opts))
-                                        (mapv (fn [i]
+        (with-redefs [queries/recall-descriptions (fn [_ctx opts] (mapv logic/normalize-search-result (do (reset! captured-colbert-k (:k opts)) (mapv (fn [i]
                                                 {:content (str "doc " i)
                                                  :score (- 1.0 (* 0.01 i))
                                                  :rank (inc i)
@@ -293,7 +292,7 @@
                                                                      :target-id (str "t" i)
                                                                      :confidence 0.5
                                                                      :last-update "2026"}})
-                                              (range 20)))
+                                              (range 20)))))
                       logic/reranker-rerank! (fn [_ctx opts]
                                           (mapv (fn [c]
                                                   {:document-id (:document-id c)
@@ -325,7 +324,7 @@
                         :document-id (str "t" i)
                         :document_metadata {:granularity (if (even? i) "tree-class" "tree-fingerprint")
                                             :target-id (str "t" i) :confidence 0.5 :last-update "2026"}})))]
-      (with-redefs [colbert/search (fn [_ctx opts] (reset! asked-k (:k opts)) (vec (take (:k opts) docs)))
+      (with-redefs [queries/recall-descriptions (fn [_ctx opts] (mapv logic/normalize-search-result (do (reset! asked-k (:k opts)) (vec (take (:k opts) docs)))))
                     logic/reranker-rerank! (fn [_ctx opts]
                                        (reset! seen (mapv :document-id (:candidates opts)))
                                        (mapv (fn [c] {:document-id (:document-id c) :reasoning "ok" :fitness-score 0.5})
@@ -349,7 +348,7 @@
                                       [(row i "tree-fingerprint") (row i "tree-class")]
                                       [(row i "tree-class") (row i "tree-fingerprint")]))
                             (range 12)))]
-      (with-redefs [colbert/search (fn [_ctx opts] (vec (take (:k opts) docs)))
+      (with-redefs [queries/recall-descriptions (fn [_ctx opts] (mapv logic/normalize-search-result (vec (take (:k opts) docs))))
                     logic/reranker-rerank! (fn [_ctx opts]
                                        (reset! seen (:candidates opts))
                                        (->> (:candidates opts)
@@ -384,7 +383,7 @@
                          :document_metadata {:granularity "tree-class" :target-id (str "t" i)
                                              :confidence 0.5 :last-update "2026"}}))
             odd-target? (fn [c] (odd? (Long/parseLong (subs (get-in c [:document-metadata :target-id]) 1))))]
-        (with-redefs [colbert/search (fn [_ctx opts] (reset! asked-k (:k opts)) (vec (take (:k opts) docs)))
+        (with-redefs [queries/recall-descriptions (fn [_ctx opts] (mapv logic/normalize-search-result (do (reset! asked-k (:k opts)) (vec (take (:k opts) docs)))))
                       logic/reranker-rerank! (fn [_ctx opts]
                                          (reset! seen (mapv :document-id (:candidates opts)))
                                          (mapv (fn [c] {:document-id (:document-id c) :reasoning "ok" :fitness-score 0.5})
@@ -409,7 +408,7 @@
                          :document-id (str "t" i)
                          :document_metadata {:granularity "tree-class" :target-id (str "t" i)
                                              :confidence 0.5 :last-update "2026"}}))]
-        (with-redefs [colbert/search (fn [_ctx opts] (reset! asked-k (:k opts)) (vec (take (:k opts) docs)))
+        (with-redefs [queries/recall-descriptions (fn [_ctx opts] (mapv logic/normalize-search-result (do (reset! asked-k (:k opts)) (vec (take (:k opts) docs)))))
                       logic/reranker-rerank! (fn [_ctx opts]
                                          (mapv (fn [c] {:document-id (:document-id c) :reasoning "ok" :fitness-score 0.5})
                                                (:candidates opts)))]
@@ -431,7 +430,7 @@
                               :document_metadata {:granularity gran :target-id (str "c" i)
                                                   :confidence 0.5 :last-update "2026"}})
             docs (vec (mapcat (fn [i] [(row i "tree-class") (row i "tree-fingerprint")]) (range 5)))]
-        (with-redefs [colbert/search (fn [_ctx opts] (vec (take (:k opts) docs)))
+        (with-redefs [queries/recall-descriptions (fn [_ctx opts] (mapv logic/normalize-search-result (vec (take (:k opts) docs))))
                       logic/reranker-rerank! (fn [_ctx opts]
                                          (mapv (fn [c] {:document-id (:document-id c) :reasoning "ok" :fitness-score 0.5})
                                                (:candidates opts)))]
@@ -451,9 +450,7 @@
       (inject-index-created! ctx)
       (Thread/sleep 100)
       (let [captured-colbert-k (atom nil)]
-        (with-redefs [colbert/search (fn [_ctx opts]
-                                        (reset! captured-colbert-k (:k opts))
-                                        (mapv (fn [i]
+        (with-redefs [queries/recall-descriptions (fn [_ctx opts] (mapv logic/normalize-search-result (do (reset! captured-colbert-k (:k opts)) (mapv (fn [i]
                                                 {:content (str "doc " i)
                                                  :score (- 1.0 (* 0.01 i))
                                                  :rank (inc i)
@@ -462,7 +459,7 @@
                                                                      :target-id (str "t" i)
                                                                      :confidence 0.5
                                                                      :last-update "2026"}})
-                                              (range 50)))
+                                              (range 50)))))
                       logic/reranker-rerank! (fn [_ctx opts]
                                           (mapv (fn [c]
                                                   {:document-id (:document-id c)
@@ -560,7 +557,7 @@
                              {:content "B" :score 0.7 :rank 2 :document-id "b"
                               :document_metadata {:granularity "node-type" :target-id "b"
                                                   :confidence 0.5 :last-update "2026"}}]]
-        (with-redefs [colbert/search (fn [_ctx _opts] colbert-results)
+        (with-redefs [queries/recall-descriptions (fn [_ctx _opts] (mapv logic/normalize-search-result colbert-results))
                       logic/reranker-rerank! (fn [_ctx _opts]
                                           (throw (ex-info "Simulated LLM failure" {})))]
           (let [results (ontology/search-descriptions ctx
@@ -586,7 +583,7 @@
       (let [colbert-results [{:content "A" :score 0.9 :rank 1 :document-id "a"
                               :document_metadata {:granularity "node-type" :target-id "a"
                                                   :confidence 0.8 :last-update "2026"}}]]
-        (with-redefs [colbert/search (fn [_ctx _opts] colbert-results)
+        (with-redefs [queries/recall-descriptions (fn [_ctx _opts] (mapv logic/normalize-search-result colbert-results))
                       logic/reranker-rerank! (fn [_ctx _opts] nil)]
           (let [results (ontology/search-descriptions ctx
                           {:query "x"

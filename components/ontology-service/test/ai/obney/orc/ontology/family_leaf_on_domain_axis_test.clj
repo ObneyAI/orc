@@ -112,7 +112,7 @@
             family-set (set family-ids)
             docs (conj (mapv #(tree-class-row % 0.95) family-ids)
                        (tree-class-row seed-id 0.5))]
-        (with-redefs [colbert/search (fn [_ctx opts] (vec (take (:k opts) docs)))
+        (with-redefs [queries/recall-descriptions (fn [_ctx opts] (mapv logic/normalize-search-result (vec (take (:k opts) docs))))
                       logic/reranker-rerank! accepting-rerank!
                       queries/get-consolidation-total* (fn [_ _ _] 0)]
           (let [ctx (assoc ctx :domain-family-parent-fn
@@ -141,7 +141,7 @@
             family-set (set family-ids)
             docs (conj (mapv #(tree-class-row % 0.95) family-ids)
                        (tree-class-row seed-id 0.5))]
-        (with-redefs [colbert/search (fn [_ctx opts] (vec (take (:k opts) docs)))
+        (with-redefs [queries/recall-descriptions (fn [_ctx opts] (mapv logic/normalize-search-result (vec (take (:k opts) docs))))
                       logic/reranker-rerank! accepting-rerank!
                       queries/get-consolidation-total* (fn [_ _ _] 0)]
           (let [ctx (assoc ctx :domain-family-parent-fn
@@ -162,7 +162,7 @@
       (let [ok-id (random-uuid)
             unverifiable-id (random-uuid)
             docs [(tree-class-row unverifiable-id 0.95) (tree-class-row ok-id 0.5)]]
-        (with-redefs [colbert/search (fn [_ctx opts] (vec (take (:k opts) docs)))
+        (with-redefs [queries/recall-descriptions (fn [_ctx opts] (mapv logic/normalize-search-result (vec (take (:k opts) docs))))
                       logic/reranker-rerank! accepting-rerank!
                       queries/get-consolidation-total* (fn [_ _ _] 0)]
           (let [ctx (assoc ctx :domain-family-parent-fn
@@ -186,7 +186,7 @@
       (Thread/sleep 100)
       (let [shape-id (random-uuid)
             docs [(tree-class-row shape-id 0.95)]]
-        (with-redefs [colbert/search (fn [_ctx opts] (vec (take (:k opts) docs)))
+        (with-redefs [queries/recall-descriptions (fn [_ctx opts] (mapv logic/normalize-search-result (vec (take (:k opts) docs))))
                       logic/reranker-rerank! accepting-rerank!
                       queries/get-consolidation-total* (fn [_ _ _] 0)]
           (let [ctx (assoc ctx :domain-family-parent-fn (fn [_ _] nil))

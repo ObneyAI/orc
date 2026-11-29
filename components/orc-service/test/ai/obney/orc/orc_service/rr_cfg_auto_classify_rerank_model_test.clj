@@ -19,7 +19,8 @@
    paid call is made). Everything between — classify-task,
    classify-behaviors, search-descriptions, apply-rerank, rerank!, sheet
    build + execution — is the real code path."
-  (:require [clojure.test :refer [deftest testing is]]
+  (:require [ai.obney.orc.ontology.core.queries :as queries]
+            [clojure.test :refer [deftest testing is]]
             [clojure.data.json :as json]
             [ai.obney.orc.orc-service.core.todo-processors :as tp-core]
             [ai.obney.orc.ontology.core.commands]
@@ -95,10 +96,7 @@
                         :target-id (str (random-uuid))
                         :confidence 0.8 :last-update "2026"}}])
 
-(defn- fake-list-indexes [_ctx & _opts]
-  [{:index-name "ontology-descriptions"
-    :index-id (random-uuid)
-    :created-at "2026-05-28T00:00:00Z"}])
+
 
 (defn- with-faked-edges
   "ColBERT bridge + LLM provider only. Everything between is real."
@@ -108,8 +106,7 @@
                                  :reasoning "fits the caller's intent"
                                  :fitness_score 0.95})
                         colbert-hit))]
-    (with-redefs [colbert/list-indexes fake-list-indexes
-                  colbert/search (fn [_ctx _opts] colbert-hit)
+    (with-redefs [queries/recall-descriptions (fn [_ctx _opts] (mapv ontology-logic/normalize-search-result colbert-hit))
                   ai.obney.orc.llm.interface/predict
                   (fn [_provider _module _inputs options]
                     {:outputs {:reranked-json payload}

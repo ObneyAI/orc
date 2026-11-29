@@ -25,7 +25,8 @@
    stub), not on an LLM's ranking choice. The live EL-5 replay (real reranker,
    real corpus) is `development/bench/rr3_richness_shape_probe.clj` +
    `el2_inspect_rate.clj` — see the RR-3 issue's acceptance criteria."
-  (:require [ai.obney.orc.ontology.core.logic :as logic]
+  (:require [ai.obney.orc.ontology.core.queries :as queries]
+            [ai.obney.orc.ontology.core.logic :as logic]
             [ai.obney.orc.ontology.core.commands :as commands]
             [clojure.test :refer [deftest testing is]]
             [ai.obney.orc.ontology.interface :as ontology]
@@ -70,10 +71,7 @@
   `(let [~sym (create-context)]
      (try ~@body (finally (stop-context ~sym)))))
 
-(defn- fake-list-indexes [_ctx & _opts]
-  [{:index-name "ontology-descriptions"
-    :index-id   (random-uuid)
-    :created-at "2026-05-28T00:00:00Z"}])
+
 
 (defn- record-body!
   "Land a Living Description body under :target-type :tree-fingerprint — the
@@ -149,8 +147,7 @@
   (doseq [[tid body] bodies] (record-body! ctx tid body))
   (Thread/sleep 100)
   (let [[capture stub] (captured-rerank)]
-    (with-redefs [colbert/list-indexes fake-list-indexes
-                  colbert/search (fn [_ opts] (vec (take (:k opts) candidates)))
+    (with-redefs [queries/recall-descriptions (fn [_ opts] (mapv logic/normalize-search-result (vec (take (:k opts) candidates))))
                   logic/reranker-rerank! stub]
       (ontology/search-descriptions ctx {:query "refactor the order service"
                                          :granularity :behavioral-subtree
@@ -278,8 +275,7 @@
                                     (map-indexed (fn [i t] (candidate t (- 0.90 (* 0.05 i)))) child-ids)))]
         (doseq [[tid body] bodies] (record-body! ctx tid body))
         (Thread/sleep 100)
-        (with-redefs [colbert/list-indexes fake-list-indexes
-                      colbert/search (fn [_ _] candidates)
+        (with-redefs [queries/recall-descriptions (fn [_ _] (mapv logic/normalize-search-result candidates))
                       logic/reranker-rerank! (fn [_ {:keys [candidates]}]
                                          (mapv (fn [c] {:document-id (:document-id c)
                                                         :reasoning "r"
@@ -319,8 +315,7 @@
         (doseq [[tid body] bodies] (record-body! ctx tid body))
         (Thread/sleep 100)
         (let [[capture stub] (captured-rerank)
-              given (with-redefs [colbert/list-indexes fake-list-indexes
-                                  colbert/search (fn [_ _] candidates)
+              given (with-redefs [queries/recall-descriptions (fn [_ _] (mapv logic/normalize-search-result candidates))
                                   logic/reranker-rerank! stub]
                       (ontology/search-descriptions ctx {:query "classify this task"
                                                          :granularity :tree-class

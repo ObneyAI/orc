@@ -10,7 +10,8 @@
    The retrieval API (`search-descriptions`) returns top-K ColBERT
    results with `:document-metadata` carrying granularity + target-id
    + confidence + last-update."
-  (:require [ai.obney.orc.ontology.core.todo-processors :as processors]
+  (:require [ai.obney.orc.ontology.core.queries :as queries]
+            [ai.obney.orc.ontology.core.todo-processors :as processors]
             [ai.obney.orc.ontology.core.read-models :as read-models]
             [ai.obney.orc.ontology.core.logic :as logic]
             [ai.obney.orc.ontology.core.commands :as commands]
@@ -323,7 +324,7 @@
                                                 :last-update "2026-05-26T10:00:00Z"}}]]
         (inject-index-created! ctx)
         (Thread/sleep 100)
-        (with-redefs [colbert/search (fn [_ctx _opts] mixed-results)]
+        (with-redefs [queries/recall-descriptions (fn [_ctx _opts] (mapv logic/normalize-search-result mixed-results))]
           (let [tree-only (ontology/search-descriptions ctx
                             {:query "tree pattern"
                              :granularity :tree-fingerprint
@@ -381,7 +382,7 @@
                                                 :last-update "2026-06-01T10:00:00Z"}}]]
         (inject-index-created! ctx)
         (Thread/sleep 100)
-        (with-redefs [colbert/search (fn [_ctx _opts] mixed-results)]
+        (with-redefs [queries/recall-descriptions (fn [_ctx _opts] (mapv logic/normalize-search-result mixed-results))]
           (let [two-axis (ontology/search-descriptions ctx
                            {:query "wire a dependency"
                             :granularity #{:tree-fingerprint :tree-class}
@@ -429,7 +430,7 @@
                                                :last-update "2026-05-26T11:00:00Z"}}]]
         (inject-index-created! ctx)
         (Thread/sleep 100)
-        (with-redefs [colbert/search (fn [_ctx _opts] fake-results)]
+        (with-redefs [queries/recall-descriptions (fn [_ctx _opts] (mapv logic/normalize-search-result fake-results))]
           (let [results (ontology/search-descriptions ctx
                           {:query "validation loop" :k 5})]
             (is (= 2 (count results))
