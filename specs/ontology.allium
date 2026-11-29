@@ -473,6 +473,17 @@ contract LearningOntology {
         -- that body as their description. Converting them to claims is not part
         -- of this contract.
 
+    @invariant DescriptionsAreSearchedInTheLearningOntology
+        -- A description search reads the learning ontology's Living
+        -- Descriptions through the ontology library's late-interaction index.
+        -- Moving the corpus there preserves today's results exactly: the same
+        -- descriptions ranked by the same scores, each result showing the
+        -- passage of its description that matched best, with the same
+        -- granularity, identity, confidence and last update, and the same
+        -- reranking and penalties after recall. Two things change by decision:
+        -- a description recorded before a search is found by it, and each
+        -- tenant searches only its own descriptions.
+
     @invariant DecisionAndKnowledgeCommitTogether
         -- Every learning decision commits atomically: ORC's record of the
         -- decision, the resulting changes to the learning ontology and the

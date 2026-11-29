@@ -18,7 +18,8 @@
    All assertions read the EVENT STORE back — never a return value. The
    rerank seam is stubbed deterministically (colbert/search + reranker
    rerank!): no LLM calls, no store stubbing."
-  (:require [clojure.test :refer [deftest testing is]]
+  (:require [ai.obney.orc.ontology.core.queries :as queries]
+            [clojure.test :refer [deftest testing is]]
             [ai.obney.orc.orc-service.core.todo-processors :as tp]
             [ai.obney.orc.ontology.interface :as ontology]
             [ai.obney.orc.ontology.core.commands]
@@ -79,10 +80,7 @@
    :rlm {:auto-classify? true}})
 
 
-(defn- fake-list-indexes [_ctx & _opts]
-  [{:index-name "ontology-descriptions"
-    :index-id   (random-uuid)
-    :created-at "2026-05-28T00:00:00Z"}])
+
 
 (def ^:private tree-class-id-a (random-uuid))
 (def ^:private tree-fp-id-b (random-uuid))
@@ -113,8 +111,7 @@
    `fallback-value` (nil → :colbert-fallback; the timeout marker →
    :timeout-fallback). ColBERT retrieval itself succeeds."
   [fallback-value & body]
-  `(with-redefs [colbert/list-indexes fake-list-indexes
-                 colbert/search (fn [_ctx# _opts#] colbert-candidates)
+  `(with-redefs [queries/recall-descriptions (fn [_ctx# _opts#] (mapv ontology-logic/normalize-search-result colbert-candidates))
                  ontology-logic/reranker-rerank! (fn [_ctx# _opts#] ~fallback-value)]
      ~@body))
 
@@ -221,8 +218,7 @@
    returns `fake-rerank` (document-id/reasoning/fitness-score triples,
    joined back onto the stubbed ColBERT candidates)."
   [fake-rerank & body]
-  `(with-redefs [colbert/list-indexes fake-list-indexes
-                 colbert/search (fn [_ctx# _opts#] colbert-candidates)
+  `(with-redefs [queries/recall-descriptions (fn [_ctx# _opts#] (mapv ontology-logic/normalize-search-result colbert-candidates))
                  ontology-logic/reranker-rerank! (fn [_ctx# _opts#] ~fake-rerank)]
      ~@body))
 
@@ -300,8 +296,7 @@
 (deftest ranked-candidates-payload-is-bounded-and-content-free
   (testing "classified event: every :ranked-candidates entry has ONLY the reduced keys (no :content, no :summary) and length <= 5"
     (with-test-ctx [ctx]
-      (with-redefs [colbert/list-indexes fake-list-indexes
-                    colbert/search (fn [_ctx _opts] six-colbert-candidates)
+      (with-redefs [queries/recall-descriptions (fn [_ctx _opts] (mapv ontology-logic/normalize-search-result six-colbert-candidates))
                     ontology-logic/reranker-rerank! (fn [_ctx _opts]
                                        (vec (for [i (range 6)]
                                               {:document-id (str "doc-" i)
@@ -324,8 +319,7 @@
                    (pr-str (remove allowed-ranked-keys (keys entry)))))))))
   (testing "deferral event: the same bound holds on the fallback snapshot"
     (with-test-ctx [ctx]
-      (with-redefs [colbert/list-indexes fake-list-indexes
-                    colbert/search (fn [_ctx _opts] six-colbert-candidates)
+      (with-redefs [queries/recall-descriptions (fn [_ctx _opts] (mapv ontology-logic/normalize-search-result six-colbert-candidates))
                     ontology-logic/reranker-rerank! (fn [_ctx _opts] nil)]
         (tp/maybe-auto-classify-and-set-context (node) ctx))
       (let [event (first (events-of ctx :classification/task-classification-deferred))

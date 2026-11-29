@@ -1292,6 +1292,22 @@
    `learning:DomainFamily`. A host puts it in `:ontology/indexes` under `family-index-id`."
   logic/family-index-definition)
 
+(def description-index-id
+  "The id of the derived late-interaction index of the learning ontology's Living Descriptions,
+   the key a host defines in `:ontology/indexes`."
+  logic/description-index-id)
+
+(def description-model-settings
+  "The settings of the ColBERT model behind the description index (464 query rows, 256-token
+   passages): what the retired description index ran with."
+  logic/description-model-settings)
+
+(def description-index-definition
+  "The definition of the description index for a late-interaction model: the `:summary` of the
+   Living Description of every learning target. A host puts it in `:ontology/indexes` under
+   `description-index-id`."
+  logic/description-index-definition)
+
 (defn learning-description
   "A target's description as the learning ontology holds it, shaped as today's fold
    value: `{:current :claims :retired-claims :updated-at}` for a claim-backed target and

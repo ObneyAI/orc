@@ -34,6 +34,14 @@ Each change below comes from a recorded decision, and each has a proving experim
 
 ## Changes that only appear to change behaviour
 
+**A description with a blank summary is no longer a search document.**
+- The old reindex indexed every current body's `:summary`, with an empty one as `""`.
+- The library's index never indexes blank text.
+- No real writer produces one:
+  - The claim path's assembled summary is never blank; an empty body gets a placeholder sentence.
+  - A blank wholesale summary has no text a query could match.
+- The parity world records none, and the change is listed here so a later reader is not surprised.
+
 **RRF fusion weights now take effect.** The only live hybrid-search caller, domain-family "nearest", passes no weights and so uses the default of 1.0. Its results are unchanged. The callers that did pass weights are dead and are removed (slice 36).
 
 ## Library behaviour

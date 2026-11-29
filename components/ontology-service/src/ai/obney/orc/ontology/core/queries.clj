@@ -2,6 +2,8 @@
   "Ontology queries and the services that read projected state."
   (:require [ai.obney.orc.orc-service.interface :as names]
             [ai.obney.ontology.core.graph :as graph]
+            [ai.obney.ontology.interface :as ontology-lib]
+            [ai.obney.orc.ontology.core.learning-ontology :as learning]
             [ai.obney.grain.command-processor-v2.interface :as cp]
             [ai.obney.grain.event-store-v3.interface :as es]
             [ai.obney.grain.query-processor.interface]
@@ -11,6 +13,7 @@
             [ai.obney.orc.ontology.core.logic :as logic]
             [ai.obney.orc.ontology.core.read-models :as read-models]
             [ai.obney.orc.ontology.interface.schemas :as schemas]
+            [clojure.data.json :as json]
             [clojure.set :as set]
             [clojure.string :as str]
             [com.brunobonacci.mulog :as u]
@@ -269,6 +272,45 @@
                          (assoc :fitness-score nil)
                          (assoc :rerank-source source)))))))))
 
+(defn- description-row
+  "The row the retired ColBERT description index gave for one hit of the library's index:
+   the best passage's text as `:content`, the raw MaxSim as `:score`, the 1-based `:rank`, and
+   the document id and metadata `build-document-collection` makes of the description's record,
+   its metadata through the JSON round trip the old index's artifact applied."
+  [ctx rank hit]
+  (let [[granularity target-id] (logic/learning-target-ref (:uri hit))
+        history (read-models/get-description-history ctx granularity target-id)
+        {:keys [document-ids document-metadatas]}
+        (logic/build-document-collection
+         [{:granularity granularity :target-id target-id
+           :body (get-in hit [:attributes :living-description])
+           :recorded-at (:recorded-at (last history))}])]
+    (logic/normalize-search-result
+     {:content (get-in hit [:best-passage :text])
+      :score (get-in hit [:signal-scores :late-interaction])
+      :rank rank
+      :document-id (first document-ids)
+      :document-metadata (-> (first document-metadatas)
+                             json/write-str
+                             (json/read-str :key-fn keyword))})))
+
+(defn recall-descriptions
+  "The top-`k` Living Descriptions for `query`, recalled from the learning ontology through the
+   library's late-interaction index (`logic/description-index-id` in `:ontology/indexes`), as the
+   rows the retired ColBERT description index gave: `:content :score :rank :document-id
+   :document-metadata`. Nil when the context defines no description index, and nil when the
+   search yields no hit (the learning ontology's `:not-found`, a tenant that has recorded no
+   description, or an empty result), so `search-descriptions` takes its cold path as it did
+   when no index had been built. Any other failed search throws."
+  [ctx {:keys [query k]}]
+  (when (contains? (:ontology/indexes ctx) logic/description-index-id)
+    (let [result (ontology-lib/search ctx learning/learning-ontology-id
+                                      {:query-text query :signals #{:late-interaction}
+                                       :late-interaction-index logic/description-index-id :limit k})]
+      (when-not (= :cognitect.anomalies/not-found (:cognitect.anomalies/category result))
+        (not-empty (into [] (map-indexed (fn [i hit] (description-row ctx (inc i) hit)))
+                         (logic/checked-graph-result result)))))))
+
 (defn search-descriptions
   "C-2b-1+C-2b-2: parameterized retrieval over the ColBERT-indexed
    Living Description corpus. Returns top-K results, optionally
@@ -322,26 +364,21 @@
        ;; Present only when :rerank-with-intent was provided:
        :reasoning \"...\" :fitness-score 0.87}]
 
-   Cold-search semantics: if no ontology-descriptions index has been
-   built yet, returns [] and logs ::search-cold-no-index. NEVER
-   triggers a synchronous rebuild (would block the caller ~30-60s).
+   Cold-search semantics: if the context defines no description index
+   (`description-index-id` in `:ontology/indexes`), returns [] and logs
+   ::search-cold-no-index. Recall is `recall-descriptions`.
 
    Rerank-failure semantics: if the LLM call throws or returns nil,
    fall back to the pure-ColBERT top-K + log ::rerank-failed. The
    caller sees no exception."
   [ctx {:keys [query granularity k rerank-with-intent model exclude?]
         :or {granularity :all k 10}}]
-  (if-let [index (logic/latest-ontology-descriptions-index ctx)]
-    (let [filtered? (not= granularity :all)
-          fetch-k (if rerank-with-intent
-                    (cond-> (logic/rerank-fetch-k k) filtered? (* 3) exclude? (* 2))
-                    (cond-> k filtered? (* 3) exclude? (* 2)))
-          raw-results (mapv logic/normalize-search-result
-                            ((logic/colbert-fn 'search) ctx
-                              {:query query
-                               :index-id (:index-id index)
-                               :k fetch-k}))
-          allowed-names (cond
+  (let [filtered? (not= granularity :all)
+        fetch-k (if rerank-with-intent
+                  (cond-> (logic/rerank-fetch-k k) filtered? (* 3) exclude? (* 2))
+                  (cond-> k filtered? (* 3) exclude? (* 2)))]
+   (if-let [raw-results (recall-descriptions ctx {:query query :k fetch-k})]
+    (let [allowed-names (cond
                           (= granularity :all) nil
                           (set? granularity)   (into #{} (map logic/granularity-name) granularity)
                           :else                #{(logic/granularity-name granularity)})
@@ -372,7 +409,7 @@
       (u/log :ai.obney.orc.ontology.interface/search-cold-no-index
              :query query
              :note "No ontology-descriptions index has been built yet. Returning empty results.")
-      [])))
+      []))))
 
 ;; --- Interface ---
 

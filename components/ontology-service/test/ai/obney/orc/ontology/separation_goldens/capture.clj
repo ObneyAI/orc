@@ -23,7 +23,7 @@
      (ai.obney.orc.ontology.separation-goldens.capture/capture-all!)
 
    WHAT IS STUBBED (and nothing else):
-     colbert/search                  the ColBERT recall, a fixed document table
+     queries/recall-descriptions     the description recall, a fixed document table
      logic/reranker-rerank!          the LLM reranker, a fixed answer table
      logic/merge-family!             the domain-family merge judge (LLM)
      logic/embedding-embed-text      a deterministic bag-of-words vector
@@ -37,7 +37,6 @@
             [clojure.java.io :as io]
             [clojure.pprint :as pp]
             [clojure.string :as str]
-            [ai.obney.orc.colbert.interface :as colbert]
             [ai.obney.orc.ontology.core.commands]
             [ai.obney.orc.ontology.core.logic :as logic]
             [ai.obney.orc.ontology.core.queries :as queries]
@@ -135,28 +134,6 @@
     (reify embedder/Embedder
       (model-id [_] "golden-fixed-vocabulary")
       (embed-texts [_ texts] (mapv embed texts)))))
-
-(defn- inject-index-created!
-  "Append the :colbert/index-created event that puts search-descriptions on
-   its non-cold path without a real ColBERT index."
-  [ctx]
-  (es/append (:event-store ctx)
-    {:tenant-id (:tenant-id ctx)
-     :events [(es/->event
-                {:type :colbert/index-created
-                 :tags #{}
-                 :body {:index-id (id 9001)
-                        :index-name "ontology-descriptions"
-                        :index-path "/tmp/separation-goldens-index"
-                        :documents ["doc-1"]
-                        :document-ids ["id-1"]
-                        :document-count 1
-                        :passage-count 1
-                        :model-name "colbert-ir/colbertv2.0"
-                        :config {:split-documents? true
-                                 :max-document-length 256
-                                 :use-faiss? false}
-                        :created-at "2026-05-27T00:00:00Z"}})]}))
 
 (defn- dispatch! [ctx command]
   (let [result (cp/process-command (assoc ctx :command (merge {:command/id (random-uuid)
@@ -336,10 +313,10 @@
                     (merge ctx))
           calls (atom {:colbert [] :reranker [] :merge-judge []})
           raw (colbert-docs->raw colbert-documents)]
-      (with-redefs [colbert/search
+      (with-redefs [queries/recall-descriptions
                     (fn [_ctx opts]
                       (swap! calls update :colbert conj {:query (:query opts) :k (:k opts)})
-                      (vec (take (:k opts) raw)))
+                      (mapv logic/normalize-search-result (take (:k opts) raw)))
 
                     logic/reranker-rerank!
                     (fn [_ctx opts]
@@ -361,7 +338,6 @@
                       (or merge-judge {:kind :unknown}))
 
                     logic/embedding-embed-text (fake-embedder vocabulary)]
-        (inject-index-created! world)
         (doseq [s seed] (apply-seed! world s))
         (let [result (if fresh-uuid
                        (with-redefs [clojure.core/random-uuid (constantly fresh-uuid)]

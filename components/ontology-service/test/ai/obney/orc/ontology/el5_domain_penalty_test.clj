@@ -23,7 +23,8 @@
    No real backend here by design — the contrast + adapter mapping are
    reproducible run-to-run; this is the discipline 'TDD the deterministic
    penalty math + seam'. The live four-case verify is the rate probe / harness."
-  (:require [ai.obney.orc.ontology.core.logic :as logic]
+  (:require [ai.obney.orc.ontology.core.queries :as queries]
+            [ai.obney.orc.ontology.core.logic :as logic]
             [ai.obney.orc.ontology.core.commands :as commands]
             [clojure.test :refer [deftest testing is]]
             [clojure.string]
@@ -290,9 +291,7 @@
                          :command/timestamp (time/now)
                          :target-id target-id :body body})))
 
-(defn- fake-list-indexes [_ctx & _opts]
-  [{:index-name "ontology-descriptions" :index-id (random-uuid)
-    :created-at "2026-05-28T00:00:00Z"}])
+
 
 (def ^:private shape-winner-body
   "rename-move-symbol-shaped: its :avoid-when guard fits the refactor/extract
@@ -492,8 +491,7 @@
                 :document-id (str "cb::" correct-id)
                 :document_metadata {:granularity "tree-fingerprint" :target-id (str correct-id)
                                     :confidence 0.7 :last-update "2026"}}]]
-          (with-redefs [colbert/list-indexes fake-list-indexes
-                        colbert/search (fn [_ _] candidates)
+          (with-redefs [queries/recall-descriptions (fn [_ _] (mapv logic/normalize-search-result candidates))
                         logic/reranker-rerank! (fn [_ {:keys [candidates]}]
                                            (mapv (fn [c]
                                                    {:document-id (:document-id c)

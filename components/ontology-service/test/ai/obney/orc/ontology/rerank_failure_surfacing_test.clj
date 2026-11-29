@@ -16,7 +16,8 @@
 
    The per-result tag + classify-task flag + event flag are all
    additive — legacy schemas/callers see no shape change."
-  (:require [ai.obney.orc.ontology.core.todo-processors :as processors]
+  (:require [ai.obney.orc.ontology.core.queries :as queries]
+            [ai.obney.orc.ontology.core.todo-processors :as processors]
             [ai.obney.orc.ontology.core.logic :as logic]
             [ai.obney.orc.ontology.core.commands :as commands]
             [ai.obney.orc.orc-service.core.todo-processors]
@@ -141,30 +142,17 @@
   `(let [~sym (create-context)]
      (try ~@body (finally (stop-context ~sym)))))
 
-(defn- fake-list-indexes
-  "Stand in for the real `colbert/list-indexes`: returns a single active
-   index named 'ontology-descriptions' so latest-ontology-descriptions-index
-   resolves it."
-  [_ctx & _opts]
-  [{:index-name "ontology-descriptions"
-    :index-id   (random-uuid)
-    :created-at "2026-05-28T00:00:00Z"}])
 
-(defmacro with-discoverable-index
-  "Redefine `colbert/list-indexes` to the fake so search-descriptions's
-   index lookup resolves (it goes through list-indexes, not the event)."
-  [& body]
-  `(with-redefs [colbert/list-indexes fake-list-indexes]
-     ~@body))
+
+
 
 (defn- inject-index-created!
   "Append a :colbert/index-created event so search-descriptions has an
    index to find. Mirrors the pattern from reranker_test.clj.
 
-   NOTE: kept only as belt-and-suspenders / documentation of the index's
-   existence — the LOAD-BEARING discovery is the `colbert/list-indexes`
-   stub (see with-discoverable-index). search-descriptions does NOT read
-   this event."
+   NOTE: kept only as documentation of the index's existence — the
+   recall is stubbed through `queries/recall-descriptions`.
+   search-descriptions does NOT read this event."
   [ctx]
   (es/append (:event-store ctx)
     {:tenant-id (:tenant-id ctx)
@@ -211,8 +199,8 @@
       (let [fake-rerank [{:document-id "a" :reasoning "primary" :fitness-score 0.9}
                          {:document-id "b" :reasoning "secondary" :fitness-score 0.7}
                          {:document-id "c" :reasoning "tertiary" :fitness-score 0.5}]]
-        (with-discoverable-index
-         (with-redefs [colbert/search (fn [_ctx _opts] colbert-candidates)
+        (do
+         (with-redefs [queries/recall-descriptions (fn [_ctx _opts] (mapv logic/normalize-search-result colbert-candidates))
                        logic/reranker-rerank! (fn [_ctx _opts] fake-rerank)]
           (let [results (ontology/search-descriptions ctx
                           {:query "x"
@@ -233,8 +221,8 @@
     (with-test-ctx [ctx]
       (inject-index-created! ctx)
       (Thread/sleep 100)
-      (with-discoverable-index
-       (with-redefs [colbert/search (fn [_ctx _opts] colbert-candidates)
+      (do
+       (with-redefs [queries/recall-descriptions (fn [_ctx _opts] (mapv logic/normalize-search-result colbert-candidates))
                      logic/reranker-rerank! (fn [_ctx _opts] nil)]
         (let [results (ontology/search-descriptions ctx
                         {:query "x"
@@ -259,8 +247,8 @@
     (with-test-ctx [ctx]
       (inject-index-created! ctx)
       (Thread/sleep 100)
-      (with-discoverable-index
-       (with-redefs [colbert/search (fn [_ctx _opts] colbert-candidates)
+      (do
+       (with-redefs [queries/recall-descriptions (fn [_ctx _opts] (mapv logic/normalize-search-result colbert-candidates))
                      logic/reranker-rerank! (fn [_ctx _opts]
                                          (throw (ex-info "synthetic rerank failure" {})))]
         (let [results (ontology/search-descriptions ctx

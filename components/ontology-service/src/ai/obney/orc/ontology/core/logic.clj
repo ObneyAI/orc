@@ -634,6 +634,21 @@
     (try (java.util.UUID/fromString bare)
          (catch Exception _ bare))))
 
+(defn learning-target-ref
+  "The `[granularity target-id]` a learning target's URI names: the exact inverse of
+   `learning-target-uri` for every identifier the schemas allow. A node type is a keyword
+   (the URI holds `(str keyword)`, namespace included); a node instance is a `[uuid uuid]`
+   tuple (the URI holds its printed form, read back as EDN); any other identifier is a UUID
+   when it parses as one, else the string, as `learning-target-uri->target-id` has it."
+  [uri]
+  (let [[_ granularity-name id] (re-matches #"(?s)learning-target:([^:]+):(.*)" uri)
+        granularity (keyword granularity-name)]
+    [granularity
+     (case granularity
+       :node-type (keyword (subs id 1))
+       :node-instance (edn/read-string id)
+       (learning-target-uri->target-id id))]))
+
 (defn checked-graph-result [result]
   (if (:cognitect.anomalies/category result)
     (throw (ex-info (:cognitect.anomalies/message result) result))
@@ -4894,6 +4909,28 @@ per input candidate."))
   {:kind :vector :fields [:description]
    :classes [learning/learning-domain-family-class]
    :embedder embedder})
+
+(def description-index-id
+  "The id of the derived late-interaction index of the learning ontology's Living Descriptions.
+   A host defines it in `:ontology/indexes` with `description-index-definition`; without it a
+   description search finds nothing."
+  "orc-descriptions")
+
+(def description-model-settings
+  "The settings of the ColBERT model behind the description index, the ones the retired
+   colbert-service description index ran with: 464 query rows, the measured default of
+   colbert-service's `default-maximum-query-tokens`, and 256-token passages, the old reindex's
+   `:max-document-length`. A host passes them to `ai.obney.ontology.colbert/model`."
+  {:maximum-query-tokens 464 :passage-tokens 256})
+
+(defn description-index-definition
+  "The definition of the description index for a late-interaction `model`: the `:summary` of the
+   Living Description of every learning target."
+  [model]
+  {:kind :late-interaction
+   :fields [[:attributes :living-description :summary]]
+   :classes [learning/target-class]
+   :model model})
 
 (def ^:private nearest-families-expand-properties
   "The hierarchy links, in both of their views: a followed link is a step by the view of the
