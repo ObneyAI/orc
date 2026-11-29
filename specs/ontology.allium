@@ -175,7 +175,8 @@ contract ClaimConsolidation {
         -- happened and the executor never returned. A count asserted on no
         -- evidence is a false fact in the source of truth, and the reason
         -- class must carry the distinction rather than leaving it implied by
-        -- an attempt count of 1.
+        -- an attempt count of 1. A permanent provider refusal is not retried,
+        -- so it is recorded as provider-rejected with the one attempt made.
 
     @invariant FailuresConsumeBudget
         -- The hourly consolidation budget counts failed attempts alongside

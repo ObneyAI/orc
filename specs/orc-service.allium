@@ -533,8 +533,17 @@ contract LeafExecutor {
     @invariant ProviderRetryCoversSchemaFailure
         -- The default provider retry applies when a returned structured output
         -- violates its declared schema, as well as when the provider attempt
-        -- fails by exception. Only the final exhausted schema failure becomes
-        -- durable rejected-output evidence.
+        -- fails by exception other than a permanent refusal. Only the final
+        -- exhausted schema failure becomes durable rejected-output evidence.
+
+    @invariant PermanentRefusalsAreNotRetried
+        -- A provider attempt that fails with a temporary transport failure (a
+        -- rate limit, a timeout, a dropped connection or a server error, the
+        -- same classification model fallback uses) may be retried within the
+        -- configured budget. A permanent refusal (an invalid request, failed
+        -- authentication or permission, an unknown model or endpoint, an
+        -- exhausted quota or a content filter) ends the call on its first
+        -- attempt, with the provider's reason, and is never retried.
 
     @invariant ProviderAttemptsShareExecutionBudgets
         -- Provider retries and node retries may compose, but every actual
