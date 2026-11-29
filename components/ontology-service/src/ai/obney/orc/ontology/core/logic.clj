@@ -614,6 +614,102 @@
     (try (java.util.UUID/fromString bare)
          (catch Exception _ bare))))
 
+(defn learning-target-uri
+  "The identity of a description target in the learning ontology, qualified by its
+   granularity, so one identifier at two granularities is two targets. It carries a
+   `learning-target:` prefix so it never shares a URI with the managed graph's concept
+   for the same tree-class or behavioral subtree, which readers key by URI."
+  [granularity id]
+  (str "learning-target:" (name granularity) ":" id))
+
+(defn learning-target-uri->target-id
+  "The identifier a learning target's URI carries: the part after `learning-target:<granularity>:`,
+   as a UUID when it parses as one and the bare string otherwise. The inverse of
+   `learning-target-uri` for the identifier, as `tree-class-uri->target-id` is for the managed
+   graph's `tree-class:` URI."
+  [uri]
+  (let [bare (if (string? uri)
+               (if-let [[_ id] (re-matches #"learning-target:[^:]+:(.*)" uri)] id uri)
+               uri)]
+    (try (java.util.UUID/fromString bare)
+         (catch Exception _ bare))))
+
+(defn checked-graph-result [result]
+  (if (:cognitect.anomalies/category result)
+    (throw (ex-info (:cognitect.anomalies/message result) result))
+    result))
+
+(defn- learning-read
+  "A read of the learning ontology, checked: an anomaly throws, except that a tenant with no
+   learning ontology yet holds no families, so `absent` stands for the read."
+  [result absent]
+  (if (= :cognitect.anomalies/not-found (:cognitect.anomalies/category result))
+    absent
+    (checked-graph-result result)))
+
+(defn- learning-families
+  "Every domain family in the learning ontology, as its concept: a target of class
+   `learning:DomainFamily`. A concept carries its `:label`, `:description`, `:created-at` and its
+   `:broader` target URIs. A failed read propagates."
+  [ctx]
+  (learning-read
+   (ontology-lib/get-concepts ctx {:ontology-id learning/learning-ontology-id
+                                   :class learning/learning-domain-family-class})
+   []))
+
+(defn- family-concept-id
+  "The family identifier of a learning concept, or nil when its label is blank or is its own
+   bare id, the placeholder a target holds before it is labelled."
+  [concept]
+  (let [label (:label concept)
+        id (learning-target-uri->target-id (:uri concept))]
+    (when (and (string? label) (not (str/blank? label)) (not= label (str id)))
+      id)))
+
+(defn- learning-family-target
+  "The learning concept of the target `target-id` when it is a domain family, nil when it is
+   another kind of target or does not exist."
+  [ctx target-id]
+  (let [concept (learning-read
+                 (ontology-lib/get-concept-by-uri ctx learning/learning-ontology-id
+                                                  (learning-target-uri :tree-class target-id))
+                 nil)]
+    (when (and (map? concept) (= learning/learning-domain-family-class (:entity-type concept)))
+      concept)))
+
+(defn- learning-family-concept
+  "The learning concept of the labelled family with `target-id`, nil when the target is not a
+   domain family, has no domain label, or does not exist."
+  [ctx target-id]
+  (when-let [concept (learning-family-target ctx target-id)]
+    (when (family-concept-id concept) concept)))
+
+(defn- broader-parent-id [concept]
+  (when-let [broader-uri (first (:broader concept))]
+    (learning-target-uri->target-id broader-uri)))
+
+(defn- learning-parent-family-concepts
+  "The learning concepts of the domain families that are `skos:broader` the tree-class target
+   `parent-target-id`: the `DomainFamily` sources of the incoming `skos:broader` links on its
+   target. A failed read propagates."
+  [ctx parent-target-id]
+  (let [oid learning/learning-ontology-id
+        links (learning-read
+               (ontology-lib/get-relationships ctx oid
+                                               {:property "skos:broader"
+                                                :concept (learning-target-uri :tree-class parent-target-id)
+                                                :direction :incoming})
+               [])]
+    (into []
+          (keep (fn [link]
+                  (let [concept (learning-read
+                                 (ontology-lib/get-concept-by-uri ctx oid (:source-uri link))
+                                 nil)]
+                    (when (and (map? concept)
+                               (= learning/learning-domain-family-class (:entity-type concept)))
+                      concept))))
+          links)))
+
 ;; --- Task classifier ---
 
 (def default-classify-behaviors-top-n
@@ -3577,20 +3673,15 @@ whose grounding cannot be established must not become a durable claim.")
    `{:parent-id :domain-label}` — its OWN birth shape (first skos:broader
    edge) and its own concept label. Returns nil when `target-id` is not a
    family (an ordinary shape class), so the caller never mistakes 'not a
-   family' for a lookup failure."
+   family' for a lookup failure.
+
+   A family is a target of class `learning:DomainFamily` in the learning
+   ontology, labelled with its domain label; its parent is its `skos:broader`
+   target there."
   [ctx target-id]
-  (do
-    (let [uri (str tree-class-uri-prefix target-id)
-          concept (task-classifier-get-concept-by-uri ctx uri)
-          label (:label concept)]
-      (when (and concept
-                 (= :agent-authored (:kind (:provenance concept)))
-                 (string? label)
-                 (not (str/blank? label))
-                 (not= label (str target-id)))
-        (let [broader-uri (first (:broader concept))]
-          {:parent-id (when broader-uri (uri->target-id broader-uri))
-           :domain-label label})))))
+  (when-let [concept (learning-family-concept ctx target-id)]
+    {:parent-id (broader-parent-id concept)
+     :domain-label (:label concept)}))
 
 (defn- non-family-child?
   "CV-E (`DomainFamilyIsALeafOnTheDomainAxis`, revised C5'): true when
@@ -4601,9 +4692,9 @@ per input candidate."))
 
 (defn default-newborn?-fn
   "CV-A item 4 (`NewbornFamilyIsMatchableNotSurfaced`) — the real default
-   for the `:newborn?-fn` injected capability: true when `target-id`'s
-   tree-class concept carries agent-authored provenance (a runtime-minted
-   domain family), false for a curated/seeded class and for any read that
+   for the `:newborn?-fn` injected capability: true when `target-id` is a
+   domain family in the learning ontology (a target of class
+   `learning:DomainFamily`, a runtime-minted family), false for a curated/seeded class and for any read that
    cannot be resolved (this seam only governs SURFACING, never an
    identity/mint decision, so it is safe to read a failure as \"not a
    newborn\" rather than deferring the whole classification over it)."
@@ -4611,9 +4702,7 @@ per input candidate."))
   (try
     (boolean
      (when (:event-store ctx)
-       (let [uri (str tree-class-uri-prefix target-id)
-             concept (task-classifier-get-concept-by-uri ctx uri)]
-         (= :agent-authored (:kind (:provenance concept))))))
+       (some? (learning-family-target ctx target-id))))
     (catch Throwable _ false)))
 
 (defn- format-keys [keys]
@@ -4717,15 +4806,13 @@ per input candidate."))
 (defn- default-domain-children-fn
   "The real default for the `:domain-children-fn` injected capability: the
    existing domain children of a :tree-class parent, as
-   {:target-id :domain-label} maps. Reads the parent's narrower concepts
-   (the same graph edge walk-down's own child lookup uses) and each
-   child's CONCEPT :label — RS-3's `:classification/mint-domain-child` stamps the
-   judged domain label directly onto the child's tree-class concept at
-   birth (RS-P2: the command path, never a description body write — CC-6).
-   A child whose :label is blank, or equals its own id (the generic
-   placeholder `ensure-tree-class-concept!` lazy-creates for an ordinary,
-   non-domain tree-class concept it happens to have as a narrower — never a
-   judged domain label), is excluded — absent -> no children.
+   {:target-id :domain-label} maps. Reads the learning ontology: the
+   `learning:DomainFamily` targets that are `skos:broader` the parent's
+   target, each with the domain label its target carries — RS-3's
+   `:classification/mint-domain-child` records the judged domain label on the
+   family's target at birth (RS-P2: the command path, never a description body
+   write — CC-6). A child whose label is blank, or equals its own id, is
+   excluded — absent -> no children.
 
    Does NOT fail open. A store failure here is not \"no children yet\" —
    reading it that way would mint a fresh sibling for a domain that already
@@ -4735,17 +4822,11 @@ per input candidate."))
    untouched and mints nothing (DomainCoverageIsJudgedNotInferred: what
    cannot be resolved defers and records why)."
   [ctx parent-target-id]
-  (let [parent-uri (str tree-class-uri-prefix parent-target-id)
-        child-uris (or (task-classifier-get-narrower-concepts ctx parent-uri) #{})]
-    (vec
-      (keep (fn [child-uri]
-              (let [child-id (uri->target-id child-uri)
-                    concept (task-classifier-get-concept-by-uri ctx child-uri)
-                    label (:label concept)]
-                (when (and (string? label) (not (str/blank? label))
-                           (not= label (str child-id)))
-                  {:target-id child-id :domain-label label})))
-            child-uris))))
+  (->> (learning-parent-family-concepts ctx parent-target-id)
+       (keep (fn [concept]
+               (when-let [child-id (family-concept-id concept)]
+                 {:target-id child-id :domain-label (:label concept)})))
+       vec))
 
 (defn- domain-deferral
   "RS-2's `:domain-deferral` marker: the domain axis could not be resolved
@@ -7737,11 +7818,6 @@ per input candidate."))
    context via :orphan-grace-ms (tests) or per call via :older-than-ms."
   (* 30 60 1000))
 
-(defn checked-graph-result [result]
-  (if (:cognitect.anomalies/category result)
-    (throw (ex-info (:cognitect.anomalies/message result) result))
-    result))
-
 ;; --- Read models ---
 
 (defn harvested-tree-class-tag
@@ -9376,65 +9452,46 @@ per input candidate."))
 
 (defn existing-domain-families
   "CV-A item 1 (`DomainChildIdentityIsStable`, `DomainChildrenAreAlwaysConsidered`):
-   every tree-class concept minted as a domain family, TENANT-WIDE across
-   every parent — provenance :agent-authored, a non-blank :label that is
-   not the concept's own bare id (the generic placeholder an ordinary,
-   non-domain tree-class concept carries as its label). Most-recently-
-   minted first, bounded by `family-label-list-bound`.
+   every domain family, TENANT-WIDE across every parent — a target of class
+   `learning:DomainFamily` in the learning ontology with a non-blank :label that is
+   not the target's own bare id (the placeholder a target holds before it is
+   labelled). Most-recently-minted first, bounded by `family-label-list-bound`.
 
    Returns [{:target-id :domain-label :parent-id} ...] — :parent-id is the
-   family's own birth shape (its first skos:broader edge), nil when the
-   concept carries none.
+   family's own birth shape (its first skos:broader target), nil when the
+   target carries none.
 
    A genuine read failure PROPAGATES — never caught here. The classifier's
    `:domain-families-fn` seam (and the reranker's label-list builder) decide
    how a failure is handled; a lookup that cannot be resolved must defer,
    never silently read as \"no families\" (DomainCoverageIsJudgedNotInferred)."
   [ctx]
-  (let [concepts (get-concepts ctx {:scope :tree-class})]
-    (->> concepts
-         (keep (fn [c]
-                 (let [label (:label c)
-                       uri (:uri c)
-                       bare (if (and (string? uri) (str/starts-with? uri "tree-class:"))
-                              (subs uri (count "tree-class:"))
-                              uri)]
-                   (when (and (string? label)
-                              (not (str/blank? label))
-                              (not= label bare))
-                     (let [broader-uri (first (:broader c))]
-                       {:target-id (tree-class-uri->target-id uri)
-                        :domain-label label
-                        :parent-id (when broader-uri (tree-class-uri->target-id broader-uri))
-                        :ai.obney.orc.ontology.interface/created-at (:created-at c)})))))
-         (sort-by :ai.obney.orc.ontology.interface/created-at #(compare %2 %1))
-         (take family-label-list-bound)
-         (mapv #(dissoc % :ai.obney.orc.ontology.interface/created-at)))))
+  (->> (learning-families ctx)
+       (keep (fn [c]
+               (when-let [id (family-concept-id c)]
+                 {:target-id id
+                  :domain-label (:label c)
+                  :parent-id (broader-parent-id c)
+                  :ai.obney.orc.ontology.interface/created-at (:created-at c)})))
+       (sort-by :ai.obney.orc.ontology.interface/created-at #(compare %2 %1))
+       (take family-label-list-bound)
+       (mapv #(dissoc % :ai.obney.orc.ontology.interface/created-at))))
 
 (defn existing-domain-child-labels
   "R-Inject specialisation (weed 1.1, DomainChildIdentityIsStable): the labels
-   of a tree-class candidate's existing domain children — its narrower
-   concepts whose :label is a judged domain label (non-blank and not the
-   concept's own identifier; every other tree-class concept carries its
-   identifier as its label). Shown to the reranker so a repeat of a known
+   of a tree-class candidate's existing domain children — the
+   `learning:DomainFamily` targets `skos:broader` it whose :label is a judged
+   domain label (non-blank and not the target's own identifier). Shown to the reranker so a repeat of a known
    domain REUSES the label instead of coining a variant that would mint a
    sibling. Best-effort: a failed read yields nil (the reranker simply is not
    shown children; RS-2's own lookup still defers on failure)."
   [ctx target-id]
   (try
-    (let [parent-uri (str "tree-class:" target-id)
-          child-uris (or (get-narrower-concepts ctx parent-uri) #{})]
-      (->> child-uris
-           (keep (fn [uri]
-                   (let [label (:label (get-concept-by-uri ctx uri))
-                         bare (subs uri (min (count uri) (count "tree-class:")))]
-                     (when (and (string? label)
-                                (not (str/blank? label))
-                                (not= label bare))
-                       label))))
-           sort
-           vec
-           not-empty))
+    (->> (learning-parent-family-concepts ctx target-id)
+         (keep (fn [concept] (when (family-concept-id concept) (:label concept))))
+         sort
+         vec
+         not-empty)
     (catch Exception _ nil)))
 
 (defn queries-get-all-concept-embeddings
@@ -9784,22 +9841,16 @@ per input candidate."))
           query-texts)))
 
 (defn- domain-label-for
-  "RS-5 (gap B): the domain label lives on the class's tree-class CONCEPT —
-   RS-3's `mint-domain-child` stamps the judged domain label directly onto
-   the child's concept at birth (RS-P2: the command path, never a
-   description body write — CC-6) — never in the assembled description
-   `harvest-body` transplants. Returns nil (no ctx/class-id, no concept, a
-   blank label, or the generic placeholder `ensure-tree-class-concept!`
-   lazy-creates for an ordinary non-domain tree-class, whose :label equals
-   its own id) so an ordinary tree-class's harvest stays byte-shaped."
+  "RS-5 (gap B): the domain label lives on the class's target in the learning
+   ontology — RS-3's `mint-domain-child` records the judged domain label on the
+   family's target at birth (RS-P2: the command path, never a description body
+   write — CC-6) — never in the assembled description `harvest-body`
+   transplants. Returns nil (no ctx/class-id, no family target, a blank label,
+   or a label equal to the class's own id) so an ordinary tree-class's harvest
+   stays byte-shaped."
   [ctx class-id]
   (when (and ctx class-id)
-    (let [concept (get-concept-by-uri ctx (str "tree-class:" class-id))
-          label (:label concept)]
-      (when (and (string? label)
-                 (not (str/blank? label))
-                 (not= label (str class-id)))
-        label))))
+    (:label (learning-family-concept ctx class-id))))
 
 (defn harvest-body
   "Assemble the harvested behavior's body by REUSING the consolidator's
@@ -10085,14 +10136,6 @@ per input candidate."))
 
 ;; --- Learning ontology ---
 
-(defn learning-target-uri
-  "The identity of a description target in the learning ontology, qualified by its
-   granularity, so one identifier at two granularities is two targets. It carries a
-   `learning-target:` prefix so it never shares a URI with the managed graph's concept
-   for the same tree-class or behavioral subtree, which readers key by URI."
-  [granularity id]
-  (str "learning-target:" (name granularity) ":" id))
-
 (defn learning-target-class
   "The class of the description targets at a granularity."
   [granularity]
@@ -10254,13 +10297,16 @@ per input candidate."))
    update changed attributes, replace a relationship whose kind changed. Equal values
    give no operations. A new claim's position follows the stored ones. A claim whose
    evidence basis would change is an error, since the basis is write-once. A new target
-   takes `:class` when given, its granularity's class otherwise. An empty value leaves a
+   takes `:class` when given, its granularity's class otherwise, and `:label` and `:description`
+   when given. A stored target's label and description are left as they are. An empty value leaves a
    stored target as it is."
   ([stored granularity target-id value]
    (representation-operations stored granularity target-id value nil))
-  ([stored granularity target-id value {:keys [class]}]
+  ([stored granularity target-id value {:keys [class label description]}]
   (let [oid learning/learning-ontology-id
-        target (target-entry granularity target-id value)
+        target (cond-> (target-entry granularity target-id value)
+                 label (assoc :label label)
+                 description (assoc :description description))
         wanted (with-positions (wanted-claim-entries value) (:claims stored))
         stored-by-uri (into {} (map (juxt :uri identity)) (:claims stored))]
     (into (cond
@@ -10357,7 +10403,12 @@ per input candidate."))
             (case (names/canonical-name (:event/type event))
               :classification/domain-child-minted
               (let [family (target-ref :tree-class (:child-tree-id event))]
-                (cond-> (assoc-in facts [:kinds (:uri family)] learning/learning-domain-family-class)
+                (cond-> (-> facts
+                            (assoc-in [:kinds (:uri family)] learning/learning-domain-family-class)
+                            (assoc-in [:families (:uri family)]
+                                      {:label (:domain-label event)
+                                       :description (or (:birth-description event)
+                                                        (str "Domain child of " (:parent-tree-id event)))}))
                   (some? (:parent-tree-id event))
                   (update :links conj [family "skos:broader" (target-ref :tree-class (:parent-tree-id event))])))
 
@@ -10365,7 +10416,7 @@ per input candidate."))
               (assoc-in facts [:kinds (:uri (target-ref :tree-fingerprint (:target-id event)))] behavior-class)
 
               facts))
-          {:kinds {} :links []}
+          {:kinds {} :links [] :families {}}
           events))
 
 (defn learning-operations
@@ -10377,6 +10428,8 @@ per input candidate."))
    the decisions; `skip-writes` is the set of target URIs whose stored representation
    already holds their value (a replay resuming). `representation` and `target-state` read
    a target's stored representation and its stored class and links, as the read models do.
+   A minted family's target carries the mint's domain label and its birth description (the
+   default one when the mint has none), set at creation or, on a stored target, by an update.
    Kinds follow what is known of a target: a domain family once a mint names it, a behavior
    once its body's scope or a mint or a link names it, otherwise its granularity's class. A
    stored specific kind is never moved back. Links are hierarchy (`skos:broader` between
@@ -10402,7 +10455,7 @@ per input candidate."))
                        state)))
         stored-class (fn [ref] (:class (state-of ref)))
         touched (mapv (fn [[[granularity id] value]] [(target-ref granularity id) value]) values)
-        {mint-kinds :kinds mint-links :links} (mint-facts mints)
+        {mint-kinds :kinds mint-links :links mint-families :families} (mint-facts mints)
         kinds (reduce (fn [kinds [{:keys [granularity uri]} value]]
                         (let [current (:current value)]
                           (cond-> kinds
@@ -10455,8 +10508,18 @@ per input candidate."))
                                       (promote ref)
                                       (into (vec (promote ref))
                                             (representation-operations (representation granularity id) granularity id value
-                                                                       {:class (resolved ref)})))))
+                                                                       (assoc (get mint-families uri) :class (resolved ref)))))))
                           touched)
+        family-ops (into []
+                         (mapcat (fn [[{:keys [uri] :as ref} _]]
+                                   (let [wanted (get mint-families uri)
+                                         state (when wanted (state-of ref))]
+                                     (when (and state
+                                                (or (not= (:label wanted) (:label state))
+                                                    (not= (:description wanted) (:description state))))
+                                       [[:update-concept {:ontology-id oid :concept-id (:concept-id state)
+                                                          :changes (select-keys wanted [:label :description])}]]))))
+                         touched)
         touched-uris (into #{} (map (comp :uri first)) touched)
         endpoints (reduce (fn [seen ref] (if (or (contains? touched-uris (:uri ref)) (contains? seen (:uri ref)))
                                            seen
@@ -10488,6 +10551,7 @@ per input candidate."))
                        links)]
         (-> []
         (into touched-ops)
+        (into family-ops)
         (into endpoint-ops)
         (into link-ops))))
 

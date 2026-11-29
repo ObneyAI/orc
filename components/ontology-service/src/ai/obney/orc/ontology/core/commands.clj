@@ -277,6 +277,7 @@
                          :tags #{[:tree-class-child child-tree-id] [:description-target child-tree-id]}
                          :body (cond-> {:parent-tree-id parent-tree-id :child-tree-id child-tree-id
                                         :domain-label domain-label :minted-at now}
+                                 (seq birth-description) (assoc :birth-description birth-description)
                                  source-sheet-id (assoc :source-sheet-id source-sheet-id)
                                  source-tick-id (assoc :source-tick-id source-tick-id)
                                  source-node-id (assoc :source-node-id source-node-id))}))))))

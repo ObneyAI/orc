@@ -566,6 +566,8 @@
                         (ontology-lib/get-relationships ctx oid {:concept uri :direction :outgoing}))]
     (when (and (map? concept) (not (:cognitect.anomalies/category concept)))
       {:class (:entity-type concept)
+       :label (:label concept)
+       :description (:description concept)
        :concept-id (:concept-id concept)
        :link-ids (if (sequential? relationships)
                    (into {} (comp (filter #(= uri (:source-uri %)))
