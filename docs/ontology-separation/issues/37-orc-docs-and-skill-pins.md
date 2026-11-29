@@ -45,3 +45,13 @@ These are the Core disciplines from the global CLAUDE.md, copied verbatim:
 **Behaviour preservation.** Behaviour stays identical except for the decided changes listed in `BEHAVIOR-PRESERVATION.md`. Any other observed change is a defect.
 
 **Generality (lib slices).** Tests use a non-ORC domain fixture. No ORC vocabulary or assumption enters the lib (P2).
+
+## Found in slice 31c: docs that still describe the deleted reindex machinery
+- `docs/GETTING-STARTED.md` (`bootstrap-reindex!`, around lines 1162 and 1373) and `docs/SELF-IMPROVING-LOOP.md` (around 905 and 923).
+- `docs/DETERMINISTIC-E2E-TEST-CHECKLIST.md`: DET-E2E-089 and 090 were deleted with their tests, and DET-E2E-286 cites the forced-reindex processor.
+- `orc-skills/orc-researcher-pattern-reuse/references/corpus-and-controls.md` (lines 40, 43 and 130), and its copy in the standalone orc-skills experiments.
+- `specs/COVERAGE.md` (around 969 to 979, the RR-24 forced reindex).
+- `docs/COLBERT-INTEGRATION.md` (line 105) and `docs/RLM-GUIDE.md`.
+- `development/bench/SETUP.md` (line 158): `seed-corpus-and-build-index!` is now `seed-corpus!`.
+- `components/ontology-service/deps.edn`: comments on lines 17 to 23 about the reindex paths and the deleted `reindex_processor` test.
+- These are history, kept as written: the ADRs, PRDs, issues and build-timeline records that mention the reindex.

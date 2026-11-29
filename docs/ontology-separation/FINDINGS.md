@@ -712,3 +712,23 @@ Merged after slice 28's round 2: the lib suite passes (356 tests) and the ledger
      - **The result sort dropped.** The penalty reads scores by text, but the documented result order is now pinned.
 4. **A test of mine was wrong.** I asserted the ceiling as `7` where colbert-service always returned a double. The agent dropped the double to satisfy it; I restored the double and corrected the test.
 5. **Process.** The agent wrote the penalty, resolver and error change in one pass and said so.
+
+## Slice 31c (the reindex machinery deleted; the library's index processor), merged
+
+1. **Deleted.**
+   - The threshold, timer and mint-forced reindex of the old "ontology-descriptions" ColBERT index: two processors, five helpers, three read models (including the dead `ontology-colbert-indexes`), two commands, `bootstrap-reindex!` and `preload-ontology-cache!`, and the dead index lookups.
+   - Every event schema is kept, because stores hold such events.
+2. **Added.** `:ontology/on-learning-change-catch-up-indexes` is the library's index processor. It is filtered to the learning ontology and catches up the description and family indexes the context defines. A search still catches up first.
+3. **Live QA.** In a running orc-dev, a recorded description was indexed by the processor before the first read, read with `:freshness :available`.
+4. **Inspection.**
+   - The gate matches the baseline: wide 7 (identical set), oracle and goldens 246, port 25, the learning runner at 138, load, lint, poly and the spec.
+   - The wide count fell by 56 assertions, from the deleted reindex tests.
+   - My wide harness named the deleted test namespace and stopped at load the first time. That was a measurement fault, fixed by naming the namespace the live tests moved to.
+   - Mutants: the ontology filter and the effect are killed. Ignoring the index list is equivalent in ORC, whose context defines only those two learning indexes.
+5. **Tests.**
+   - The reindex tests are deleted with the behaviour: the reindex processor tests, det-e2e-089 and 090, the claim-write trigger test, and the mint rebuild count.
+   - The live tests are kept:
+     - The four `search-descriptions` tests moved to their own namespace.
+     - The RR-24 replay test keeps its replay assertions.
+     - The rs5 document-collection test now reads what the description index holds.
+6. **Follow-ups.** Docs are listed in slice 37. The dead rs7 metric and the bench's missing index context are listed in slice 36. orc-sessions still calls `bootstrap-reindex!`; it pins an older ORC, and its migration is slice 39.

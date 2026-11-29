@@ -25,6 +25,7 @@ development/resources/
 # rebuildable from the events that describe the corpus. Default index root
 # (override via -Dcolbert.index.root).
 .orc-colbert-indexes/
+.orc-ontology-indexes/
 
 # Local-only follow-up working notes. Survive compaction (filesystem-tracked)
 # but never committed — they're scratch planning that becomes stale fast.

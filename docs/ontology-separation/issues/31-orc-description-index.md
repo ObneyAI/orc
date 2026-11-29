@@ -51,6 +51,11 @@ The description corpus becomes a lib index over the derived description field, o
 - **31c: delete the reindex and projection processors.**
   - The reindex config and state, the mint-reindex marker and the managed-graph projection processors go.
   - E15 (a new description is searchable on the next search) and E9 (per-tenant index) are the decided changes.
+- **31e: the managed-graph projections (found while mapping 31c).** This covers the two projection processors, `dispatch-observed-composes-into-edges!` and the `:classification/mint-domain-child` managed-graph write.
+  - **What reads them.** No production learning path reads the managed graphs any more: walk-down, structural composers, harvest, R-Inject, nearest families and recall all read the learning ontology. Only generic whole-tenant views (`get-concept-by-uri` with no ontology, `get-concepts` by scope, `get-broader-concepts`) still see managed content, and no production code calls them for it.
+  - **The blocker.** `mint-domain-child` uses its managed-graph write as the mint's de-duplication fence: it emits the decision only when that prepare produced new events. It also uses the write as its compare-and-set guard, which `learning_classification_batch_test` relies on.
+  - **What 31e must do.** Replace both with the learning ontology's own: a mint whose family already exists under its parent emits nothing, and the learning prepare's guard conflicts a concurrent write to the same family.
+  - **Test churn.** The golden harness calls the projector vars as seed operations, and I re-point it. About ten tests call the projectors, and several read the managed graphs; they are re-pointed to the learning ontology or removed with the behaviour.
 - **31d: the family search on full descriptions.**
   - After parity, the nearest-family search reads the late-interaction index over `[:description [:attributes :living-description :summary]]`.
   - The change is measured on the frozen scenarios and reported.
