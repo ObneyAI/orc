@@ -441,3 +441,16 @@ Merged after slice 27b.
    - a cold first read after a process start, which replays everything without an L2 cache
    - the index catch-up cost per change found in slice 15a
 
+## Lib slice 13a (bounded writes), committed on its branch
+
+1. **Two root causes, both found by profiling.**
+   - Event tagging compared whole concept and edge maps. Tagging now compares only the keys the event touched, using the state's existing mutation tracking (`delta/track` and `delta/touch`), which the single-command path did not use.
+   - The duplicate-relationship check built every logical edge view of the source ontology. It now looks only at the source concept's incident edges.
+2. **E18 after the change.** Creating a concept costs:
+   - in memory: 1.2, 0.75 and 0.64 ms at 4k, 20k and 40k concepts (was 3.1, 13 and 37)
+   - SQLite: 2.3, 1.6 and 1.9 ms (was 4.0, 17 and 41)
+
+   Reads are unchanged and flat.
+3. **Inspection.** All 5 mutants were killed: put-concept not recorded, put-edge not recorded, the existence check ignoring views, the existence check always false, and the touched keys not passed. The suite is 356 tests with 0 failures.
+4. **The merge is held** until the slice 28 agent returns, because ORC builds against the lib checkout.
+
