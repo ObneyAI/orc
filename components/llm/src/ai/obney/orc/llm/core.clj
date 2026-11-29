@@ -1577,22 +1577,68 @@
     output-ch))
 
 (defn- entries-as-map
-  "A map-of field's wire entries as the map they describe. An entry whose value
-   has not started has not finished its key, so it is left out."
-  [entries]
+  "A map-of field's wire entries as the map they describe, each value passed
+   through `structure-value`. An entry whose value has not started has not
+   finished its key, so it is left out."
+  [entries structure-value]
   (when (sequential? entries)
     (into {}
           (keep (fn [entry]
                   (when (and (map? entry) (contains? entry :key) (contains? entry :value))
                     (let [k (:key entry)]
                       [(if (and (map? k) (contains? k :value)) (:value k) k)
-                       (:value entry)]))))
+                       (structure-value (:value entry))]))))
           entries)))
+
+(defn- union-branch
+  "The one branch of a compiled union that can hold a partial value of this
+   shape, or nil when the shape does not choose exactly one."
+  [node value]
+  (let [fits? (fn [branch]
+                (cond
+                  (map? value) (and (= :map (:kind branch))
+                                    (every? (set (map (comp keyword :wire-name) (:entries branch)))
+                                            (keys value)))
+                  (sequential? value) (contains? #{:vector :map-of} (:kind branch))
+                  :else false))
+        fitting (filter fits? (:branches node))]
+    (when (= 1 (count fitting)) (first fitting))))
+
+(defn- structure-partial
+  "A partial reply value read against its compiled node: every map-of at any
+   depth is the map its wire entries describe. Values are otherwise as they
+   arrived, and a part the node cannot place is left as it is."
+  [node value]
+  (cond
+    (nil? node) value
+    (= :entries-v1 (:map-encoding node))
+    (or (entries-as-map value #(structure-partial (:value-node node) %)) value)
+    (and (= :vector (:kind node)) (sequential? value))
+    (mapv #(structure-partial (:child node) %) value)
+    (= :maybe (:kind node)) (when (some? value) (structure-partial (:child node) value))
+    (and (= :map (:kind node)) (map? value))
+    (reduce (fn [acc {:keys [key wire-name node presence-encoding]}]
+              (if-let [[_ raw] (find value (keyword wire-name))]
+                (let [inner (if presence-encoding
+                              (when (and (map? raw) (= "present" (:presence raw)))
+                                (:value raw))
+                              raw)]
+                  (if (some? inner)
+                    (assoc acc key (structure-partial node inner))
+                    acc))
+                acc))
+            {} (:entries node))
+    (contains? #{:or :multi} (:kind node))
+    (if-let [branch (union-branch node value)]
+      (structure-partial branch value)
+      value)
+    :else value))
 
 (defn- strict-stream-fields
   "The values of a strict reply so far, from its unfinished JSON text: each
    declared output that has started, under its output name. Values are as they
-   arrived and are not decoded; a null value is not yet a value."
+   arrived and are not decoded, except that every list and map is a structured
+   value, a map-of included, at any depth. A null value is not yet a value."
   [compiled text]
   (let [partial-value (partial-json/read-partial text)]
     (when (map? partial-value)
@@ -1604,9 +1650,7 @@
                                       (:value raw))
                                     raw)]
                         (when (some? value)
-                          [name (if (= :entries-v1 (:map-encoding node))
-                                  (or (entries-as-map value) value)
-                                  value)])))))
+                          [name (structure-partial node value)])))))
             (:fields compiled)))))
 
 (defn- structured-wire-kind

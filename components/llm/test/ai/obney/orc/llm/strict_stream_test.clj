@@ -222,3 +222,29 @@
     (is (some #{{"alpha" 1 "beta" 2}} values))
     (is (not-any? #(contains? % :key) values))
     (is (= {:scores {"alpha" 1 "beta" 22}} (:outputs (terminal {:events events}))))))
+
+(def nested-map-spec
+  {:instructions "Answer." :inputs []
+   :outputs [{:name :items
+              :spec [:vector [:map [:id :string] [:tags [:map-of :string :int]]]]}
+             {:name :groups
+              :spec [:map-of :string [:map-of :string :int]]}]})
+
+(deftest a-strict-stream-shows-map-of-fields-as-maps-at-every-depth
+  (let [text (str "{\"items\":[{\"id\":\"a\",\"tags\":[{\"key\":\"x\",\"value\":1}]},"
+                  "{\"id\":\"b\",\"tags\":[{\"key\":\"y\",\"value\":22}]}],"
+                  "\"groups\":[{\"key\":\"g\",\"value\":[{\"key\":\"k\",\"value\":5}]}]}")
+        {:keys [events]} (stream-events nested-map-spec {} (sse (by-char text) "stop"))
+        fields (map :fields (filter #(= :fields (:orc/event %)) events))
+        item-tags (for [items (keep :items fields) item items :when (contains? item :tags)]
+                    (:tags item))
+        groups (keep :groups fields)]
+    (is (seq item-tags))
+    (is (every? map? item-tags))
+    (is (some #{[{:id "a" :tags {"x" 1}} {:id "b" :tags {"y" 2}}]} (keep :items fields)))
+    (is (every? map? groups))
+    (is (every? #(every? map? (vals %)) groups))
+    (is (some #{{"g" {"k" 5}}} groups))
+    (is (= {:items [{:id "a" :tags {"x" 1}} {:id "b" :tags {"y" 22}}]
+            :groups {"g" {"k" 5}}}
+           (:outputs (terminal {:events events}))))))
