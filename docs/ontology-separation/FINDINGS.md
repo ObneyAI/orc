@@ -502,3 +502,17 @@ Merged after slice 28's round 2: the lib suite passes (356 tests) and the ledger
 4. **Host guidance.** A store instance holds its cache, so a host should create one `directory-index-store` per process and reuse it. A store made per request still works, but it reads the snapshot and every change file each time.
 5. **Mutant not run: the pointer moved before its change file is written.** A live reader retries through the gap, so only a crash between the two moves would show it. The code writes the change file first.
 
+## Lib slice 18a (Reranker protocol), merged
+
+1. **Design.**
+   - The `Reranker` protocol is `reranker-id` and `rerank`. `rerank` returns `{:status :ok :ranked [...]}` or `{:status :failed :message}`, and it may throw.
+   - The context holds `:ontology/rerankers`, and a request names one with `:rerank`, optionally with `:rerank-depth` (default 20).
+   - Ranked records gain `:rerank-score` and keep `:score`. Unranked candidates follow in fused order.
+   - A failure is a fault, or with `:partial` it appears as `:rerank {:status :failed}`.
+2. **Round 2.** The first version built a record for every fused URI even without a reranker. Now only `max(limit, depth)` records are built when reranking, and `limit` otherwise. The `take` sits after the `keep`, so ordering is unchanged even when a fused URI has no concept.
+3. **Inspection.**
+   - The lib suite passes: 384 tests.
+   - 5 of 6 mutants were killed: unranked candidates dropped, the depth ignored, a failure swallowed, a malformed answer accepted, and `:rerank-score` missing.
+   - The unbounded-candidates mutant survives because only the cost changes, not any behaviour. A lexical search scores every concept anyway, so it is not a bounded read; the bound is a constant-factor saving.
+4. **My mis-step.** I merged 18a into the lib checkout while the slice 29a agent was running ORC tests against it, breaking my own hold-merges rule. 18a leaves search unchanged unless `:rerank` is named, and the slice 29a gate re-runs ORC against the merged lib.
+
