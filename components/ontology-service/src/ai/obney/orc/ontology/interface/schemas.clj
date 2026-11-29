@@ -711,6 +711,7 @@
     [:parent-tree-id [:or :uuid :string]]
     [:child-tree-id  :uuid]
     [:domain-label   :string]
+    [:birth-description {:optional true} :string]
     [:minted-at      :string]
     [:source-sheet-id {:optional true} :uuid]
     [:source-tick-id  {:optional true} :uuid]
