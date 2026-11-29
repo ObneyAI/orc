@@ -220,3 +220,15 @@ Recorded in `prototypes/P-A-merged-guard.md`. One Grain compare-and-set expresse
 5. **Restrictions count only relationships stored by the class's own ontology.** A property is an (ontology, predicate) pair, as for 08a's functional rules, so this is an intentional limit. ORC's learning ontology keeps claims and targets in one ontology.
 6. **The single-operation concurrency test uses internals** (`prepare-change` and `operation-plan`), because the only public guard producer is `grain/prepare`. Recorded as a test-design compromise.
 
+## From lib slice 10a (write-once fields, identity-stable classes)
+
+1. **Merged.** The lib branch now runs 267 tests with 0 failures, and lint and the ledger pass. Replay keeps both rules.
+2. **Two of my earlier exact-shape tests failed after the change** (08a's Book read-back, 08b's Chapter read-back). Declarations now always read back with `:write-once []` and `:identity-stable? false`.
+   - I updated both expected maps myself. The assertions are still exact equality.
+   - The agent correctly did not touch them.
+3. **Mutation testing:** 6 of my 8 mutants were killed.
+   - "Compare by URI instead of identity" survives as an equivalent mutant. Storing a concept at an existing URI keeps that concept's identity, and no single write puts a different identity at the same URI. Comparing by identity stays, as the more robust choice.
+   - "Leave the generation at 2" survived until I added a floor test.
+4. **The agent skipped the `declare-class!` docstring.** I wrote it.
+5. **TDD discipline slipped a fourth time.** Tests 2 to 4 and 5 to 6 went green in pairs, and the agent's own tests were written after the code. Every agent so far has done this despite explicit briefs. Mutation batteries remain the compensating check.
+
