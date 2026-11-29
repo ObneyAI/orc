@@ -162,3 +162,45 @@
   (testing "a streaming error with any other status, or none, stays permanent"
     (is (false? (orc/temporary-transport? {:type :litellm/streaming-error :http-status 400})))
     (is (false? (orc/temporary-transport? {:type :litellm/streaming-error})))))
+
+(defn- run-decision-step
+  "Run one banded decision step, with a node retry budget of two attempts,
+   whose decision transport throws `thrown`. The provider's own retries are off,
+   so only the node's retry budget can send a second request. Returns the number of transport
+   requests and the node completion event."
+  [thrown]
+  (let [requests (atom 0) provider :permanent-refusal-decision-e2e]
+    (llm/register-provider! provider
+                            {:provider :openrouter :protocol :decision :model "controlled/decision"
+                             :config {:api-key "synthetic-api-key-not-sent"
+                                      :decision-transport (fn [_] (swap! requests inc) (throw thrown))}})
+    (try
+      (h/with-async-test-context
+        [ctx {:context {:llm-provider provider :tenant-id (random-uuid)}}]
+        (let [workflow (orc/build-workflow! ctx
+                         (orc/workflow "permanent-refusal-decision"
+                           (orc/blackboard {:evidence :string
+                                            :rubric [:map [:bands [:map-of :int [:maybe :string]]]]
+                                            :band :int})
+                           (orc/llm-decision "grade"
+                             :instruction "Grade the evidence against the rubric."
+                             :reads [:evidence :rubric] :bands-from :rubric :writes [:band]
+                             :options {:max-retries 0}
+                             :retry {:max-attempts 2 :backoff-ms [1]})))
+              tick-id (random-uuid)
+              _ (orc/execute ctx workflow {:evidence "e" :rubric {:bands {1 "Low" 2 "High"}}}
+                             :tick-id tick-id :timeout-ms 120000 :max-ticks 1)
+              events (orc/value-log-read-tick-events ctx (:tenant-id ctx) tick-id)
+              completion (last (filter #(= :sheet/node-execution-completed (:event/type %)) events))]
+          {:requests @requests :completion completion}))
+      (finally (router/unregister! provider)))))
+
+(deftest a-decision-transport-with-a-permanent-status-is-sent-once
+  (let [{:keys [requests completion]} (run-decision-step (ex-info "refused" {:status 400}))]
+    (is (= 1 requests))
+    (is (= :transport-failure (:failure-kind completion)))))
+
+(deftest a-decision-transport-with-a-rate-limit-status-is-retried
+  (let [{:keys [requests completion]} (run-decision-step (ex-info "slow down" {:status 429}))]
+    (is (= 2 requests) "the step's first attempt and the node's retry")
+    (is (= :transport-failure (:failure-kind completion)))))
