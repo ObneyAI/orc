@@ -282,9 +282,9 @@
 ;; =============================================================================
 
 (defn- emit-behavioral-seed!
-  "Drive the R05a seed pipeline to land a behavioral-subtree concept
-   into the concept graph with the requested composes-into edges to
-   shells (tree-class UUIDs). Returns the behavioral-subtree URI."
+  "Record a behavioral-subtree description, which writes the behavior's target and its
+   composes-into links to the shells (tree-class UUIDs) into the learning ontology in the
+   same command. Returns the behavior's learning URI."
   [ctx behavior-id shell-ids]
   (cp/process-command
     (assoc ctx :command
@@ -302,12 +302,7 @@
                    :consolidated-from-event-count 1
                    :scope :behavioral-subtree
                    :composes-into shell-ids}}))
-  (let [handler #'logic/on-behavioral-subtree-description-updated-project-concept]
-    (doseq [e (into [] (es/read (:event-store ctx)
-                                {:tenant-id (:tenant-id ctx)
-                                 :types #{:living-description/tree-description-updated}}))]
-      (handler (assoc ctx :event e))))
-  (str "behavioral-subtree:" behavior-id))
+  (logic/learning-target-uri :tree-fingerprint behavior-id))
 
 
 (deftest classify-behaviors-structural-context-boosts-composers-without-gating

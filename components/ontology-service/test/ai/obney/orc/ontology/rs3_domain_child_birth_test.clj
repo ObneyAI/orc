@@ -1,11 +1,9 @@
 (ns ai.obney.orc.ontology.rs3-domain-child-birth-test
   "RS-3 cycle 1 — `:classification/mint-domain-child` births a domain child
-   through ONE command: the child's tree-class concept exists, carrying
-   its judged label; the parent's narrower set contains the child
-   (`get-narrower-concepts`, the same graph edge walk-down's own child
-   lookup reads); and `:classification/domain-child-minted` is emitted.
-   RS-P2's verdict: the COMMAND path (ensure both concepts + dispatch
-   `create-relationship`), never a description body write (CC-6).
+   through ONE command: the child's target exists in the learning ontology,
+   carrying its judged label; the parent's narrower set contains the child
+   (the same link walk-down's own child lookup reads); and
+   `:classification/domain-child-minted` is emitted. No managed graph is written.
 
    Idempotent: minting the same child identity again emits nothing new
    (`@invariant DomainChildIdentityIsStable`)."
@@ -42,7 +40,21 @@
   [ctx command]
   (cp/process-command (assoc ctx :command command)))
 
-(defn- tree-class-uri [id] (str "tree-class:" id))
+(defn- tree-class-uri
+  "A tree class's target in the learning ontology."
+  [id] (logic/learning-target-uri :tree-class id))
+
+(defn- family
+  "The family's concept in the learning ontology."
+  [ctx id]
+  (graph/get-concept-by-uri ctx learning/learning-ontology-id (tree-class-uri id)))
+
+(defn- narrower-of
+  "The URIs the learning ontology states as narrower than `uri`."
+  [ctx uri]
+  (into #{} (comp (filter #(and (= uri (:source-uri %)) (= "skos:narrower" (:predicate %))))
+                  (map :target-uri))
+        (graph/get-relationships ctx learning/learning-ontology-id)))
 
 (defn- with-family-index
   "The context with the family index of full descriptions, encoded by the late-interaction `model`."
@@ -71,21 +83,20 @@
             child-id (random-uuid)
             r (dispatch! ctx (mint-command parent-id child-id "marathon-training-plan"))
             events (:command-result/events r)
-            child-concept (ontology/get-concept-by-uri ctx (tree-class-uri child-id))]
+            child-concept (family ctx child-id)]
         (is (some #(= :classification/domain-child-minted (:event/type %)) events)
             ":classification/domain-child-minted was emitted")
         (is (some? child-concept)
             "the child's tree-class concept exists")
         (is (= "marathon-training-plan" (:label child-concept))
             "the child concept's :label is the domain label")
-        (is (= :tree-class (:scope child-concept)) "born in the tree-class scope")
-        (is (= :agent-authored (get-in child-concept [:provenance :kind]))
-            "provenance names the agent-authored kind")
+        (is (= learning/learning-domain-family-class (:entity-type child-concept))
+            "born as a DomainFamily of the learning ontology")
         (is (contains? (set (:broader child-concept)) (tree-class-uri parent-id))
             "the child's broader set names its parent from birth")
-        (is (contains? (ontology/get-narrower-concepts ctx (tree-class-uri parent-id))
+        (is (contains? (narrower-of ctx (tree-class-uri parent-id))
                        (tree-class-uri child-id))
-            "the parent's narrower set contains the child — the same edge
+            "the parent's narrower set contains the child — the same link
              walk-down's own child lookup reads")))))
 
 (deftest graph-api-can-find-the-born-family-by-identity-and-meaning
@@ -101,7 +112,7 @@
             result (dispatch! ctx cmd)
             event (first (filter #(= :classification/domain-child-minted (:event/type %))
                                  (:command-result/events result)))
-            concept (ontology/get-concept-by-uri ctx (tree-class-uri child))
+            concept (family ctx child)
             oid (:ontology-id concept)
             cid (:concept-id concept)
             family-uri (logic/learning-target-uri :tree-class child)]
@@ -158,9 +169,9 @@
                                             {:tenant-id (:tenant-id ctx)
                                              :types #{:classification/domain-child-minted}}))))
               "exactly ONE domain-child-minted event in the store after two mints")
-          (is (contains? (ontology/get-narrower-concepts ctx (tree-class-uri parent-id))
+          (is (contains? (narrower-of ctx (tree-class-uri parent-id))
                          (tree-class-uri child-id))
-              "the edge still holds after the no-op re-mint"))))))
+              "the link still holds after the no-op re-mint"))))))
 
 
 (deftest default-domain-children-fn-reads-the-concepts-label-after-mint
@@ -244,7 +255,6 @@
             fallback is preserved"
     (th/with-test-context [base]
       (let [ctx (assoc base :command-registry (cp/global-command-registry))
-            parent-uri "tree-class:seed-parent"
             child-fp "seed:tree:ChunkedExtraction"
             body {:capabilities [] :strengths [] :weaknesses [] :avoid-when []
                   :representative-uses [] :summary "seed child" :version 1
@@ -255,10 +265,6 @@
                         :command/timestamp (time/now)
                         :target-id child-fp
                         :body body})
-        (let [ev (last (into [] (es/read (:event-store ctx)
-                                         {:tenant-id (:tenant-id ctx)
-                                          :types #{:living-description/tree-description-updated}})))]
-          (logic/on-tree-description-updated-project-concept (assoc ctx :event ev)))
         (let [children (#'logic/get-tree-class-children ctx "seed-parent")]
           (is (= 1 (count children)))
           (is (= child-fp (:target-id (first children))))

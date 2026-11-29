@@ -40,6 +40,7 @@
             [clojure.set :as set]
             [clojure.string :as str]
             [ai.obney.orc.ontology.core.logic :as ontology-logic]
+            [ai.obney.orc.ontology.core.learning-ontology :as learning]
             [ai.obney.orc.ontology.core.queries :as ontology-queries])
   (:import [java.nio.file Files StandardCopyOption]))
 
@@ -163,10 +164,16 @@
     {:usage usage :rerank-calls (:rerank-calls m) :timed-out? (:timed-out? m)}))
 
 
-(defn- concept-provenance-kind [ctx assigned-tree-id]
+(defn- concept-provenance-kind
+  "`:agent-authored` when the tree class is a domain family the system minted: a target of
+   the learning ontology whose kind is DomainFamily. Nil for every other tree class."
+  [ctx assigned-tree-id]
   (when assigned-tree-id
-    (get-in (ontology/get-concept-by-uri ctx (str "tree-class:" assigned-tree-id))
-            [:provenance :kind])))
+    (when (= learning/learning-domain-family-class
+             (:entity-type (ontology/get-concept-by-uri
+                            ctx learning/learning-ontology-id
+                            (ontology-logic/learning-target-uri :tree-class assigned-tree-id))))
+      :agent-authored)))
 
 (defn reached-via
   [ctx {:keys [assigned-via assigned-tree-id]}]
@@ -187,10 +194,11 @@
 (def default-snapshot-every 25)
 
 (defn tree-classes
-  "Every `:tree-class` concept as `{:uri :label :broader :provenance}`,
+  "Every tree-class target of the learning ontology as `{:uri :label :broader :provenance}`,
    sorted by :uri — the content of `tree-before.edn` / `tree-after.edn`."
   [ctx]
-  (->> (ontology/get-concepts ctx {:scope :tree-class})
+  (->> (ontology/get-concepts ctx {:ontology-id learning/learning-ontology-id})
+       (filter #(str/starts-with? (str (:uri %)) (ontology-logic/learning-target-uri :tree-class "")))
        (map #(select-keys % [:uri :label :broader :provenance]))
        (sort-by :uri)
        vec))
@@ -225,9 +233,8 @@
    vector of DELTA events — i.e. only what happened after the baseline
    boundary, as captured by `run-pass!`'s periodic snapshot) into it:
    re-append every event (ids/timestamps re-assigned by the store, exactly
-   like any other event construction), `drive-projectors!` (now public) to
-   force the concept-graph + behavioral-subtree projections over the
-   replayed events synchronously (no async pubsub race). A search catches
+   like any other event construction). The learning ontology is written by the
+   recorded events' own commands, so no projection step follows. A search catches
    its description index up first, so retrieval reflects the restored
    state with no rebuild. Returns the restored ctx."
   [snapshot]
@@ -236,7 +243,6 @@
         appendable (mapv #(dissoc % :event/id :event/timestamp) snapshot)]
     (when (seq appendable)
       (es/append (:event-store ctx) {:tenant-id (:tenant-id ctx) :events appendable}))
-    (runner/drive-projectors! ctx)
     ctx))
 
 (defn resume-decision

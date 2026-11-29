@@ -117,8 +117,8 @@
 (defn- fresh-commit
   "A staged mint, its commit prepared and not appended: [ctx-bits result]."
   [ctx]
-  (let [{:keys [node staged]} (staged-mint ctx)]
-    {:node node :staged staged :family (family-id staged) :result (prepared-commit ctx node staged)}))
+  (let [{:keys [node staged parent]} (staged-mint ctx)]
+    {:node node :staged staged :parent parent :family (family-id staged) :result (prepared-commit ctx node staged)}))
 
 (deftest the-commits-merged-guard-holds-every-effects-guard
   (testing "without a concurrent decision the commit's append is accepted"
@@ -180,8 +180,16 @@
         (is (not (get expired category)) (pr-str expired))
         (is (= :cognitect.anomalies/conflict (get (append! ctx result) category))))))
 
-  (testing "a concurrent write to the tree-class graph that the mint's own guard covers refuses the append"
+  (testing "a concurrent mint of the same family, which writes the family's target in the learning ontology, refuses the append"
     (with-ctx [ctx]
-      (let [{:keys [result]} (fresh-commit ctx)
-            _ (ontology-logic/ensure-concept! ctx :tree-class (random-uuid))]
+      (let [{:keys [result family parent]} (fresh-commit ctx)
+            concurrent (cp/process-command
+                        (assoc ctx :command
+                               {:command/name :classification/mint-domain-child
+                                :command/id (random-uuid) :command/timestamp (time/now)
+                                :parent-tree-id parent :child-tree-id family
+                                :domain-label "Marathon Training Plan"}))]
+        (is (not (get concurrent category)) (pr-str concurrent))
+        (is (some? (lib/get-concept-by-uri ctx lid (family-uri family)))
+            "the concurrent mint wrote the family's target in the learning ontology")
         (is (= :cognitect.anomalies/conflict (get (append! ctx result) category)))))))

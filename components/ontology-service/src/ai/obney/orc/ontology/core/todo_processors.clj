@@ -1125,14 +1125,10 @@
            :request-id (:consolidation-request-id context)}))
 
       :else
-      (do
-        (cp/process-command
-          (assoc context :command (logic/record-description-command target-type target-id body
-                                                              model-provenance
-                                                              (:consolidation-request-id context))))
-        (when (= :tree-fingerprint target-type)
-          (logic/dispatch-observed-composes-into-edges!
-            context target-id (:behavioral-subtree-ids body)))))))
+      (cp/process-command
+        (assoc context :command (logic/record-description-command target-type target-id body
+                                                            model-provenance
+                                                            (:consolidation-request-id context)))))))
 
 (defn consolidate!
   "Run the consolidation for a single (target-type, target-id) target.
@@ -1307,23 +1303,6 @@
         ((ontology-lib/index-processor {:indexes indexes}) context)
         {}))
     {}))
-
-(tp/defprocessor :ontology on-tree-description-updated-project-concept
-  {:topics (names/name-types :living-description/tree-description-updated)}
-  "C-2d-1: project :parent-tree-id from tree-description-updated events
-   into the standalone concept graph as a skos:broader relationship,
-   creating concepts on-demand for both endpoints."
-  [context]
-  (logic/on-tree-description-updated-project-concept context))
-
-(tp/defprocessor :ontology on-behavioral-subtree-description-updated-project-concept
-  {:topics (names/name-types :living-description/tree-description-updated)}
-  "R05a: project :scope :behavioral-subtree tree-description-updated
-   events into the standalone concept graph as behavioral-subtree
-   concepts + skos:broader (parent-behavior) + behavior:composes-into
-   (each entry in :composes-into) edges."
-  [context]
-  (logic/on-behavioral-subtree-description-updated-project-concept context))
 
 ;; --- Harvest ---
 

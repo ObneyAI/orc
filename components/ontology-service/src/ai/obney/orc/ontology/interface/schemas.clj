@@ -119,10 +119,9 @@
 
    The OPTIONAL :parent-tree-id (added in C-2d-1) carries the
    tree-class parent in the SKOS broader/narrower hierarchy. The raw
-   target-id form (UUID or string fingerprint) is stored; the reactive
-   processor `on-tree-description-updated-project-concept` translates
-   to the `tree-class:<id>` URI when projecting into the concepts
-   graph. Only meaningful for :tree-fingerprint descriptions; other
+   target-id form (UUID or string fingerprint) is stored, and the
+   learning ontology carries it as the target's `skos:broader` link.
+   Only meaningful for :tree-fingerprint descriptions; other
    granularities ignore it."
   [:map
    [:capabilities              [:vector :string]]

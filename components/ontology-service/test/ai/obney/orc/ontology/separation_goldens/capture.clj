@@ -198,14 +198,7 @@
                                :representative-uses [] :avoid-when []
                                :summary (str "observed tree " (:child seed))
                                :version 1 :consolidated-from-event-count 1
-                               :parent-tree-id (:parent seed)}})
-        (let [handler #'logic/on-tree-description-updated-project-concept]
-          (doseq [e (into [] (es/read (:event-store ctx)
-                                      {:tenant-id (:tenant-id ctx)
-                                       :types #{:ontology/tree-description-updated
-                                                :living-description/tree-description-updated}}))
-                  :when (= (:child seed) (:target-id e))]
-            (handler (assoc ctx :event e)))))
+                               :parent-tree-id (:parent seed)}}))
 
     :record-tree-class-description
     (dispatch! ctx {:command/name :ontology/record-tree-class-description
@@ -221,13 +214,7 @@
                                        :version 1 :consolidated-from-event-count 1
                                        :scope :behavioral-subtree
                                        :composes-into (vec (:composes-into seed))}
-                                (:parent-behavior seed) (assoc :parent-behavior (:parent-behavior seed)))})
-        (let [handler #'logic/on-behavioral-subtree-description-updated-project-concept]
-          (doseq [e (into [] (es/read (:event-store ctx)
-                                      {:tenant-id (:tenant-id ctx)
-                                       :types #{:ontology/tree-description-updated
-                                                :living-description/tree-description-updated}}))]
-            (handler (assoc ctx :event e)))))
+                                (:parent-behavior seed) (assoc :parent-behavior (:parent-behavior seed)))}))
 
     :assign-task-class
     (dispatch! ctx {:command/name :ontology/assign-task-class

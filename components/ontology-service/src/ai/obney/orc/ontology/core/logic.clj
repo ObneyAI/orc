@@ -3423,8 +3423,6 @@ whose grounding cannot be established must not become a durable claim.")
                  :max-shapes-ratio max-shapes-ratio}
    :candidate?  (harvest-candidate? metrics config)})
 
-(defn harvest-behavioral-subtree-uri [id] (str "behavioral-subtree:" id))
-
 (defn durable-through
   "`events` (already in durable event-store order) truncated to include
    everything up to and INCLUDING the event whose `:event/id` is
@@ -3612,10 +3610,6 @@ whose grounding cannot be established must not become a durable claim.")
 (defn- get-description [ctx granularity target-id]
   ((integrations/capability :ontology :get-description)
    ctx granularity target-id))
-
-(defn- task-classifier-get-concept-by-uri [ctx uri]
-  ((integrations/capability :ontology :get-concept-by-uri)
-   ctx uri))
 
 (defn default-domain-family-parent-fn
   "CV-A item 3 (`DomainFamilyIsALeafOnTheDomainAxis`) — the real default for
@@ -10029,103 +10023,6 @@ per input candidate."))
          :rerank-source (:rerank-source top-1)}]
        :outcome :novel
        :rerank-fallback? rerank-fallback?})))
-
-(defn- commit!
-  "Retry store CAS conflicts using the same semantic request key."
-  [operation]
-  (loop [attempt 0]
-    (let [result (operation)]
-      (if (and (= :cognitect.anomalies/conflict (:cognitect.anomalies/category result))
-               (:cas result) (< attempt 20))
-        (do (Thread/sleep (long (rand-int (min 64 (bit-shift-left 2 (min attempt 5))))))
-            (recur (inc attempt)))
-        (checked-graph-result result)))))
-
-(defn- ensure-record!
-  "Accept a record created concurrently under another request key after reading it back."
-  [present? create!]
-  (when-not (present?)
-    (commit! (fn []
-               (let [result (create!)]
-                 (if (and (= :cognitect.anomalies/conflict (:cognitect.anomalies/category result))
-                          (present?))
-                   nil
-                   result))))))
-
-(defn- retry-key [value]
-  (java.util.UUID/nameUUIDFromBytes (.getBytes (pr-str value) "UTF-8")))
-
-(defn managed-graph-definition [scope]
-  (let [tree? (= :tree-class scope)
-        label (if tree? "Tree class ontology" "Behavioral subtree ontology")]
-    {:request-id (retry-key [:orc/managed-graph scope])
-     :scope scope :name label :description (str "ORC managed " label)
-     :base-uri (if tree? "tree-class:" "behavioral-subtree:")
-     :predicate-policies {"behavior:composes-into" {:cross-ontology? true}}}))
-
-(defn ontology-id! [ctx scope]
-  (:ontology-id (commit! #(ontology-lib/create-ontology! ctx (managed-graph-definition scope)))))
-
-(defn ensure-concept! [ctx scope target]
-  (let [oid (ontology-id! ctx scope)
-        uri (str (name scope) ":" target)]
-    (ensure-record! #(checked-graph-result (ontology-lib/get-concept-by-uri ctx oid uri))
-                    #(ontology-lib/create-concept! ctx oid
-                 {:request-id (retry-key [:orc/concept oid uri])
-                  :uri uri :scope scope :label (str target)
-                  :description (str (if (= scope :tree-class) "Tree-class" "Behavioral subtree")
-                                    " concept for " target)
-                  :provenance {:kind :system-static}}))
-    {:ontology-id oid :uri uri}))
-
-(defn ensure-edge! [ctx source target predicate]
-  (let [edge {:source-ontology-id (:ontology-id source) :source-uri (:uri source)
-              :target-ontology-id (:ontology-id target) :target-uri (:uri target)
-              :predicate predicate}]
-    (ensure-record!
-      #(some (fn [existing] (= edge (select-keys existing (keys edge))))
-             (checked-graph-result (ontology-lib/get-relationships ctx (:ontology-id source))))
-      #(ontology-lib/create-relationship! ctx
-         (assoc edge :request-id (retry-key [:orc/edge (:ontology-id source) (:uri source)
-                                             predicate (:ontology-id target) (:uri target)]))))))
-
-(defn on-tree-description-updated-project-concept
-  [{:keys [event] :as ctx}]
-  (when-let [parent (get-in event [:body :parent-tree-id])]
-    (when (= :tree-fingerprint (:target-type event))
-      (let [source (ensure-concept! ctx :tree-class (:target-id event))
-            target (ensure-concept! ctx :tree-class parent)]
-        (ensure-edge! ctx source target "skos:broader")))))
-
-(defn on-behavioral-subtree-description-updated-project-concept
-  [{:keys [event] :as ctx}]
-  (let [{:keys [scope parent-behavior composes-into]} (:body event)]
-    (when (and (= :tree-fingerprint (:target-type event)) (= :behavioral-subtree scope))
-      (let [source (ensure-concept! ctx scope (:target-id event))]
-        (when parent-behavior
-          (ensure-edge! ctx source (ensure-concept! ctx scope parent-behavior) "skos:broader"))
-        (doseq [shell composes-into]
-          (ensure-edge! ctx source (ensure-concept! ctx :tree-class shell)
-                                "behavior:composes-into"))))))
-
-(defn dispatch-observed-composes-into-edges!
-  "R05d: for each behavioral-subtree id the consolidator inferred for
-   this tree-fingerprint, dispatch :ontology/create-relationship with
-   predicate \"behavior:composes-into\" when the edge is not already
-   present in the concept graph. Sticky once added (the read-model's
-   :composes-into set is conj-only); the no-op skip makes repeat calls
-   safe.
-
-   No-op when `behavior-ids` is nil or empty.
-
-   Public for test access; the consolidator calls this after the
-   description-updated event lands."
-  [context shell-id behavior-ids]
-  (when (seq behavior-ids)
-    (let [target (ensure-concept! context :tree-class shell-id)]
-      (doseq [id behavior-ids]
-        (ensure-edge! context (ensure-concept! context :behavioral-subtree id)
-                              target "behavior:composes-into")))))
 
 (defn embed-stored-concept! [ctx concept fields]
   (let [text (embedding-concept->embedding-text concept (or (some-> fields set) #{:label :description}))

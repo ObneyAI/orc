@@ -10,6 +10,8 @@
             [ai.obney.orc.ontology.interface :as ontology]
             [ai.obney.orc.ontology.interface.schemas]
             [ai.obney.orc.ontology.core.commands]
+            [ai.obney.orc.ontology.core.learning-ontology :as learning]
+            [ai.obney.orc.ontology.core.logic :as logic]
             [ai.obney.orc.ontology.core.read-models]
             [ai.obney.orc.ontology.core.todo-processors :as ontology-processors]
             [ai.obney.orc.ontology.core.queries]
@@ -30,6 +32,19 @@
 (defn- events-of-type [ctx event-type]
   (into [] (es/read (:event-store ctx)
                     {:tenant-id (:tenant-id ctx) :types #{event-type}})))
+
+(defn- behavior-uri
+  "A behavior's target in the learning ontology."
+  [id]
+  (logic/learning-target-uri :tree-fingerprint id))
+
+(defn- broader-link?
+  "Whether the learning ontology states `child` as skos:broader-linked to `parent`."
+  [ctx child parent]
+  (some #(and (= (behavior-uri child) (:source-uri %))
+              (= "skos:broader" (:predicate %))
+              (= (behavior-uri parent) (:target-uri %)))
+        (ontology-lib/get-relationships ctx learning/learning-ontology-id)))
 
 (defn- derived-mint-id [name parent]
   (java.util.UUID/nameUUIDFromBytes
@@ -132,18 +147,10 @@
                             behavioral-subtree-children)]
         (is (= expected (count first-results)))
         (is (h/settle-until!
-             #(every? (fn [[child id]]
-                        (contains?
-                         (:broader
-                          (ontology/get-concept-by-uri
-                           ctx (str "behavioral-subtree:" id)))
-                         (str "behavioral-subtree:" (:parent-behavior child))))
+             #(every? (fn [[child id]] (broader-link? ctx id (:parent-behavior child)))
                       (map vector behavioral-subtree-children child-ids))))
         (doseq [[child id] (map vector behavioral-subtree-children child-ids)]
-          (let [concept (ontology/get-concept-by-uri
-                         ctx (str "behavioral-subtree:" id))]
-            (is (contains? (:broader concept)
-                           (str "behavioral-subtree:" (:parent-behavior child))))))
+          (is (broader-link? ctx id (:parent-behavior child))))
         (let [second-results (ontology/seed-baseline-corpus! ctx)
               representative (first tree-classes)]
           (is (= expected (count second-results)))
@@ -259,20 +266,15 @@
         (is (h/settle-until!
              #(and (= 2 (count (ontology/get-description-history
                                 ctx :tree-fingerprint target-id)))
-                    (contains? (:broader (ontology/get-concept-by-uri
-                                          ctx (str "behavioral-subtree:" target-id)))
-                               (str "behavioral-subtree:" parent)))))
+                   (broader-link? ctx target-id parent))))
         (let [audits (filterv #(= target-id (:target-id %))
-                              (events-of-type ctx :classification/behavioral-subtree-minted))
-              concept (ontology/get-concept-by-uri
-                       ctx (str "behavioral-subtree:" target-id))]
+                              (events-of-type ctx :classification/behavioral-subtree-minted))]
           (is (= 2 (count audits)))
           (is (= #{:human-authored} (set (map :provenance audits))))
           (is (= #{target-id} (set (map :target-id audits))))
           (is (= :behavioral-subtree
                  (:scope (ontology/get-description ctx :tree-fingerprint target-id))))
-          (is (contains? (:broader concept)
-                         (str "behavioral-subtree:" parent))))))))
+          (is (broader-link? ctx target-id parent)))))))
 
 (deftest det-e2e-088-description-consolidation-event-chain
   (testing "deterministic reflection replaces current text, increments version, and receives the prior body"

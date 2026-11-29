@@ -351,8 +351,7 @@
             still carries :tree-fingerprint in the rerank! candidate — the
             fallback + its default axis are preserved"
     (with-test-ctx [ctx]
-      (let [parent-uri "tree-class:seed-parent"
-            child-fp "seed:tree:ChunkedExtraction"
+      (let [child-fp "seed:tree:ChunkedExtraction"
             body {:capabilities [] :strengths [] :weaknesses [] :avoid-when []
                   :representative-uses [] :summary "seed child" :version 1
                   :consolidated-from-event-count 0
@@ -363,10 +362,6 @@
                         :command/timestamp (time/now)
                         :target-id child-fp
                         :body body})
-        (let [ev (last (into [] (es/read (:event-store ctx)
-                                         {:tenant-id (:tenant-id ctx)
-                                          :types #{:living-description/tree-description-updated}})))]
-          (logic/on-tree-description-updated-project-concept (assoc ctx :event ev)))
         (with-redefs [logic/reranker-rerank!
                       (fn [_ opts]
                         (reset! captured opts)
