@@ -263,3 +263,23 @@ Recorded in `prototypes/P-A-merged-guard.md`. One Grain compare-and-set expresse
    - ORC's lib write surface is small and sends only supported keys: `create-ontology!`, `create-concept!`, `update-concept!` and `create-relationship!` for the two managed graphs, plus `grain/prepare-vocabulary`. D12 replaces those writes.
 3. **Residual risk:** the wide run covers 97 ontology-related namespaces, not all 376. Untested ORC paths are audited statically above. Slice 23 (S0) re-audits every lib call.
 
+## From slice 25 (the learning ontology)
+
+1. **Merged.** The arc gate matches the baseline exactly: wide run, oracle and goldens, port baseline, lint and poly check. ORC's spec checks clean with the new LearningWritesStayInTheirOntology invariant.
+2. **One of my red-test assertions was wrong.** It expected a not-found anomaly from `get-ontology` for an absent ontology, but the lib returns nil, as documented. I corrected it.
+   - I also added a test for `learning:instanceOf` (at most one tree class; only a fingerprint is an instance), which nothing exercised.
+3. **Where the code lives follows ORC's lint.**
+   - Every backend `defn` must be in `core/logic.clj`, and logic files may not append.
+   - So the schema data is in `core/learning_ontology.clj`, pure functions in `logic.clj`, and the append in `commands.clj`.
+4. **The claim class's exactly-once restriction needs the claim property, which needs the claim class as its range.** The batch declares the class, then the properties, then adds the restriction with `update-class`, all in the same append.
+5. **Mutation testing:** 5 of my 7 mutants were killed. Two are equivalent:
+   - dropping the `composesInto` domain: the declared inverse `composedOf` checks the same constraint through its range, because rules cover views
+   - writing when the ontology exists: the repeat batch conflicts on the duplicate declarations, then resolves to the existing ontology with nothing written
+6. **Later schema versions:** `learning-ontology!` returns an existing ontology without checking that its schema is current. A later slice that adds to the schema must evolve existing tenants' ontologies with `update-class!` and `register-predicate!`.
+
+## From lib slice 09a (implying rules applied on read)
+
+1. **Merged after round 2.** The lib branch runs 295 tests with 0 failures, and lint and the ledger pass. All 6 of my mutants were killed, including direct-only refinements, ignored views, defaulting to both directions, repeated inferred pairs, skipping the transitive check and ignoring subclasses.
+2. **Round 2 removed inferred self-relationships.** A cycle back to the start inferred a→a, which no write can create.
+3. **Selection reads use the connected graph state** (`read-state-for`), not the scoped relationship projection. Bounded reads (slice 13) should revisit the cost for frequent claim reads.
+
