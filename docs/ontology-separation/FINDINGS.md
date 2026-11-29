@@ -399,3 +399,23 @@ Merged after slice 27b.
 5. **A failed load is remembered by that embedder instance,** so later calls rethrow the same fault. A host retries by making a new embedder. This matches "no retry, no substitute".
 6. **The agent reported honestly** that it wrote the whole implementation in one pass, not test by test, and did not mutation-check its own extra tests. My mutants did that check.
 
+## Lib slice 16 (index processor), merged
+
+1. **Design.** `index-processor` returns a Grain todo-processor handler, and the host registers it with `{:topics o/graph-event-types}`. The library requires no Grain processor namespace.
+   - For a graph event, the handler returns an effect that catches up the event's ontology for the named indexes, or for every defined one.
+   - A failed catch-up throws the anomaly. Grain logs it and checkpoints, no graph event is written, and a later catch-up absorbs what was missed.
+2. **My own test bug.** My failure test expected an empty checkpoint. But a processor started after the ontology exists first absorbs the ontology's creation event, which embeds nothing and records a checkpoint. The agent found this and refused to bend the code to my test; I fixed the assertion.
+3. **Inspection.** All 5 mutants were killed: a swallowed failure, `:indexes` ignored, nil for a non-ontology event, catch-up skipped, and the wrong ontology caught up.
+   - E9b is a durable test: two pollers on two store instances of one SQLite file embedded each text once, and the sampled checkpoints never moved backwards.
+4. **Merge.** The spec and ledger edits from slices 16 and 17 overlapped. I merged the two ledgers by key and recomputed the spec hash.
+   - Lib suite after the merge: 351 tests, 0 failures. The companion's 15 tests also pass.
+   - ORC's regression against the merged lib is the slice 28 gate below.
+
+## Slice 28 (read path), first gate
+
+1. **The gate matches the baseline except for three assertions in one test, `d10_mechanism_names_test`.** That test appends a legacy-named claim event straight to the store and reads claims back. The readers now read the learning ontology, which only a learning command or a replay writes.
+   - This is the expected intentional gap until the cutover replay (slice 33).
+   - I updated the test to run `learning-replay!` over the stored log first, which is what the cutover does. Its intent, that legacy and new names count and guard together, is kept.
+2. **ORC still reads the read model in internal callers that bypass the interface:** the consolidation processors and the retrieval-penalty query. Round 2 switches them, so ORC has one source for descriptions and claims.
+3. **A public test seam (`learning-assembled-body`) is being removed** from ORC's interface. Tests inside the component call the logic function directly.
+
