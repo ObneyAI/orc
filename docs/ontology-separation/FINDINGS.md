@@ -544,3 +544,18 @@ Merged after slice 28's round 2: the lib suite passes (356 tests) and the ledger
    - All 5 of my mutants were killed: a kind moved back, a composition link removed, a missing endpoint not created, replay ignoring mints, and `instanceOf` not replaced.
 5. **Known limit.** The live path folds one command's decisions to a final value per target, so two bodies for one target with different parents in one command would derive only the last one's links. No command does this today; replay works event by event.
 
+## Lib slice 18b (late-interaction indexes), committed on its branch
+
+1. **Design.**
+   - The `LateInteractionModel` protocol (`model-id`, `encode-documents`, `encode-query`).
+   - The index layer generalized by kind: `:vector` and `:late-interaction` share catch-up, change files, folding, the cache, reuse by text and isolation.
+   - MaxSim in primitive loops over packed arrays.
+   - The `:late-interaction` signal, with `:late-interaction-index`.
+   - Fressian storage (`snapshot.fsn`, `change-*.fsn`), with a storage-format version in the key so EDN-era indexes are rebuilt, not misread.
+2. **Inspection.**
+   - The lib suite passes (405 tests), and so does the companion suite.
+   - My 2 new mutants were killed: rows re-encoded for a known text, and the sum replaced by a maximum. The agent's 4 were killed too: the format version left out of the key, a skipped position counted, the first passage instead of the best, and the model id left out of the key.
+   - Tenant isolation was proved red-first by dropping the tenant from the key.
+3. **Correction to P-D.** The microbenchmark shows ORC's `max-sim` was never the bottleneck. The library loop is correct but about 35% slower than ORC's in the microbenchmark (see the P-D note).
+4. **The merge is held** while the slice 30a agent runs ORC against the library checkout.
+
