@@ -286,9 +286,13 @@ Execute an LLM call with structured input/output.
   streams fields uses the same mode as any other node. Every map in the node's
   reply contract admits exactly its listed keys, whether or not it is marked
   `{:closed true}`; values from tools, code leaves and application inputs keep
-  the author's schema. A strict request rejected as an
-  unknown model or an invalid request fails with a transport failure whose
-  message names the marker override. Use
+  the author's schema. A strict request that the provider
+  refuses fails with a transport failure whose message states the provider's
+  own reason (for example Haiku's limit of sixteen nullable-union parameters)
+  and the remedy: use a model that accepts the reply contract, or set
+  `:output-mode :marker`. The evidence under `:provider-evidence :transport
+  :provider-error` keeps the reason; when the provider gives none, the message
+  names both possible causes. Use
   `{:use-function-calling? true}` to request tool-backed structured output and
   add `:force-tool-choice? true` when the provider must call ORC's generated
   `submit_response` tool. Forced choice is opt-in because provider/schema
