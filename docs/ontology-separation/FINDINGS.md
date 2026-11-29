@@ -208,3 +208,15 @@ Recorded in `prototypes/P-A-merged-guard.md`. One Grain compare-and-set expresse
 5. **TDD discipline slipped again.** The agent wrote several tests' worth of code in one pass in both rounds, and compensated with a mutation sweep. The 08b brief makes one-at-a-time explicit.
 6. **The projection generation rose to 2,** because policies and declarations change reducer output.
 
+## From lib slice 08b (exactly-once restrictions)
+
+1. **Merged in one round.** The lib branch now runs 255 tests with 0 failures and 0 errors, and lint and the ledger pass. Replay keeps restrictions enforceable.
+2. **Checks run per append, never per step.**
+   - A single operation is checked after its change.
+   - A `grain/prepare` batch is checked once, against its final state.
+   - A chained batch is checked as its own append, because any prepared batch may be appended alone. ORC's mint-then-claims pattern fits: the mint has no restriction, and the claims arrive with their relationships.
+3. **Mutation testing killed 9 of 9 of my mutants.** One gap remained: ignoring superclass restrictions failed only the declaration test. I added a write-path test for a subclass instance and confirmed the mutant now fails it.
+4. **TDD discipline slipped a third time.** The agent wrote tests 2 to 5 in one pass. Its mutation runs found that one of its own concurrency tests was vacuous: a guard with no read position covered all history. The agent fixed the test.
+5. **Restrictions count only relationships stored by the class's own ontology.** A property is an (ontology, predicate) pair, as for 08a's functional rules, so this is an intentional limit. ORC's learning ontology keeps claims and targets in one ontology.
+6. **The single-operation concurrency test uses internals** (`prepare-change` and `operation-plan`), because the only public guard producer is `grain/prepare`. Recorded as a test-design compromise.
+
