@@ -127,8 +127,109 @@
                             :tags #{[:claim-target target-uuid]}
                             :tenant-id tenant-id}))))
 
+(defn learning-ontology!
+  "Return `{:ontology-id uuid}` of the tenant's learning ontology, creating it with its
+   whole schema in one append the first time. When it exists nothing is written. When
+   a concurrent caller created it first, the conflict is resolved by reading it back;
+   any other failure is returned as the anomaly."
+  [ctx]
+  (let [created {:ontology-id learning/learning-ontology-id}
+        category :cognitect.anomalies/category
+        present (read-models/learning-ontology-state ctx)]
+    (if (not= :absent present)
+      (if (= :present present) created present)
+      (let [prepared (grain/prepare ctx (logic/learning-ontology-operations))
+            result (if (category prepared)
+                     prepared
+                     (es/append (:event-store ctx) {:tenant-id (:tenant-id ctx)
+                                                    :events (vec (:command-result/events prepared))
+                                                    :cas (:command-result/cas prepared)}))]
+        (cond
+          (nil? (category result)) created
+          (and (= :cognitect.anomalies/conflict (category result))
+               (= :present (read-models/learning-ontology-state ctx))) created
+          :else result)))))
+
+(defn- target-events
+  "The learning events already recorded about `targets`, in order, each read through the
+   tags its own target's events carry and never by scanning the tenant."
+  [{:keys [event-store tenant-id]} targets]
+  (let [types (set/union logic/description-events logic/claim-events)
+        wanted (set targets)]
+    (->> (for [[granularity target-id] wanted
+               tag (logic/learning-target-tags granularity target-id)
+               event (into [] (es/read event-store {:types types :tags #{tag} :tenant-id tenant-id}))]
+           event)
+         (filter #(contains? wanted (logic/decision-target %)))
+         (into {} (map (juxt :event/id identity)))
+         vals
+         (sort-by :event/id)
+         vec)))
+
+(defn learning-writes
+  "The learning-ontology writes of a batch of events, prepared once: for every learning
+   decision among `events` (a wholesale description body, a batch of claim deltas, the
+   minting of a domain family or a behavior), in order, the targets with their kind, their
+   claims and the links the decisions state, as one prepared batch. Returns
+   `{:command-result/events [...] :command-result/cas guard}`; the events and the guard are
+   empty and nil when nothing in the batch changes the learning ontology. Each decision is
+   applied with today's fold to the target's value in today's read model. An anomaly from
+   the library is returned as it is. A caller that commits several decisions in one append
+   prepares them here together, so a target they all touch is created once."
+  [ctx events]
+  (let [category :cognitect.anomalies/category
+        decisions (filterv logic/learning-decision-event? events)
+        nothing {:command-result/events []}]
+    (if (empty? decisions)
+      nothing
+      (let [lctx (dissoc ctx :command)
+            ensured (learning-ontology! lctx)]
+        (if (category ensured)
+          ensured
+          (let [targets (distinct (map logic/decision-target decisions))
+                folded (logic/decision-values
+                        (target-events lctx targets)
+                        (filterv #(not (contains? logic/learning-mint-events (:event/type %))) decisions))
+                operations (logic/learning-operations
+                            {:representation #(read-models/read-representation lctx %1 %2)
+                             :target-state #(read-models/read-target-state lctx %1 %2)}
+                            {:values (mapv (fn [target] [target (get folded target {})]) targets)
+                             :mints (filterv #(contains? logic/learning-mint-events (:event/type %)) decisions)
+                             :skip-writes #{}})]
+            (if (empty? operations)
+              nothing
+              (let [prepared (grain/prepare lctx operations)]
+                (if (category prepared)
+                  prepared
+                  (select-keys prepared [:command-result/events :command-result/cas]))))))))))
+
+(defn- learning-decision
+  "Add the learning-ontology writes of a command's decision to its result, so ORC's
+   decision event, the changes to the learning ontology and the re-derived Living
+   Description commit in one append under one guard. The command's own guard, when it has
+   one, is merged with the prepared guard. A result with no decision event, a refused
+   decision, and a decision that changes nothing in the learning ontology pass through
+   unchanged. An anomaly from the library is returned as the result. A command that runs
+   inside a classification commit (`:defer-learning-writes`) leaves its writes to the
+   commit, which prepares those of all its decisions at once."
+  [ctx result]
+  (if (or (:defer-learning-writes ctx) (:ontology/refused result))
+    result
+    (let [category :cognitect.anomalies/category
+          prepared (learning-writes ctx (:command-result/events result))]
+      (cond
+        (category prepared) prepared
+        (empty? (:command-result/events prepared)) result
+        :else (-> result
+                  (update :command-result/events into (:command-result/events prepared))
+                  (assoc :command-result/cas
+                         (if-let [own (:command-result/cas result)]
+                           (grain/merge-guards own (:command-result/cas prepared))
+                           (:command-result/cas prepared))))))))
+
 (cp/defcommand :classification mint-domain-child
-  "Prepare the parent, child, edge, birth embedding and audit record for one append."
+  "Prepare the parent, child, edge, birth embedding and audit record for one append, and the
+   family's target, kind and link in the learning ontology."
   [{{:keys [parent-tree-id child-tree-id domain-label birth-description
             source-sheet-id source-tick-id source-node-id]} :command :as ctx}]
   (let [parent-uri (str "tree-class:" parent-tree-id)
@@ -160,7 +261,7 @@
         oid (get-in plan [:command-result/data :ontology-id])
         now (logic/now-str)]
     (if (empty? (:command-result/events plan)) plan
-      (-> plan
+      (->> (-> plan
           (assoc :command-result/data {:parent-tree-id parent-tree-id :child-tree-id child-tree-id
                                        :domain-label domain-label})
           (update :command-result/events
@@ -178,7 +279,8 @@
                                         :domain-label domain-label :minted-at now}
                                  source-sheet-id (assoc :source-sheet-id source-sheet-id)
                                  source-tick-id (assoc :source-tick-id source-tick-id)
-                                 source-node-id (assoc :source-node-id source-node-id))})))))))))
+                                 source-node-id (assoc :source-node-id source-node-id))}))))))
+          (learning-decision ctx)))))
 
 (cp/defcommand :ontology configure-embedding-model
   "Configure an embedding model for a specific ontology scope.
@@ -234,84 +336,6 @@
         (if (:cognitect.anomalies/category result) result
             {:command-result/data {:embedded-count result :total-concepts (count selected)}
              :command-result/events []})))))
-
-(defn learning-ontology!
-  "Return `{:ontology-id uuid}` of the tenant's learning ontology, creating it with its
-   whole schema in one append the first time. When it exists nothing is written. When
-   a concurrent caller created it first, the conflict is resolved by reading it back;
-   any other failure is returned as the anomaly."
-  [ctx]
-  (let [created {:ontology-id learning/learning-ontology-id}
-        category :cognitect.anomalies/category
-        present (read-models/learning-ontology-state ctx)]
-    (if (not= :absent present)
-      (if (= :present present) created present)
-      (let [prepared (grain/prepare ctx (logic/learning-ontology-operations))
-            result (if (category prepared)
-                     prepared
-                     (es/append (:event-store ctx) {:tenant-id (:tenant-id ctx)
-                                                    :events (vec (:command-result/events prepared))
-                                                    :cas (:command-result/cas prepared)}))]
-        (cond
-          (nil? (category result)) created
-          (and (= :cognitect.anomalies/conflict (category result))
-               (= :present (read-models/learning-ontology-state ctx))) created
-          :else result)))))
-
-(defn- target-events
-  "The learning events already recorded about `targets`, in order, each read through the
-   tags its own target's events carry and never by scanning the tenant."
-  [{:keys [event-store tenant-id]} targets]
-  (let [types (set/union logic/description-events logic/claim-events)
-        wanted (set targets)]
-    (->> (for [[granularity target-id] wanted
-               tag (logic/learning-target-tags granularity target-id)
-               event (into [] (es/read event-store {:types types :tags #{tag} :tenant-id tenant-id}))]
-           event)
-         (filter #(contains? wanted (logic/decision-target %)))
-         (into {} (map (juxt :event/id identity)))
-         vals
-         (sort-by :event/id)
-         vec)))
-
-(defn- learning-decision
-  "Add the learning-ontology writes of a command's decision to its result, so ORC's
-   decision event, the changes to the learning ontology and the re-derived Living
-   Description commit in one append under one guard. Each decision event is applied with
-   today's fold to the target's value in today's read model, and the library operations
-   that bring the stored representation to that value are prepared. The command's own
-   guard, when it has one, is merged with the prepared guard. A result with no decision
-   event, a refused decision, and a decision that changes nothing in the representation
-   pass through unchanged. An anomaly from the library is returned as the result."
-  [ctx result]
-  (let [category :cognitect.anomalies/category
-        decisions (filterv logic/learning-decision-event? (:command-result/events result))]
-    (if (or (empty? decisions) (:ontology/refused result))
-      result
-      (let [lctx (dissoc ctx :command)
-            ensured (learning-ontology! lctx)]
-        (if (category ensured)
-          ensured
-          (let [values (logic/decision-values
-                   (target-events lctx (map logic/decision-target decisions))
-                   decisions)
-                operations (into []
-                                 (mapcat (fn [[[granularity target-id] value]]
-                                           (logic/representation-operations
-                                            (read-models/read-representation lctx granularity target-id)
-                                            granularity target-id value)))
-                                 values)]
-            (if (empty? operations)
-              result
-              (let [prepared (grain/prepare lctx operations)]
-                (if (category prepared)
-                  prepared
-                  (-> result
-                      (update :command-result/events into (:command-result/events prepared))
-                      (assoc :command-result/cas
-                             (if-let [own (:command-result/cas result)]
-                               (grain/merge-guards own (:command-result/cas prepared))
-                               (:command-result/cas prepared)))))))))))))
 
 (cp/defcommand :living-description record-node-type-description
   "Record (or update) the description for a node-type — a cross-sheet
@@ -1043,13 +1067,16 @@
 
 (defn learning-replay!
   "Write the state an ordered learning event log implies into the tenant's learning
-   ontology: each target's description and claims, live and retired, as today's fold
-   derives them. Events are folded one at a time and each event's changes are one batch,
-   the difference between what the ontology holds and the fold's value, so a claim keeps
-   its recorded identity and a kind change replaces its relationship in one commit.
-   Idempotent: a target that already holds a state the log reaches resumes from there, so
-   replaying the same log again appends nothing. Appends no ORC decision events. Returns
-   `{:batches n}`, or the anomaly that stopped the replay."
+   ontology: each target's kind and description, its claims, live and retired, and the
+   links its decisions state, as today's fold derives them. Events are folded one at a time
+   and each event's changes are one batch, the difference between what the ontology holds
+   and the fold's value, so a claim keeps its recorded identity and a kind change replaces
+   its relationship in one commit. A mint event names its target's kind. Kinds and links
+   are added and never moved back or removed, and are derived at every event, so a target
+   that already holds its description still gains them. Idempotent: a target that already
+   holds a state the log reaches resumes from there, so replaying the same log again
+   appends nothing. Appends no ORC decision events. Returns `{:batches n}`, or the anomaly
+   that stopped the replay."
   [ctx events]
   (let [category :cognitect.anomalies/category
         ensured (learning-ontology! ctx)]
@@ -1061,17 +1088,21 @@
                                    [target (read-models/learning-description ctx granularity target-id)]))
                          targets)
             resume (logic/replay-resume-points steps stored)]
-        (loop [[{:keys [event-index targets]} & more] steps
+        (loop [[{:keys [event event-index touched] changed :targets} & more] steps
                batches 0]
           (if (nil? event-index)
             {:batches batches}
-            (let [operations (into []
-                                   (mapcat (fn [[[granularity target-id :as target] value]]
-                                             (when (> event-index (get resume target -1))
-                                               (logic/representation-operations
-                                                (read-models/read-representation ctx granularity target-id)
-                                                granularity target-id value))))
-                                   targets)]
+            (let [operations (logic/learning-operations
+                              {:representation #(read-models/read-representation ctx %1 %2)
+                               :target-state #(read-models/read-target-state ctx %1 %2)}
+                              {:values touched
+                               :mints (filterv #(contains? logic/learning-mint-events (:event/type %)) [event])
+                               :skip-writes (into #{}
+                                                  (keep (fn [[[granularity target-id :as target] _]]
+                                                          (when-not (and (contains? changed target)
+                                                                         (> event-index (get resume target -1)))
+                                                            (logic/learning-target-uri granularity target-id))))
+                                                  touched)})]
               (if (empty? operations)
                 (recur more batches)
                 (let [prepared (grain/prepare ctx operations)

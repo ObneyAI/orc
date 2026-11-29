@@ -10160,15 +10160,18 @@ per input candidate."))
         (:retired-claims value)))
 
 (defn- target-entry
-  "The target concept a fold value calls for."
+  "The target concept a fold value calls for. A target that has no fold value yet, one a
+   link or a mint names before any description, is minimal: it holds no description."
   [granularity target-id value]
   {:uri (learning-target-uri granularity target-id)
    :class (learning-target-class granularity)
    :label (str target-id)
    :description (str (name granularity) " " target-id)
-   :attributes (cond-> {:living-description (:current value)}
-                 (contains? value :claims) (assoc :claim-backed? true)
-                 (contains? value :updated-at) (assoc :description-updated-at (:updated-at value)))})
+   :attributes (if (empty? value)
+                 {}
+                 (cond-> {:living-description (:current value)}
+                   (contains? value :claims) (assoc :claim-backed? true)
+                   (contains? value :updated-at) (assoc :description-updated-at (:updated-at value))))})
 
 (defn- with-positions
   "Give each wanted claim its creation position: the one it already has, or the next
@@ -10198,19 +10201,21 @@ per input candidate."))
 
 (defn representation->description
   "The fold value a representation stands for: live claims by creation position,
-   retired claims by retirement position."
+   retired claims by retirement position. A minimal target, one a link or a mint created
+   before any description, stands for none: nil."
   [{:keys [target claims]}]
   (let [attributes (:attributes target)
         retired? #(get-in % [:attributes :retired?])
         live (sort-by #(get-in % [:attributes :position]) (remove retired? claims))
         retired (sort-by #(get-in % [:attributes :retirement-position]) (filter retired? claims))]
-    (cond-> {:current (:living-description attributes)}
-      (:claim-backed? attributes)
-      (assoc :claims (mapv entry->claim live)
-             :retired-claims (mapv #(assoc (get-in % [:attributes :retirement]) :claim (entry->claim %)) retired))
+    (when (contains? attributes :living-description)
+      (cond-> {:current (:living-description attributes)}
+        (:claim-backed? attributes)
+        (assoc :claims (mapv entry->claim live)
+               :retired-claims (mapv #(assoc (get-in % [:attributes :retirement]) :claim (entry->claim %)) retired))
 
-      (contains? attributes :description-updated-at)
-      (assoc :updated-at (:description-updated-at attributes)))))
+        (contains? attributes :description-updated-at)
+        (assoc :updated-at (:description-updated-at attributes))))))
 
 (defn- claim-operations
   "The operations that bring one stored claim node to the wanted one, or that create it."
@@ -10248,8 +10253,12 @@ per input candidate."))
    `value`: create or update the target, create new claims with their relationship,
    update changed attributes, replace a relationship whose kind changed. Equal values
    give no operations. A new claim's position follows the stored ones. A claim whose
-   evidence basis would change is an error, since the basis is write-once."
-  [stored granularity target-id value]
+   evidence basis would change is an error, since the basis is write-once. A new target
+   takes `:class` when given, its granularity's class otherwise. An empty value leaves a
+   stored target as it is."
+  ([stored granularity target-id value]
+   (representation-operations stored granularity target-id value nil))
+  ([stored granularity target-id value {:keys [class]}]
   (let [oid learning/learning-ontology-id
         target (target-entry granularity target-id value)
         wanted (with-positions (wanted-claim-entries value) (:claims stored))
@@ -10257,8 +10266,10 @@ per input candidate."))
     (into (cond
             (nil? stored)
             [[:create-concept {:ontology-id oid :uri (:uri target) :label (:label target)
-                               :description (:description target) :entity-type (:class target)
+                               :description (:description target) :entity-type (or class (:class target))
                                :attributes (:attributes target)}]]
+
+            (empty? value) []
 
             (not= (get-in stored [:target :attributes]) (:attributes target))
             [[:update-concept {:ontology-id oid :concept-id (get-in stored [:target :concept-id])
@@ -10266,7 +10277,7 @@ per input candidate."))
 
             :else [])
           (mapcat #(claim-operations oid (:uri target) (get stored-by-uri (:uri %)) %))
-          wanted)))
+          wanted))))
 
 (defn derived-claim-id
   "The identity of the claim a command's `idx`th delta creates, known before the decision
@@ -10285,18 +10296,25 @@ per input candidate."))
                             (derived-claim-id granularity target-id command-id idx))))
         deltas))
 
+(def learning-mint-events
+  "The events that name a target's kind: the minting of a domain family and of a behavior."
+  (names/name-types :classification/domain-child-minted
+                    :classification/behavioral-subtree-minted))
+
 (defn learning-decision-event?
-  "Whether an event records a learning decision: a wholesale description body or a batch
-   of claim deltas."
+  "Whether an event records a learning decision: a wholesale description body, a batch
+   of claim deltas, or the minting of a domain family or a behavior."
   [event]
-  (contains? (set/union description-events claim-events) (:event/type event)))
+  (contains? (set/union description-events claim-events learning-mint-events) (:event/type event)))
 
 (defn decision-target
   "The `[granularity target-id]` a learning decision event is about."
   [event]
-  (if (contains? claim-events (:event/type event))
-    [(:granularity event) (:target-identifier event)]
-    [(:target-type event) (:target-id event)]))
+  (let [type (:event/type event)]
+    (cond (contains? claim-events type) [(:granularity event) (:target-identifier event)]
+          (= :classification/domain-child-minted (names/canonical-name type)) [:tree-class (:child-tree-id event)]
+          (= :classification/behavioral-subtree-minted (names/canonical-name type)) [:tree-fingerprint (:target-id event)]
+          :else [(:target-type event) (:target-id event)])))
 
 (defn learning-target-tags
   "The event tags under which every learning event about a target is recorded: the
@@ -10321,13 +10339,167 @@ per input candidate."))
         after (reduce descriptions* before events)]
     (into {} (map (fn [target] [target (description-value (get-in after target))])) targets)))
 
+(def ^:private behavior-class (:behavioral-subtree learning/learning-target-classes))
+
+(defn- id-seq
+  "The identifiers a carried key holds, whatever collection holds them."
+  [x]
+  (cond (nil? x) [] (or (sequential? x) (set? x)) (vec x) :else [x]))
+
+(defn- target-ref [granularity id]
+  {:granularity granularity :id id :uri (learning-target-uri granularity id)})
+
+(defn- mint-facts
+  "The kinds and links the mint events state: a minted family is a domain family under its
+   parent, a minted behavior is a behavior."
+  [events]
+  (reduce (fn [facts event]
+            (case (names/canonical-name (:event/type event))
+              :classification/domain-child-minted
+              (let [family (target-ref :tree-class (:child-tree-id event))]
+                (cond-> (assoc-in facts [:kinds (:uri family)] learning/learning-domain-family-class)
+                  (some? (:parent-tree-id event))
+                  (update :links conj [family "skos:broader" (target-ref :tree-class (:parent-tree-id event))])))
+
+              :classification/behavioral-subtree-minted
+              (assoc-in facts [:kinds (:uri (target-ref :tree-fingerprint (:target-id event)))] behavior-class)
+
+              facts))
+          {:kinds {} :links []}
+          events))
+
+(defn learning-operations
+  "The library operations that bring the learning ontology to the state a batch of
+   decisions leaves: its targets with their kind, the claims of each, and the links the
+   decisions state, in one ordered vector for one prepared batch.
+   `values` is an ordered vector of `[[granularity target-id] fold-value]`, each target a
+   decision is about with its value after the decision; `mints` are the mint events among
+   the decisions; `skip-writes` is the set of target URIs whose stored representation
+   already holds their value (a replay resuming). `representation` and `target-state` read
+   a target's stored representation and its stored class and links, as the read models do.
+   Kinds follow what is known of a target: a domain family once a mint names it, a behavior
+   once its body's scope or a mint or a link names it, otherwise its granularity's class. A
+   stored specific kind is never moved back. Links are hierarchy (`skos:broader` between
+   behaviors and from a family to its parent), composition (`composesInto`, from a behavior
+   to a tree class or an observed tree) and an observed tree's single tree class
+   (`instanceOf`, which a different parent replaces). Other links are added and never
+   removed, a restated link writes nothing, and a
+   missing endpoint is created as a minimal target of its kind. Concept operations come
+   before relationship operations, so every endpoint exists in its kind when its link is
+   made."
+  [{:keys [representation target-state]} {:keys [values mints skip-writes]}]
+  (let [oid learning/learning-ontology-id
+        broader "skos:broader"
+        composes learning/composes-into-property
+        instance-of learning/instance-of-property
+        specific #{learning/learning-domain-family-class behavior-class}
+        states (atom {})
+        state-of (fn [{:keys [uri granularity id]}]
+                   (if (contains? @states uri)
+                     (get @states uri)
+                     (let [state (target-state granularity id)]
+                       (swap! states assoc uri state)
+                       state)))
+        stored-class (fn [ref] (:class (state-of ref)))
+        touched (mapv (fn [[[granularity id] value]] [(target-ref granularity id) value]) values)
+        {mint-kinds :kinds mint-links :links} (mint-facts mints)
+        kinds (reduce (fn [kinds [{:keys [granularity uri]} value]]
+                        (let [current (:current value)]
+                          (cond-> kinds
+                            (and (= :tree-fingerprint granularity) (= :behavioral-subtree (:scope current)))
+                            (assoc uri behavior-class)
+
+                            (= :tree-fingerprint granularity)
+                            (into (map (fn [b] [(:uri (target-ref :tree-fingerprint b)) behavior-class]))
+                                  (id-seq (:behavioral-subtree-ids current))))))
+                      mint-kinds touched)
+        behavior? (fn [{:keys [uri] :as ref}] (= behavior-class (or (get kinds uri) (stored-class ref))))
+        body-links (mapcat
+                    (fn [[{:keys [granularity] :as source} value]]
+                      (let [current (:current value)]
+                        (when (= :tree-fingerprint granularity)
+                          (concat (when (some? (:parent-tree-id current))
+                                    [[source instance-of (target-ref :tree-class (:parent-tree-id current))]])
+                                  (for [b (id-seq (:behavioral-subtree-ids current))]
+                                    [(target-ref :tree-fingerprint b) composes source])
+                                  (when (behavior? source)
+                                    (concat (when (some? (:parent-behavior current))
+                                              [[source broader (target-ref :tree-fingerprint (:parent-behavior current))]])
+                                            (for [s (id-seq (:composes-into current))]
+                                              [source composes (target-ref :tree-class s)])))))))
+                    touched)
+        links (:out (reduce (fn [{:keys [seen] :as acc} [s p t :as link]]
+                              (let [k [(:uri s) p (:uri t)]]
+                                (if (contains? seen k)
+                                  acc
+                                  (-> acc (update :seen conj k) (update :out conj link)))))
+                            {:seen #{} :out []}
+                            (concat mint-links body-links)))
+        kinds (reduce (fn [kinds [s p t]]
+                        (cond-> kinds
+                          (and (= p broader) (= :tree-fingerprint (:granularity s))) (assoc (:uri t) behavior-class)
+                          (= p composes) (assoc (:uri s) behavior-class)))
+                      kinds links)
+        resolved (fn [{:keys [granularity uri] :as ref}]
+                   (let [stored (stored-class ref)
+                         wanted (or (get kinds uri) (learning-target-class granularity))]
+                     (if (contains? specific stored) stored wanted)))
+        promote (fn [ref]
+                  (let [stored (stored-class ref) wanted (resolved ref)]
+                    (when (and stored (not= stored wanted))
+                      [[:update-concept {:ontology-id oid :concept-id (:concept-id (state-of ref))
+                                         :changes {:entity-type wanted}}]])))
+        touched-ops (into []
+                          (mapcat (fn [[{:keys [granularity id uri] :as ref} value]]
+                                    (if (and (contains? skip-writes uri) (state-of ref))
+                                      (promote ref)
+                                      (into (vec (promote ref))
+                                            (representation-operations (representation granularity id) granularity id value
+                                                                       {:class (resolved ref)})))))
+                          touched)
+        touched-uris (into #{} (map (comp :uri first)) touched)
+        endpoints (reduce (fn [seen ref] (if (or (contains? touched-uris (:uri ref)) (contains? seen (:uri ref)))
+                                           seen
+                                           (assoc seen (:uri ref) ref)))
+                          {}
+                          (mapcat (fn [[s _ t]] [s t]) links))
+        endpoint-ops (into []
+                           (mapcat (fn [{:keys [uri granularity id] :as ref}]
+                                     (if (state-of ref)
+                                       (promote ref)
+                                       [[:create-concept {:ontology-id oid :uri uri :label (str id)
+                                                          :description (str (name granularity) " " id)
+                                                          :entity-type (resolved ref) :attributes {}}]])))
+                           (vals endpoints))
+        links (let [last-parent (into {} (keep (fn [[s p t]] (when (= p instance-of) [(:uri s) (:uri t)]))) links)]
+                (filterv (fn [[s p t]] (or (not= p instance-of) (= (:uri t) (get last-parent (:uri s))))) links))
+        link-ops (into []
+                       (mapcat (fn [[s p t]]
+                                 (let [{stored :links ids :link-ids} (state-of s)
+                                       create [:create-relationship {:source-ontology-id oid :source-uri (:uri s)
+                                                                     :target-ontology-id oid :target-uri (:uri t)
+                                                                     :predicate p}]]
+                                   (concat
+                                    (when (= p instance-of)
+                                      (for [[stored-predicate stored-target :as key] stored
+                                            :when (and (= stored-predicate instance-of) (not= stored-target (:uri t)))]
+                                        [:retract-relationship {:ontology-id oid :relationship-id (get ids key)}]))
+                                    (when-not (contains? stored [p (:uri t)]) [create])))))
+                       links)]
+        (-> []
+        (into touched-ops)
+        (into endpoint-ops)
+        (into link-ops))))
+
 (defn description-steps
   "Fold an ordered event log with today's description fold, one event at a time. Returns
-   one step per event that changed a target: `{:event-index i :targets {[granularity
-   target-id] value}}`, where `value` is the target's fold value after that event. Events
-   the description read model does not subscribe to are skipped."
+   one step per event that changed a target or that names a target's kind: `{:event-index
+   i :event event :targets {[granularity target-id] value} :touched [[[granularity
+   target-id] value]]}`. `targets` holds the targets whose value the event changed, and
+   `touched` the one target the event is about, with its value after the event. Events the
+   description read model and the kind-naming mints do not concern are skipped."
   [events]
-  (let [subscribed (set/union description-events claim-events)]
+  (let [subscribed (set/union description-events claim-events learning-mint-events)]
     (first
      (reduce (fn [[steps state] [i event]]
                (let [after (descriptions* state event)
@@ -10336,8 +10508,13 @@ per input candidate."))
                                          [target-id node] by-id
                                          :let [value (description-value node)]
                                          :when (not= value (description-value (get-in state [granularity target-id])))]
-                                     [[granularity target-id] value]))]
-                 [(cond-> steps (seq changed) (conj {:event-index i :targets changed})) after]))
+                                     [[granularity target-id] value]))
+                     target (decision-target event)]
+                 [(cond-> steps
+                    (or (seq changed) (contains? learning-mint-events (:event/type event)))
+                    (conj {:event-index i :event event :targets changed
+                           :touched [[target (description-value (get-in after target))]]}))
+                  after]))
              [[] {}]
              (keep-indexed (fn [i event] (when (contains? subscribed (:event/type event)) [i event])) events)))))
 

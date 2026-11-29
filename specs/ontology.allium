@@ -426,9 +426,13 @@ contract LearningOntology {
 
     @invariant BehaviorsAreEntities
         -- A behavior is its own target, never a feature of a shape. It composes
-        -- into any number of tree classes, and a tree class may be composed by
-        -- any number of behaviors. Hierarchy between targets is broader and
-        -- narrower within the one learning ontology.
+        -- into any number of shapes, tree classes and observed trees alike, and
+        -- a shape may be composed by any number of behaviors. An observed tree
+        -- is an instance of at most one tree class. Hierarchy between targets
+        -- is broader and narrower within the one learning ontology. These links
+        -- are added as decisions state them and are not removed by a later
+        -- decision that omits them, except that an observed tree moved to
+        -- another tree class is an instance of the new one only.
 
     @invariant DescriptionClaimsAreLinkedNodes
         -- Each description claim is a node in the learning ontology linked to

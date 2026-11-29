@@ -1198,6 +1198,16 @@
   [& guards]
   (apply ontology-grain/merge-guards guards))
 
+(defn learning-writes
+  "The learning-ontology writes of the learning decisions among `events` (description
+   bodies, claim deltas, domain-family and behavior mints), prepared once, in order, for
+   one append: `{:command-result/events [...] :command-result/cas guard}`, with no events
+   and no guard when nothing changes. A commit of several decisions prepares them here
+   together, so a target they all touch is created once, and merges the guard with its
+   own. Returns the anomaly the library gives on a refusal."
+  [ctx events]
+  (commands/learning-writes ctx events))
+
 (integrations/register-capabilities!
  :ontology
  {:build-task-signature #'logic/build-task-signature
@@ -1211,6 +1221,7 @@
   :get-description #'get-description
   :get-narrower-concepts #'get-narrower-concepts
   :hybrid-search #'hybrid-search
+  :learning-writes #'learning-writes
   :merge-guards #'merge-guards
   :rerank-fallback-sources #'logic/rerank-fallback-sources
   :search-descriptions #'search-descriptions})
