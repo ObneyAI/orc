@@ -15,6 +15,10 @@ Subclass, sub-property, inverse, symmetric and transitive rules are applied in r
 - [ ] Inverse and transitive views are correct
 - [ ] Equivalences never merge or alter concepts
 
+## Split (decided while preparing the slice)
+- **09a:** property reads include refinements and views, class reads include subclasses, transitive closure on request. Tests: `schema_implications_test`. Handoff: `handoffs/09a-lib-implications-on-read.md`.
+- **09b:** equivalent classes and properties, and same-as links that never merge. Its handoff is written after 09a lands.
+
 ## Spec obligations covered
 prose.SchemaImplicationsAppliedOnRead (prose IDs fixed when slice 02 tends the lib spec)
 

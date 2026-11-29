@@ -493,6 +493,19 @@ Two adversarial reviews of the consolidated plan, checked against the code, refi
     - A property's axioms live in its registered predicate policy: refinements, domain, range, and functional or inverse-functional. One declaration per property.
     - A class's axioms live in its class declaration: superclasses, disjoint classes, and exactly-once restrictions (outgoing or incoming).
     - Schema records carried by imports stay descriptive and exported, as today. They are not checked.
+- **G7 implications on read (decided while preparing slice 09a).**
+  - Implying rules apply through optional selections on the existing reads, so unfiltered reads are unchanged.
+    - `get-relationships` takes a property (returning its refinements and views), a concept, a direction and a transitive flag.
+    - `get-concepts` takes a class (returning subclass instances).
+  - A transitive property's closure is returned only on request. Inferred relationships are marked and never stored.
+  - Slice 09 is split. 09a covers refinements, subclasses and transitivity, which ORC's claim reads need. 09b covers equivalent classes and properties and non-destructive same-as.
+  - Slice 11 builds traversal on the same closures.
+- **ORC learning schema (decided while preparing slice 25).**
+  - Target URIs keep today's `<granularity>:<id>` form.
+  - Classes are `learning:*`, under a common `learning:DescriptionTarget`, with `DomainFamily` under `TreeClass`.
+  - Claim kinds refine `learning:hasDescriptionClaim`.
+  - `learning:composesInto` has its inverse `learning:composedOf`.
+  - **Deviation from G7's text:** `learning:instanceOf` is at most one, not exactly one, because ORC records descriptions of tree fingerprints before they are classified. Slice 29 revisits it with evidence from the classification batch.
 - **G4 (refined while preparing slice 10a).**
   - A write-once "property" is a path into the concept, declared per class: a mutable concept field such as the entity type (the builder's concept kind), or one attribute key (ORC's evidence basis, the builder's minting pointer).
   - Write-once and identity-stable rules bind instances of the class and its subclasses, and instances that existed before the declaration.
