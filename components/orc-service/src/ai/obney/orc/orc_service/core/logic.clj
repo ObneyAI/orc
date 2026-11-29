@@ -834,6 +834,7 @@
       (and (integer? http-status) (or (= 408 http-status) (<= 500 http-status 599)))
     (case type
       :litellm/rate-limit (or (nil? http-status) (= 429 http-status))
+      :litellm/streaming-error (= 429 http-status)
       :litellm/timeout (or (nil? http-status) (#{408 504} http-status))
       :litellm/connection-error (nil? http-status)
       (:litellm/server-error :litellm/provider-error)

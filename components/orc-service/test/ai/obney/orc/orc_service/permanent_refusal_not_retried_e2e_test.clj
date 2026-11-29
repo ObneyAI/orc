@@ -155,3 +155,10 @@
 (deftest a-researcher-model-call-retries-a-temporary-failure
   (is (= 6 (run-researcher [unavailable]))
       "three attempts on the primary, then the temporary failure moves to the backup, which also gets three"))
+
+(deftest a-streamed-rate-limit-is-a-temporary-failure
+  (testing "a stream's 429 error chunk arrives as a streaming error carrying status 429"
+    (is (true? (orc/temporary-transport? {:type :litellm/streaming-error :http-status 429}))))
+  (testing "a streaming error with any other status, or none, stays permanent"
+    (is (false? (orc/temporary-transport? {:type :litellm/streaming-error :http-status 400})))
+    (is (false? (orc/temporary-transport? {:type :litellm/streaming-error})))))
