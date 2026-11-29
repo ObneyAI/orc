@@ -75,7 +75,7 @@ that verifies the stated observable results.
   Time out a deterministic workflow after durable node starts exist. Verify the
   execution trace preserves its durable start, records cancellation separately,
   and reports a duration consistent with those instants; unfinished node traces
-  use cancellation only as completion. Mix equivalent UTC and offset timestamp
+  use the terminal (timeout) instant as completion. Mix equivalent UTC and offset timestamp
   spellings across success, failure, and timeout trace events, then verify
   chronological ordering before limit, `:since`, `:status :timeout`, direct
   trace-ID retrieval, projection replay, and the same contract through the
@@ -587,7 +587,7 @@ Record unexpected outcomes even when the final returned status is successful.
 
 - [x] **DET-E2E-164 — Researcher security and execution configuration survives public round-trips.**
   - **Purpose:** Prove export, DSL rendering/evaluation, and EDN import cannot strip a researcher's behavior-affecting public configuration or turn a gated workflow into an ungated one.
-  - **Falsifiable predictions:** A researcher carrying tool contracts, a consumer tool-gate builder, browser tools, ontology context, and execution options retains those exact values in the exported node, evaluated DSL definition, and re-imported durable node. `:options :optional-writes` remains present so output optionality cannot change after transport.
+  - **Falsifiable predictions:** A researcher carrying tool contracts, a consumer tool-gate builder, ontology context, and execution options retains those exact values in the exported node, evaluated DSL definition, and re-imported durable node. `:options :optional-writes` remains present so output optionality cannot change after transport.
   - **Verified:** `dsl-roundtrip-test` exercises public `build-workflow!`, `export-sheet`, `export-to-dsl`, evaluated DSL, and `import-sheet` boundaries through the real command/event/projection path. It covers both populated configuration and explicit empty `:rlm {}` / `:context {}` choices. The complete namespace passed 17 tests and 33 assertions.
 
 ## Checkpointed researcher tranche
@@ -953,7 +953,7 @@ proofs. These completed obligations do not imply a completed full CI gate.
 
 ## Native decision failure evidence
 
-- [x] **DET-E2E-324 — Native status through direct execution and wrapper terminal.** Independent verification:2 tests/51 assertions, zero failures/errors; three loopback requests, zero paid calls. Direct hato status control, public native ORC execution with canonical completion/trace detail, and the native decision wrapper preserve bounded status-only transport evidence. No invented category, fixture marker or unsafe cause; exactly one wrapper error followed by close. Public prediction checks omit absent, malformed and out-of-range statuses. This does not establish custom-client category/status precedence, chat streaming, partial-output failover, temporary-only fallback eligibility, or a persistent streaming projection. Source: `ai.obney.orc.orc-service.native-transport-status-e2e-test` and the status-boundary checks in `ai.obney.orc.llm.decision-protocol-test`.
+- [x] **DET-E2E-324 — Native status through direct execution and wrapper terminal.** Independent verification:2 tests/51 assertions, zero failures/errors; three loopback requests, zero paid calls. Direct hato status control, public native ORC execution with canonical completion/trace detail, and the native decision wrapper preserve bounded transport evidence: the 429 is typed as a rate limit, the way a chat call's 429 is, and keeps its status. No fixture marker or unsafe cause; exactly one wrapper error followed by close. Public prediction checks omit absent, malformed and out-of-range statuses. This does not establish custom-client category/status precedence, chat streaming, partial-output failover, temporary-only fallback eligibility, or a persistent streaming projection. Source: `ai.obney.orc.orc-service.native-transport-status-e2e-test` and the status-boundary checks in `ai.obney.orc.llm.decision-protocol-test`.
 
 ## Opt-in prompt request layout
 
@@ -1347,3 +1347,8 @@ The corrected score assertions distinguish supplied evidence, declared optional
 shape, native predictor inputs and JSON-ready transport values. The earlier
 two failed expectations remain documented; no production contract or assertion
 is weakened.
+
+## Traces with an unfinished node
+
+- [x] UNFINISHED-TRACE-1 — A trace whose execution still has a node with no completion publishes immediately. The unfinished node is recorded as `:running` with no `:completed-at` key, through the durable record, the read model and `:sheet/get-trace`. A delegate child that reads parent keys and is cut off by its timeout publishes exactly one `:timeout` trace, in which the cut-off node is `:timeout`, completed at the trace's terminal instant, with its error and attempt evidence. The same trace results whichever of the timeout publisher and the terminal-event assembler saves first, a later refresh removes none of it, a wedge error survives on the trace and the node, and a direct timeout with string-keyed inputs publishes a keyword-keyed trace. A default-policy parallel whose branch fails while a sibling still runs is retrievable within two seconds, and the refreshed trace shows the sibling `:success` after it finishes. Source: `ai.obney.orc.orc-service.unfinished-node-trace-test`.
+- [x] UNFINISHED-TRACE-CANCELLED — A run cancelled mid-step through `sheet/cancel!` publishes exactly one trace with `:status :cancelled`; its cut-off node is `:cancelled` at the cancellation instant with the cancellation reason and any in-flight attempt evidence, completed nodes keep their own statuses, each cancelled delegate child gets its own cancelled trace, and a timeout's own cancellation never publishes one. Verified by `cancelled_execution_trace_test.clj`.

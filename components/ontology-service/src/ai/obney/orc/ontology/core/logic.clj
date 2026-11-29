@@ -7425,13 +7425,14 @@ per input candidate."))
   "Pure: build the static-config signature string for classification.
 
    Includes the node's :instruction + :reads keyword names + :writes
-   keyword names + :mcp-tools + :browser-tools. Per the C-2c sub-grill
+   keyword names + :mcp-tools (the BROWSER-TOOLS line is kept so the
+   signature format stays stable). Per the C-2c sub-grill
    Decision 6 (Framing B), this is the static slice of the signature;
    the caller concatenates parent-context separately via classify-task's
    :parent-summary opt.
 
    Designed for repl-researcher nodes. Works for :llm nodes too (no
-   :mcp-tools / :browser-tools → '(none)')."
+   :mcp-tools → '(none)')."
   [node]
   (str "INSTRUCTION:\n"
        (or (:instruction node) "(no instruction)")
@@ -10806,9 +10807,15 @@ per input candidate."))
        executor.clj). The provider ANSWERED — one terminal attempt's output
        could not be extracted — so :attempts is the floor of 1.
      :provider-rejected — the provider refused the call outright: token/
-       context-length caps, invalid-request shapes. The executor retries
-       these like any exception (it cannot tell permanent from transient),
-       so the full budget was consumed: (inc reflection-max-retries).
+       context-length caps, invalid-request shapes. When the terminal carries
+       transport evidence (`:provider-evidence :transport`) that
+       `orc/temporary-transport?` does not call temporary (an invalid
+       request, failed authentication or permission, an unknown model or
+       endpoint, an exhausted quota, a content filter), the executor did not
+       retry it, so :attempts is 1; the type and HTTP status decide, never the
+       message text. A refusal recognised only by its message (a terminal
+       without transport evidence) keeps the full budget:
+       (inc reflection-max-retries).
      :retries-exhausted — every other EVIDENCED exception-terminal failure:
        the provider kept erroring until the retry budget ran out. Still the
        fallback for an unrecognized but evidenced terminal (an unknown error
@@ -10855,8 +10862,10 @@ per input candidate."))
    CLOSED at five; this mints exactly one named class for a shape we
    measured, and moves no neighbour: a terminal carrying a message, a
    structured kind, or a deadline status classifies exactly as before."
-  [{:keys [status error failure-kind]}]
+  [{:keys [status error failure-kind provider-evidence]}]
   (let [error-str (some-> error str)
+        transport (:transport provider-evidence)
+        permanent-refusal? (and (seq transport) (not (orc/temporary-transport? transport)))
         no-evidence? (and (str/blank? error-str) (nil? failure-kind))
         full (inc reflection-max-retries)
         context-rejection? (and error-str
@@ -10866,10 +10875,14 @@ per input candidate."))
       (= :timeout status)
       {:reason :timeout :attempts 1}
 
+      permanent-refusal?
+      {:reason :provider-rejected :attempts 1}
+
       failure-kind
       (case failure-kind
         (:tool-call-parsing-failed
          :missing-forced-tool-call
+         :reply-truncated
          :schema-validation-failed) {:reason :unparseable :attempts full}
         :empty-provider-response    {:reason :provider-rejected :attempts full}
         :transport-failure          (if context-rejection?
@@ -10889,15 +10902,34 @@ per input candidate."))
       :else
       {:reason :retries-exhausted :attempts full})))
 
+(defn- failed-attempt-evidence
+  "The provider evidence the failed model node recorded on its completion
+   event. The executor's terminal carries only the error text; the evidence
+   is what lets the failure be classified without reading that text."
+  [context {:keys [status trace-id]}]
+  (when (and trace-id (not= :success status))
+    (try
+      (some #(when (and (= :sheet/node-execution-completed (:event/type %))
+                        (= :failure (:status %))
+                        (:provider-evidence %))
+               (:provider-evidence %))
+            (reverse (orc/value-log-read-tick-events context (:tenant-id context) trace-id)))
+      (catch Exception _ nil))))
+
 (defn execute-reflection
   "Run the reflection workflow, converting a THROW from the execute call
    itself into the same terminal shape the executor returns for its own
    failures — so both reflection paths have exactly ONE failure seam and
    a thrown reflection cannot slip past FailureIsVisible into the
-   processor's catch-all log line."
+   processor's catch-all log line. A failed terminal also carries the
+   provider evidence of the node that failed."
   [context sheet-id inputs]
   (try
-    (orc/execute context sheet-id inputs)
+    (let [result (orc/execute context sheet-id inputs)]
+      (if-let [evidence (and (not (:provider-evidence result))
+                             (failed-attempt-evidence context result))]
+        (assoc result :provider-evidence evidence)
+        result))
     (catch Exception e
       (let [{:keys [failure-kind provider-evidence]} (ex-data e)]
         (cond-> {:status :failure :error (.getMessage e)}
@@ -10953,8 +10985,12 @@ per input candidate."))
    the named claim before anything is dispatched.
 
    `:episodes` and `:from-legacy-corpus` are absent BY DESIGN — see element 4
-   above."
-  [:map
+   above.
+
+   Explicitly OPEN (`{:closed false}`): an operation carrying an undeclared key
+   is admitted on arrival so `prepare-operations` can reject that one operation
+   itself, leaving its valid siblings intact."
+  [:map {:closed false}
    [:operation      [:enum :add :support :contradict :edit]]
    [:target-claim   {:optional true} [:maybe :string]]
    [:kind           {:optional true} [:maybe [:enum :capability :strength :weakness

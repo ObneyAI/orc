@@ -4,11 +4,21 @@ Behavior-tree workflow execution engine for LLM-powered workflows, built on Grai
 
 ## Language
 
+### Blackboard state
+
+**Durable value**:
+A value that can become draft or execution blackboard state: a built-in serializable scalar, or a finite map, set, vector or list whose keys and members are durable values. A lazy sequence, record, function or live object is not a durable value, nor is any collection holding one.
+_Avoid_: serializable value, plain data
+
 ### Model requests
 
 **Request mode**:
-How a model leaf asks for its structured answer: marker mode (field markers in the prompt, parsed from text) or function mode (a single structured function call).
+How a model leaf asks for its structured answer: strict mode (a JSON schema the provider enforces), function mode (a single structured function call) or marker mode (field markers in the prompt, parsed from text).
 _Avoid_: transport, protocol
+
+**Reply contract**:
+The fields a model must return for one request, with their types and meanings. Every map in a reply contract admits exactly its listed keys, unless its schema is explicitly marked open.
+_Avoid_: output schema, response format
 
 **Input field**:
 A field of a model leaf's declared input contract. It remains an input field when a particular request does not carry it.

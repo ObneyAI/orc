@@ -68,6 +68,8 @@ satisfy the grading contract.
 
 ## Public source anchors
 
+The links are pinned to the revision named in each URL. Current locations: the scale and gate functions (`discrete-scale`, `gate-banded-output`) and the judge and aggregation functions are in `components/evaluation-service/src/ai/obney/orc/evaluation/core/logic.clj`; the completion handler and custom-judge execution are `invoke-judge`, `run-judges-and-dispatch!` and `on-node-execution-completed` in that brick's `core/todo_processors.clj`; score recording commands are in its `core/commands.clj`; the attachment command is `set-node-judges` in `components/orc-service/src/ai/obney/orc/orc_service/core/commands.clj`; the specification is `specs/evaluation.allium`.
+
 - [Scale and gate](https://github.com/ObneyAI/orc/blob/490816267b76b0428c53437052980a25f5905209/components/evaluation/src/ai/obney/orc/evaluation/core/scale.clj)
 - [Judges and aggregation](https://github.com/ObneyAI/orc/blob/490816267b76b0428c53437052980a25f5905209/components/evaluation/src/ai/obney/orc/evaluation/core/judges.clj)
 - [Completion handler, custom execution and score projection](https://github.com/ObneyAI/orc/blob/490816267b76b0428c53437052980a25f5905209/components/evaluation/src/ai/obney/orc/evaluation/core/judge_runtime.clj)

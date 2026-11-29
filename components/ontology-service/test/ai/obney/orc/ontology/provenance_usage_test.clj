@@ -86,7 +86,7 @@
                                                          (get body %)
                                                          (json/generate-string (get body %)))) fields))]
     (router/register! :provenance-usage-fixture
-                      {:provider :openrouter :model "fixture-model" :config {}})
+                      {:provider :openrouter :model "fixture-model" :output-mode :marker :config {}})
     (with-redefs [router/completion
                   (fn [_ _]
                     {:model "fixture-model" :usage rich-usage

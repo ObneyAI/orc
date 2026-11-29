@@ -58,8 +58,8 @@
                    (mapv :model (filter #(= (:item-id run) (get-in % [:inputs :request :item-id]))
                                         @(:requests server)))))
             (let [expected (case (:item-id run)
-                             "AUTH" "LLM provider call failed [authentication-error] (HTTP 401)"
-                             "QUOTA" "LLM provider call failed [quota-exceeded] (HTTP 429)"
+                             "AUTH" "LLM provider call failed [authentication-error] (HTTP 401): fixture authentication rejected"
+                             "QUOTA" "LLM provider call failed [quota-exceeded] (HTTP 429): fixture quota exceeded"
                              "SCHEMA" "Strict response violates the output contract"
                              "BUDGET" "LLM call budget exceeded: 1/1")]
               (if (= "BUDGET" (:item-id run))

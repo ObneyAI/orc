@@ -573,8 +573,7 @@ For the full opt-in hierarchy and heavy-dependency flags, see [COMPONENT-MAP.md]
 
 | File | Description |
 |------|-------------|
-| `development/src/lead_qualification_demo.clj` | CRM lead qualification with parallel tracks |
-| `development/src/chatbot_demo.clj` | All node types + versioning |
+| `development/src/rlm_guide_examples_verify.clj` | Runs the RLM-GUIDE examples: composition, and a researcher as the root |
 | `docs/DSL-REFERENCE.md` | Comprehensive DSL reference |
 
 ---

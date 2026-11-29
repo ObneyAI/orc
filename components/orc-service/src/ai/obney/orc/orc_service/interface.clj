@@ -202,8 +202,14 @@
    spawned under it (RLM Phase 2 trees, delegate nodes). Call BEFORE
    dispatching the tick (tick-id is caller-suppliable on execute).
 
-   (subscribe-execution context tick-id & {:keys [include-values? buffer ttl-ms]})
+   (subscribe-execution context tick-id & {:keys [include-values? llm-deltas? raw-deltas? buffer ttl-ms]})
    => {:events-ch <chan of :orc.stream/* envelopes> :tick-id uuid :close! fn}
+
+   :llm-deltas? true streams model steps as :llm-fields envelopes, each
+   declared output field as it has arrived so far, in the step's ordinary
+   request mode; :raw-deltas? true also delivers :llm-raw-delta text exactly
+   as the provider sent it. Function-call steps deliver their final answer
+   only.
 
    Envelopes carry a strictly monotonic :seq per subscription; a gap means
    the consumer fell behind the sliding buffer and lost events (everything
@@ -220,7 +226,8 @@
        :close!   (fn [])
        :result   <promise of the exact `execute` return map>}
 
-   Accepts every `execute` option plus :include-values? :buffer :ttl-ms."
+   Accepts every `execute` option plus :include-values? :llm-deltas?
+   :raw-deltas? :buffer :ttl-ms (see subscribe-execution)."
   processors/execute-stream)
 
 (def cancel!
@@ -259,6 +266,12 @@
 
 (def fallback logic/fallback)
 
+(def temporary-transport?
+  "True for a transport failure worth retrying: a rate limit, a timeout, a
+   dropped connection or a server error. Model fallback and step retries share
+   this classification."
+  logic/temporary-transport?)
+
 (def parallel logic/parallel)
 
 (def map-each logic/map-each)
@@ -284,6 +297,16 @@
 (def export-sheet commands/export-sheet)
 
 (def export-to-dsl logic/export-to-dsl)
+
+(def sheet-id-for-name logic/sheet-id-for-name)
+
+(def node-id-for-name logic/node-id-for-name)
+
+(def exec-context logic/exec-context)
+
+(def build-module logic/build-module)
+
+(def gather-inputs logic/gather-inputs)
 
 (def save-sheet-as-dsl! commands/save-sheet-as-dsl!)
 

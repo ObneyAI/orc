@@ -321,13 +321,12 @@ The LLM was given these inputs:
 - 0.2 (Very Poor): Most information not from inputs
 - 0.0 (Failed): Contains clear hallucinations or contradicts inputs
 
-## Required Output (JSON)
-{
-  \"score\": <float 0.0-1.0>,
-  \"grounded-claims\": [\"list of claims that ARE supported by inputs\"],
-  \"ungrounded-claims\": [\"list of claims that are NOT supported\"],
-  \"feedback\": \"Specific actionable feedback explaining the score. Include suggestions for improvement.\"
-}"})
+## Output Fields
+Fill each of these fields with a value:
+- score: a number from 0.0 to 1.0
+- grounded-claims: a list of claims that ARE supported by inputs
+- ungrounded-claims: a list of claims that are NOT supported
+- feedback: Specific actionable feedback explaining the score. Include suggestions for improvement."})
 
 (def GROUNDING_CRITERIA
   "WHAT the grounding judge evaluates. Decoupled from the scale + stance."
@@ -429,13 +428,12 @@ Evaluate how well the response follows the instruction:
 - 0.2 (Very Poor): Barely followed the instruction
 - 0.0 (Failed): Did not follow the instruction at all
 
-## Required Output (JSON)
-{
-  \"score\": <float 0.0-1.0>,
-  \"requirements-met\": [\"list of instruction requirements that were satisfied\"],
-  \"requirements-missed\": [\"list of instruction requirements that were NOT satisfied\"],
-  \"feedback\": \"Specific actionable feedback explaining the score and how to better follow the instruction.\"
-}"})
+## Output Fields
+Fill each of these fields with a value:
+- score: a number from 0.0 to 1.0
+- requirements-met: a list of instruction requirements that were satisfied
+- requirements-missed: a list of instruction requirements that were NOT satisfied
+- feedback: Specific actionable feedback explaining the score and how to better follow the instruction."})
 
 (def REASONING_QUALITY_RUBRIC
   {:name "Reasoning Quality"
@@ -474,13 +472,12 @@ Evaluate the reasoning quality:
 - 0.2 (Very Poor): Hard to follow, unclear how conclusions were reached
 - 0.0 (Failed): No apparent reasoning or completely incoherent
 
-## Required Output (JSON)
-{
-  \"score\": <float 0.0-1.0>,
-  \"reasoning-strengths\": [\"aspects of reasoning that were good\"],
-  \"reasoning-weaknesses\": [\"logical gaps or unclear elements\"],
-  \"feedback\": \"Specific actionable feedback for improving reasoning clarity and rigor.\"
-}"})
+## Output Fields
+Fill each of these fields with a value:
+- score: a number from 0.0 to 1.0
+- reasoning-strengths: a list of aspects of reasoning that were good
+- reasoning-weaknesses: a list of logical gaps or unclear elements
+- feedback: Specific actionable feedback for improving reasoning clarity and rigor."})
 
 (def COMPLETENESS_RUBRIC
   {:name "Completeness"
@@ -519,13 +516,12 @@ Evaluate completeness:
 - 0.2 (Very Poor): Very incomplete, barely addresses the task
 - 0.0 (Failed): Response is a stub or doesn't address the task
 
-## Required Output (JSON)
-{
-  \"score\": <float 0.0-1.0>,
-  \"aspects-covered\": [\"aspects of the task that were addressed\"],
-  \"aspects-missing\": [\"aspects that should have been included but weren't\"],
-  \"feedback\": \"Specific actionable feedback for improving completeness.\"
-}"})
+## Output Fields
+Fill each of these fields with a value:
+- score: a number from 0.0 to 1.0
+- aspects-covered: a list of aspects of the task that were addressed
+- aspects-missing: a list of aspects that should have been included but weren't
+- feedback: Specific actionable feedback for improving completeness."})
 
 (def DEFAULT_RUBRICS
   "Default set of rubrics for reference-free evaluation.

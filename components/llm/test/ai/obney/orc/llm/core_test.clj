@@ -26,7 +26,7 @@
       events)))
 
 (deftest public-boundary-exposes-only-the-structured-prediction-contract
-  (is (= '#{predict predict-stream-v2 decode-provider-value
+  (is (= '#{predict predict-stream-v2 decode-provider-value close-reply-maps close-unmarked-reply-maps
             preflight-provider! transport-timeout? register-provider! quick-setup! list-providers}
          (set (keys (ns-publics 'ai.obney.orc.llm.interface))))))
 
@@ -135,6 +135,7 @@
       (is (= {:answer "Paris"}
              (llm/predict :openrouter qa {:question "Capital?"}
                           {:validate? false
+                           :output-mode :marker
                            :reasoning-effort :none
                            :max-tokens 512
                            :timeout-ms 42000})))
@@ -292,7 +293,8 @@
                                                 (reset! captured request)
                                                 {:choices [{:message {:tool_calls [{:function {:name "submit_response"
                                                                                                :arguments "{\"answer\":\"Paris\"}"}}]}}]})]
-                (llm/predict :openrouter qa {:question "Capital?"} (merge {:validate? false} options)))
+                (llm/predict :openrouter qa {:question "Capital?"}
+                             (merge {:validate? false :use-function-calling? true} options)))
               @captured))]
 
     (testing "DEFAULT: no forced tool choice — the only behaviour consumers have run on"
@@ -329,7 +331,7 @@
                                    {:force-tool-choice? true :with-metadata? true})
                       (catch clojure.lang.ExceptionInfo e e))
             data (ex-data failure)]
-        (is (= :missing-forced-tool-call (:failure-kind data)))
+        (is (= :reply-truncated (:failure-kind data)))
         (is (= {:provider "openrouter"
                 :model "test-model"
                 :response-id "resp-123"
@@ -994,7 +996,7 @@
                          :message {:content nil
                                    :tool-calls [{:function {:name "submit_response"
                                                             :arguments "{\"answer\":\"Paris\"}"}}]}}]}
-             {})
+             {:use-function-calling? true})
             [:outputs]))))
   (testing "a forced tool with no call stays missing-forced-tool-call"
     (is (= :missing-forced-tool-call
@@ -1007,12 +1009,12 @@
                       {:id "m" :model "m"
                        :choices [{:finish-reason :stop
                                   :message {:content "[[ ## answer ## ]]\nParis\n[[ ## completed ## ]]"}}]}
-                      {:fc? false})))))
-  (testing "length truncation is not reclassified as a finish error"
+                      {:fc? false :output-mode :marker})))))
+  (testing "length truncation is not reclassified as a finish error; it is a truncated reply"
     (let [r (predict-failure
              {:id "l" :choices [{:finish-reason :length :message {:content nil}}]}
              {:force-tool-choice? true})]
-      (is (= :missing-forced-tool-call (:failure-kind (ex-data r))))
+      (is (= :reply-truncated (:failure-kind (ex-data r))))
       (is (true? (get-in (ex-data r) [:provider-evidence :output-truncated?]))))))
 
 (deftest receipt-82-replay-is-a-provider-finish-error

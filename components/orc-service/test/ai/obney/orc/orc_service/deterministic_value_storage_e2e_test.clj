@@ -306,7 +306,7 @@
         (is (= :empty-provider-response (:failure-kind empty-detail)))
 
         (is (= :failure (:status truncated)))
-        (is (= :missing-forced-tool-call (:failure-kind truncated-detail)))
+        (is (= :reply-truncated (:failure-kind truncated-detail)))
         (is (true? (get-in truncated-detail [:provider-evidence :output-truncated?])))
         (is (= 10 (get-in truncated-detail [:provider-evidence :usage :total-tokens])))
         (is (not (contains? (:provider-evidence truncated-detail) :tool-arguments)))

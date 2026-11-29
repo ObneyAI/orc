@@ -10,8 +10,10 @@ feedback step whose provenance remains distinct.
 
 Jev's native Score primitive consumes application state and typed questions.
 Assigning its ID to an ordinary ORC chat node does not implement that protocol.
-Invoke an injected native client from a `code` leaf, or delegate to a reusable
-judge specialist wrapping it. Use [orc-decision-models](../../orc-decision-models/SKILL.md)
+A registered native provider implements it for `llm-decision` with `:bands-from`
+(see [Jev validation semantics](../../orc-decision-models/references/jev.md)).
+For a different endpoint or contract, invoke an injected native client from a
+`code` leaf, or delegate to a reusable judge specialist wrapping it. Use [orc-decision-models](../../orc-decision-models/SKILL.md)
 for transport/client ownership and finite-choice policies.
 
 ## Construct a described score question
@@ -102,4 +104,4 @@ The pinned leaf validation applies a keyword key transformer. A code-node result
 
 ## Registered provider distinction
 
-At ORC `1851212396cced2fc4533fda30b824bd4b691390`, registered native boolean/Choice providers use ordinary execution accounting through `llm-decision`/`llm-condition`. This Score protocol still requires an explicit custom adapter and accounting. Choice routing validates selected answers within reported quantization and can accept rounded ties; the unique-maximum policy above belongs to this score-only judge, not every finite router. See [current Jev integration](../../orc-decision-models/references/jev.md).
+At ORC `1851212396cced2fc4533fda30b824bd4b691390`, registered native boolean/Choice providers use ordinary execution accounting through `llm-decision`/`llm-condition`. The Score protocol through `:bands-from` uses the same accounting; a different Score endpoint or contract needs an explicit custom adapter and accounting. Choice routing validates selected answers within reported quantization and can accept rounded ties; the unique-maximum policy above belongs to this score-only judge, not every finite router. See [current Jev integration](../../orc-decision-models/references/jev.md).

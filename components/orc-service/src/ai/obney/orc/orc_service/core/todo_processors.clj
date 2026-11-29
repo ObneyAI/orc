@@ -1611,7 +1611,9 @@
                                 (throw (ex-info "Historical model request receipts have an ambiguous attempt gap"
                                                 {:failure-kind :model-plan-incompatible
                                                  :reason :historical-operation-ambiguous})))]
-                        (if (and (or (< attempt max-retries) replay-next?)
+                        (if (and (or (and (< attempt max-retries)
+                                          (not (logic/permanent-transport-failure? outcome)))
+                                     replay-next?)
                                  (= :transport-failure (:failure-kind outcome)))
                           (do
                             (when (pos? (long (or (get-in candidate [:options :retry-delay-ms]) 0)))
@@ -1799,14 +1801,13 @@
    - :parent-trace-id - UUID for event tracing
    - :call-tool-fn - Optional MCP tool function
    - :mcp-tools - Optional vector of MCP tool names
-   - :browser-tools - Optional vector of browser tool names
    - :sandbox-vars - Optional existing sandbox-vars atom (for persistence across iterations)
    - :usage-tracker - Optional atom for aggregating sub-LLM token usage
    - :recursive? - When true, enables R-2 drill-down primitives (tree-detail, etc.)
    - :event-store - Required when :recursive? true. Used by drill-down primitives.
    - :tenant-id - Optional; passed through to the event-store read"
   [{:keys [provider blackboard declared-writes optional-writes parent-trace-id
-           call-tool-fn mcp-tools browser-tools sandbox-vars usage-tracker
+           call-tool-fn mcp-tools sandbox-vars usage-tracker
            recursive? event-store tenant-id cache
            sheet-id tick-id command-registry reserve-llm-call!
            reserve-provider-call!
@@ -2350,15 +2351,14 @@
         llm-options (merge {:validate? false
                                :with-metadata? true
                                :with-provider-evidence? true
-                               :use-function-calling? false}
+                               :orc/default-request-mode :marker}
                               (apply dissoc options internal-option-keys)
                               (when (:model node) {:model (:model node)}))
         max-retries (get options :max-retries 1)
         retry-delay-ms (get options :retry-delay-ms 500)
         unparseable-is-schema-error? (boolean (:unparseable-is-schema-error? options))
 
-        stream-profile (when (and stream
-                                  (or (:fields? stream) (:raw? stream))
+        stream-profile (when (and (logic/streaming-fields? stream)
                                   (not (:use-function-calling? llm-options)))
                          (if-let [retained (:orc/retained-model-profile options)]
                            {:output-mode (get-in retained [:profile :output-mode])}
@@ -2367,8 +2367,7 @@
                              (catch Exception error {:error error}))))
         predict-stream-v2 (when (and stream-profile
                                      (not (:error stream-profile))
-                                     (not (contains? #{:json-schema :function-calling}
-                                                     (:output-mode stream-profile))))
+                                     (not= :function-calling (:output-mode stream-profile)))
                             llm/predict-stream-v2)
         output-exposed? (atom false)
         mark-output-exposed! (:mark-output-exposed! options)
@@ -2674,7 +2673,9 @@
                    :duration-ms (- (System/currentTimeMillis) start-time) :usage total-usage}
             admission-failure-kind (assoc :failure-kind admission-failure-kind))
 
-          (and error (not @output-exposed?) (not (contains? logic/non-retryable-failure-kinds failure-kind)) (< attempt max-retries))
+          (and error (not @output-exposed?) (not (contains? logic/non-retryable-failure-kinds failure-kind))
+               (not (logic/permanent-transport-failure? {:failure-kind failure-kind :provider-evidence provider-evidence}))
+               (< attempt max-retries))
           (let [backoff (backoff-for attempt)
                 remaining (logic/remaining-ms deadline-ms)]
             (if (and remaining (<= remaining backoff))
@@ -2799,7 +2800,7 @@
                         :provider-reservation-context :tick-id :node-attempt :max-node-attempts
                         :exec-context :start-provider-attempt! :complete-provider-attempt!
                         :model-fallback-callbacks :model-role-context :model-request-callbacks}
-            task-options (apply dissoc options host-keys)
+            task-options (assoc (apply dissoc options host-keys) :orc/default-request-mode :marker)
             module (dissoc (logic/build-module node blackboard) :output-mapping)
             policy (or (:fallback-policy node) :temporary-transport)
             role-context (:model-role-context options)
@@ -3110,7 +3111,6 @@
         start-time (long (campaign-now-ms-fn))
         max-iterations (or (:max-iterations node) 10)
         mcp-tools (or (:mcp-tools node) [])
-        browser-tools (or (:browser-tools node) [])
         declared-writes (:writes node)
         optional-writes (set (get-in node [:options :optional-writes]))
         rlm-config (let [rlm (:rlm node)] (if (map? rlm) rlm {}))
@@ -3221,6 +3221,7 @@
                         (str "Tool " tool-name
                              " is not declared :checkpoint-safe? for resumable execution")
                         {:tool tool-name :checkpoint-safe? false})))
+              (logic/validate-contract! (:tool-contracts node) tool-name)
               (logic/validate-arguments! (:tool-contracts node) tool-name args)
               (let [ordinal (swap! action-ordinal inc)
                     attempt-ordinal (get iteration-attempts @current-iteration 0)
@@ -3696,8 +3697,8 @@
                          (seq mcp-tools) (assoc :tools (str/join ", " mcp-tools)
                                                 :tool-contracts (logic/bound-tool-contracts node mcp-tools)))
                 llm-options (merge {:validate? false
-                                       :use-function-calling? false
-                                       :with-metadata? true}
+                                       :with-metadata? true
+                                       :orc/default-request-mode :marker}
                                       options
                                       (when (:model node) {:model (:model node)}))
 
@@ -3893,6 +3894,7 @@
                     (dbg ":code length:" (count (:code llm-result)))
                     (dbg ":code (full):" (:code llm-result)))
                 _ (dbg "========================================\n")
+                reply-truncated? (= :reply-truncated (:failure-kind llm-result))
                 code (let [raw (or (:code llm-result) (get-in llm-result [:outputs :code]))]
                        (cond
                          (string? raw)
@@ -3938,12 +3940,14 @@
                 {:status :running :researcher-frontier-conflict? true}
 
                 (str/blank? code)
-                (if-let [terminal-error (or (:error llm-result)
-                                            (when checkpointed?
-                                              (some-> (:throwable provider-call)
-                                                      str))
-                                            (when-not recursive-mode?
-                                              "LLM did not generate code"))]
+                (if-let [terminal-error (if reply-truncated?
+                                          (when-not recursive-mode? (:error llm-result))
+                                          (or (:error llm-result)
+                                              (when checkpointed?
+                                                (some-> (:throwable provider-call)
+                                                        str))
+                                              (when-not recursive-mode?
+                                                "LLM did not generate code")))]
                   (if-let [timeout-kind (:timeout-kind llm-result)]
                     (retry-result iteration history timeout-kind terminal-error
                                   attempt-start-ms)
@@ -3977,7 +3981,9 @@
                                             :provider-usage (logic/normalize-usage (:usage llm-result))
                                             :result nil
                                             :stdout nil
-                                            :error "LLM did not generate code"
+                                            :error (if reply-truncated?
+                                                     (:error llm-result)
+                                                     "LLM did not generate code")
                                             :vars-created []})]
                     (or (checkpoint-result (inc iteration) next-history
                                            attempt-start-ms)
@@ -4000,7 +4006,6 @@
                              :optional-writes optional-writes
                              :call-tool-fn call-tool-fn
                              :mcp-tools mcp-tools
-                             :browser-tools browser-tools
                              :sandbox-vars iteration-sandbox-vars
                              :recursive? recursive-mode?
                              :event-store (:event-store context)
@@ -4720,7 +4725,6 @@
     (let [start-time (System/currentTimeMillis)
           max-iterations (or (:max-iterations node) 10)
         mcp-tools (or (:mcp-tools node) [])
-        browser-tools (or (:browser-tools node) [])
         call-tool-fn (-> (logic/phase1-call-tool-fn
                           (assoc context :call-tool-fn
                                  (logic/node-call-tool-fn node blackboard context)))
@@ -4728,8 +4732,7 @@
 
         sci-ctx (logic/build-sci-context
                  {:call-tool-fn call-tool-fn
-                  :mcp-tools mcp-tools
-                  :browser-tools browser-tools})
+                  :mcp-tools mcp-tools})
 
         bb-metadata (logic/build-blackboard-metadata node blackboard)
 
@@ -4760,8 +4763,8 @@
                                               bb-values)
                 module (logic/build-code-generation-module
                          (assoc node :instruction processed-instruction)
-                         bb-metadata history mcp-tools browser-tools)
-                all-tools (concat mcp-tools browser-tools)
+                         bb-metadata history mcp-tools)
+                all-tools mcp-tools
                 inputs {:task (logic/serialize-for-llm processed-instruction)
                         :context bb-metadata
                         :history (or (logic/build-iteration-history history) "None")
@@ -6814,23 +6817,43 @@
                                        (if source (assoc acc k source) acc)))
                                    {}
                                    (:writes node))
-            copied-outputs (apply dissoc outputs (keys output-sources))]
+            copied-outputs (apply dissoc outputs (keys output-sources))
+            parent-blackboard (resolve-blackboard context parent-sheet-id parent-tick-id)
+            referenced-values (when (and (= :success (:status result))
+                                         (seq output-sources))
+                                (rm/resolve-values
+                                 context (:tenant-id context) parent-tick-id
+                                 (into {} (map (fn [[k source]] [k {:source source}]))
+                                       output-sources)
+                                 (keys output-sources)))
+            rejection (when (= :success (:status result))
+                        (logic/delegate-handback-rejection
+                         parent-blackboard
+                         (logic/normalize-output-keys
+                          (merge copied-outputs referenced-values))))
+            base (cond-> {:command/id (random-uuid)
+                          :command/timestamp (time/now)
+                          :command/name :sheet/complete-node-execution
+                          :sheet-id parent-sheet-id
+                          :tick-id parent-tick-id
+                          :node-id parent-node-id
+                          :completion-id child-tick-id
+                          :node-type :delegate
+                          :inputs (merge read-inputs exec-context)}
+                   (seq read-sources) (assoc :read-sources read-sources))]
         (complete-node-or-fail! context
-          (cond-> {:command/id (random-uuid)
-                         :command/timestamp (time/now)
-                         :command/name :sheet/complete-node-execution
-                         :sheet-id parent-sheet-id
-                         :tick-id parent-tick-id
-                         :node-id parent-node-id
-                         :completion-id child-tick-id
-                         :node-type :delegate
-                         :status (:status result)
-                         :writes copied-outputs
-                         :write-sources (logic/normalize-output-keys output-sources)
-                         :write-references? true
-                         :inputs (merge read-inputs exec-context)}
-                  (seq read-sources) (assoc :read-sources read-sources)
-                  (:error result) (assoc :error (:error result)))))))))
+          (if rejection
+            (assoc base
+                   :status :failure
+                   :writes {}
+                   :error (:error rejection)
+                   :rejected-writes (:rejected-writes rejection))
+            (cond-> (assoc base
+                           :status (:status result)
+                           :writes copied-outputs
+                           :write-sources (logic/normalize-output-keys output-sources)
+                           :write-references? true)
+              (:error result) (assoc :error (:error result))))))))))
 
 (defn deliver-delegate-child-completion
   "Wake a parent delegate from the child's durable terminal event."
@@ -7721,26 +7744,6 @@
 ;; Tree Tick Completion
 ;; =============================================================================
 
-(defn- tick-written-keys
-  "The set of blackboard keys this tick actually wrote, read from its
-   canonical value and reference events.
-
-   Returns nil when the set cannot be determined (no event store, or the
-   read threw). Callers MUST treat nil as \"include every key\" so that a
-   read failure degrades to the previous whole-blackboard behavior rather
-   than silently dropping a caller's outputs."
-  [event-store tenant-id tick-id]
-  (try
-    (when event-store
-      (into #{}
-            (map :key)
-            (es/read event-store
-                     (cond-> {:types #{:sheet/execution-value-written
-                                       :sheet/execution-value-referenced}
-                              :tags #{[:tick tick-id]}}
-                       tenant-id (assoc :tenant-id tenant-id)))))
-    (catch Exception _ nil)))
-
 (defn complete-tree-tick
   "When the root node completes, complete the tree tick.
    If status is :running, automatically re-tick (up to max iterations).
@@ -7803,7 +7806,7 @@
                                 (str "Maximum tick budget exhausted (" max-ticks ")")))
               output-keys (when tick-ctx
                             (let [bb (:blackboard tick-ctx)
-                                  written (tick-written-keys event-store
+                                  written (commands/tick-written-keys event-store
                                                              (:tenant-id context)
                                                              tick-id)]
                               (vec (for [[k _] bb
@@ -8389,39 +8392,6 @@
         (logic/forget-ephemeral-context! tick-id)))
     nil))
 
-(defn- originating-tick-started
-  [event-store tenant-id tick-id]
-  (some #(when (:execution-snapshot %) %)
-        (into [] (es/read event-store
-                          {:types #{:sheet/tree-tick-started}
-                           :tags #{[:tick tick-id]}
-                           :tenant-id tenant-id}))))
-
-(defn- trace-lineage
-  "Return durable parent/root/direct-child tick IDs for a trace."
-  [event-store tenant-id tick-id]
-  (let [started (originating-tick-started event-store tenant-id tick-id)
-        parent-id (:parent-tick-id started)
-        root-id (loop [current tick-id, seen #{}, depth 0]
-                  (if (or (contains? seen current) (>= depth 100))
-                    tick-id
-                    (if-let [parent (:parent-tick-id
-                                     (originating-tick-started event-store tenant-id current))]
-                      (recur parent (conj seen current) (inc depth))
-                      current)))
-        children (->> (es/read event-store
-                               {:types #{:sheet/tree-tick-started}
-                                :tags #{[:parent-tick tick-id]}
-                                :tenant-id tenant-id})
-                      (into [])
-                      (map :tick-id)
-                      distinct
-                      (sort-by str)
-                      vec)]
-    {:parent-trace-id parent-id
-     :root-trace-id root-id
-     :child-trace-ids children}))
-
 (defn- await-event-visible!
   "Fence pubsub delivery against event-store query visibility. A processor may
    receive an event from a multi-event append before a concurrent read exposes
@@ -8439,321 +8409,24 @@
             (Thread/sleep 5)
             (recur)))))))
 
+(defn- publish-trace-in-background!
+  "Build the trace for `terminal` and publish it on the background executor.
+   `terminal` is a tree-tick-completed event or a `cancelled-terminal`."
+  [context terminal publisher]
+  (when-let [trace (commands/build-terminal-trace context terminal)]
+    ((or (:orc/submit-background! context)
+         (fn [task] (future (task))))
+     (fn []
+       (try
+         (commands/publish-or-record! context trace publisher)
+         (catch Exception e
+           (logic/record-trace-publication-failure! trace publisher e)))))
+    nil))
+
 (defn- assemble-execution-trace-owned
   [{:keys [event event-store] :as context}]
   (await-event-visible! event-store (:tenant-id context) event)
-  (let [tick-id (:tick-id event)
-        sheet-id (:sheet-id event)
-        root-status (:root-status event)
-        tick-ctx (rm/get-tick-execution-context context tick-id)]
-    (when tick-ctx
-      (let [nodes-by-id (:nodes-by-id tick-ctx)
-            version-number (:version-number tick-ctx)
-            correlation-id (:correlation-id tick-ctx)
-            tick-events (into [] (es/read event-store {:tags #{[:tick tick-id]} :tenant-id (:tenant-id context)}))
-            source-event-count (count (remove #(contains? #{:sheet/execution-traced
-                                                            :sheet/execution-trace-refreshed}
-                                                          (:event/type %))
-                                              tick-events))
-            started-event (first (filter #(= :sheet/tree-tick-started (:event/type %)) tick-events))
-            started-at (when started-event (:event/timestamp started-event))
-            completed-at (:event/timestamp event)
-            written-keys (apply disj
-                                (or (tick-written-keys event-store (:tenant-id context) tick-id)
-                                    #{})
-                                (keys (:seed-sources started-event)))
-            final-bb (or (:blackboard tick-ctx) {})
-            snapshot-profile (fn [key-pred]
-                               (reduce-kv (fn [acc k entry]
-                                            (if (and (key-pred k) (some? (:profile entry)))
-                                              (assoc acc k (:profile entry))
-                                              acc))
-                                          {} final-bb))
-            input-snapshot (snapshot-profile #(not (contains? written-keys %)))
-            output-snapshot (snapshot-profile #(contains? written-keys %))
-            started-events (filter #(= :sheet/node-execution-started (:event/type %)) tick-events)
-            completed-events (filter #(= :sheet/node-execution-completed (:event/type %)) tick-events)
-            ephemeral-events (filter #(= :sheet/ephemeral-evaluations-recorded
-                                           (:event/type %)) tick-events)
-            researcher-checkpoint-events
-            (filter #(= :rlm/researcher-checkpointed (:event/type %)) tick-events)
-            researcher-resume-state-events
-            (filter #(= :rlm/researcher-resume-state-saved (:event/type %)) tick-events)
-            researcher-iteration-record-events
-            (filter #(= :rlm/researcher-iteration-recorded (:event/type %)) tick-events)
-            researcher-resume-events
-            (filter #(and (= :sheet/node-execution-started (:event/type %))
-                          (:researcher-resume? %))
-                    tick-events)
-            researcher-action-events
-            (filter #(= :rlm/researcher-action-completed (:event/type %)) tick-events)
-            researcher-effect-claim-events
-            (filter #(= :rlm/researcher-effect-claimed (:event/type %)) tick-events)
-            researcher-effect-completion-events
-            (filter #(= :rlm/researcher-effect-completed (:event/type %)) tick-events)
-            researcher-effect-indeterminate-events
-            (filter #(= :rlm/researcher-effect-indeterminate (:event/type %)) tick-events)
-            researcher-effect-claims-by-attempt
-            (into {} (map (juxt :attempt-identity identity))
-                  researcher-effect-claim-events)
-            terminal-researcher-event
-            (last (filter #(= :rlm/researcher-iterations (:event/type %)) tick-events))
-            checkpoint-iterations
-            (into {}
-                  (keep (fn [checkpoint-event]
-                          (let [checkpoint (:checkpoint checkpoint-event)
-                                next-iteration (:next-iteration checkpoint)
-                                entry (when (pos? next-iteration)
-                                        (nth (:history checkpoint) (dec next-iteration) nil))]
-                            (when entry
-                              [next-iteration
-                               (assoc entry
-                                      :iteration next-iteration
-                                      :checkpointed-at
-                                      (or (:checkpointed-at checkpoint-event)
-                                          (str (:event/timestamp checkpoint-event))))])))
-                        researcher-checkpoint-events))
-            terminal-iterations
-            (into {}
-                  (map-indexed (fn [index entry]
-                                 [(inc index) (assoc entry :iteration (inc index))]))
-                  (:iterations terminal-researcher-event))
-            researcher-iterations
-            (if (seq researcher-iteration-record-events)
-              (->> researcher-iteration-record-events
-                   (map :iteration-record)
-                   (sort-by (juxt :iteration-index :attempt-ordinal))
-                   (mapv #(assoc % :iteration (inc (:iteration-index %)))))
-              (->> (merge terminal-iterations checkpoint-iterations)
-                   (sort-by key)
-                   (mapv val)))
-            researcher-events
-            (->>
-             (concat
-              (map (fn [claim-event]
-                     {:type :effect-claimed
-                      ::durable-order (str (:event/id claim-event))
-                      :kind (:kind claim-event)
-                      :iteration (inc (:iteration-index claim-event))
-                      :logical-action-identity (:logical-action-identity claim-event)
-                      :attempt-identity (:attempt-identity claim-event)
-                      :attempt-ordinal (:attempt-ordinal claim-event)
-                      :ownership-epoch (:ownership-epoch claim-event)
-                      :status (:status claim-event)
-                      :at (or (:claimed-at claim-event)
-                              (str (:event/timestamp claim-event)))})
-                   researcher-effect-claim-events)
-              (map (fn [completion-event]
-                     (let [claim (get researcher-effect-claims-by-attempt
-                                      (:attempt-identity completion-event))]
-                       (cond->
-                        {:type :effect-completed
-                         ::durable-order (str (:event/id completion-event))
-                         :logical-action-identity
-                         (:logical-action-identity completion-event)
-                         :attempt-identity (:attempt-identity completion-event)
-                         :ownership-epoch (:ownership-epoch completion-event)
-                         :status (:status completion-event)
-                         :at (or (:resolved-at completion-event)
-                                 (str (:event/timestamp completion-event)))}
-                         claim
-                         (assoc :kind (:kind claim)
-                                :iteration (inc (:iteration-index claim))
-                                :attempt-ordinal (:attempt-ordinal claim)))))
-                   researcher-effect-completion-events)
-              (map (fn [indeterminate-event]
-                     (let [claim (get researcher-effect-claims-by-attempt
-                                      (:attempt-identity indeterminate-event))]
-                       (cond->
-                        {:type :effect-indeterminate
-                         ::durable-order (str (:event/id indeterminate-event))
-                         :logical-action-identity
-                         (:logical-action-identity indeterminate-event)
-                         :attempt-identity (:attempt-identity indeterminate-event)
-                         :resolved-by-ownership-epoch
-                         (:resolved-by-ownership-epoch indeterminate-event)
-                         :status (:status indeterminate-event)
-                         :at (or (:resolved-at indeterminate-event)
-                                 (str (:event/timestamp indeterminate-event)))}
-                         claim
-                         (assoc :kind (:kind claim)
-                                :iteration (inc (:iteration-index claim))
-                                :attempt-ordinal (:attempt-ordinal claim)
-                                :ownership-epoch (:ownership-epoch claim)))))
-                   researcher-effect-indeterminate-events)
-              (map (fn [action-event]
-                     {:type :action-completed
-                      ::durable-order (str (:event/id action-event))
-                      :action-id (:action-id action-event)
-                      :action-kind (:action-kind action-event)
-                      :iteration (inc (:iteration action-event))
-                      :at (or (:completed-at action-event)
-                              (str (:event/timestamp action-event)))})
-                   researcher-action-events)
-              (mapcat (fn [checkpoint-event]
-                        (cond-> [{:type :checkpoint
-                                  ::durable-order (str (:event/id checkpoint-event))
-                                  :iteration (get-in checkpoint-event
-                                                     [:checkpoint :next-iteration])
-                                  :at (or (:checkpointed-at checkpoint-event)
-                                          (str (:event/timestamp checkpoint-event)))}]
-                          (not= false (:yielded? checkpoint-event))
-                          (conj {:type :yield
-                                 ::durable-order (str (:event/id checkpoint-event) "-yield")
-                                 :iteration (get-in checkpoint-event
-                                                    [:checkpoint :next-iteration])
-                                 :at (str (:event/timestamp checkpoint-event))})))
-                      researcher-checkpoint-events)
-              (mapcat (fn [state-event]
-                        (cond-> [{:type :checkpoint
-                                  ::durable-order (str (:event/id state-event))
-                                  :iteration (:next-iteration state-event)
-                                  :at (or (:saved-at state-event)
-                                          (str (:event/timestamp state-event)))}]
-                          (not= false (:yielded? state-event))
-                          (conj {:type :yield
-                                 ::durable-order (str (:event/id state-event) "-yield")
-                                 :iteration (:next-iteration state-event)
-                                 :at (str (:event/timestamp state-event))})))
-                      researcher-resume-state-events)
-              (map (fn [resume-event]
-                     {:type :resume
-                      ::durable-order (str (:event/id resume-event))
-                      :iteration (:checkpoint-next-iteration resume-event)
-                      :at (str (:event/timestamp resume-event))})
-                   researcher-resume-events))
-             logic/order-researcher-events)
-            started-by-execution (into {} (map (juxt logic/trace-execution-key identity) started-events))
-            completed-by-execution (reduce (fn [acc e]
-                                             (assoc acc (logic/trace-execution-key e) e))
-                                           {}
-                                           completed-events)
-            durable-node-traces
-            (vec
-             (for [started started-events
-                                :let [node-id (:node-id started)
-                                      node (get nodes-by-id node-id)
-                                      completed (get completed-by-execution
-                                                     (logic/trace-execution-key started))
-                                      exec-context (logic/trace-execution-context (:inputs started))
-                                      parent-started (when-let [parent-id (:parent-id node)]
-                                                       (or (get started-by-execution [parent-id exec-context])
-                                                           (get started-by-execution [parent-id {}])))
-                                      node-duration (or (:duration-ms completed)
-                                                        (logic/todo-processors-elapsed-ms started completed))]
-                                :when node]
-                            (cond-> {:node-id node-id
-                                     :trace-instance-id (:event/id started)
-                                     :node-name (:name node)
-                                     :node-type (:type node)
-                                     :path (logic/trace-node-path nodes-by-id node-id)
-                                     :exec-context exec-context
-                                     :status (or (:status completed) :unknown)
-                                     :started-at (str (:event/timestamp started))
-                                     :completed-at (when completed (str (:event/timestamp completed)))}
-                              (:executor node) (assoc :executor (:executor node))
-                              (:parent-id node) (assoc :parent-id (:parent-id node))
-                              parent-started (assoc :parent-trace-instance-id (:event/id parent-started))
-                              (some? node-duration) (assoc :duration-ms node-duration)
-                              (:error completed) (assoc :error (:error completed))
-                              (:completion-id completed)
-                              (assoc :delegate-child-tick-id (:completion-id completed)
-                                     :delegate-child-status (:status completed)
-                                     :completion-delivered? true)
-                              (:model-fallback completed)
-                              (assoc :model-fallback (:model-fallback completed))
-                              (:failure-kind completed)
-                              (assoc :failure-kind (:failure-kind completed))
-                              (:provider-evidence completed)
-                              (assoc :provider-evidence (:provider-evidence completed))
-                              completed (merge (logic/trace-value-metadata completed)))))
-            ephemeral-node-traces
-            (vec
-             (mapcat (fn [summary]
-                       (for [step (:steps summary)
-                             :let [node-id (:node-id step)
-                                   node (get nodes-by-id node-id)]
-                             :when node]
-                         (cond-> {:node-id node-id
-                                  :trace-instance-id (:trace-instance-id step)
-                                  :node-name (:name node)
-                                  :node-type (:type node)
-                                  :path (logic/trace-node-path nodes-by-id node-id)
-                                  :status (:status step)
-                                  :started-at (str (:event/timestamp summary))
-                                  :completed-at (str (:event/timestamp summary))
-                                  :ephemeral? true}
-                           (:parent-id node) (assoc :parent-id (:parent-id node)))))
-                     ephemeral-events))
-            all-node-traces (concat durable-node-traces ephemeral-node-traces)
-            trace-instance-by-node (into {} (map (juxt :node-id :trace-instance-id))
-                                         all-node-traces)
-            node-traces (->> all-node-traces
-                             (map (fn [node-trace]
-                                    (if-let [parent-id (:parent-id node-trace)]
-                                      (cond-> node-trace
-                                        (trace-instance-by-node parent-id)
-                                        (assoc :parent-trace-instance-id
-                                               (trace-instance-by-node parent-id)))
-                                      node-trace)))
-                             (sort-by :started-at)
-                             vec)
-            duration-ms (if (and started-at completed-at)
-                          (max 0 (- (logic/timestamp-ms completed-at)
-                                    (logic/timestamp-ms started-at)))
-                          0)
-            trace-id tick-id
-            {:keys [parent-trace-id root-trace-id child-trace-ids]}
-            (trace-lineage event-store (:tenant-id context) tick-id)
-            final-status (case root-status
-                           :success :success
-                           :failure :failure
-                           :partial :partial
-                           :blocked :blocked
-                           :timeout :timeout
-                           :running :running
-                           :tree-generated :tree-generated
-                           :failure)
-            configured-max-ticks (or (:configured-max-ticks event)
-                                     (get-in tick-ctx [:options :max-ticks])
-                                     logic/*max-tick-iterations*)
-            consumed-ticks (or (:consumed-ticks event)
-                               (:iteration event)
-                               (:iteration (rm/get-tick context tick-id))
-                               1)
-            terminal-reason (or (:terminal-reason event) root-status)]
-        ((or (:orc/submit-background! context)
-             (fn [task] (future (task))))
-         (fn []
-           (try
-             (commands/publish!
-              context
-              (cond-> {:trace-id trace-id
-                       :sheet-id sheet-id
-                       :root-trace-id root-trace-id
-                       :child-trace-ids child-trace-ids
-                       :started-at (str (or started-at (time/now)))
-                       :completed-at (str (or completed-at (time/now)))
-                       :duration-ms duration-ms
-                       :status final-status
-                       :configured-max-ticks configured-max-ticks
-                       :consumed-ticks consumed-ticks
-                       :terminal-reason terminal-reason
-                       :input-snapshot input-snapshot
-                       :output-snapshot output-snapshot
-                       :source-event-count source-event-count
-                       :node-traces node-traces}
-                (seq researcher-iterations)
-                (assoc :researcher-iterations researcher-iterations)
-                (seq researcher-events)
-                (assoc :researcher-events researcher-events)
-                parent-trace-id (assoc :parent-trace-id parent-trace-id)
-                correlation-id (assoc :correlation-id correlation-id)
-                version-number (assoc :version-number version-number)
-                (:error event) (assoc :error (:error event))))
-             (catch Exception _e
-               nil))))
-        nil))))
+  (publish-trace-in-background! context event :terminal-assembler))
 
 (defn assemble-execution-trace
   "After a tick completes, assemble an execution trace from events and store it.
@@ -8766,6 +8439,22 @@
     (when release!
       (try
         (assemble-execution-trace-owned context)
+        (finally
+          (release!))))))
+
+(defn assemble-cancelled-execution-trace
+  "Publish the one trace of a cancelled execution, from its durable
+   `:sheet/tick-cancelled` event. `commands/cancelled-terminal` decides
+   whether there is a cancelled trace to publish: never for a timeout's own
+   cancellation, never once a terminal event exists."
+  [{:keys [event event-store] :as context}]
+  (let [release! ((or (:orc/acquire-background! context)
+                      (fn [] (fn [] nil))))]
+    (when release!
+      (try
+        (await-event-visible! event-store (:tenant-id context) event)
+        (when-let [terminal (commands/cancelled-terminal context (:tick-id event))]
+          (publish-trace-in-background! context terminal :cancelled-assembler))
         (finally
           (release!))))))
 
@@ -8783,8 +8472,10 @@
                                       :types #{:sheet/tree-tick-completed}})
                             (into [])
                             last)]
-    (when terminal-event
-      (assemble-execution-trace (assoc context :event terminal-event)))))
+    (if terminal-event
+      (assemble-execution-trace (assoc context :event terminal-event))
+      (when-let [terminal (commands/cancelled-terminal context tick-id)]
+        (publish-trace-in-background! context terminal :cancelled-assembler)))))
 
 (defn restore-from-snapshot
   "Restore sheet state from a version or stash snapshot.
@@ -9107,3 +8798,10 @@
   "Assemble and store execution trace from events."
   [context]
   (assemble-execution-trace context))
+
+(defprocessor :sheet assemble-cancelled-execution-trace
+  {:topics #{:sheet/tick-cancelled}}
+  "Assemble and store the trace of a cancelled execution. A timeout's own
+   cancellation publishes nothing here: the timeout trace is its trace."
+  [context]
+  (assemble-cancelled-execution-trace context))

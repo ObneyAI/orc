@@ -32,7 +32,7 @@
 
 (def ^:private researcher-roundtrip-fields
   [:model :instruction :reads :writes :mcp-tools :tool-contracts
-   :tool-caller-fn :browser-tools :max-iterations :rlm :context :options])
+   :tool-caller-fn :max-iterations :rlm :context :options])
 
 (def ^:private delegate-roundtrip-fields
   [:target-sheet-id :reads :writes :timeout-ms :max-ticks :inherit-ontology?])
@@ -53,7 +53,6 @@
                       :mcp-tools ["search"]
                       :tool-contracts tool-contracts
                       :tool-caller-fn "consumer.security/build-tool-caller"
-                      :browser-tools ["open" "snapshot"]
                       :max-iterations 4
                       :rlm {:recursive? true :auto-classify? false}
                       :context {:problem-type "problem:Research"

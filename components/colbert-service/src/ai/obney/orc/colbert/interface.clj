@@ -46,8 +46,7 @@
             [ai.obney.orc.colbert.core.logic :as logic]
             [ai.obney.orc.colbert.core.queries :as queries]
             [ai.obney.orc.colbert.core.read-models :as read-models]
-            [ai.obney.orc.colbert.interface.schemas]
-            [ai.obney.orc.integrations.interface :as integrations]))
+            [ai.obney.orc.colbert.interface.schemas]))
 
 ;; =============================================================================
 ;; Index Operations
@@ -367,6 +366,20 @@
 (def colbert-event-types read-models/colbert-event-types)
 
 ;; =============================================================================
+;; Encoder And MaxSim Primitives
+;; =============================================================================
+
+(def get-encoder logic/get-encoder)
+
+(def encode-doc logic/encode-doc)
+
+(def encode-query logic/encode-query)
+
+(def resolve-model-dir logic/resolve-model-dir)
+
+(def max-sim logic/max-sim)
+
+;; =============================================================================
 ;; Encoder Lifecycle
 ;; =============================================================================
 
@@ -380,23 +393,29 @@
   []
   (logic/close-all-encoders!))
 
-(integrations/register-capabilities!
- :colbert
- {:create-index! #'create-index!
-  :delete-index! #'delete-index!
-  :activate-index! #'activate-index!
-  :get-active-index #'get-active-index
-  :search-active #'search-active
-  :search #'search
-  :maximum-query-tokens #'maximum-query-tokens
-  :query-truncation #'query-truncation
-  :rerank #'rerank
-  :normalize-colbert-score #'normalize-colbert-score
-  :normalize-result-scores #'normalize-result-scores
-  :results-maxsim-ceiling #'results-maxsim-ceiling
-  :normalize-results-to-ceiling #'normalize-results-to-ceiling
-  :search-for-rrf #'search-for-rrf
-  :search-batch #'search-batch
-  :search-for-rrf-batch #'search-for-rrf-batch
-  :list-indexes #'list-indexes
-  :stop-bridge! #'stop-bridge!})
+;; =============================================================================
+;; Integration Capabilities
+;; =============================================================================
+
+(def integration-capabilities
+  "Operations other ORC packages call through `ai.obney.orc.integrations.interface/capability`.
+   Declared as data so this package shares no ORC brick with any other package;
+   the integrations brick registers this map when it loads :colbert."
+  {:create-index! #'create-index!
+   :delete-index! #'delete-index!
+   :activate-index! #'activate-index!
+   :get-active-index #'get-active-index
+   :search-active #'search-active
+   :search #'search
+   :maximum-query-tokens #'maximum-query-tokens
+   :query-truncation #'query-truncation
+   :rerank #'rerank
+   :normalize-colbert-score #'normalize-colbert-score
+   :normalize-result-scores #'normalize-result-scores
+   :results-maxsim-ceiling #'results-maxsim-ceiling
+   :normalize-results-to-ceiling #'normalize-results-to-ceiling
+   :search-for-rrf #'search-for-rrf
+   :search-batch #'search-batch
+   :search-for-rrf-batch #'search-for-rrf-batch
+   :list-indexes #'list-indexes
+   :stop-bridge! #'stop-bridge!})

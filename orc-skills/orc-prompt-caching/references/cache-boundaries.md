@@ -29,7 +29,7 @@ The separate-system/separate-user diagnostic improved Qwen reuse but changed ins
 
 The 296-call hosted cohort uses ordinary authored LLM leaves for routing, methods, analysis, parallel work and synthesis. It is not a live cache proof of every LLM-capable node type.
 
-At the released source, conversational conditions retain node options; finite decisions also carry options, but offered choices become instruction content and can change the reusable prefix. Native decision protocols are a different request path, with no cache-marker or native cache-usage qualification here. Researcher prime/default marker mode does not acquire the function/strict-JSON cache layout just because a flag is set. Inline and emitted calls have their own option/default paths. Verify the actual prime/subcall/generated requests through the consuming source and [model/SIO](../../orc-model-sio/SKILL.md), rather than assuming flags propagate to all descendants.
+At the released source, conversational conditions retain node options; finite decisions also carry options, but offered choices become instruction content and can change the reusable prefix. Native decision protocols are a different request path, with no cache-marker or native cache-usage qualification here. A researcher prime request in marker mode (an explicit `:output-mode :marker`, or a contract that does not compile strictly) does not acquire the function/strict-JSON cache layout just because a flag is set. Inline and emitted calls have their own option/default paths. Verify the actual prime/subcall/generated requests through the consuming source and [model/SIO](../../orc-model-sio/SKILL.md), rather than assuming flags propagate to all descendants.
 
 ## A discriminating miss investigation
 

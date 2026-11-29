@@ -260,11 +260,12 @@
         (doseq [id ["QUOTA" "AUTH" "SCHEMA" "BUDGET"]]
           (is (= ["fixture/primary"] (models-for id)))
           (is (= :failure (get-in by-id [id :result :status]))))
-        (doseq [[id type status] [["QUOTA" :litellm/quota-exceeded 429]
-                                 ["AUTH" :litellm/authentication-error 401]]
+        (doseq [[id type status message] [["QUOTA" :litellm/quota-exceeded 429 "fixture quota exceeded"]
+                                          ["AUTH" :litellm/authentication-error 401 "fixture authentication rejected"]]
                 :let [completion (:completion (first (model-rows (get by-id id))))]]
           (is (= :transport-failure (:failure-kind completion)))
-          (is (= {:type type :http-status status} (get-in completion [:provider-evidence :transport]))))
+          (is (= {:type type :http-status status :provider-error {:message message}}
+                 (get-in completion [:provider-evidence :transport]))))
         (is (= :schema-validation-failed
                (get-in (first (model-rows (get by-id "SCHEMA"))) [:completion :failure-kind])))
         (is (= "LLM call budget exceeded: 1/1" (get-in by-id ["BUDGET" :result :error])))

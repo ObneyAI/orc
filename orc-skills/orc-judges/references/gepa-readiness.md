@@ -62,7 +62,11 @@ untouched final evaluation set. Record which sets feed reflection. Any example
 used to revise or select instructions is no longer an untouched final holdout.
 Distinct training and validation sets are supported: reflection draws only from
 the parent's evaluation on a training minibatch, and the validation set never
-feeds it.
+feeds it. Every value in a trainset or valset example (inputs and outputs) must
+be `:gepa/example-value` data: nil, a boolean, string, character, keyword, symbol,
+number, UUID, date, offset timestamp, or a sequence, set or map of those. The
+optimization command schemas reject anything else, including records and live
+objects, so convert examples to plain data before storing them.
 
 Trace one deliberately distinct example through input → produced output → judge
 evidence → grade/feedback → persisted record → reflection input. Repeat with
@@ -75,7 +79,7 @@ overrides and native question context through
 
 ## Merged managed evaluation and recovery
 
-At `250de6e6de2ad95647ef6da4c69220c2bd631279`, managed GEPA evaluation uses a durable task ledger, task leases, persisted metric descriptors and processor-owned recovery. Source inspection of `gepa/core/task_execution.clj` shows original tick/result reuse; `core/metric_runtime.clj` returns failed status for metric exceptions and unknown status for timeout, not zero fitness. Pending/recovery results carry no grade.
+At `250de6e6de2ad95647ef6da4c69220c2bd631279`, managed GEPA evaluation uses a durable task ledger, task leases, persisted metric descriptors and processor-owned recovery. Source inspection of `execute-task!` in `gepa/core/todo_processors.clj` shows original tick/result reuse; `invoke-once!` and `run-bounded` in `gepa/core/logic.clj` return failed status for metric exceptions and unknown status for timeout, not zero fitness. Pending/recovery results carry no grade.
 
 Restore custom metrics before workers consume persisted work:
 
@@ -142,20 +146,20 @@ noise:
 
 ## Adapter limits
 
-Checked against the GEPA source in ORC (`core/metrics.clj`, `core/todo_processors.clj`,
-`core/metric_runtime.clj`, `core/task_execution.clj`):
+Checked against the GEPA source in ORC (`core/logic.clj`, which holds the metric and
+metric-runtime functions, and `core/todo_processors.clj`, which holds task execution):
 
 - **Evaluator failure.** A thrown or timed-out metric, or a failed workflow, is not
   scored. Managed evaluation returns a failed or unknown status from
-  `metric_runtime.clj`, and the task ledger and `task_execution.clj` record it with
-  no grade. A metric result outside 0 to 1, non-numeric, or with non-string
+  `invoke-once!` (`core/logic.clj`), and the task ledger and
+  `execute-task!`/`grade!` (`core/todo_processors.clj`) record it with no grade. A metric result outside 0 to 1, non-numeric, or with non-string
   feedback is also failed (`:invalid-metric-result`). When the parent's minibatch
   evaluation ends with such a status, the round stays pending for ledger recovery
-  and `resume!` (`todo_processors.clj`). The unmanaged arities throw with
+  and `resume!` (`core/todo_processors.clj`). The unmanaged arities throw with
   `:gepa/evaluation-status :failed`. A built-in judge dimension that throws
-  raises instead of returning a score (`run-judge-dimension`, `metrics.clj`).
+  raises instead of returning a score (`run-judge-dimension`, `core/logic.clj`).
 - **Default artifact selection.** The convenience judge metric's `extract-response`
-  (`metrics.clj`) uses a string output as is, and otherwise takes the first present of the keys `answer`,
+  (`core/logic.clj`) uses a string output as is, and otherwise takes the first present of the keys `answer`,
   `assistant-response`, `response`, `output` and `result` (a non-string value under one of these keys is taken as is); otherwise the first
   string value whose key is not an input key; otherwise any string value; a map
   with no string value is printed whole. A string rationale under a noninput key

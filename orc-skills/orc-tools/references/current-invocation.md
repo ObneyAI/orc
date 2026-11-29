@@ -1,6 +1,6 @@
 # Current tool invocation contracts
 
-Source-inspected at ORC `1851212396cced2fc4533fda30b824bd4b691390`: public `dsl/tool`, `dsl/code`, executor `execute-tool`/`execute-code`/`resolve-node-tool-caller`, and `core/tool_invocation.clj`. Recheck consuming source and exercise public ticks before treating an example as integration proof.
+Source-inspected at ORC `1851212396cced2fc4533fda30b824bd4b691390`: public `dsl/tool`, `dsl/code`, executor `execute-tool`/`execute-code`/`resolve-node-tool-caller`, and `core/tool_invocation.clj`. On the current layout `execute-tool`, `execute-code` (as `executor-execute-code`), `resolve-node-tool-caller` and the tool-invocation guard (`guarded-call-tool-fn`) are in `core/logic.clj`, and the public `tool`/`code` constructors are `ai.obney.orc.orc-service.interface/tool` and `/code`. Recheck consuming source and exercise public ticks before treating an example as integration proof.
 
 ## One fixed tool call
 
@@ -67,7 +67,7 @@ At this pin a code leaf with zero declared writes fails even if its function ret
 - Researcher failures become safe model-facing error data; only `:orc.tool/message` deliberately exposes host text.
 - An error-looking returned map is not automatically a failed code leaf. Interpret command rejection or tool-specific failure before writing successful evidence.
 - Check literal MCP `isError=true` before treating a result as evidence, including when otherwise valid data fields are present. A schema failure on an error-only envelope does not prove the flag is handled.
-- Absent contracts or `:untyped` remain pass-through. Missing caller is an explicit tool failure, not a fake success.
+- Absent contracts remain pass-through. Declare real Malli schemas; omit a side to leave it unchecked. `:untyped` is not accepted in authored contracts. Missing caller is an explicit tool failure, not a fake success.
 
 ## Recursive and parallel usage
 
