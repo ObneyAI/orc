@@ -7425,13 +7425,14 @@ per input candidate."))
   "Pure: build the static-config signature string for classification.
 
    Includes the node's :instruction + :reads keyword names + :writes
-   keyword names + :mcp-tools + :browser-tools. Per the C-2c sub-grill
+   keyword names + :mcp-tools (the BROWSER-TOOLS line is kept so the
+   signature format stays stable). Per the C-2c sub-grill
    Decision 6 (Framing B), this is the static slice of the signature;
    the caller concatenates parent-context separately via classify-task's
    :parent-summary opt.
 
    Designed for repl-researcher nodes. Works for :llm nodes too (no
-   :mcp-tools / :browser-tools → '(none)')."
+   :mcp-tools → '(none)')."
   [node]
   (str "INSTRUCTION:\n"
        (or (:instruction node) "(no instruction)")

@@ -2108,6 +2108,10 @@
       {:cognitect.anomalies/category :cognitect.anomalies/incorrect
        :cognitect.anomalies/message "Only repl-researcher nodes can have repl-researcher configuration"}
 
+      (seq browser-tools)
+      {:cognitect.anomalies/category :cognitect.anomalies/incorrect
+       :cognitect.anomalies/message logic/browser-tools-removed-message}
+
       (seq unknown-reads)
       {:cognitect.anomalies/category :cognitect.anomalies/incorrect
        :cognitect.anomalies/message (str "Unknown blackboard keys in reads: " (vec unknown-reads))}
@@ -2129,7 +2133,6 @@
                          :writes (vec writes)
                          :mcp-tools (vec (or mcp-tools []))}
                   tool-contracts (assoc :tool-contracts tool-contracts)
-                  browser-tools (assoc :browser-tools (vec browser-tools))
                   tool-caller-fn (assoc :tool-caller-fn tool-caller-fn)
                   model (assoc :model model)
                   max-iterations (assoc :max-iterations max-iterations)
@@ -2142,7 +2145,6 @@
                   (seq (:mcp-tools node)) (assoc :previous-mcp-tools (:mcp-tools node))
                   (:tool-contracts node) (assoc :previous-tool-contracts (:tool-contracts node))
                   (:tool-caller-fn node) (assoc :previous-tool-caller-fn (:tool-caller-fn node))
-                  (seq (:browser-tools node)) (assoc :previous-browser-tools (:browser-tools node))
                   (:model node) (assoc :previous-model (:model node))
                   (:max-iterations node) (assoc :previous-max-iterations (:max-iterations node))
                   (:options node) (assoc :previous-options (:options node))
@@ -4102,7 +4104,6 @@
             :model (:model node)
             :tool-caller-fn (:tool-caller-fn node)
             :max-iterations (:max-iterations node)
-            :browser-tools (:browser-tools node)
             :rlm (:rlm node)
             :timeout-ms (:timeout-ms node)
             :options (:options node)))
@@ -4357,7 +4358,6 @@
               :model (:model node)
               :tool-caller-fn (:tool-caller-fn node)
               :max-iterations (:max-iterations node)
-              :browser-tools (:browser-tools node)
               :rlm (:rlm node)
               :timeout-ms (:timeout-ms node)
               :options (:options node))))

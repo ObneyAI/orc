@@ -1,4 +1,0 @@
-{:paths ["src"]
- :deps {orc/integrations {:local/root "../integrations"}
-        cheshire/cheshire {:mvn/version "5.13.0"}
-        com.brunobonacci/mulog {:mvn/version "0.9.0"}}}

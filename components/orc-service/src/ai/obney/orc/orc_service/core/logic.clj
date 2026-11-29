@@ -978,9 +978,18 @@
                      :error "Model fallback selection could not be persisted"}
                     result)))))))))))
 
+(def browser-tools-removed-message
+  (str "Browser tools were removed from the researcher. Supply a browser as an "
+       "ordinary tool: name it in :mcp-tools, or provide :tool-caller-fn with "
+       ":tool-contracts."))
+
 (defn validate-config!
   "Validate node routing and inherited subcall configuration before building."
   [node]
+  (when (and (= :repl-researcher (or (:node-type node) (:type node)))
+             (seq (:browser-tools node)))
+    (throw (ex-info browser-tools-removed-message
+                    {:node (:name node) :browser-tools (vec (:browser-tools node))})))
   (when (contains? node :model-fallback-policy)
     (throw (ex-info "Composite model fallback is obsolete; configure fallback-models on a model node"
                     {:type :invalid-model-fallback :node (:name node)})))
@@ -2326,7 +2335,7 @@
     tool-caller-fn (assoc :tool-caller-fn tool-caller-fn)
     tool-contracts (assoc :tool-contracts tool-contracts)
     max-iterations (assoc :max-iterations max-iterations)
-    browser-tools (assoc :browser-tools (vec browser-tools))
+    (seq browser-tools) (assoc :browser-tools (vec browser-tools))
     (some? rlm) (assoc :rlm rlm)
     timeout-ms (assoc :timeout-ms timeout-ms)
     options (assoc :options options)))
@@ -2926,48 +2935,25 @@
                      {}
                      (group-by :server ns-tools))})))
 
-(defn- build-browser-tool-bindings
-  "Build SCI bindings for agent-browser tools.
-
-   browser-tools is a vector of tool names to expose.
-   Returns a map of {symbol -> fn}."
-  [browser-tools]
-  (when (seq browser-tools)
-    (try
-      (let [all-tools @(integrations/capability :agent-browser :browser-tools)
-            selected (select-keys all-tools browser-tools)]
-        (reduce-kv
-         (fn [acc name fn]
-           (assoc acc (symbol name) fn))
-         {}
-         selected))
-      (catch Exception e
-        (u/log :ai.obney.orc.orc-service.core.sci-sandbox/browser-tools-not-available :error (.getMessage e))
-        {}))))
-
 ;; ============================================================================
 ;; SCI Context Building
 ;; ============================================================================
 
 (defn build-sci-context
-  "Build a SCI execution context with MCP and browser tools injected.
+  "Build a SCI execution context with MCP tools injected.
 
    The context provides:
    - Safe subset of clojure.core
    - MCP tools as callable functions (via :call-tool-fn)
-   - Browser tools as direct functions (via :browser-tools)
    - Custom bindings for print functions (capture stdout)
 
    Options:
    - :call-tool-fn - Function (tool-name args-map) -> result for MCP calls
    - :mcp-tools - Vector of MCP tool names to inject
-   - :browser-tools - Vector of browser tool names to inject (e.g., [\"open\" \"snapshot\" \"click\"])
    - :stdout-writer - StringWriter to capture stdout (optional)
    - :deny - Additional global symbols to reject during SCI analysis (optional)"
-  [{:keys [call-tool-fn mcp-tools browser-tools stdout-writer deny]}]
+  [{:keys [call-tool-fn mcp-tools stdout-writer deny]}]
   (let [{:keys [flat namespaces]} (build-tool-bindings call-tool-fn mcp-tools)
-
-        browser-bindings (build-browser-tool-bindings browser-tools)
 
         core-publics (ns-publics 'clojure.core)
         safe-core (select-keys core-publics safe-clojure-core)
@@ -3003,14 +2989,14 @@
                           (let [realized (realize-all value)]
                             (str "FINAL_ANSWER: " (pr-str realized))))
 
-        all-bindings (merge flat browser-bindings print-bindings
+        all-bindings (merge flat print-bindings
                             {'FINAL_ANSWER final-answer-fn
                              'realize-all realize-all})]
 
     (sci/init
      {:deny deny
       :namespaces (merge {'clojure.core safe-core-final
-                          'user (merge flat browser-bindings)}
+                          'user flat}
                          namespaces)
       :bindings all-bindings
       :classes {'clojure.lang.PersistentArrayMap clojure.lang.PersistentArrayMap
@@ -3127,14 +3113,13 @@
 ;; ============================================================================
 
 (defn execute-with-mcp
-  "Execute code with MCP and/or browser tools available.
+  "Execute code with MCP tools available.
 
    This is a convenience function that builds context and executes in one step.
 
    Options:
    - :call-tool-fn - Function (tool-name args-map) -> result for MCP tools
    - :mcp-tools - Vector of MCP tool names to inject
-   - :browser-tools - Vector of agent-browser tool names to inject
    - :code - Code string to execute
 
    Returns:
@@ -3142,10 +3127,9 @@
    - :result - Evaluation result
    - :error - Error if any
    - :final-answer - Extracted answer if FINAL_ANSWER found"
-  [{:keys [call-tool-fn mcp-tools browser-tools code]}]
+  [{:keys [call-tool-fn mcp-tools code]}]
   (let [ctx (build-sci-context {:call-tool-fn call-tool-fn
-                                :mcp-tools mcp-tools
-                                :browser-tools browser-tools})
+                                :mcp-tools mcp-tools})
         exec-result (sci-sandbox-execute-code ctx code)
         raw (when (string? (:raw-result exec-result))
               (:raw-result exec-result))
@@ -4229,7 +4213,7 @@
                    (:model node) (assoc :model (:model node))))
           (= :repl-researcher (:type node))
           (merge (select-keys node [:instruction :reads :writes :model :options :rlm
-                                    :mcp-tools :browser-tools :tool-contracts :tool-caller-fn
+                                    :mcp-tools :tool-contracts :tool-caller-fn
                                     :max-iterations :context :judges]))
           (= :parallel (:type node))
           (merge {:success-policy (or (:success-policy node) :all)
@@ -4883,7 +4867,6 @@
      :tool-contracts - Map of tool name to {:arguments Malli :result Malli};
        omitted schemas are advertised to Phase 1 as :untyped
      :tool-caller-fn - FQN of a consumer builder (fn [blackboard context] call-tool-fn)
-     :browser-tools - Vector of agent-browser tool names (e.g., [\"open\" \"snapshot\" \"click\"])
      :max-iterations - Max research iterations (default 10)
      :timeout-ms - Optional positive total Phase 1 + cumulative Phase 2 budget in ms
      :rlm - Enable RLM mode with BT primitives (default: false)
@@ -4893,10 +4876,6 @@
        tool's REAL argument keys; declared tools render those keys verbatim
        in the Phase-1 tool advertisement instead of the generic
        {\"arg\" \"value\"} example (undeclared tools keep the generic shape)
-
-   Browser tools are shell-based (no session management) and include:
-     open, snapshot, click, fill, type, press, scroll, wait,
-     get-text, get-url, get-title, back, forward, screenshot
 
    RLM model defaults:
      Node routing config applies to prime calls. :rlm may separately declare
@@ -4930,8 +4909,8 @@
            :reads (vec (or reads []))
            :writes (vec (or writes []))
            :mcp-tools (vec (or mcp-tools []))
-           :browser-tools (vec (or browser-tools []))
            :max-iterations (or max-iterations 10)}
+    (seq browser-tools) (assoc :browser-tools (vec browser-tools))
     (some? rlm) (assoc :rlm rlm)
     (some? timeout-ms) (assoc :timeout-ms timeout-ms)
     judges (assoc :judges (vec judges))
@@ -5332,7 +5311,6 @@
                    (seq (:mcp-tools node)) (assoc :mcp-tools (:mcp-tools node))
                    (:tool-contracts node) (assoc :tool-contracts (:tool-contracts node))
                    (:tool-caller-fn node) (assoc :tool-caller-fn (:tool-caller-fn node))
-                   (seq (:browser-tools node)) (assoc :browser-tools (:browser-tools node))
                    (:model node) (assoc :model (:model node))
                    (:options node) (assoc :options (:options node))
                    (:max-iterations node) (assoc :max-iterations (:max-iterations node))
@@ -5499,7 +5477,6 @@
                 :mcp-tools (:mcp-tools node)
                 :tool-contracts (:tool-contracts node)
                 :tool-caller-fn (:tool-caller-fn node)
-                :browser-tools (:browser-tools node)
                 :max-iterations (:max-iterations node)
                 :timeout-ms (:timeout-ms node)
                 :rlm (:rlm node)
@@ -7016,7 +6993,6 @@
       (assoc-in [(:node-id event) :mcp-tools] (:mcp-tools event))
       (assoc-in [(:node-id event) :tool-contracts] (:tool-contracts event))
       (assoc-in [(:node-id event) :tool-caller-fn] (:tool-caller-fn event))
-      (assoc-in [(:node-id event) :browser-tools] (:browser-tools event))
       (assoc-in [(:node-id event) :model] (:model event))
       (assoc-in [(:node-id event) :max-iterations] (:max-iterations event))
       (assoc-in [(:node-id event) :rlm] (:rlm event))
@@ -8997,7 +8973,7 @@
           children (or (:children snapshot-node) [])
           node-record (merge
                        (select-keys snapshot-node [:provider :fallback-models :fallback-policy
-                                                   :model-fallback-policy :rlm :browser-tools
+                                                   :model-fallback-policy :rlm
                                                    :tool-contracts :tool-caller-fn :judges])
                        {:id node-id
                        :type (:type snapshot-node)
@@ -13338,12 +13314,10 @@
 
 (defn build-code-generation-module
   "Build ORC LLM module for generating Clojure code."
-  [node blackboard-metadata history mcp-tools browser-tools]
+  [node blackboard-metadata history mcp-tools]
   (let [has-mcp? (seq mcp-tools)
-        has-browser? (seq browser-tools)
         has-namespaced? (some #(str/includes? % "/") mcp-tools)
-        mcp-tool-list (str/join ", " mcp-tools)
-        browser-tool-list (str/join ", " browser-tools)]
+        mcp-tool-list (str/join ", " mcp-tools)]
     {:inputs [{:name :task
                :spec :string
                :description "The research task to complete"}
@@ -13365,20 +13339,6 @@
                         "1. Write valid Clojure code that calls the available tools\n"
                         "2. Use println to log your progress and findings\n"
                         "3. When you have the final answer, output it as: (str \"FINAL_ANSWER: \" your-answer)\n"
-
-                        (when has-browser?
-                          (str "\n## BROWSER TOOLS (agent-browser)\n"
-                               "Available: " browser-tool-list "\n"
-                               "These control a real browser. Key functions:\n"
-                               "- (open \"https://url.com\") - Navigate to URL\n"
-                               "- (snapshot) - Get accessibility tree with @refs (e.g., @e1, @e2)\n"
-                               "- (click \"@e1\") - Click element by ref\n"
-                               "- (fill \"@e2\" \"text\") - Fill form field\n"
-                               "- (press \"Enter\") - Press key\n"
-                               "- (get-text \"@e1\") - Get element text\n"
-                               "- (get-title) - Get page title\n"
-                               "- (wait 2000) - Wait milliseconds\n\n"
-                               "Workflow: open -> snapshot -> interact using @refs -> snapshot to see result\n"))
 
                         (when has-mcp?
                           (str "\n## MCP TOOLS\n"

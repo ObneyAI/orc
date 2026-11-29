@@ -1799,14 +1799,13 @@
    - :parent-trace-id - UUID for event tracing
    - :call-tool-fn - Optional MCP tool function
    - :mcp-tools - Optional vector of MCP tool names
-   - :browser-tools - Optional vector of browser tool names
    - :sandbox-vars - Optional existing sandbox-vars atom (for persistence across iterations)
    - :usage-tracker - Optional atom for aggregating sub-LLM token usage
    - :recursive? - When true, enables R-2 drill-down primitives (tree-detail, etc.)
    - :event-store - Required when :recursive? true. Used by drill-down primitives.
    - :tenant-id - Optional; passed through to the event-store read"
   [{:keys [provider blackboard declared-writes optional-writes parent-trace-id
-           call-tool-fn mcp-tools browser-tools sandbox-vars usage-tracker
+           call-tool-fn mcp-tools sandbox-vars usage-tracker
            recursive? event-store tenant-id cache
            sheet-id tick-id command-registry reserve-llm-call!
            reserve-provider-call!
@@ -3113,7 +3112,6 @@
         start-time (long (campaign-now-ms-fn))
         max-iterations (or (:max-iterations node) 10)
         mcp-tools (or (:mcp-tools node) [])
-        browser-tools (or (:browser-tools node) [])
         declared-writes (:writes node)
         optional-writes (set (get-in node [:options :optional-writes]))
         rlm-config (let [rlm (:rlm node)] (if (map? rlm) rlm {}))
@@ -4009,7 +4007,6 @@
                              :optional-writes optional-writes
                              :call-tool-fn call-tool-fn
                              :mcp-tools mcp-tools
-                             :browser-tools browser-tools
                              :sandbox-vars iteration-sandbox-vars
                              :recursive? recursive-mode?
                              :event-store (:event-store context)
@@ -4729,7 +4726,6 @@
     (let [start-time (System/currentTimeMillis)
           max-iterations (or (:max-iterations node) 10)
         mcp-tools (or (:mcp-tools node) [])
-        browser-tools (or (:browser-tools node) [])
         call-tool-fn (-> (logic/phase1-call-tool-fn
                           (assoc context :call-tool-fn
                                  (logic/node-call-tool-fn node blackboard context)))
@@ -4737,8 +4733,7 @@
 
         sci-ctx (logic/build-sci-context
                  {:call-tool-fn call-tool-fn
-                  :mcp-tools mcp-tools
-                  :browser-tools browser-tools})
+                  :mcp-tools mcp-tools})
 
         bb-metadata (logic/build-blackboard-metadata node blackboard)
 
@@ -4769,8 +4764,8 @@
                                               bb-values)
                 module (logic/build-code-generation-module
                          (assoc node :instruction processed-instruction)
-                         bb-metadata history mcp-tools browser-tools)
-                all-tools (concat mcp-tools browser-tools)
+                         bb-metadata history mcp-tools)
+                all-tools mcp-tools
                 inputs {:task (logic/serialize-for-llm processed-instruction)
                         :context bb-metadata
                         :history (or (logic/build-iteration-history history) "None")
