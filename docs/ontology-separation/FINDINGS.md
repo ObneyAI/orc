@@ -574,3 +574,16 @@ Merged after slice 28's round 2: the lib suite passes (356 tests) and the ledger
    - No existing test relied on a family set up only in the managed graph.
 4. **18b merged** once no ORC agent was running against the library checkout. The ORC regression against it is running.
 
+## Slice 30b round 1: 19 failures, and the seam they show
+
+1. **The first version bypassed the classifier's injection seam.**
+   - It read walk-down children directly from the learning ontology, skipping the `:ontology :get-narrower-concepts` capability.
+   - The walk-down, cc23, rs2 and rs7 tests stub that capability. Their stubs stopped applying, and the reads threw on stub contexts that have no tenant.
+   - Two tests (rs3 birth, rs5 chain) force the family filter open and expect the minted family as a child. In the learning ontology a family hangs off its parent by `skos:broader`, not `instanceOf`.
+2. **Round 2 keeps the seam and changes its source.**
+   - The capability answers a tree class's narrower set from the learning ontology, in the managed URI form: observed trees by incoming `instanceOf`, plus families by incoming `skos:broader`.
+   - That is exactly what the managed graph's narrower set held.
+3. **The golden harness's `:ensure-narrower` seed op** wrote a managed-graph edge directly, which production never does.
+   - It now writes the edge the production way: the child's observed-tree description with `:parent-tree-id`, then the managed projection.
+   - The golden inputs and outputs are unchanged. With the new seed, all 24 golden assertions still pass on the pre-30b code. I changed the harness myself; it is the orchestrator's, and the goldens stay frozen.
+
