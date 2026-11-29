@@ -1253,3 +1253,19 @@
 (def instance-of-property
   "The relationship from a tree fingerprint to its tree class."
   learning-ontology/instance-of-property)
+
+(defn learning-description
+  "A target's description as the learning ontology holds it, shaped as today's fold
+   value: `{:current :claims :retired-claims :updated-at}` for a claim-backed target and
+   `{:current}` for a wholesale one. Nil when the ontology holds no such target."
+  [ctx granularity target-id]
+  (logic/learning-description ctx granularity target-id))
+
+(defn learning-replay!
+  "Write the state an ordered learning event log implies into the tenant's learning
+   ontology: each target's description and claims, live and retired, as today's fold
+   derives them. Events may use legacy or current names, and claims keep the identity they
+   were recorded with. Idempotent: replaying the same log again appends nothing. Appends
+   no ORC decision events. Returns `{:batches n}`, or the anomaly that stopped the replay."
+  [ctx events]
+  (commands/learning-replay! ctx events))

@@ -87,6 +87,21 @@ The claim fold is `add-claim`, `reinforce-claim`, `edit-claim`, `contradict-clai
 
    The target must therefore store the derived body itself (D2 already says so), and replay must write the body each claim decision derived, in event order.
 
+### How slice 27a settled the findings
+
+1. **Identity.** A claim node's URI is `claim:<claim-id>`, the identifier exactly as recorded. The same string is kept in the `:claim-id` attribute.
+2. **Retired status.** A retired claim keeps its pre-retirement `:status`, so behaviour is preserved. It adds `:retired? true`, the retirement record's own fields as `:retirement`, and `:retirement-position`. It keeps its single target relationship under its last kind.
+3. **Absent basis.** A nil evidence basis is stored verbatim.
+   - The library treats nil as no value, so its write-once rule lets nil become a value. That is the library's general rule.
+   - ORC's stricter rule (a basis declared nil at creation never changes) is enforced in ORC's own difference computation, which refuses any change to `:evidence-basis`.
+4. **Episode lists.** Stored verbatim. Order, duplicates and nils survive a write and a read on the in-memory and SQLite stores, the latter checked by reopening the store.
+5. **Timestamps.** Stored verbatim as the recorded strings.
+6. **Verdict corroborations.** Stored only when the fold has them.
+7. **Order.** `:position` holds the creation order within the target, and `:retirement-position` the retirement order.
+8. **Derived body.** The target stores the fold's `:current` verbatim in `:living-description`. `:claim-backed? true` marks a claim-backed target, and `:description-updated-at` holds the fold's `:updated-at` when present.
+
+**Replay is idempotent by resuming.** For each target it finds the last fold step whose value it already holds and applies only the steps after it, so a second or interrupted replay never writes an earlier state back.
+
 ## The legacy baseline
 
 `components/ontology-service/test/cc22b_legacy_baseline.edn` is not a claim set. It holds 86 rows of `{:granularity :target-id :body :expected-signature}`. Each `:body` is a legacy wholesale description body (node-type, tree-fingerprint, tree-class and node-instance targets) folded from a production event dump. Each `:expected-signature` is the byte-exact output of the pre-CC-22b parent-inference signature function for that body. It pins a different function, not an assembled body, so there is no `assemble-body` output in it to compare with.

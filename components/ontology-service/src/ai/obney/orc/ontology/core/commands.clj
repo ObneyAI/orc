@@ -974,3 +974,46 @@
           (and (= :cognitect.anomalies/conflict (category result))
                (= :present (logic/learning-ontology-state ctx))) created
           :else result)))))
+
+(defn learning-replay!
+  "Write the state an ordered learning event log implies into the tenant's learning
+   ontology: each target's description and claims, live and retired, as today's fold
+   derives them. Events are folded one at a time and each event's changes are one batch,
+   the difference between what the ontology holds and the fold's value, so a claim keeps
+   its recorded identity and a kind change replaces its relationship in one commit.
+   Idempotent: a target that already holds a state the log reaches resumes from there, so
+   replaying the same log again appends nothing. Appends no ORC decision events. Returns
+   `{:batches n}`, or the anomaly that stopped the replay."
+  [ctx events]
+  (let [category :cognitect.anomalies/category
+        ensured (learning-ontology! ctx)]
+    (if (category ensured)
+      ensured
+      (let [steps (logic/description-steps events)
+            targets (into #{} (mapcat (comp keys :targets)) steps)
+            stored (into {} (map (fn [[granularity target-id :as target]]
+                                   [target (logic/learning-description ctx granularity target-id)]))
+                         targets)
+            resume (logic/replay-resume-points steps stored)]
+        (loop [[{:keys [event-index targets]} & more] steps
+               batches 0]
+          (if (nil? event-index)
+            {:batches batches}
+            (let [operations (into []
+                                   (mapcat (fn [[[granularity target-id :as target] value]]
+                                             (when (> event-index (get resume target -1))
+                                               (logic/representation-operations
+                                                (logic/read-representation ctx granularity target-id)
+                                                granularity target-id value))))
+                                   targets)]
+              (if (empty? operations)
+                (recur more batches)
+                (let [prepared (grain/prepare ctx operations)
+                      result (if (category prepared)
+                               prepared
+                               (es/append (:event-store ctx) {:tenant-id (:tenant-id ctx)
+                                                              :events (vec (:command-result/events prepared))
+                                                              :cas (:command-result/cas prepared)}))]
+                  (if (category result)
+                    result
+                    (recur more (inc batches))))))))))))

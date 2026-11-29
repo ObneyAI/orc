@@ -10109,3 +10109,226 @@ per input candidate."))
           category found
           (nil? found) :absent
           :else :present)))
+
+(def ^:private claim-internal-attributes
+  "The claim attributes the representation adds to the fold's own fields."
+  [:position :retired? :retirement :retirement-position])
+
+(def ^:private claim-kinds-by-predicate
+  "The claim kind each claim relationship stands for."
+  (set/map-invert learning/claim-properties))
+
+(defn description-value
+  "The part of a fold node that the learning ontology represents: `:current`, and for a
+   claim-backed target `:claims`, `:retired-claims` and `:updated-at`. A wholesale
+   target has `:current` alone."
+  [node]
+  (select-keys node [:current :claims :retired-claims :updated-at]))
+
+(defn learning-claim-uri
+  "The identity of a claim node: `claim:` and the claim identifier exactly as recorded."
+  [claim-id]
+  (str "claim:" claim-id))
+
+(defn- claim-entry-description
+  "A claim node's description: its content, or its identifier when the content is blank."
+  [claim]
+  (let [content (:content claim)]
+    (if (and (string? content) (not (str/blank? content)))
+      content
+      (str (:claim-id claim)))))
+
+(defn- wanted-claim-entries
+  "The claim nodes a fold value calls for, live claims first in the fold's order, then
+   retired claims in retirement order, each without a position."
+  [value]
+  (into (mapv (fn [claim]
+                {:uri (learning-claim-uri (:claim-id claim))
+                 :kind (:kind claim)
+                 :description (claim-entry-description claim)
+                 :attributes (dissoc claim :kind)})
+              (:claims value))
+        (map-indexed (fn [i {:keys [claim] :as record}]
+                       {:uri (learning-claim-uri (:claim-id claim))
+                        :kind (:kind claim)
+                        :description (claim-entry-description claim)
+                        :attributes (assoc (dissoc claim :kind)
+                                           :retired? true
+                                           :retirement (dissoc record :claim)
+                                           :retirement-position i)}))
+        (:retired-claims value)))
+
+(defn- target-entry
+  "The target concept a fold value calls for."
+  [granularity target-id value]
+  {:uri (learning-target-uri granularity target-id)
+   :class (learning-target-class granularity)
+   :label (str target-id)
+   :description (str (name granularity) " " target-id)
+   :attributes (cond-> {:living-description (:current value)}
+                 (contains? value :claims) (assoc :claim-backed? true)
+                 (contains? value :updated-at) (assoc :description-updated-at (:updated-at value)))})
+
+(defn- with-positions
+  "Give each wanted claim its creation position: the one it already has, or the next
+   free one, in the order given."
+  [wanted existing]
+  (let [known (into {} (keep (fn [e] (when-let [p (get-in e [:attributes :position])] [(:uri e) p]))) existing)]
+    (first (reduce (fn [[out next-position] entry]
+                     (if-let [p (get known (:uri entry))]
+                       [(conj out (assoc-in entry [:attributes :position] p)) next-position]
+                       [(conj out (assoc-in entry [:attributes :position] next-position)) (inc next-position)]))
+                   [[] (inc (reduce max -1 (vals known)))]
+                   wanted))))
+
+(defn description->representation
+  "The learning-ontology representation of one target's fold value, as the target
+   concept and its claim nodes in the order they are created. A fold value is
+   `{:current}` for a wholesale target and `{:current :claims :retired-claims
+   :updated-at}` for a claim-backed one."
+  [granularity target-id value]
+  {:target (target-entry granularity target-id value)
+   :claims (with-positions (wanted-claim-entries value) nil)})
+
+(defn- entry->claim
+  "A claim entry's fold claim: its attributes without the representation's own, and its kind."
+  [{:keys [kind attributes]}]
+  (assoc (apply dissoc attributes claim-internal-attributes) :kind kind))
+
+(defn representation->description
+  "The fold value a representation stands for: live claims by creation position,
+   retired claims by retirement position."
+  [{:keys [target claims]}]
+  (let [attributes (:attributes target)
+        retired? #(get-in % [:attributes :retired?])
+        live (sort-by #(get-in % [:attributes :position]) (remove retired? claims))
+        retired (sort-by #(get-in % [:attributes :retirement-position]) (filter retired? claims))]
+    (cond-> {:current (:living-description attributes)}
+      (:claim-backed? attributes)
+      (assoc :claims (mapv entry->claim live)
+             :retired-claims (mapv #(assoc (get-in % [:attributes :retirement]) :claim (entry->claim %)) retired))
+
+      (contains? attributes :description-updated-at)
+      (assoc :updated-at (:description-updated-at attributes)))))
+
+(defn read-representation
+  "A target's stored representation, read through the library's public reads: the target
+   concept and, through the general claim relationship, every claim node of every kind.
+   Nil when the target has no concept. Each entry also carries the library identifiers
+   (`:concept-id`, and `:relationship-id` for a claim) that operations name."
+  [ctx granularity target-id]
+  (let [oid learning/learning-ontology-id
+        uri (learning-target-uri granularity target-id)
+        concept (ontology-lib/get-concept-by-uri ctx oid uri)]
+    (when (and (map? concept) (not (:cognitect.anomalies/category concept)))
+      {:target {:uri uri
+                :concept-id (:concept-id concept)
+                :attributes (:attributes concept)}
+       :claims (into []
+                     (keep (fn [relationship]
+                             (let [claim (ontology-lib/get-concept-by-uri ctx oid (:target-uri relationship))]
+                               (when (map? claim)
+                                 {:uri (:uri claim)
+                                  :kind (get claim-kinds-by-predicate (:predicate relationship))
+                                  :description (:description claim)
+                                  :attributes (:attributes claim)
+                                  :concept-id (:concept-id claim)
+                                  :relationship-id (:relationship-id relationship)}))))
+                     (ontology-lib/get-relationships ctx oid {:property learning/description-claim-property
+                                                              :concept uri}))})))
+
+(defn learning-description
+  "A target's description as the learning ontology holds it, shaped as today's fold
+   value: `{:current :claims :retired-claims :updated-at}` for a claim-backed target and
+   `{:current}` for a wholesale one. Nil when the ontology holds no such target."
+  [ctx granularity target-id]
+  (some-> (read-representation ctx granularity target-id) representation->description))
+
+(defn- claim-operations
+  "The operations that bring one stored claim node to the wanted one, or that create it."
+  [oid target-uri stored wanted]
+  (let [create-link (fn [kind]
+                      [:create-relationship {:source-ontology-id oid :source-uri target-uri
+                                             :target-ontology-id oid :target-uri (:uri wanted)
+                                             :predicate (claim-property kind)}])]
+    (if (nil? stored)
+      [[:create-concept {:ontology-id oid :uri (:uri wanted) :label (str (get-in wanted [:attributes :claim-id]))
+                         :description (:description wanted) :entity-type learning/learning-claim-class
+                         :attributes (:attributes wanted)}]
+       (create-link (:kind wanted))]
+      (do
+        (when (not= (get (:attributes stored) :evidence-basis ::absent)
+                    (get (:attributes wanted) :evidence-basis ::absent))
+          (throw (ex-info "A claim's evidence basis is write-once"
+                          {:claim (:uri wanted)
+                           :stored (get-in stored [:attributes :evidence-basis])
+                           :wanted (get-in wanted [:attributes :evidence-basis])})))
+        (let [changes (cond-> {}
+                        (not= (:attributes stored) (:attributes wanted)) (assoc :attributes (:attributes wanted))
+                        (not= (:description stored) (:description wanted)) (assoc :description (:description wanted)))]
+          (cond-> []
+            (seq changes)
+            (conj [:update-concept {:ontology-id oid :concept-id (:concept-id stored) :changes changes}])
+
+            (not= (:kind stored) (:kind wanted))
+            (into [[:retract-relationship {:ontology-id oid :relationship-id (:relationship-id stored)}]
+                   (create-link (:kind wanted))])))))))
+
+(defn representation-operations
+  "The library operations that turn a target's stored representation (`stored`, from
+   `read-representation`, nil when absent) into the representation of the fold value
+   `value`: create or update the target, create new claims with their relationship,
+   update changed attributes, replace a relationship whose kind changed. Equal values
+   give no operations. A new claim's position follows the stored ones. A claim whose
+   evidence basis would change is an error, since the basis is write-once."
+  [stored granularity target-id value]
+  (let [oid learning/learning-ontology-id
+        target (target-entry granularity target-id value)
+        wanted (with-positions (wanted-claim-entries value) (:claims stored))
+        stored-by-uri (into {} (map (juxt :uri identity)) (:claims stored))]
+    (into (cond
+            (nil? stored)
+            [[:create-concept {:ontology-id oid :uri (:uri target) :label (:label target)
+                               :description (:description target) :entity-type (:class target)
+                               :attributes (:attributes target)}]]
+
+            (not= (get-in stored [:target :attributes]) (:attributes target))
+            [[:update-concept {:ontology-id oid :concept-id (get-in stored [:target :concept-id])
+                               :changes {:attributes (:attributes target)}}]]
+
+            :else [])
+          (mapcat #(claim-operations oid (:uri target) (get stored-by-uri (:uri %)) %))
+          wanted)))
+
+(defn description-steps
+  "Fold an ordered event log with today's description fold, one event at a time. Returns
+   one step per event that changed a target: `{:event-index i :targets {[granularity
+   target-id] value}}`, where `value` is the target's fold value after that event. Events
+   the description read model does not subscribe to are skipped."
+  [events]
+  (let [subscribed (set/union description-events claim-events)]
+    (first
+     (reduce (fn [[steps state] [i event]]
+               (let [after (descriptions* state event)
+                     changed (into {}
+                                   (for [[granularity by-id] after
+                                         [target-id node] by-id
+                                         :let [value (description-value node)]
+                                         :when (not= value (description-value (get-in state [granularity target-id])))]
+                                     [[granularity target-id] value]))]
+                 [(cond-> steps (seq changed) (conj {:event-index i :targets changed})) after]))
+             [[] {}]
+             (keep-indexed (fn [i event] (when (contains? subscribed (:event/type event)) [i event])) events)))))
+
+(defn replay-resume-points
+  "For each target in `steps`, the index of the last event whose fold value the target's
+   stored description already equals, or -1 when it equals none. `stored` maps a target
+   to its stored description. Replay applies only the steps after the resume point."
+  [steps stored]
+  (reduce (fn [points {:keys [event-index targets]}]
+            (reduce-kv (fn [points target value]
+                         (cond-> (update points target (fnil identity -1))
+                           (= value (get stored target)) (assoc target event-index)))
+                       points targets))
+          {}
+          steps))
