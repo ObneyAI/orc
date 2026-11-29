@@ -1302,6 +1302,12 @@
    passages): what the retired description index ran with."
   logic/description-model-settings)
 
+(def domain-penalty-model-settings
+  "The settings of the late-interaction model behind the domain penalty (464 query rows,
+   documents kept whole): what the retired colbert-service penalty rerank ran with. A host
+   builds the model with them and puts it in the context as `:domain-penalty-model`."
+  logic/domain-penalty-model-settings)
+
 (def description-index-definition
   "The definition of the description index for a late-interaction model: the `:summary` of the
    Living Description of every learning target. A host puts it in `:ontology/indexes` under

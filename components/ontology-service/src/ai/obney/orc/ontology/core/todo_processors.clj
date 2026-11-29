@@ -907,7 +907,8 @@
           signature (:query (logic/bounded-inference-query
                               body
                               (claims-for-inference context target-type target-id)
-                              {:target-id target-id}))
+                              {:target-id target-id
+                               :query-fits? (logic/query-fits-fn context)}))
           result (try
                    (classify-behaviors context
                                        {:task-signature signature
@@ -960,7 +961,8 @@
           signature (:query (logic/bounded-inference-query
                               body
                               (claims-for-inference context target-type target-id)
-                              {:target-id target-id}))
+                              {:target-id target-id
+                               :query-fits? (logic/query-fits-fn context)}))
           result (try
                    (classify-task context
                                   {:task-signature signature

@@ -27,7 +27,8 @@
   (parity/fresh-ctx (cond-> {:ontology/store-id (or store-id (parity/id 2))
                              :ontology/index-store (index-store/directory-index-store (or root (temp-root)))
                              :ontology/indexes {ontology/description-index-id
-                                                (ontology/description-index-definition (description-model))}}
+                                                (ontology/description-index-definition (description-model))}
+                             :domain-penalty-model (colbert/model @encoder ontology/domain-penalty-model-settings)}
                       tenant-id (assoc :tenant-id tenant-id))))
 
 (defmacro ^:private with-ctx [[sym ctx-form] & body]

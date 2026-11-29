@@ -3,6 +3,7 @@
   (:require [ai.obney.orc.ontology.core.learning-ontology :as learning]
             [ai.obney.orc.orc-service.interface :as names]
             [ai.obney.ontology.interface :as ontology-lib]
+            [ai.obney.ontology.late-interaction :as li]
             [ai.obney.ontology.core.graph :as graph]
             [ai.obney.ontology.core.entity-resolver :as entity-resolver]
             [ai.obney.grain.time.interface :as time]
@@ -5690,46 +5691,116 @@ per input candidate."))
      :cos-good-sans-content  (:cos-good sans-content)
      :positive-signal applied}))
 
-(defn- resolve-colbert-fns
-  "Lazily resolve the colbert interface fns the :colbert backend needs.
-   Returns {:rerank <var> :normalize <var> :ceiling <var>} when the colbert
-   component is on the classpath, nil otherwise. Resolving VARS (not fn values)
-   preserves with-redefs / re-def semantics — a var call derefs at invocation
-   time, exactly like the previous static `colbert/rerank` call.
+(def domain-penalty-model-settings
+  "The settings of the late-interaction model behind the domain penalty, the ones the retired
+   colbert-service penalty rerank ran with: 464 query rows (the configured default of
+   colbert-service's `default-maximum-query-tokens`) and documents kept WHOLE (no passage
+   split, cut at the document length). A host passes them to
+   `ai.obney.ontology.colbert/model` and puts the model in the context as
+   `:domain-penalty-model`."
+  {:maximum-query-tokens 464 :split? false})
 
-   CC-27: `:ceiling` is CC-25's `results-maxsim-ceiling` — the ceiling of the
-   encoding that produced a result collection, read off its truncation-report
-   metadata. The :linear/:sigmoid scorer paths normalize against IT when
-   `:colbert-norm {:max-score nil}` is configured (the process default is only
-   its own loud, no-identity fallback)."
-  []
-  (let [rerank    (integrations/capability :colbert :rerank)
-        normalize (integrations/capability :colbert :normalize-colbert-score)
-        ceiling   (integrations/capability :colbert :results-maxsim-ceiling)]
-    (when (and rerank normalize ceiling)
-      {:rerank rerank :normalize normalize :ceiling ceiling})))
+(defn penalty-model-rerank
+  "Rerank `documents` against `query` in memory through the context's `:domain-penalty-model`,
+   a late-interaction model: the query is encoded once, the documents in one call, and each
+   document is scored by the library's exact MaxSim over its passages. The result is what the
+   retired colbert-service `rerank` returned: `[{:content doc :score s :rank i}]`, sorted by
+   score descending (ties keep the documents' order), the top `k` (default all), `:rank`
+   1-based. The collection carries `:query-truncation` as metadata: the encoding's
+   `:maximum-query-tokens` (its query rows, the ceiling of every score) and, when the
+   encoding reports one, the rest of its truncation report."
+  [ctx {:keys [query documents k]}]
+  (let [model (:domain-penalty-model ctx)
+        k (or k (count documents))
+        q (li/encode-query model query)
+        passages (li/encode-documents model (vec documents))]
+    (with-meta
+      (->> (map (fn [doc ps] {:content doc :score (li/score q ps)}) documents passages)
+           (sort-by :score >)
+           (take k)
+           (map-indexed (fn [i result] (assoc result :rank (inc i))))
+           vec)
+      {:query-truncation (merge (:truncation q)
+                                {:maximum-query-tokens (count (:rows q))})})))
+
+(defn- maxsim-ceiling
+  "The MaxSim ceiling when no encoding identity exists: the penalty model's configured query
+   rows."
+  ^double []
+  (double (:maximum-query-tokens domain-penalty-model-settings)))
+
+(defn results-maxsim-ceiling
+  "The MaxSim ceiling OF THE ENCODING THAT PRODUCED `results`: the `:maximum-query-tokens` of
+   the collection's `:query-truncation` metadata, the row count of that very encoding. Falls
+   back to the configured default (`domain-penalty-model-settings`) when the collection carries
+   no report, and the fallback is logged, never silent. A double, as colbert-service's was."
+  ^double [results]
+  (if-let [limit (get-in (meta results) [:query-truncation :maximum-query-tokens])]
+    (double limit)
+    (let [fallback (maxsim-ceiling)]
+      (u/log :ai.obney.orc.ontology.core.domain-penalty/maxsim-ceiling-from-process-default
+             :reason :no-truncation-report-on-results
+             :result-count (count results)
+             :process-default-ceiling fallback)
+      fallback)))
+
+(defn normalize-colbert-score
+  "Normalize a raw MaxSim score to the 0-1 range.
+     :max-score - the ceiling (default: the penalty model's configured query rows; an explicit
+                  nil also falls back to it, and the fallback is logged, because callers
+                  holding an encoding identity pass that encoding's own ceiling via
+                  `results-maxsim-ceiling`)
+     :method    - :linear (default; clamp score/ceiling) or :sigmoid"
+  [score & {:keys [max-score method] :or {method :linear}}]
+  (let [max-score (double (or max-score
+                              (let [fallback (maxsim-ceiling)]
+                                (u/log :ai.obney.orc.ontology.core.domain-penalty/normalize-score-process-default-fallback
+                                       :score (double score)
+                                       :process-default-ceiling fallback)
+                                fallback)))]
+    (case method
+      :linear
+      (min 1.0 (max 0.0 (/ (double score) max-score)))
+
+      :sigmoid
+      (let [x (- (/ (double score) max-score) 0.5)]
+        (/ 1.0 (+ 1.0 (Math/exp (* -10.0 x)))))
+
+      (min 1.0 (max 0.0 (/ (double score) max-score))))))
+
+(defn- resolve-colbert-fns
+  "The scoring fns the :colbert backend needs, for a context. Returns
+   {:rerank <var> :normalize <var> :ceiling <var>} when the context holds a
+   `:domain-penalty-model`, nil otherwise. Resolving VARS (not fn values) preserves
+   with-redefs semantics.
+
+   CC-27: `:ceiling` is `results-maxsim-ceiling` — the ceiling of the encoding that produced a
+   result collection, read off its truncation-report metadata. The :linear/:sigmoid scorer
+   paths normalize against IT when `:colbert-norm {:max-score nil}` is configured."
+  [ctx]
+  (when (some? (:domain-penalty-model ctx))
+    {:rerank #'penalty-model-rerank
+     :normalize #'normalize-colbert-score
+     :ceiling #'results-maxsim-ceiling}))
 
 (def ^:dynamic *colbert-resolver*
-  "The INJECTABLE resolver seam (defaults to the registered ColBERT provider).
-   A fn of no args returning {:rerank <ifn> :normalize <ifn>} or nil when the
-   colbert component is absent. Tests bind this to (constantly nil) to
-   simulate 'colbert not on the classpath', or to a fake-returning resolver
-   to drive the present path deterministically."
+  "The INJECTABLE resolver seam. A fn of the context returning
+   {:rerank <ifn> :normalize <ifn> :ceiling <ifn>}, or nil when the context has no
+   `:domain-penalty-model`. Tests bind this to (constantly nil) to simulate the model's absence,
+   or to a fake-returning resolver to drive the present path deterministically."
   resolve-colbert-fns)
 
 (defn- colbert-unavailable-ex
-  "The precise, loud-at-the-source error for 'colbert explicitly requested but
-   not on the classpath'."
+  "The precise, loud-at-the-source error for 'colbert explicitly requested but the context has
+   no domain-penalty model'."
   []
   (ex-info
-   (str "Domain-penalty scorer :colbert was requested, but the colbert component "
-        "(ai.obney.orc.colbert.interface) is not on the classpath. The shipped "
-        "orc-ontology project deliberately excludes colbert (and its Python-venv "
-        "bridge) so ontology runs venv-free. Either add the orc-colbert package "
-        "to your classpath, or configure {:scorer :embedding} (the embed+cosine "
-        "backend) in :domain-penalty-config.")
+   (str "Domain-penalty scorer :colbert was requested, but the context has no "
+        ":domain-penalty-model (a late-interaction model, such as the ColBERT companion's, "
+        "that the host puts in the context). Either supply one, or configure "
+        "{:scorer :embedding} (the embed+cosine backend) in :domain-penalty-config.")
    {:error :colbert-unavailable
-    :missing-component 'ai.obney.orc.colbert.interface
+    :missing-context-key :domain-penalty-model
     :requested-scorer :colbert
     :alternative {:scorer :embedding}}))
 
@@ -5767,14 +5838,14 @@ per input candidate."))
                                   substitution (graceful degradation, matching
                                   every other ontology->colbert touchpoint)."
   [ctx config colbert-ctor embedding-ctor]
-  (if (*colbert-resolver*)
+  (if (*colbert-resolver* ctx)
     (colbert-ctor)
     (if (scorer-explicit? ctx config)
       (throw (colbert-unavailable-ex))
       (do (u/log :ai.obney.orc.ontology.core.domain-penalty/colbert-unavailable-fallback
                   :requested-scorer :colbert
                   :selected-scorer :embedding
-                  :reason "colbert component not on the classpath; default config degrades to the :embedding backend")
+                  :reason "context has no :domain-penalty-model; default config degrades to the :embedding backend")
           (embedding-ctor)))))
 
 ;; --- Embedding ---
@@ -5973,7 +6044,7 @@ per input candidate."))
    :max-score flows to norm-fn as-is, exactly as before CC-27 (injected
    norm-fn stubs own their ceiling semantics)."
   ([ctx config]
-   (let [{:keys [rerank normalize ceiling]} (or (*colbert-resolver*)
+   (let [{:keys [rerank normalize ceiling]} (or (*colbert-resolver* ctx)
                                                 (throw (colbert-unavailable-ex)))]
      (colbert-scorer ctx config
                      (fn [opts] (rerank ctx opts))
@@ -6098,7 +6169,7 @@ per input candidate."))
    colbert-unavailable ex-info when the component is absent (make-scorer /
    make-batch-scorer own the default-config graceful degradation)."
   ([ctx config]
-   (let [{:keys [rerank normalize ceiling]} (or (*colbert-resolver*)
+   (let [{:keys [rerank normalize ceiling]} (or (*colbert-resolver* ctx)
                                                 (throw (colbert-unavailable-ex)))]
      (batch-colbert-scorer ctx config
                            (fn [opts] (rerank ctx opts))
@@ -7572,20 +7643,17 @@ per input candidate."))
                        (section "Avoid when" (contents :guard))])]
     (str "TREE SUMMARY:\n" (str/join " " parts))))
 
-(defn- query-fits-fn
-  "A predicate `(fits? query-string)` — true when the string fits the
-   CONFIGURED encoder query budget (`maximum_query_tokens` minus the query
-   special tokens), measured by the REAL tokenizer via the colbert
-   interface's `query-truncation` (tokenizer-only, the same resolution order
-   production searches use — never a hardcoded budget, never chars/4).
+(defn query-fits-fn
+  "A predicate `(fits? query-string)` — true when the string fits the encoder's query budget
+   (the configured query rows minus the query special tokens), measured by the host's own
+   tokenizer: the context's `:description-query-truncation`, a function of a text returning the
+   late-interaction companion's truncation report (`:truncated?` among its keys).
 
-   Resolved lazily: ontology ships without a ColBERT dependency. nil when
-   colbert is not on the classpath — there is then no ColBERT query budget
-   to enforce (classification runs on graph + DJL-embedding signals) and the
-   caller LOUDLY reports the unbounded render."
-  []
-  (when-let [qt (integrations/capability :colbert :query-truncation)]
-    (fn [q] (not (:query-truncated? (qt {} {:query q}))))))
+   nil when the context holds none — there is then no query budget to enforce (classification
+   runs on graph + embedding signals) and the caller LOUDLY reports the unbounded render."
+  [ctx]
+  (when-let [report (:description-query-truncation ctx)]
+    (fn [q] (not (:truncated? (report q))))))
 
 (defn bounded-inference-query
   "CC-22b (contract ParentInferenceQuery): render a target's parent-inference
@@ -7603,17 +7671,20 @@ per input candidate."))
 
    Returns {:query :rendered-claim-ids :excluded-claim-ids :claim-backed?}.
 
+   The budget predicate arrives as the `:query-fits?` option (the callers pass
+   `(query-fits-fn context)`); with none, the render is unbounded and that is reported loudly.
+
    Public: the production callers are the consolidator's two hydration
    inference calls; tests exercise this seam with the banked real fixtures."
   ([body claims] (bounded-inference-query body claims nil))
-  ([body claims {:keys [target-id]}]
+  ([body claims {:keys [target-id query-fits?]}]
    (if (empty? claims)
      {:query (build-parent-inference-signature body)
       :rendered-claim-ids []
       :excluded-claim-ids []
       :claim-backed? false}
      (let [ranked (vec (consolidator-by-earned-support claims))
-           fits? (query-fits-fn)
+           fits? query-fits?
            kept-n (if fits?
                     (try
                       (loop [n 1]
