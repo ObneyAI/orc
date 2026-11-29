@@ -321,4 +321,13 @@ Recorded in `prototypes/P-A-merged-guard.md`. One Grain compare-and-set expresse
    - When the lexical and graph signals both reach a concept, it was fused as two items: graph items carry the qualified identity and lexical items did not.
    - My frozen characterization fixture had no overlap between the two signals, so it missed this.
    - Round 2 fixes it, and the probe must show identical old and new rankings.
+3. **Merged after round 2.**
+   - Root cause confirmed: candidates from the lexical and embedding signals lacked the qualified identity that graph candidates carried. `search` now gives every candidate the same identity before fusion.
+   - The random-graph comparison of old and new default search is identical across 40 searches.
+   - All 6 of my mutants were killed: ignoring `:signals`, silently dropping an unservable signal, swallowing a failure, a different fusion constant, ignoring weights, and a graph signal limited to concept fields.
+   - The lib branch runs 326 tests with 0 failures.
+4. **Accepted judgement calls:**
+   - an empty `:signals` set is rejected
+   - graph candidates are limited to concepts of the searched ontology before fusion (before, a cross-ontology parent could take a rank slot and then be dropped)
+   - a request's `:ontology-id` is accepted and ignored, as the boundary tests require
 
