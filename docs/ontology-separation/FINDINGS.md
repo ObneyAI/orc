@@ -732,3 +732,27 @@ Merged after slice 28's round 2: the lib suite passes (356 tests) and the ledger
      - The RR-24 replay test keeps its replay assertions.
      - The rs5 document-collection test now reads what the description index holds.
 6. **Follow-ups.** Docs are listed in slice 37. The dead rs7 metric and the bench's missing index context are listed in slice 36. orc-sessions still calls `bootstrap-reindex!`; it pins an older ORC, and its migration is slice 39.
+
+## Slice 31d (the family search on full descriptions), merged
+
+1. **The question, from the user:** do descriptions help the system find the fitting family in different situations? Before this slice the merge judge's meaning signal matched only each family's birth description, embedded with MiniLM.
+2. **Measured first** (`prototypes/31d-family-search-measurement.md`):
+   - **Convergence corpus** (8 domains, 48 queries): today's search ranked the right family first 45 times. ColBERT, on the birth description or the full one, ranked it first all 48 times.
+   - **Traffic corpus** (40 domains with near neighbours, 708 queries):
+
+     | Search | Top-1 (with reasoning at birth) | Top-1 (without reasoning at birth) | Worst rank (with reasoning) | Worst rank (without reasoning) |
+     |---|---|---|---|---|
+     | Today (MiniLM, birth description) | 91.8% | 90.3% | 19 | 31 |
+     | Proposed (ColBERT, full description) | 97.9% | 97.3% | 6 | 3 |
+
+     Without reasoning at birth, the proposal put every right family in the top 3.
+   - **Where the gain comes from.** ColBERT carries most of it. The learned text adds more on top, most when the birth description is thin. MiniLM cannot use the learned text at all.
+3. **The change.**
+   - The family index is a late-interaction index over `[:description [:attributes :living-description :summary]]` of `learning:DomainFamily`, on the description model. The meaning signal is `:late-interaction`, with the 0.0 floor kept. Fusion, bounds and the proposed-family rule are unchanged.
+   - orc-dev no longer loads MiniLM, and the embed-djl dependency is gone from ORC.
+   - The spec's `DomainFamilyDescribesItselfFromBirth` is tended to the full description.
+4. **Live QA, with real ColBERT in a running orc-dev.** A reconciliation situation first found a bakery family, whose birth text mentions "mismatches". After one reconciliation task landed on the ledger family, it found the ledger family first.
+5. **Inspection.**
+   - The gate matches the baseline exactly. The goldens are unchanged: the fused record's `:embedding` key is ORC's own label for its meaning list, and the word-count fake ranks the golden families as before.
+   - All 4 mutants were killed: the learned field dropped, the signal back to embedding, the floor removed, and the fused weights changed.
+6. **Process.** The agent re-pointed four tests, keeping their assertions, and said it did not watch red-to-green.
