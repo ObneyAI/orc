@@ -195,3 +195,16 @@ Recorded in `prototypes/P-A-merged-guard.md`. One Grain compare-and-set expresse
 5. **Split into 08a and 08b.** 08a covers declarations, domain and range, functional, inverse-functional and disjointness. 08b covers exactly-once restrictions, which need checks after the whole append and interact with delete, merge and retract. 08b's red tests are committed and its handoff waits for 08a.
 6. **Concurrency gaps the tests expose.** Two writes that each add one value of a functional property read the same subject but change different relationships. Slice 06's footprint therefore lets both commit, so 08a adds a counted-relationship footprint. The same holds for an exactly-once restriction and a concurrent change of class.
 
+## From lib slice 08a (declared classes and properties)
+
+1. **Merged into the lib branch after two rounds.**
+   - Suite: 248 tests. The only errors are the 5 red tests reserved for 08b. Ledger and lint pass.
+   - 11 of my 11 mutants were killed, along with the agent's own 15.
+   - Replay into a fresh store keeps declarations and rules.
+2. **Round 1 checked stored relationships only.** The lib stores a symmetric relationship in the direction it was written, so a functional symmetric property accepted a–b and then c–a. A reader then saw two values.
+   - The spec now says rules cover every relationship a read shows, including symmetric and inverse views. Round 2 checks and footprints over views.
+3. **`create-ontology!` accepted the new policy keys unchecked.** Initial policies now follow the registration rules; a new ontology has no classes, so a domain or range there is rejected.
+4. **A concept's class falls back to its scope, then "Concept".** That is the lib's existing notion of entity type, and imports already store the scope that way. It is documented on `declare-class!`.
+5. **TDD discipline slipped again.** The agent wrote several tests' worth of code in one pass in both rounds, and compensated with a mutation sweep. The 08b brief makes one-at-a-time explicit.
+6. **The projection generation rose to 2,** because policies and declarations change reducer output.
+
