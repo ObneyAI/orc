@@ -385,3 +385,17 @@ Merged after slice 27b.
 1. **Carried keys stay in the stored body.** "Carried keys are derived from edges" needs the target-to-target relationships (broader, composes-into) that slice 30 writes. Until then, readers return the body as stored, carried keys included, which matches today exactly.
 2. **Read cost to bound in slice 13.** `learning-description` reads a target through the lib's selection path, which loads the connected graph state. Projection caching makes that incremental where the context has a persistent cache, as ORC production does. Slice 13 should still give claim reads scoped cost.
 
+## Lib slice 17 (the `embed-djl` companion), merged
+
+1. **Layout.** The companion lives at `companions/embed-djl`, with its own `deps.edn` (the core by `:local/root "../.."`, DJL 0.31.1). Its tests run with `cognitect.test-runner`, so nothing reaches into the core's test directory. Lint, the obligation checker and `verify-tests.sh` now cover `companions/*`.
+2. **E12 holds for this companion:** the core's `clojure -Spath` resolves no DJL, PyTorch or ONNX, and a test pins it.
+3. **What was ported, and what deliberately was not.** From ORC's embedder: batched `.batchPredict` in chunks of 64 and the 8000-character cap. Not ported:
+   - the per-text fallback after a batch failure
+   - `nil` vectors on error
+   - the global model cache
+
+   A failure is a single fault naming the model.
+4. **Inspection.** All 11 of my mutants were killed. Closing that never releases the model survived the first round; I added `closing-releases-the-model`. My new test also caught a load fault being wrapped twice, which round 2 fixed.
+5. **A failed load is remembered by that embedder instance,** so later calls rethrow the same fault. A host retries by making a new embedder. This matches "no retry, no substitute".
+6. **The agent reported honestly** that it wrote the whole implementation in one pass, not test by test, and did not mutation-check its own extra tests. My mutants did that check.
+
