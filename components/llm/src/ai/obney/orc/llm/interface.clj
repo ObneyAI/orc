@@ -11,3 +11,4 @@
 
 (def preflight-provider! core/preflight-provider!)
 (def transport-timeout? core/transport-timeout?)
+(def close-reply-maps core/close-reply-maps)

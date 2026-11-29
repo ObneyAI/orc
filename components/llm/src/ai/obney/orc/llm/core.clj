@@ -137,6 +137,20 @@
             [(:key-schema d) (nullable-optionals (:value-schema d))]))
     form))
 
+(defn close-reply-maps
+  "A reply-contract schema with every `:map` closed, at any depth: a reply
+   map means exactly its declared keys whether or not the author wrote
+   `{:closed true}`. Every other schema property is preserved. Accepts a
+   schema form or a Malli schema object and returns a schema form."
+  [schema]
+  (m/form
+   (m/walk (m/schema schema)
+           (m/schema-walker
+            (fn [s] (if (= :map (m/type s)) (m/-update-properties s assoc :closed true) s))))))
+
+(defn- close-field-spec [field]
+  (cond-> field (some? (:spec field)) (update :spec close-reply-maps)))
+
 (defn- wire-output
   "A flattened top-level output field, as it will be offered to the
    provider: an :optional field's own spec admits `null` too (unless it
@@ -555,14 +569,16 @@
 (defn- validate-outputs [fields outputs]
   (reduce
    (fn [decoded {:keys [name spec optional] :as field}]
-     (when (and (not optional) (not (contains? decoded name)))
-       (throw (ex-info (str "Missing required output field " name)
-                       {:field name :missing? true})))
-     (if (and spec (contains? decoded name))
-       (let [value (decode-provider-value spec (get decoded name))]
-         (sio/validate-field field value)
-         (assoc decoded name value))
-       decoded))
+     (let [field (close-field-spec field)
+           spec (:spec field)]
+       (when (and (not optional) (not (contains? decoded name)))
+         (throw (ex-info (str "Missing required output field " name)
+                         {:field name :missing? true})))
+       (if (and spec (contains? decoded name))
+         (let [value (decode-provider-value spec (get decoded name))]
+           (sio/validate-field field value)
+           (assoc decoded name value))
+         decoded)))
    outputs
    fields))
 
@@ -771,7 +787,7 @@
                               (let [description (:orc/strict-description field)]
                                 (cond-> (dissoc field :description :orc/strict-description)
                                   (some? description) (assoc :description description)))
-                              field)) fields))))
+                              field)) (mapv close-field-spec fields)))))
           (:orc/output-groups spec))
          (catch Exception error
            (throw (structured-failure
