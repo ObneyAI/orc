@@ -160,8 +160,10 @@
      :mint-domain-child         the real CV mint command: creates the parent and
                                 child tree-class concepts, the skos:broader edge
                                 and the birth embedding
-     :ensure-narrower           a shape-class hierarchy edge, child skos:broader
-                                parent, both plain (system-static, label = id)
+     :ensure-narrower           a shape-class hierarchy edge, written as production
+                                writes it: the child's observed-tree description with
+                                :parent-tree-id, projected to the plain managed
+                                concepts and skos:broader edge (label = id)
      :record-tree-class-description  a consolidated tree-class description
      :record-behavioral-seed    a behavioural seed with composes-into edges to
                                 shell tree-classes, driven as
@@ -191,9 +193,20 @@
                     :source-node-id (id 9103)})
 
     :ensure-narrower
-    (let [parent (logic/ensure-concept! ctx :tree-class (:parent seed))
-          child (logic/ensure-concept! ctx :tree-class (:child seed))]
-      (logic/ensure-edge! ctx child parent "skos:broader"))
+    (do (dispatch! ctx {:command/name :ontology/record-tree-description
+                        :target-id (:child seed)
+                        :body {:capabilities [] :strengths [] :weaknesses []
+                               :representative-uses [] :avoid-when []
+                               :summary (str "observed tree " (:child seed))
+                               :version 1 :consolidated-from-event-count 1
+                               :parent-tree-id (:parent seed)}})
+        (let [handler #'logic/on-tree-description-updated-project-concept]
+          (doseq [e (into [] (es/read (:event-store ctx)
+                                      {:tenant-id (:tenant-id ctx)
+                                       :types #{:ontology/tree-description-updated
+                                                :living-description/tree-description-updated}}))
+                  :when (= (:child seed) (:target-id e))]
+            (handler (assoc ctx :event e)))))
 
     :record-tree-class-description
     (dispatch! ctx {:command/name :ontology/record-tree-class-description
