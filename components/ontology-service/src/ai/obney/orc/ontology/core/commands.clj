@@ -6,6 +6,7 @@
             [ai.obney.grain.command-processor-v2.interface :as cp]
             [ai.obney.grain.event-store-v3.interface :as es]
             [ai.obney.grain.time.interface :as time]
+            [ai.obney.orc.ontology.core.learning-ontology :as learning]
             [ai.obney.orc.ontology.core.logic :as logic]
             [ai.obney.orc.ontology.core.queries :as queries]
             [ai.obney.orc.ontology.core.read-models :as read-models]))
@@ -948,3 +949,28 @@
                                   (dissoc entry :handler-fn))))))
 
 (register-legacy-command-aliases!)
+
+;; --- Learning ontology ---
+
+(defn learning-ontology!
+  "Return `{:ontology-id uuid}` of the tenant's learning ontology, creating it with its
+   whole schema in one append the first time. When it exists nothing is written. When
+   a concurrent caller created it first, the conflict is resolved by reading it back;
+   any other failure is returned as the anomaly."
+  [ctx]
+  (let [created {:ontology-id learning/learning-ontology-id}
+        category :cognitect.anomalies/category
+        present (logic/learning-ontology-state ctx)]
+    (if (not= :absent present)
+      (if (= :present present) created present)
+      (let [prepared (grain/prepare ctx (logic/learning-ontology-operations))
+            result (if (category prepared)
+                     prepared
+                     (es/append (:event-store ctx) {:tenant-id (:tenant-id ctx)
+                                                    :events (vec (:command-result/events prepared))
+                                                    :cas (:command-result/cas prepared)}))]
+        (cond
+          (nil? (category result)) created
+          (and (= :cognitect.anomalies/conflict (category result))
+               (= :present (logic/learning-ontology-state ctx))) created
+          :else result)))))

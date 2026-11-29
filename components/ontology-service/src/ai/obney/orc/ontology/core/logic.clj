@@ -1,6 +1,7 @@
 (ns ai.obney.orc.ontology.core.logic
   "Ontology data, retrieval, classification and source transformations."
-  (:require [ai.obney.orc.orc-service.interface :as names]
+  (:require [ai.obney.orc.ontology.core.learning-ontology :as learning]
+            [ai.obney.orc.orc-service.interface :as names]
             [ai.obney.ontology.interface :as ontology-lib]
             [ai.obney.ontology.core.graph :as graph]
             [ai.obney.ontology.core.entity-resolver :as entity-resolver]
@@ -10067,3 +10068,44 @@ per input candidate."))
         (if (:cognitect.anomalies/category result) result
             {:uri (:uri concept) :ontology-id (:ontology-id concept)
              :dimensions (count vector) :text-embedded text})))))
+
+;; --- Learning ontology ---
+
+(defn learning-target-uri
+  "The identity of a description target, qualified by its granularity, so one
+   identifier at two granularities is two targets."
+  [granularity id]
+  (str (name granularity) ":" id))
+
+(defn learning-target-class
+  "The class of the description targets at a granularity."
+  [granularity]
+  (get learning/learning-target-classes granularity))
+
+(defn claim-property
+  "The relationship that links a claim of a kind to its target."
+  [kind]
+  (get learning/claim-properties kind))
+
+(defn learning-ontology-operations
+  "The library operations that create the learning ontology and declare its whole
+   schema, for one atomic append."
+  []
+  (into [[:create-ontology {:ontology-id learning/learning-ontology-id
+                            :name "ORC learning ontology"
+                            :scope :learning
+                            :base-uri "learning:"
+                            :description "Every description target, description claim and their relationships for one tenant."}]]
+        (map (fn [[op request]] [op (assoc request :ontology-id learning/learning-ontology-id)]))
+        learning/schema-operations))
+
+(defn learning-ontology-state
+  "Whether the tenant has its learning ontology: `:present`, `:absent`, or the
+   anomaly the read returned."
+  [ctx]
+  (let [found (ontology-lib/get-ontology ctx learning/learning-ontology-id)
+        category (:cognitect.anomalies/category found)]
+    (cond (= :cognitect.anomalies/not-found category) :absent
+          category found
+          (nil? found) :absent
+          :else :present)))
