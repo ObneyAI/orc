@@ -378,4 +378,10 @@ Recorded in `prototypes/P-A-merged-guard.md`. One Grain compare-and-set expresse
 ## Lib slice 15a merged
 
 Merged after slice 27b.
+- **ORC regression after both merges matches the baseline exactly:** wide 7 failures, oracle and goldens 246 of 246, 27b's tests, port 25, and the refreshed pinned spec checks clean.
+
+## Preparing slice 28 (read path)
+
+1. **Carried keys stay in the stored body.** "Carried keys are derived from edges" needs the target-to-target relationships (broader, composes-into) that slice 30 writes. Until then, readers return the body as stored, carried keys included, which matches today exactly.
+2. **Read cost to bound in slice 13.** `learning-description` reads a target through the lib's selection path, which loads the connected graph state. Projection caching makes that incremental where the context has a persistent cache, as ORC production does. Slice 13 should still give claim reads scoped cost.
 
