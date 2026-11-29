@@ -79,7 +79,7 @@ When inline rejection drives revision, pass the [correction packet](../orc-compo
    followed by reconciliation. Read [composition](references/compose-judges.md).
 3. Use ordinary `llm` nodes for ordinary structured provider reasoning so native
    model configuration, usage and execution evidence remain visible. Use `code`
-   for an unsupported native primitive such as Score or an adapter that actually needs it; registered boolean/Choice providers use finite nodes. Wrapping
+   for a native primitive or adapter the registered provider path does not cover; registered native providers use finite nodes (`llm-decision`, including `:bands-from` for Score bands). Wrapping
    an ordinary chat call in code bypasses native LLM accounting. Give each LLM
    leaf a leading, node-scoped rationale write before its result,
    following the consuming ORC principles. Keep the rationale brief and evidence

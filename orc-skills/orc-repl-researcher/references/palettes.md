@@ -6,7 +6,7 @@
 | Inline SCI helpers | Inspection, bounded subcalls, mechanical processing within a reasoning turn | Helpers include llm/sequence/parallel/map-each/fallback/condition/code; helper execution is not identical to an emitted durable sheet |
 | Emitted vector tree | Model-created work with real child ticks/node events | sequence, parallel, map-each, llm, code, final, chunk-document, aggregate |
 
-The emitted compiler does not accept delegate, nested researcher, fallback, condition, llm-decision or tool tags at the inspected pin. Older guide examples list some unsupported tags. Verify `core/rlm_dsl.clj` and `core/rlm_tree_executor.clj` in the consuming revision. Use authored structure around adaptive work and bound tools inside generated code. A finite structured `:llm` result is possible, but that does not establish native decision-provider support in this compiler.
+The emitted compiler does not accept delegate, nested researcher, fallback, condition, llm-decision or tool tags at the inspected pin. Older guide examples list some unsupported tags. Verify `validate-emitted-tree!` in `core/logic.clj` and `compile-tree-node` in `core/todo_processors.clj` in the consuming revision. Use authored structure around adaptive work and bound tools inside generated code. A finite structured `:llm` result is possible, but that does not establish native decision-provider support in this compiler.
 
 ## Inspect full values rather than guess from previews
 

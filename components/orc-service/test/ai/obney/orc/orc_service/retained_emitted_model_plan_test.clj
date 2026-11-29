@@ -7,12 +7,10 @@
             [ai.obney.orc.orc-service.interface :as orc]
             [ai.obney.orc.orc-service.test-helpers :as h]
             [ai.obney.orc.orc-service.core.todo-processors :as processors]
-            [ai.obney.orc.orc-service.core.runtime :as runtime]
-            [ai.obney.orc.orc-service.core.budget-facts :as budget-facts]
-            [ai.obney.orc.orc-service.core.model-call-journal :as journal]
-            [ai.obney.orc.orc-service.core.executor :as executor]
-            [ai.obney.orc.orc-service.core.researcher-effects :as effects]
-            [ai.obney.orc.orc-service.retained-prime-model-plan-test :as prime])
+            [ai.obney.orc.orc-service.retained-prime-model-plan-test :as prime]
+            [ai.obney.orc.orc-service.core.commands :as service-commands]
+            [ai.obney.orc.orc-service.core.logic :as service-logic]
+            [ai.obney.orc.orc-service.core.read-models :as service-read-models])
   (:import [com.sun.net.httpserver HttpServer HttpHandler]
            [java.net InetSocketAddress] [java.util.concurrent TimeUnit]))
 (def proofs (atom []))
@@ -198,6 +196,43 @@
 (deftest fresh-optout-emitted-preserves-profile-without-campaign-checkpoints
   (run-fresh-case! true false))
 
+(defn without-processor-checkpoints
+  "The tenant log with `:grain/todo-processor-checkpoint` events dropped, and
+   with each `:grain/tx` event dropped whose `:event-ids` are all ids of
+   checkpoint events in the same log (the event store writes one transaction
+   event for every append, including a checkpoint-only append). A `:grain/tx`
+   that lists any other event still counts, as does every other event."
+  [events]
+  (let [checkpoint? #(= :grain/todo-processor-checkpoint (:event/type %))
+        checkpoint-ids (into #{} (comp (filter checkpoint?) (map :event/id)) events)
+        checkpoint-tx? (fn [e]
+                         (and (= :grain/tx (:event/type e))
+                              (seq (:event-ids e))
+                              (every? checkpoint-ids (:event-ids e))))]
+    (into [] (remove #(or (checkpoint? %) (checkpoint-tx? %))) events)))
+
+(deftest log-comparison-ignores-only-todo-processor-checkpoints-and-their-transactions
+  (let [log [{:event/type :sheet/tree-tick-started :event/id 1}
+             {:event/type :grain/tx :event/id 2 :event-ids #{1}}]
+        checkpoint {:event/type :grain/todo-processor-checkpoint :event/id 3}
+        checkpoint-tx {:event/type :grain/tx :event/id 6 :event-ids #{3}}]
+    (testing "a checkpoint alone is ignored"
+      (is (= (without-processor-checkpoints log)
+             (without-processor-checkpoints (conj log checkpoint)))))
+    (testing "a checkpoint plus its own transaction is ignored"
+      (is (= (without-processor-checkpoints log)
+             (without-processor-checkpoints (conj log checkpoint checkpoint-tx)))))
+    (testing "a real non-checkpoint event still counts"
+      (is (not= (without-processor-checkpoints log)
+                (without-processor-checkpoints (conj log {:event/type :sheet/tree-tick-started :event/id 4})))))
+    (testing "a transaction of a non-checkpoint event still counts"
+      (is (not= (without-processor-checkpoints log)
+                (without-processor-checkpoints (conj log {:event/type :grain/tx :event/id 5 :event-ids #{4}})))))
+    (testing "a transaction listing a checkpoint and a real event still counts"
+      (is (not= (without-processor-checkpoints log)
+                (without-processor-checkpoints
+                  (conj log checkpoint {:event/type :grain/tx :event/id 7 :event-ids #{3 4}})))))))
+
 (deftest canonical-specialist-start-read-failure-and-partial-metadata-refuse
   (prime/staged-prime!
     (fn [ctx original _ backup _]
@@ -209,21 +244,21 @@
                                             {:cognitect.anomalies/category :cognitect.anomalies/unavailable
                                              :cognitect.anomalies/message "UNSAFE-NOT-FOR-OUTPUT"}
                                             (read-events store query)))]
-                     (try (journal/prepare-inline-call ctx owner {:fallback-models [{:provider backup}]}
+                     (try (processors/prepare-inline-call ctx owner {:fallback-models [{:provider backup}]}
                             #(do (swap! resolve-count inc) (throw (ex-info "resolver must not run" {}))))
                           nil (catch clojure.lang.ExceptionInfo e e)))
             history-failed (with-redefs [es/read (fn [store query]
                                                   (if (contains? (:types query) :sheet/model-plan-retained)
                                                     {:cognitect.anomalies/category :cognitect.anomalies/unavailable}
                                                     (read-events store query)))]
-                             (try (journal/prepare-inline-call ctx owner {:fallback-models [{:provider backup}]}
+                             (try (processors/prepare-inline-call ctx owner {:fallback-models [{:provider backup}]}
                                     #(do (swap! resolve-count inc) (throw (ex-info "resolver must not run" {}))))
                                   nil (catch clojure.lang.ExceptionInfo e e)))
             invalid-tick (random-uuid)
             invalid-command {:sheet-id (:sheet-id original) :tick-id invalid-tick :inputs {}
                              :options {:researcher-campaign-node-id (:node-id original)}}
             partial (try
-                      (budget-facts/event ctx {:type :sheet/tree-tick-started :tags #{[:tick invalid-tick]}
+                      (service-read-models/event ctx {:type :sheet/tree-tick-started :tags #{[:tick invalid-tick]}
                                                :body (dissoc invalid-command :inputs)})
                       nil (catch clojure.lang.ExceptionInfo e e))
             public-result (h/run-and-apply! ctx (prime/command :sheet/tick-tree invalid-command))]
@@ -238,7 +273,9 @@
         (is (= :cognitect.anomalies/fault (:cognitect.anomalies/category public-result)))
         (is (str/includes? (:cognitect.anomalies/message public-result) "Canonical model campaign metadata is incomplete"))
         (is (empty? (orc/value-log-read-tick-events ctx (:tenant-id ctx) invalid-tick)))
-        (is (= before (into [] (read-events (:event-store ctx) {:tenant-id (:tenant-id ctx)}))))))))
+        (is (= (without-processor-checkpoints before)
+               (without-processor-checkpoints
+                (into [] (read-events (:event-store ctx) {:tenant-id (:tenant-id ctx)})))))))))
 
 (deftest distinct-emitted-and-inline-requests-share-role-plan-across-saved-quantum
   (let [tree (assoc-in emitted-tree [1 1 :reads] [:packet])
@@ -255,9 +292,6 @@
                              {:reasoning "Execute the next controlled role protocol." :code (nth codes (dec n))}
                              (= "fixture/emitted-backup" (:model body))
                              (let [value (nth [packet second-value third-value] (dec n))]
-                               ;; Inline's authored output is one packet field;
-                               ;; emitted AI flattens its one map output to payload.
-                               ;; The fixture answers the actual declared envelope.
                                (if (= ["packet"] (get-in body [:tools 0 :function :parameters :required]))
                                  {:packet value} value))
                              :else packet)))
@@ -309,8 +343,8 @@
                                               :event-store-conn store})
               _ (reset! second-context ctx) resumed (orc/resume-in-progress! ctx)
               _ (is (some :resumed? resumed))
-              _ (is (h/settle-until! #(some? (runtime/durable-terminal-result ctx tick)) :timeout-ms 20000))
-              result (runtime/durable-terminal-result ctx tick)
+              _ (is (h/settle-until! #(some? (service-commands/durable-terminal-result ctx tick)) :timeout-ms 20000))
+              result (service-commands/durable-terminal-result ctx tick)
               events (into [] (es/read (:event-store ctx) {:tenant-id tenant}))
               plans (filter #(and (= :sheet/model-plan-retained (:event/type %)) (= :subcall (:role %))) events)
               physical (filter #(and (= :sheet/model-request-recorded (:event/type %)) (= :subcall (:role %))
@@ -369,7 +403,7 @@
         (with-redefs [llm/preflight-provider! (fn [& args] (swap! preflights inc) (apply original-preflight args))]
           (h/run-and-apply! ctx (prime/command :sheet/tick-tree
                                  {:sheet-id child :tick-id tick :parent-tick-id (:tick-id parent) :inputs {} :options options}))
-          (is (h/settle-until! #(some? (runtime/durable-terminal-result ctx tick)) :timeout-ms 5000)))
+          (is (h/settle-until! #(some? (service-commands/durable-terminal-result ctx tick)) :timeout-ms 5000)))
         (let [events (orc/value-log-read-tick-events ctx (:tenant-id ctx) tick)
               completion (first (filter #(and (= :sheet/node-execution-completed (:event/type %))
                                                (= :failure (:status %))) events))]
@@ -391,7 +425,7 @@
                             (merge (select-keys parent [:sheet-id :tick-id :node-id])
                                    {:ownership-epoch 1 :iteration-index 0 :kind :generated-child
                                     :logical-action-identity logical-child
-                                    :attempt-identity (effects/attempt-identity logical-child 1 0)
+                                    :attempt-identity (service-logic/attempt-identity logical-child 1 0)
                                     :attempt-ordinal 0 :claimed-at (str (java.time.Instant/now))}))))))
             child (orc/build-workflow! ctx
                     (orc/workflow (str "known-emitted-response-" (random-uuid))
@@ -417,7 +451,7 @@
           (let [node (:id (first (orc/get-nodes-for-sheet ctx child)))
                 owner {:sheet-id child :tick-id tick :node-id node :node-start-id (get-in (first @staged) [:event :event/id])
                        :exec-context {} :role :subcall :logical-action-id (pr-str [tick node {}])}
-                callbacks (journal/callbacks ctx owner candidates :temporary-transport)
+                callbacks (processors/callbacks ctx owner candidates :temporary-transport)
                 _ (is (nil? (:cognitect.anomalies/category ((:claim! callbacks) 0 (first candidates)))))
                 _ (is (nil? (:cognitect.anomalies/category ((:record-request! callbacks) (assoc request :phase :started)))))
                 _ (is (nil? (:cognitect.anomalies/category ((:record-request! callbacks)
@@ -433,7 +467,7 @@
                 leaf (first (filter #(= :ai (:executor %)) (orc/get-nodes-for-sheet ctx child)))
                 preflights (atom 0) reservations (atom 0) actual-preflight llm/preflight-provider!
                 result (with-redefs [llm/preflight-provider! (fn [& args] (swap! preflights inc) (apply actual-preflight args))]
-                         (executor/execute-ai leaf blackboard primary
+                         (processors/execute-ai leaf blackboard primary
                            :options {:tick-id tick :exec-context {} :model-role-context {:context ctx :owner current}
                                      :reserve-llm-call! (fn [] (swap! reservations inc) nil)
                                      :execution-deadline-ms (+ (System/currentTimeMillis) 10000)}))
@@ -447,7 +481,7 @@
             (is (zero? @preflights)) (is (zero? @reservations))
             (is (= 2 (count physical)))
             (is (= #{(:request-id request)} (set (map #(get-in % [:request :request-id]) physical))))
-            (is (= (journal/configuration-id candidates :temporary-transport) (:configuration-id recorded)))
+            (is (= (service-logic/configuration-id candidates :temporary-transport) (:configuration-id recorded)))
             (is (= (:logical-action-id owner) (:logical-action-id recorded)))
             (is (not-any? #(= :sheet/model-plan-retained (:event/type %)) after))
             (is (not= (:node-start-id owner) (:node-start-id current)))
@@ -471,7 +505,7 @@
                           (h/run-and-apply! ctx (prime/command :sheet/claim-researcher-effect
                             (merge (select-keys parent [:sheet-id :tick-id :node-id])
                                    {:ownership-epoch 1 :iteration-index 0 :kind :generated-child
-                                    :logical-action-identity logical :attempt-identity (effects/attempt-identity logical 1 0)
+                                    :logical-action-identity logical :attempt-identity (service-logic/attempt-identity logical 1 0)
                                     :attempt-ordinal 0 :claimed-at (str (java.time.Instant/now))}))))))
             child (orc/build-workflow! ctx
                     (orc/workflow (str "actual-emitted-append-race-" (random-uuid))
@@ -489,7 +523,7 @@
                        :node-start-id (get-in (first @staged) [:event :event/id]) :exec-context {} :role :subcall
                        :logical-action-id "same-original-child-request"}
                 candidates [{:provider primary :model "fixture/emitted" :options {}}]
-                callbacks (journal/callbacks ctx owner candidates :temporary-transport)
+                callbacks (processors/callbacks ctx owner candidates :temporary-transport)
                 request {:request-id (random-uuid) :candidate-index 0 :attempt-ordinal 0
                          :provider primary :requested-model "fixture/emitted"}
                 _ (is (nil? (:cognitect.anomalies/category ((:claim! callbacks) 0 (first candidates)))))

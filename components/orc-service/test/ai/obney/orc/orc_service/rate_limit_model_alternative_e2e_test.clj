@@ -84,8 +84,8 @@
         (is (= 2 (count @admissions)))
         (is (apply = (map #(dissoc (:body %) :model) rate-requests))
             "Same serialized instruction, input, schema and options; only model differs")
-        (doseq [[id type allowed? n] [["RATE" :litellm/rate-limit true 2]
-                                     ["QUOTA" :litellm/quota-exceeded false 1]]
+        (doseq [[id type allowed? n message] [["RATE" :litellm/rate-limit true 2 "fixture temporary request limit"]
+                                              ["QUOTA" :litellm/quota-exceeded false 1 "fixture quota exceeded"]]
                 :let [run (get by-id id) rows (vec (scoped/model-rows run))
                       primary (:completion (first rows))
                       captures (filter #(= id (get-in % [:admission :task-id])) @admissions)
@@ -99,7 +99,8 @@
           (is (= n (count rows)))
           (is (= :failure (:status primary)))
           (is (= :transport-failure (:failure-kind primary)))
-          (is (= {:type type :http-status 429} (get-in primary [:provider-evidence :transport])))
+          (is (= {:type type :http-status 429 :provider-error {:message message}}
+                 (get-in primary [:provider-evidence :transport])))
           (is (= 1 (count captures)))
           (is (scoped/own-predecessor? ownership))
           (is (true? (:owned? admission)))

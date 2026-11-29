@@ -1,6 +1,6 @@
 (ns ai.obney.orc.orc-service.native-transport-status-e2e-test
-  "DET-E2E-324: three real loopback requests; native decision status only.
-   Desired status preservation may fail on the pre-repair source. No paid calls."
+  "DET-E2E-324: three real loopback requests; a native decision 429 is typed
+   as a rate limit, the way a chat call's 429 is, and keeps its status. No paid calls."
   (:require [clojure.core.async :as async]
             [clojure.java.io :as io]
             [clojure.test :refer [deftest is]]
@@ -40,7 +40,6 @@
                      {:path (str (.getRequestURI exchange)) :body body
                       :fixture-auth? (= (str "Bearer " fixture/fixture-token)
                                         (.getFirst (.getRequestHeaders exchange) "Authorization"))})
-              ;; A response marker makes the unsafe direct-transport detector falsifiable.
               (fixture/reply! exchange 429 "application/json"
                               (json/generate-string {:error {:message fixture/fixture-token}})))
             (catch Throwable e
@@ -62,7 +61,6 @@
                     :as :json-string-keys :timeout 10000})
     {:unexpected-success? true}
     (catch Throwable e
-      ;; Never retain the raw error data, message, body or cause.
       {:exception-class (.getName (class e))
        :status (:status (ex-data e))
        :type (:type (ex-data e))
@@ -145,12 +143,12 @@
              {:name :public-failures-are-safe :kind :harness
               :pass? (and (not-any? true? (vals (:fixture-exposure failed)))
                           (not (fixture/contains-fixture? wrapper)))}
-             {:name :native-completion-retains-status-only :kind :desired-contract
-              :pass? (= {:http-status 429} (get-in completion [:provider-evidence :transport]))}
-             {:name :native-trace-detail-retains-status-only :kind :desired-contract
-              :pass? (= {:http-status 429} (get-in failed [:detail :provider-evidence :transport]))}
-             {:name :native-wrapper-retains-status-only :kind :desired-contract
-              :pass? (= {:http-status 429} (get-in terminal [:error :provider-evidence :transport]))}]]
+             {:name :native-completion-retains-typed-status :kind :desired-contract
+              :pass? (= {:type :litellm/rate-limit :http-status 429} (get-in completion [:provider-evidence :transport]))}
+             {:name :native-trace-detail-retains-typed-status :kind :desired-contract
+              :pass? (= {:type :litellm/rate-limit :http-status 429} (get-in failed [:detail :provider-evidence :transport]))}
+             {:name :native-wrapper-retains-typed-status :kind :desired-contract
+              :pass? (= {:type :litellm/rate-limit :http-status 429} (get-in terminal [:error :provider-evidence :transport]))}]]
         (reset! last-proof
                 (fixture/readable-snapshot
                  {:control control :failed failed :wrapper wrapper :checks checks

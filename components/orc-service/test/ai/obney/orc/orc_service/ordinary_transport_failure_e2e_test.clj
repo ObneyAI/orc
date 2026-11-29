@@ -190,9 +190,15 @@
 (deftest transport-evidence-is-a-closed-nonempty-optional-contract
   (is (m/validate schemas/provider-failure-evidence {:provider "legacy-provider"}))
   (doseq [transport [{:type :litellm/rate-limit} {:http-status 429}
-                     {:type :litellm/quota-exceeded :http-status 429}]]
+                     {:type :litellm/quota-exceeded :http-status 429}
+                     {:type :litellm/invalid-request
+                      :provider-error {:upstream-message "limit: 16 parameters with unions"
+                                       :provider-name "Google"}}]]
     (is (m/validate schemas/provider-failure-evidence {:provider "provider" :transport transport})))
   (doseq [transport [{} {:type :unknown/provider} {:http-status "502"}
                      {:http-status 99} {:http-status 600}
-                     {:type :litellm/server-error :http-status 502 :message "not allowed"}]]
+                     {:type :litellm/server-error :http-status 502 :message "not allowed"}
+                     {:provider-error {}}
+                     {:provider-error {:raw-body "not allowed"}}
+                     {:provider-error {:message (apply str (repeat 501 "x"))}}]]
     (is (false? (m/validate schemas/provider-failure-evidence {:provider "provider" :transport transport})))))

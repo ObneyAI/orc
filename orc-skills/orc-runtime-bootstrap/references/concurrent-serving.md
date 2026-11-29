@@ -88,7 +88,7 @@ These are API forms, not a complete admission handler. Keep the processor nonblo
 
 Filter completion by the application's registered root tick and sheet, then recheck current-attempt authority in the recording command. The fixture's narrower success path accepts only an admitted `:success` root, rereads its terminal event under the tenant/tick, checks no parent tick and lifecycle `:completed`, and reads the durable result. It validates artifact schema and request/user/package ownership before recording under a CAS that includes the conversation’s ownership events and outcome uniqueness. The domain projection retains superseded request history while its public outcomes query exposes current requests. It does not implement general failed/timeout/blocked outcomes.
 
-Source anchors within ORC: `orc_service/interface.clj` (`execute-stream`, `get-execution-result`), `core/streaming.clj` (`execute-stream`), `core/runtime.clj` (`durable-terminal-result`, `terminal-root-status->result-status`) and `interface/schemas.clj` (`:sheet/tree-tick-completed`), beneath `components/orc-service/src/ai/obney/orc/`.
+Source anchors within ORC: `orc_service/interface.clj` (`execute-stream`, `get-execution-result`), `core/todo_processors.clj` (`execute-stream`), `core/commands.clj` (`durable-terminal-result`), `core/logic.clj` (`terminal-root-status->result-status`) and `interface/schemas.clj` (`:sheet/tree-tick-completed`), beneath `components/orc-service/src/ai/obney/orc/`.
 
 | Contract | Evidence boundary |
 | --- | --- |

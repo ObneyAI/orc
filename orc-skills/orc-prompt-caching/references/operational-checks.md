@@ -9,8 +9,7 @@ Run this in the actual service's already-resolved Clojure environment. It resolv
          '[ai.obney.orc.llm.interface :as llm])
 (into {}
       (for [path ["ai/obney/orc/llm/core.clj"
-                  "ai/obney/orc/orc_service/core/executor.clj"
-                  "ai/obney/orc/orc_service/core/dsl.clj"
+                  "ai/obney/orc/orc_service/core/logic.clj"
                   "sio/core.clj"
                   "litellm/providers/openrouter.clj"]]
         [path (some-> (io/resource path) str)]))
@@ -25,7 +24,7 @@ The recorded pins are ORC 4966c8e/SIO e61e11a9/client f5fa99d8; qualification is
 
 This example uses public `llm/predict`, not a new warmer API. It does not execute a tree, delegate or domain capability. Supply the **same declared module** and effective request options as the intended generation call, including actual requested model and route settings. A dummy schema/instruction/tool catalogue does not warm a different target. Keep each distinct specialist/model family separate.
 
-For an authored ordinary node, the source-pinned diagnostic seam is `executor/build-module node blackboard-metadata` and `executor/gather-inputs node synthetic-blackboard`; both operate on actual registered schemas, with synthetic values replacing only the runtime `:value`s. They are diagnostic source APIs, not promised stable public APIs. Preserve input/output descriptions and output mapping. If using another module builder, prove it yields the same actual module sent by the consumer. The synthetic suffix must be harmless valid data under that declared contract; do not put customer facts or domain authority in a warm request. Ordinary generated output is validated, never applied as a business result.
+For an authored ordinary node, the diagnostic seam is `ai.obney.orc.orc-service.interface/build-module node blackboard-metadata` and `ai.obney.orc.orc-service.interface/gather-inputs node synthetic-blackboard`; both operate on actual registered schemas, with synthetic values replacing only the runtime `:value`s. They are public interface functions intended for diagnostics. Preserve input/output descriptions and output mapping. If using another module builder, prove it yields the same actual module sent by the consumer. The synthetic suffix must be harmless valid data under that declared contract; do not put customer facts or domain authority in a warm request. Ordinary generated output is validated, never applied as a business result.
 
 The following block defines functions only. Loading it makes **no provider calls**. `warm-once!` refuses unless the caller explicitly passes the paid-call guard. Even then, operate within the already authorized target, remaining spend/call allowance, provider registration, timeout and model policy. The boolean is an intentional-invocation guard, not a new user approval for each call; request authorization only when the existing scope does not cover the proposed spend. Direct prediction does not inherit an ORC root's family accounting/deadline; bound and account for each warm call separately. Any provider retries in effective options also count.
 

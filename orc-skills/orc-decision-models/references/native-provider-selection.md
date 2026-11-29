@@ -28,7 +28,7 @@ The following native alternatives use OpenRouter's `POST /api/alpha/decisions` w
 | `cloudflare/clef` | [Clef](https://openrouter.ai/cloudflare/clef) |
 | `cloudflare/clef-flash` | [Clef Flash](https://openrouter.ai/cloudflare/clef-flash), [Decisions request guide](https://openrouter.ai/docs/guides/community/multimodal-decisions) |
 
-The frozen ORC adapter maps boolean to `noul` and enum to `choice`. It does not acquire Score, Box, arbitrary JSON generation or multimodal state construction merely because a provider exposes them. Read [Jev validation semantics](jev.md) and [decision contracts](contracts-and-observability.md) for answer validation, confidence and unsupported primitives.
+The frozen ORC adapter maps boolean to `noul`, enum to `choice` and an ordered-band enum (`:bands-from`) to `score`. It does not acquire Box, arbitrary JSON generation or multimodal state construction merely because a provider exposes them. Read [Jev validation semantics](jev.md) and [decision contracts](contracts-and-observability.md) for answer validation, confidence and unsupported primitives.
 
 ## Optional registration pattern
 

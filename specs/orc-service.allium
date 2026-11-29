@@ -33,6 +33,12 @@ value DataSchema {
 
 value BlackboardValue {
     value: Any
+
+    @invariant DurableValue
+        -- A persisted value consists of built-in serializable scalars or finite
+        -- maps, sets, vectors and lists whose keys and members are durable.
+        -- A live object, function, record, lazy computation, or a collection
+        -- containing one cannot become draft or execution blackboard state.
 }
 
 value NodeConfiguration {
@@ -527,8 +533,17 @@ contract LeafExecutor {
     @invariant ProviderRetryCoversSchemaFailure
         -- The default provider retry applies when a returned structured output
         -- violates its declared schema, as well as when the provider attempt
-        -- fails by exception. Only the final exhausted schema failure becomes
-        -- durable rejected-output evidence.
+        -- fails by exception other than a permanent refusal. Only the final
+        -- exhausted schema failure becomes durable rejected-output evidence.
+
+    @invariant PermanentRefusalsAreNotRetried
+        -- A provider attempt that fails with a temporary transport failure (a
+        -- rate limit, a timeout, a dropped connection or a server error, the
+        -- same classification model fallback uses) may be retried within the
+        -- configured budget. A permanent refusal (an invalid request, failed
+        -- authentication or permission, an unknown model or endpoint, an
+        -- exhausted quota or a content filter) ends the call on its first
+        -- attempt, with the provider's reason, and is never retried.
 
     @invariant ProviderAttemptsShareExecutionBudgets
         -- Provider retries and node retries may compose, but every actual
@@ -578,6 +593,59 @@ contract LeafExecutor {
         -- Admission refused for incomplete durable budget history is classified
         -- as budget_history_unavailable before any provider invocation; it never
         -- invents provider response evidence or reports ordinary cap exhaustion.
+
+    @invariant RequestModeFollowsCapability
+        -- A model leaf or researcher request that names no request mode uses
+        -- strict mode when its provider is OpenRouter and its declared reply
+        -- contract compiles to a strict schema, and marker mode otherwise. A
+        -- caller that streams the reply uses the same mode a non-streaming
+        -- caller would. The mode is chosen before the request is sent and
+        -- recorded with it; a failed request is never retried in another mode.
+        -- An endpoint that refuses a strict request fails visibly, naming the
+        -- explicit marker setting as the remedy. An explicitly configured
+        -- request mode always applies. The request's instructions describe
+        -- field values and never prescribe a framing that contradicts its
+        -- request mode.
+
+    @invariant ReplyMapsAdmitOnlyDeclaredKeys
+        -- Every map in a model's reply contract admits exactly its declared
+        -- keys, in every request mode, unless the author explicitly marks it
+        -- open (closed false). A reply carrying an undeclared key in any other
+        -- map is a contract miss. An explicitly open map admits extra keys on
+        -- arrival so that its consumer can judge each item; the request still
+        -- asks for exactly its declared keys.
+        -- Values from tools, code, a researcher's own code writes and
+        -- application inputs are validated against the author's schema as
+        -- declared.
+
+    @invariant ReplyValuesTravelInPlainJsonForm
+        -- A reply contract field whose declared type has a plain JSON form is
+        -- requested in that form and converted to its declared type on
+        -- arrival: keywords and UUIDs as text, sets and sequences as lists,
+        -- and a constrained value (a predicate, a conjunction, a pattern or a
+        -- bound) as its base type. The converted value is then checked
+        -- against the whole declared schema, and a value that fails is a
+        -- contract miss. Only a custom function check or a fixed-position
+        -- tuple keeps the request in marker mode.
+
+    @invariant StreamedReplyFieldsAreStructured
+        -- While a strict or marker reply streams, each field event carries the
+        -- reply's values as they have arrived: text and numbers may be
+        -- unfinished, and a list or map is always a structured value whose item
+        -- in progress carries the fields it has so far, never a fragment of raw
+        -- text. The raw stream carries exactly the text the model sent. The
+        -- final answer is validated against the whole reply contract when the
+        -- reply ends. A function-call reply is not streamed; its caller
+        -- receives the final answer only.
+
+    @invariant LengthTruncatedRepliesAreExplained
+        -- A reply that ends at the provider's length limit before any declared
+        -- output field is produced fails as a truncated reply, with the limit
+        -- and any reported hidden-reasoning usage in its evidence. It is never
+        -- reported as missing output or missing code. A strict or paired reply
+        -- that ends at the length limit after its declared fields parse is
+        -- still incomplete: it is never admitted, and fails as a schema
+        -- validation failure, like a refused or filtered strict reply.
 }
 
 contract ProviderAttemptObservation {
@@ -713,6 +781,12 @@ contract DelegationBoundary {
         -- keys that would supply the same child input are rejected when the
         -- workflow is built, never silently collapsed into one.
 
+    @invariant DelegateOutputsSatisfyParentContract
+        -- A value a delegated child hands back is written to the parent only
+        -- when it satisfies the parent's declared contract for that key. A value
+        -- that does not fails the delegate execution with the same rejected-write
+        -- evidence as any other node, and is never stored in the parent.
+
     @invariant ExecutionFamilyIsQueryable
         -- Every node execution beneath an execution, including the executions
         -- of delegated workflows, is retrievable through the public interface
@@ -763,8 +837,11 @@ contract WorkflowDefinitionConstruction {
         -- Exporting, rendering as public DSL, evaluating, or importing a
         -- researcher definition preserves every behavior-affecting public
         -- configuration field exactly. Tool contracts, consumer tool gates,
-        -- browser tools, ontology context, and execution options never
-        -- disappear or widen permissions at a serialization boundary.
+        -- ontology context, and execution options never disappear or widen
+        -- permissions at a serialization boundary. A stored definition that
+        -- carries an empty browser tool list still loads; a definition that
+        -- names browser tools is refused when built, directing the author to
+        -- supply a browser as an ordinary tool.
         -- An explicitly positive total-work timeout reaches persisted researcher
         -- configuration and survives fresh and changed builds, public data
         -- export/import and executable source rendering. Omission retains the
@@ -1235,7 +1312,7 @@ enum ExecutionStatus {
 }
 
 enum NodeExecutionStatus {
-    running | success | failure | partial | timeout | blocked
+    running | success | failure | partial | timeout | blocked | cancelled
 }
 
 enum DelegateInvocationStatus { running | success | failure | timeout | cancelled }
@@ -1715,7 +1792,9 @@ rule NodeFails {
         -- schema before validation. JSON numeric representations that have the
         -- same schema meaning are canonicalized, while strings are not treated
         -- as numbers. Rejected values remain inspection evidence and never
-        -- become execution values or blackboard state.
+        -- become execution values or blackboard state. When the attempted value
+        -- contains a non-durable object, inspection returns the reason and its
+        -- type in place of that value, without retaining the object.
 }
 
 -- A recovered map-each node does not rebuild its pending set from process
@@ -2539,7 +2618,7 @@ surface WorkflowExecutionAccess {
         -- blackboard values or another execution's values.
 
     @guarantee OpaqueBlockingPayload
-        -- ORC propagates a leaf's blocking payload without interpreting it.
+        -- ORC propagates a leaf's durable blocking payload without interpreting it.
 
     @guarantee ConfigurableCanonicalValuePlacement
         -- A deployment selects one canonical value placement policy without
@@ -2602,6 +2681,13 @@ surface WorkflowExecutionAccess {
         -- that started but did not complete is identified as the active timed-out
         -- node together with its provider attempt, node attempt, configured
         -- limits, execution budget state, and preceding durable frontier.
+
+    @guarantee CancelledExecutionEvidence
+        -- A cancelled execution publishes one trace with status cancelled. It
+        -- preserves every durable node start and completion, and a durable node
+        -- that started but did not complete is identified as cancelled at the
+        -- cancellation instant with the cancellation reason and its attempt
+        -- evidence. A timeout remains a timeout, not a cancellation.
 
     @guarantee ActualExecutionTiming
         -- Every terminal execution preserves the durable instant at which it

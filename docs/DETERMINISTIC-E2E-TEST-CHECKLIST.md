@@ -5,6 +5,8 @@ documentation audit. These tests exercise real ORC workflow construction,
 execution, event processing, projections, and public queries without asserting
 LLM response quality.
 
+- [x] DURABLE-WORKFLOW-VALUES. Submit a non-durable nested code output through a workflow, verify failure with no canonical write, and read its type and reason through node trace detail. Check that a direct draft write cannot replace a durable value with a non-durable object.
+
 Status convention:
 
 - `[ ]` not implemented or not yet verified end to end
@@ -73,7 +75,7 @@ that verifies the stated observable results.
   Time out a deterministic workflow after durable node starts exist. Verify the
   execution trace preserves its durable start, records cancellation separately,
   and reports a duration consistent with those instants; unfinished node traces
-  use cancellation only as completion. Mix equivalent UTC and offset timestamp
+  use the terminal (timeout) instant as completion. Mix equivalent UTC and offset timestamp
   spellings across success, failure, and timeout trace events, then verify
   chronological ordering before limit, `:since`, `:status :timeout`, direct
   trace-ID retrieval, projection replay, and the same contract through the
@@ -268,7 +270,7 @@ that verifies the stated observable results.
   as optimisable components, and a candidate instruction patched in for evaluation reaches the
   decision's and the model-backed condition's provider call (it previously never reached a
   condition). gepa `EveryModelInstructionIsAComponent`. Verified by
-  `components/gepa/.../decision_instructions_test.clj` (3 tests).
+  `components/gepa-service/.../decision_instructions_test.clj` (3 tests).
 - [x] **DET-E2E-309 — REAL-model end-to-end decision + tool runtime.** One workflow under the
   `ORC_OPENROUTER_E2E_TESTS` gate: a native decision model (Jev, selected per node by `:model`)
   routes; the lookup branch calls a contract-enforced tool leaf and delegates a summary to a
@@ -337,6 +339,7 @@ that verifies the stated observable results.
 
 - [x] **DET-E2E-073 — Command → event → projection.** A real code-only build and execution verifies that every scoped mutation event has a registered passing Malli schema and reconstructs sheet, nodes, blackboard, and durable trace through public queries.
 - [x] **DET-E2E-074 — Projection replay.** Clean reductions of the complete event stream through the production sheet, node, blackboard, and trace reducers exactly match their live public query results.
+- [x] **Researcher effect claims across the version-1 cache migration.** Three JVMs opened the same tenant's SQLite history of ten Grain events. The old LMDB contained the historical version-1 subscription's `:claimed` status and version 2's `:indeterminate` status for the same attempt. With a fresh LMDB, the public version-1 projection recovered `:indeterminate` and resolving ownership epoch 2. Reopening the original cache verified both partition checksums and all event IDs.
 - [x] **DET-E2E-075 — Attached judge assesses with evaluation disabled.** An explicitly attached heuristic structural judge produces exactly one score while Living Description evaluation remains disabled; only the default researcher judges are opt-in.
 - [x] **DET-E2E-076 — Deterministic structural judge.** A known sequence → map-each → final tree emits the exact 0.5 structural score, two perfect dimensions, and the same projected judge-score entry.
 - [x] **DET-E2E-077 — Multiple deterministic judges.** A throwing custom code judge is isolated while its sibling heuristic judge emits the sole valid score and the host execution remains successful.
@@ -584,7 +587,7 @@ Record unexpected outcomes even when the final returned status is successful.
 
 - [x] **DET-E2E-164 — Researcher security and execution configuration survives public round-trips.**
   - **Purpose:** Prove export, DSL rendering/evaluation, and EDN import cannot strip a researcher's behavior-affecting public configuration or turn a gated workflow into an ungated one.
-  - **Falsifiable predictions:** A researcher carrying tool contracts, a consumer tool-gate builder, browser tools, ontology context, and execution options retains those exact values in the exported node, evaluated DSL definition, and re-imported durable node. `:options :optional-writes` remains present so output optionality cannot change after transport.
+  - **Falsifiable predictions:** A researcher carrying tool contracts, a consumer tool-gate builder, ontology context, and execution options retains those exact values in the exported node, evaluated DSL definition, and re-imported durable node. `:options :optional-writes` remains present so output optionality cannot change after transport.
   - **Verified:** `dsl-roundtrip-test` exercises public `build-workflow!`, `export-sheet`, `export-to-dsl`, evaluated DSL, and `import-sheet` boundaries through the real command/event/projection path. It covers both populated configuration and explicit empty `:rlm {}` / `:context {}` choices. The complete namespace passed 17 tests and 33 assertions.
 
 ## Checkpointed researcher tranche
@@ -917,7 +920,7 @@ Implementation briefs: docs/issues/gepa-recovery/. Existing GEPA-RESULT checks c
 
 ## GEPA reflection from the parent's training minibatch
 
-Source: `components/gepa/test/ai/obney/orc/gepa/parent_minibatch_reflection_test.clj`, plus the wired
+Source: `components/gepa-service/test/ai/obney/orc/gepa/parent_minibatch_reflection_test.clj`, plus the wired
 `feedback_path_test.clj` and `output_path_test.clj` (distinct training and validation sets). Contract
 `ReflectiveInstructionProposer` (`ReflectionFromTheParentsTrainingMinibatch`, `FailureFocusedReflection`),
 `ParetoPopulationSelection.StrictMutationAcceptance`, rules `ReflectOnTheParentsMinibatch` and
@@ -950,7 +953,7 @@ proofs. These completed obligations do not imply a completed full CI gate.
 
 ## Native decision failure evidence
 
-- [x] **DET-E2E-324 — Native status through direct execution and wrapper terminal.** Independent verification:2 tests/51 assertions, zero failures/errors; three loopback requests, zero paid calls. Direct hato status control, public native ORC execution with canonical completion/trace detail, and the native decision wrapper preserve bounded status-only transport evidence. No invented category, fixture marker or unsafe cause; exactly one wrapper error followed by close. Public prediction checks omit absent, malformed and out-of-range statuses. This does not establish custom-client category/status precedence, chat streaming, partial-output failover, temporary-only fallback eligibility, or a persistent streaming projection. Source: `ai.obney.orc.orc-service.native-transport-status-e2e-test` and the status-boundary checks in `ai.obney.orc.llm.decision-protocol-test`.
+- [x] **DET-E2E-324 — Native status through direct execution and wrapper terminal.** Independent verification:2 tests/51 assertions, zero failures/errors; three loopback requests, zero paid calls. Direct hato status control, public native ORC execution with canonical completion/trace detail, and the native decision wrapper preserve bounded transport evidence: the 429 is typed as a rate limit, the way a chat call's 429 is, and keeps its status. No fixture marker or unsafe cause; exactly one wrapper error followed by close. Public prediction checks omit absent, malformed and out-of-range statuses. This does not establish custom-client category/status precedence, chat streaming, partial-output failover, temporary-only fallback eligibility, or a persistent streaming projection. Source: `ai.obney.orc.orc-service.native-transport-status-e2e-test` and the status-boundary checks in `ai.obney.orc.llm.decision-protocol-test`.
 
 ## Opt-in prompt request layout
 
@@ -1276,7 +1279,7 @@ proves transport and recovery, not unscripted semantic quality.
 
 ## GEPA component rotation, reflection prompt template and reflection token budget
 
-Source: `components/gepa/test/ai/obney/orc/gepa/rotation_prompt_budget_test.clj`.
+Source: `components/gepa-service/test/ai/obney/orc/gepa/rotation_prompt_budget_test.clj`.
 
 - [ ] GEPA-ROTATE-1: Successive rounds of one parent rotate through its components in a stable order; a round skipped for a perfect parent does not advance the rotation; a redelivered round keeps its recorded component; a child continues from its parent's pointer while an unrelated candidate starts at the first component.
 - [ ] GEPA-PROMPT-1: A template string reaches every component's proposer prompt; a map reaches its component while another component gets the default; a template missing a placeholder is refused at start, before any evaluation; the template is used after `resume!`.
@@ -1344,3 +1347,8 @@ The corrected score assertions distinguish supplied evidence, declared optional
 shape, native predictor inputs and JSON-ready transport values. The earlier
 two failed expectations remain documented; no production contract or assertion
 is weakened.
+
+## Traces with an unfinished node
+
+- [x] UNFINISHED-TRACE-1 — A trace whose execution still has a node with no completion publishes immediately. The unfinished node is recorded as `:running` with no `:completed-at` key, through the durable record, the read model and `:sheet/get-trace`. A delegate child that reads parent keys and is cut off by its timeout publishes exactly one `:timeout` trace, in which the cut-off node is `:timeout`, completed at the trace's terminal instant, with its error and attempt evidence. The same trace results whichever of the timeout publisher and the terminal-event assembler saves first, a later refresh removes none of it, a wedge error survives on the trace and the node, and a direct timeout with string-keyed inputs publishes a keyword-keyed trace. A default-policy parallel whose branch fails while a sibling still runs is retrievable within two seconds, and the refreshed trace shows the sibling `:success` after it finishes. Source: `ai.obney.orc.orc-service.unfinished-node-trace-test`.
+- [x] UNFINISHED-TRACE-CANCELLED — A run cancelled mid-step through `sheet/cancel!` publishes exactly one trace with `:status :cancelled`; its cut-off node is `:cancelled` at the cancellation instant with the cancellation reason and any in-flight attempt evidence, completed nodes keep their own statuses, each cancelled delegate child gets its own cancelled trace, and a timeout's own cancellation never publishes one. Verified by `cancelled_execution_trace_test.clj`.

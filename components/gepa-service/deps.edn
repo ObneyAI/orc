@@ -1,0 +1,32 @@
+{:paths ["src" "resources"]
+ ;; ADD-ON COMPONENT: no :local/root in :deps. An application lists the engine
+ ;; package (projects/orc-service) plus any add-on components, and tools.deps
+ ;; checks each Git coordinate out under its own lib name, so a link to another
+ ;; ORC brick here would resolve that brick twice
+ ;; (scripts/lint_package_disjointness.bb). At run time the engine supplies the
+ ;; bricks this component calls; the :test alias lists them for brick tests.
+ ;; gepa requires the evaluation add-on at run time: make-judge-metric runs the
+ ;; tier-1 evaluation judges (grounding/instruction-following/reasoning/
+ ;; completeness) as the real GEPA metric. It also executes workflows through
+ ;; the orc-service interface (optimization runs the sheet under test).
+ :deps {com.brunobonacci/mulog {:mvn/version "0.9.0"}}
+ :aliases {:test {:extra-paths ["test"]
+                  ;; gepa's tests drive commands/queries through the grain
+                  ;; command/query processors via the shared test harness, and
+                  ;; some integration tests stand up the grain control plane, so
+                  ;; the test classpath needs grain-test-utils + control-plane.
+                  ;; (Declared here rather than relying on the umbrella :dev
+                  ;; alias so that `poly test brick:gepa-service` runs the brick in
+                  ;; isolation in any project context.) The ORC bricks gepa
+                  ;; calls at run time are listed here too.
+                  :extra-deps {orc/grain-test-utils {:local/root "../grain-test-utils"}
+                               orc/integrations {:local/root "../integrations"}
+                               orc/llm {:local/root "../llm"}
+                               orc/evaluation-service {:local/root "../evaluation-service"}
+                               orc/orc-service {:local/root "../orc-service"}
+                               cat/schema-util {:git/url "https://github.com/ObneyAI/grain.git"
+                                                :git/sha "dbf5b5229aad09785e40f71e96adf65c90f971d5"
+                                                :deps/root "components/schema-util"}
+                               obneyai/grain-control-plane {:git/url "https://github.com/ObneyAI/grain.git"
+                                                           :git/sha "dbf5b5229aad09785e40f71e96adf65c90f971d5"
+                                                           :deps/root "projects/grain-control-plane"}}}}}

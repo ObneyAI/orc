@@ -18,7 +18,7 @@
         ;; answerai-colbert-small-v1 encoder checkpoint (~133MB) into a local
         ;; cache on first use — no Python (-Dcolbert.model.path overrides for
         ;; air-gapped machines).
-        orc/colbert {:local/root "../../components/colbert"}}
+        orc/colbert-service {:local/root "../../components/colbert-service"}}
 
  :aliases {:test {:extra-paths []
                   :extra-deps {}}}}

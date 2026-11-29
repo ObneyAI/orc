@@ -2,7 +2,7 @@
 
 ## Current finite nodes
 
-At ORC `1851212396cced2fc4533fda30b824bd4b691390`, the old condition metadata mismatch below is repaired. Use `llm-condition` for boolean eligibility and `llm-decision` for one finite answer; both retain model/evidence/usage and participate in family policy. Registered `:protocol :decision` providers support Noul/Choice; Score remains a custom protocol. The finite conversational path defaults to function calling, while ordinary `llm` defaults to markers. Descriptions still require verification at the actual outgoing boundary. See [decision setup](../../orc-decision-models/references/jev.md).
+At ORC `1851212396cced2fc4533fda30b824bd4b691390`, the old condition metadata mismatch below is repaired. Use `llm-condition` for boolean eligibility and `llm-decision` for one finite answer; both retain model/evidence/usage and participate in family policy. Registered `:protocol :decision` providers support Noul, Choice and Score (through `:bands-from`). The finite conversational path defaults to function calling, while ordinary `llm` defaults to strict mode on OpenRouter when its contract compiles, and marker mode otherwise. Descriptions still require verification at the actual outgoing boundary. See [decision setup](../../orc-decision-models/references/jev.md).
 
 ## Current nullable scalar boundary
 
@@ -26,13 +26,13 @@ Verified through the nREPL MCP against ORC main `490816267b76b0428c53437052980a2
 
 The metadata fix and regression are committed at feature-branch revision `c00bda7e4aa509602b47419a7d9b4f579568a89f`, but are absent from the checked main. The failure mechanism is described below; for portable boolean/enum routing and Jev's distinct native protocol use [decision models](../../orc-decision-models/SKILL.md).
 
-`executor/execute-llm-condition` requests `:validate? false` and the node model, then reads `[:outputs :result]`. `llm/predict` returns direct parsed outputs unless `:with-metadata? true` is set. A real provider response containing `True` therefore yielded `:result false`; a public native-condition workflow failed for the proposition “Two plus two equals four.” A fake provider returning `{:result true}` independently reproduced the same mismatch.
+`execute-llm-condition` (`core/todo_processors.clj`) requests `:validate? false` and the node model, then reads `[:outputs :result]`. `llm/predict` returns direct parsed outputs unless `:with-metadata? true` is set. A real provider response containing `True` therefore yielded `:result false`; a public native-condition workflow failed for the proposition “Two plus two equals four.” A fake provider returning `{:result true}` independently reproduced the same mismatch.
 
 The public `llm-condition` constructor and processor do not provide a per-node metadata-option workaround. At this pin use a typed `llm` result, materialize its boolean/enum if needed, then compare that value with a deterministic `condition`. Natural-language meaning stays in the LLM. Keep the true/false regression open until the target library is fixed.
 
 Even after the metadata fix, inspect the processor: this main pin's native condition completion omits full inputs, boolean outputs and usage/model metadata; exceptions preserve a message but lose structured provider evidence. Its invocation also bypasses the ordinary leaf budget/retry path. Do not claim native-condition monitoring parity with an LLM leaf without verifying those seams.
 
-Source: ORC `components/orc-service/.../core/executor.clj` `execute-llm-condition`; `core/todo_processors.clj` `execute-condition-node`; `components/llm/.../core.clj` `predict`; `core/dsl.clj` `llm-condition`.
+Source: ORC `components/orc-service/.../core/todo_processors.clj` `execute-llm-condition` and `execute-condition-node`; `components/llm/.../core.clj` `predict`; `components/orc-service/.../core/logic.clj` `llm-condition`.
 
 ## Request options can fail before transport
 
@@ -46,7 +46,7 @@ Source: pinned litellm-clj `src/litellm/schemas.clj` (`Temperature`, `MaxTokens`
 
 Independent inspection of four real leaf requests/responses at these pins found the expected blackboard input description in the marker user message, but absent from the function-mode user message. The function output description was present in the `submit_response` schema. All four calls had correlated request/response evidence and typed outputs; this establishes the observed rendering and parsing path, not general semantic accuracy.
 
-Pinned ORC `llm/core.clj` explains the difference: `marker-request` calls `sio/spec->prompt`, whereas `function-request` combines the node instruction with `input-section` names/values and separately calls `sio/outputs->tool-definition` on output fields. Input descriptions retained by `build-module` therefore do not automatically reach the function user message. Keep the described blackboard contract, and explicitly put semantic input requirements and capability/argument descriptions in the function node's instruction or its actual catalog values. Inspect the final message and output tool schema independently when changing modes. Neither a valid SIO signature nor successful output parsing proves the model received those input meanings.
+Pinned ORC `llm/core.clj` explains the difference: `marker-request` calls `sio/spec->prompt`, whereas `function-request` combines the node instruction with `input-section` names/values and separately calls `sio/outputs->tool-definition` on output fields. Input descriptions retained by `build-module` (orc-service `core/logic.clj`) therefore do not automatically reach the function user message. Keep the described blackboard contract, and explicitly put semantic input requirements and capability/argument descriptions in the function node's instruction or its actual catalog values. Inspect the final message and output tool schema independently when changing modes. Neither a valid SIO signature nor successful output parsing proves the model received those input meanings.
 
 Source: pinned ORC `components/llm/src/ai/obney/orc/llm/core.clj` (`input-section`, `marker-request`, `function-request`); SIO `src/sio/core.clj` (`spec->prompt`, `outputs->tool-definition`).
 

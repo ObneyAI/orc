@@ -14,33 +14,33 @@ Automatic classification runs only when the node has a map RLM configuration wit
 
 ## Establish a searchable corpus
 
-When extending the lean runtime with ontology/ColBERT, avoid competing transitive local roots from separately downloaded Git libraries. At the inspected pin, replace the lean `obneyai/orc-service` project entry with the canonical component coordinate and use these entries at the same SHA, retaining the Grain runtime/store and canonical schema registry dependencies:
+When extending the lean runtime with ontology/ColBERT, use ORC's add-on components (see `docs/PACKAGES.md`): keep the lean `obneyai/orc-service` entry (`projects/orc-service`) and add `components/ontology-service` and `components/colbert-service`. Add-on components declare no ORC dependency of their own, so any set of them resolves next to the engine at the same SHA with no extra pin. Keep the Grain runtime/store and canonical schema registry dependencies. Do not combine two bundle packages (`projects/orc-ontology`, `projects/orc-evaluation`, `projects/orc-gepa`, `projects/orc-mcp-sheet-builder`, `projects/orc`): each includes the engine, and tools.deps then fails with `No known ancestor relationship between local versions`. Use the SHA of the ORC revision you build against (it must contain this layout); the placeholder below stands for it.
 
 ```clojure
-orc/orc-service
+obneyai/orc-service
 {:git/url "https://github.com/ObneyAI/orc.git"
- :git/sha "1851212396cced2fc4533fda30b824bd4b691390"
- :deps/root "components/orc-service"}
-orc/ontology
+ :git/sha "<ORC revision containing this layout>"
+ :deps/root "projects/orc-service"}
+obneyai/orc-ontology-service
 {:git/url "https://github.com/ObneyAI/orc.git"
- :git/sha "1851212396cced2fc4533fda30b824bd4b691390"
- :deps/root "components/ontology"}
-orc/colbert
+ :git/sha "<ORC revision containing this layout>"
+ :deps/root "components/ontology-service"}
+obneyai/orc-colbert-service
 {:git/url "https://github.com/ObneyAI/orc.git"
- :git/sha "1851212396cced2fc4533fda30b824bd4b691390"
- :deps/root "components/colbert"}
+ :git/sha "<ORC revision containing this layout>"
+ :deps/root "components/colbert-service"}
 ```
 
-Run `clojure -Stree` and require the interfaces before starting the runtime. A public standalone probe reproduced `No known ancestor relationship between local versions for orc/orc-service` with separate noncanonical project/component coordinates; this canonical direct component graph resolves. The error concerns library identity and competing checkout roots, not behavior-tree execution. Inspect the installed manifests rather than replacing this with private local paths.
+Run `clojure -Stree` and require the interfaces before starting the runtime. An earlier public probe at ORC `1851212396cced2fc4533fda30b824bd4b691390`, before `components/integrations` existed, reproduced `No known ancestor relationship between local versions for orc/orc-service` with separate noncanonical project/component coordinates for the same brick. The error concerns library identity and competing checkout roots, not behavior-tree execution. Inspect the installed manifests rather than replacing this with private local paths.
 
 Use the ontology public interface and application-owned Grain runtime:
 
-1. Load ontology and the current ColBERT component with their dependencies. Ensure the event store, tenant, cache and processors belong to the intended application or isolated experiment.
+1. Load ontology and the current ColBERT component with their dependencies. ColBERT's interface is loaded on first use whenever it is on the classpath. Ensure the event store, tenant, cache and processors belong to the intended application or isolated experiment.
 2. For a fresh store that needs shipped examples, inspect `ontology/baseline-seeds` and call `ontology/seed-baseline-corpus!`. For an existing corpus, inspect it first and reuse its lineage. Re-seeding emits more description events; it is not an event-free initialization.
 3. Start the intended Grain processors with the full runtime context, then call `ontology/bootstrap-reindex!`.
 4. Check command outcomes, index existence, document IDs/metadata and public `ontology/search-descriptions` hits in the relevant granularities before a measured researcher run.
 
-Cold description search can return `[]` when the description index is absent. Search does not synchronously bootstrap the index. Missing optional ColBERT can make reindexing a no-op. Neither establishes a ready R-Inject corpus.
+Cold description search can return `[]` when the description index is absent. Search does not synchronously bootstrap the index. Reindexing is a no-op only when ColBERT is not on the classpath. When it is on the classpath, its interface loads on first use (`integrations/capability` requires it), so retrieval includes the ColBERT signal, rankings can differ from a run without it, and reindexing runs instead of being skipped; if the interface fails to load, the call throws rather than degrading quietly. Neither establishes a ready R-Inject corpus.
 
 Current ColBERT uses DJL ONNX Runtime and a HuggingFace tokenizer in the JVM, with `answerdotai/answerai-colbert-small-v1`. Verify the actual loaded checkpoint and encoder; an event's legacy model-name label can disagree with the current encoder. `-Dcolbert.model.path` selects checkpoint files; `-Dcolbert.index.root` selects index storage. If other DJL engines are on the classpath, use the documented `-Dai.djl.default_engine=OnnxRuntime` choice when this deployment intends ONNX. Observe materialization/startup before debugging semantic retrieval.
 
@@ -116,7 +116,7 @@ At the source boundary above, `living-description-enabled?` defaults false but i
 | Consolidation request/check/handler | Counters, request CAS, registered consolidator, provider and budgets; no flag gate. |
 | Harvest | Recurrence, score evidence, description, parent linkage and one-time guard; no flag gate. |
 
-Ordinary ontology and harvest processors are loaded by the ontology public interface. Reflection additionally needs the consolidator namespace and its processor registered and running. Inspect the actual registry and started processor topology. To freeze an experiment or prevent paid reflection, use explicit topology and provider/budget controls; turning this flag off is insufficient proof.
+The ontology public interface loads the ontology processors, including harvest and the consolidation handler (`consolidate-on-request` in the ontology brick's `core/todo_processors.clj`), so Living Description consolidation runs in every application that includes the ontology package; it is not a separate opt-in namespace. On first start it answers pending consolidation requests, about one reflection call per pending target; raise the thresholds first with `:ontology/set-consolidation-threshold` to defer that spend. Inspect the actual registry and started processor topology. To freeze an experiment or prevent paid reflection, use explicit topology and provider/budget controls; turning this flag off is insufficient proof.
 
 Judge behavior and attribution are evolving interfaces. Verify the installed revision's handler behavior and correctly attributed scores before activating a learning loop. Do not implement judge repairs as a side effect of setting up researcher reuse.
 
@@ -124,8 +124,8 @@ Judge behavior and attribution are evolving interfaces. Verify the installed rev
 
 These links support the source distinctions; they are references, not required private project context:
 
-- [Authoritative checkpoint mode](https://github.com/ObneyAI/orc/blob/1851212396cced2fc4533fda30b824bd4b691390/components/orc-service/src/ai/obney/orc/orc_service/core/researcher_mode.clj).
-- [Classification, injection and execution processors](https://github.com/ObneyAI/orc/blob/1851212396cced2fc4533fda30b824bd4b691390/components/orc-service/src/ai/obney/orc/orc_service/core/todo_processors.clj).
-- [Ontology public bootstrap/search controls](https://github.com/ObneyAI/orc/blob/1851212396cced2fc4533fda30b824bd4b691390/components/ontology/src/ai/obney/orc/ontology/interface.clj).
-- [Ontology occurrence and reindex processors](https://github.com/ObneyAI/orc/blob/1851212396cced2fc4533fda30b824bd4b691390/components/ontology/src/ai/obney/orc/ontology/core/todo_processors.clj).
+- Current location of authoritative checkpoint mode: `checkpointed?` in `core/logic.clj`. Pinned source: [Authoritative checkpoint mode](https://github.com/ObneyAI/orc/blob/1851212396cced2fc4533fda30b824bd4b691390/components/orc-service/src/ai/obney/orc/orc_service/core/researcher_mode.clj).
+- Current location: `core/todo_processors.clj` (unchanged path). Pinned source: [Classification, injection and execution processors](https://github.com/ObneyAI/orc/blob/1851212396cced2fc4533fda30b824bd4b691390/components/orc-service/src/ai/obney/orc/orc_service/core/todo_processors.clj).
+- Current location: `components/ontology-service/src/ai/obney/orc/ontology/interface.clj`. Pinned source: [Ontology public bootstrap/search controls](https://github.com/ObneyAI/orc/blob/1851212396cced2fc4533fda30b824bd4b691390/components/ontology/src/ai/obney/orc/ontology/interface.clj).
+- Current location: `components/ontology-service/src/ai/obney/orc/ontology/core/todo_processors.clj`. Pinned source: [Ontology occurrence and reindex processors](https://github.com/ObneyAI/orc/blob/1851212396cced2fc4533fda30b824bd4b691390/components/ontology/src/ai/obney/orc/ontology/core/todo_processors.clj).
 - [DJL engine selection](https://docs.djl.ai/master/docs/engine.html).

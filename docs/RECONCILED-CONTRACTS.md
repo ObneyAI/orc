@@ -18,13 +18,18 @@ empty values. Marker prompts retain their established ordering; conversational
 structured requests and native decision questions carry the guide with the
 instruction in their respective formats.
 
-Ordinary LLM nodes can select `:options {:output-mode :json-schema}` or inherit
-that mode from provider configuration. The compiled output schema and paired
+Ordinary LLM nodes use strict JSON mode on OpenRouter when no mode is named and
+the reply contract compiles, and marker mode otherwise; `:options {:output-mode
+:json-schema}` or `{:output-mode :marker}` on the node, or the same setting in
+provider configuration, names the mode. The compiled output schema and paired
 decoder share the same contract; meanings also appear in model-visible text.
-Strict JSON mode is currently implemented for blocking OpenRouter calls; strict
-streaming is rejected explicitly. The compiler supports bounded scalar/enum/vector/closed-map structures.
-Unsupported or ambiguous contracts fail before provider dispatch. It does not
-silently downgrade a strict request to markers or repair model field names.
+Strict replies stream as JSON text for callers that subscribe with
+`:llm-deltas? true`. Every map in a reply contract admits exactly its listed
+keys, and keywords, UUIDs, sets and constrained values travel in plain JSON form
+and are checked against the declared schema on arrival. Only `[:fn ...]` and
+`:tuple` keep a request in marker mode. A contract that cannot compile fails
+before provider dispatch when `:json-schema` is named. ORC does not retry a
+failed request in another mode or repair model field names.
 An ordinary node's `:model` is an actual provider model ID, not a registered
 provider alias. Native decision provider names have their own resolution path.
 

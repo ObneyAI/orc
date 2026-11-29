@@ -17,7 +17,8 @@ Start from the consuming revision, the observable goal and the evidence needed t
 | Boolean or one finite choice retained as data | `llm-decision`: exactly one write; valid false/none succeeds |
 | Runtime capability/source IDs | `llm-decision` with `:options-from` included in reads; described runtime alternatives |
 | Unrestricted prose, arbitrary values or nested argument maps | Ordinary typed `llm` or deterministic computation |
-| Several labels/checks or native Score | Separate decision leaves, or explicit custom native client; not a first-class multilabel/Score leaf |
+| Several labels/checks | Separate decision leaves, or explicit custom native client; not a first-class multilabel leaf |
+| One ordered band from a run-time rubric on a native model | `llm-decision` with `:bands-from`; the adapter asks a Score question and selects the most probable level |
 
 At ORC `1851212396cced2fc4533fda30b824bd4b691390`, the earlier condition metadata defect is fixed. Prefer supported native nodes over copying the old workaround. A conversational model can power either node. Jev is registered with `:protocol :decision` and selected per node by its registered provider name; its supported boolean/Choice requests participate in normal accounting and execution budgets. Merely assigning a Jev model identity to a chat provider does not switch protocols.
 
@@ -41,7 +42,7 @@ Synthetic responses prove mechanics, not semantic quality, calibration, cost or 
 
 ## Score-only quality judges
 
-For post-completion evaluation use [orc-judges](../orc-judges/SKILL.md). Native Score remains a custom integration; PR 43 did not repair judge attachment/scheduling. Its ordered-band policy can require a unique maximum and treat exact ties as ungradable. The registered Choice router instead accepts the provider's offered selection when consistent within declared reporting resolution; do not silently impose the stricter judge policy on it. Never invent feedback or confuse expected position with the selected band.
+For post-completion evaluation use [orc-judges](../orc-judges/SKILL.md). A registered native provider answers an ordered-band question through `llm-decision` with `:bands-from`; PR 43 did not repair judge attachment/scheduling. Its ordered-band policy can require a unique maximum and treat exact ties as ungradable. The registered Choice router instead accepts the provider's offered selection when consistent within declared reporting resolution; do not silently impose the stricter judge policy on it. Never invent feedback or confuse expected position with the selected band.
 
 ## Current proof and narrow limits
 

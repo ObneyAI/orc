@@ -69,7 +69,7 @@ An across-run claim needs every link below, with correctly attributed evidence:
 
 Consolidation is storage and reflection over descriptions, not model-weight training. Current request thresholds and budgets are configurable, including `:ontology/set-consolidation-threshold`, `:ontology/set-consolidation-budget` and `:ontology/set-evidence-token-budget`. Choose evidence windows for the actual model and deadline; do not copy a large source default without measuring its assembled request.
 
-Inspect registration as well as events: a stored consolidation request does not start an unregistered consolidator. Completion/outcome queries and orphan handling provide accounting, not proof that the resulting advice is correct. When multiple researchers share a host tick, verify node attribution before combining judge feedback into a class lesson.
+Inspect registration as well as events: the consolidation handler is loaded with the ontology package, but a stored request is answered only while that tenant's processors are running. Completion/outcome queries and orphan handling provide accounting, not proof that the resulting advice is correct. When multiple researchers share a host tick, verify node attribution before combining judge feedback into a class lesson.
 
 ## Harvested advice and callable behaviors
 
@@ -87,4 +87,4 @@ Behavior trees compose through success/failure/running outcomes. A sequence need
 
 Voyager illustrates verified, described executable reuse: verification, storage, retrieval and actual execution are all necessary evidence. ORC description retrieval is analogous advice retrieval; it is not automatically the same executable skill library. [Voyager paper](https://arxiv.org/html/2305.16291v2), [author SkillManager](https://github.com/MineDojo/Voyager/blob/main/voyager/agents/skill.py).
 
-Source controls for consolidation and harvest: [consolidator](https://github.com/ObneyAI/orc/blob/1851212396cced2fc4533fda30b824bd4b691390/components/ontology/src/ai/obney/orc/ontology/core/consolidator.clj), [harvest](https://github.com/ObneyAI/orc/blob/1851212396cced2fc4533fda30b824bd4b691390/components/ontology/src/ai/obney/orc/ontology/core/harvest.clj).
+Source controls for consolidation and harvest. Current locations, in `components/ontology-service/src/ai/obney/orc/ontology/core/`: `consolidate!` and `maybe-fire-consolidation!` in `todo_processors.clj`; `maybe-harvest!` in `todo_processors.clj` and `harvest-body` in `queries.clj`. Pinned source: [consolidator](https://github.com/ObneyAI/orc/blob/1851212396cced2fc4533fda30b824bd4b691390/components/ontology/src/ai/obney/orc/ontology/core/consolidator.clj), [harvest](https://github.com/ObneyAI/orc/blob/1851212396cced2fc4533fda30b824bd4b691390/components/ontology/src/ai/obney/orc/ontology/core/harvest.clj).

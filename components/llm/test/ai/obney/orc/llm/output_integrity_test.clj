@@ -65,7 +65,7 @@
     (with-redefs [http/post (fn [& _]
                              {:status 200 :body (java.io.ByteArrayInputStream. (.getBytes sse "UTF-8"))})]
       (let [ch (llm/predict-stream-v2 :stream-integrity spec {}
-                                    (merge {:validate? true :debounce-ms 0} options))]
+                                    (merge {:validate? true :debounce-ms 0 :output-mode :marker} options))]
         (loop [events []]
           (if-let [event (async/<!! ch)]
             (recur (conj events event))

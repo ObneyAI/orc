@@ -8,8 +8,10 @@
             [clojure.data.json :as json]
             [clojure.string :as str]
             [hato.client :as http]
+            [litellm.errors :as litellm-errors]
             [litellm.router :as router]
             [litellm.streaming :as streaming]
+            [ai.obney.orc.llm.core.partial-json :as partial-json]
             [malli.core :as m]
             [malli.transform :as mt]
             [sio.core :as sio]
@@ -35,51 +37,13 @@
                   :prompt-cache?
                   :generic-tool-description?
                   :output-mode
+                  :streaming?
+                  :orc/default-request-mode
                   :on-chunk
                   :debounce-ms
                   :timeout-ms)
     (:timeout-ms options) (assoc :timeout (:timeout-ms options))))
 
-;; --------------------------------------------------------------------------- ;;
-;; Optional means nullable
-;; --------------------------------------------------------------------------- ;;
-;; A provider that supports function calling renders every declared tool
-;; property, whether or not the caller marked it :optional — there is no way
-;; to ask a provider to omit a property. Measured against openai/gpt-5.6-luna
-;; via OpenRouter: an optional field typed as a plain, non-nullable JSON type
-;; gets FILLER instead ("N/A", "x", an invented date), because the model must
-;; produce *something* structurally valid and nothing tells it that skipping
-;; the value is allowed. Making every optional field (and every optional map
-;; entry nested inside it, at any depth) admit `null` on the wire gives the
-;; model an honest way to say "no value" — and it takes that option instead
-;; of inventing one.
-;;
-;; `nullable-optionals` (wire) and `drop-null-optionals` (decode, just below
-;; `validate-outputs`) are two mirror-image walks over the SAME schema shapes,
-;; and they read their shape table from one place: `descend`. A schema type
-;; `descend` does not recognize is a LEAF to both sides — wire leaves it
-;; exactly as declared, decode never tries to walk a value against it. This
-;; is deliberate: an earlier version had `nullable-optionals` fall through to
-;; a generic catch-all that recursed into every vector-shaped form, while
-;; `drop-null-optionals` only handled `:map`/`:vector`/`:maybe`/`:multi`
-;; explicitly. That meant `:or`, `:and`, `:sequential`, `:set`, `:tuple`, and
-;; `:map-of` got optional entries marked nullable on the wire with no decode
-;; side able to turn a returned null back into absence — the provider was
-;; told null was fine and then validation rejected it anyway, which is worse
-;; than not offering nullability there at all. `descend` is now the one
-;; definition of which shapes are walked, so a shape cannot gain wire
-;; nullability without also gaining decode-side null-absence, or vice versa.
-;;
-;; `:or` and `:and` are deliberately absent from `descend`: choosing which
-;; declared alternative applies from a decoded VALUE (decode) and rewriting
-;; every alternative identically at the SCHEMA level (wire) are different
-;; problems, and solving them independently is exactly the class of mistake
-;; this table exists to prevent. Their entries are offered to the provider,
-;; and validated, exactly as declared today — unchanged from before this fix.
-;;
-;; `wire-output` applies the same rule to a flattened top-level output field:
-;; an :optional field's own declared spec is wrapped in `:maybe` too, unless
-;; it already accepts nil.
 
 (defn- accepts-nil?
   "True when a Malli schema form validates `nil` — either because it already
@@ -175,6 +139,102 @@
             [(:key-schema d) (nullable-optionals (:value-schema d))]))
     form))
 
+(defn close-reply-maps
+  "A reply-contract schema with every `:map` closed, at any depth: a reply
+   map means exactly its declared keys whether or not the author wrote
+   `{:closed true}`. Every other schema property is preserved. Accepts a
+   schema form or a Malli schema object and returns a schema form."
+  [schema]
+  (m/form
+   (m/walk (m/schema schema)
+           (m/schema-walker
+            (fn [s] (if (= :map (m/type s)) (m/-update-properties s assoc :closed true) s))))))
+
+(defn close-unmarked-reply-maps
+  "The reply-contract schema as it is checked on arrival: every `:map` that
+   carries no `:closed` property is closed, at any depth. A map the author
+   explicitly marked `{:closed false}` stays open so its consumer can judge
+   each item. Every other schema property is preserved. Accepts a schema form
+   or a Malli schema object and returns a schema form."
+  [schema]
+  (m/form
+   (m/walk (m/schema schema)
+           (m/schema-walker
+            (fn [s] (if (and (= :map (m/type s)) (not (contains? (m/properties s) :closed)))
+                      (m/-update-properties s assoc :closed true)
+                      s))))))
+
+(def ^:private plain-base-types
+  {'int? :int 'pos-int? :int 'nat-int? :int 'neg-int? :int 'integer? :int
+   'string? :string 'boolean? :boolean 'double? :double 'float? :double 'number? :double
+   'keyword? :string 'uuid? :string
+   :keyword :string :qualified-keyword :string :simple-keyword :string :uuid :string
+   :re :string})
+
+(def ^:private wire-property-keys
+  {:string #{:description :min :max} :int #{:description :min :max}
+   :double #{:description :min :max} :vector #{:description :min :max}
+   :map-of #{:description :min :max} :map #{:description :closed}
+   :multi #{:description :dispatch}
+   :enum #{:description :descriptions :ordered-bands}})
+
+(defn- wire-properties [schema-type props]
+  (select-keys props (get wire-property-keys schema-type #{:description})))
+
+(defn- plain-node
+  "One schema node, children already converted, rewritten to its plain JSON
+   form. A shape with no exact plain form (`:fn`, `:tuple`, anything unknown)
+   is returned as declared so the strict compiler still refuses it."
+  [schema]
+  (let [schema-type (m/type schema)
+        props (m/properties schema)
+        children (m/children schema)
+        retype (fn [form-type]
+                 (let [kept (wire-properties form-type props)]
+                   (m/schema (if (seq kept) [form-type kept] form-type))))]
+    (cond
+      (contains? plain-base-types schema-type) (retype (get plain-base-types schema-type))
+      (contains? #{:set :sequential} schema-type)
+      (let [kept (wire-properties :vector props)]
+        (m/schema (if (seq kept)
+                    [:vector kept (m/form (first children))]
+                    [:vector (m/form (first children))])))
+      (= :and schema-type)
+      (let [base (first children)
+            described (select-keys props [:description])]
+        (if (and (seq described) (not (:description (m/properties base))))
+          (m/-update-properties base merge described)
+          base))
+      (= :map schema-type)
+      (m/schema (into (if (seq (wire-properties :map props)) [:map (wire-properties :map props)] [:map])
+                      (for [[k entry child] children]
+                        (let [kept (select-keys entry [:optional :description])]
+                          (if (seq kept) [k kept (m/form child)] [k (m/form child)])))))
+      (contains? wire-property-keys schema-type)
+      (let [kept (wire-properties schema-type props)]
+        (if (= kept props)
+          schema
+          (m/-update-properties schema (constantly (not-empty kept)))))
+      :else schema)))
+
+(defn plain-json-reply-form
+  "A reply-contract schema with every type that has a plain JSON form replaced
+   by it: keywords and UUIDs as text, sets and sequences as lists, and a
+   constrained value as its base type, dropping only the schema properties the
+   strict compiler cannot take. Declared checks are not lost: the reply is
+   still decoded and validated against the declared schema on arrival. Accepts
+   a schema form or object and returns a form."
+  [schema]
+  (m/form (m/walk (m/schema schema)
+                  (m/schema-walker plain-node))))
+
+(defn- close-field-spec [field]
+  (cond-> field (some? (:spec field)) (update :spec close-unmarked-reply-maps)))
+
+(defn- wire-contract-field [field]
+  (cond-> (cond-> field (some? (:spec field)) (update :spec close-reply-maps))
+    (some? (:spec field)) (update :spec plain-json-reply-form)))
+
 (defn- wire-output
   "A flattened top-level output field, as it will be offered to the
    provider: an :optional field's own spec admits `null` too (unless it
@@ -190,6 +250,61 @@
    contract a provider needs to be told about."
   [spec]
   (update spec :outputs #(mapv wire-output %)))
+
+(defn- request-input-contract
+  "Keep the declared shape of unobserved children. Where values were supplied,
+   describe the union alternatives those values can actually represent."
+  [schema observed]
+  (if (or (empty? observed) (not (vector? schema)))
+    schema
+    (let [[kind & tail] schema
+          [props children] (split-schema-props tail)
+          entries (fn [values-for]
+                    (mapv (fn [entry]
+                            (update entry (dec (count entry)) request-input-contract
+                                    (values-for (first entry))))
+                          children))
+          narrowed
+          (case kind
+            :map (entries (fn [k] (map val (keep #(find % k) (filter map? observed)))))
+            (:vector :sequential :list :set)
+            [(request-input-contract (first children) (mapcat seq (filter coll? observed)))]
+            :map-of [(first children)
+                     (request-input-contract (second children) (mapcat vals (filter map? observed)))]
+            :maybe [(request-input-contract (first children) (remove nil? observed))]
+            :tuple (map-indexed (fn [i child]
+                                  (request-input-contract child
+                                    (map #(nth % i) (filter #(< i (count %)) (filter sequential? observed)))))
+                                children)
+            :and (map #(request-input-contract % observed) children)
+            :or (let [applicable (keep (fn [child]
+                                         (let [matches (filter (m/validator child) observed)]
+                                           (when (seq matches)
+                                             (request-input-contract child matches))))
+                                       children)]
+                  (or (seq applicable) children))
+            :multi (let [by-tag (group-by (:dispatch props) observed)
+                         tags (set (map first children))
+                         fallback (mapcat val (remove #(contains? tags (key %)) by-tag))
+                         applicable (keep (fn [entry]
+                                            (let [tag (first entry)
+                                                  values (if (= tag :malli.core/default) fallback (get by-tag tag))]
+                                              (when (seq values)
+                                                (update entry (dec (count entry)) request-input-contract values))))
+                                          children)]
+                     (or (seq applicable) children))
+            children)]
+      (into (cond-> [kind] props (conj props)) narrowed))))
+
+(defn- prepare-request-inputs [fields inputs]
+  (let [{:keys [native-values] :as view} (input-identity/prepare-inputs fields inputs)]
+    (update view :inputs
+            (fn [prepared]
+              (mapv (fn [{:keys [name type] :as field}]
+                      (if (and (not= type :image) (contains? native-values name))
+                        (update field :spec request-input-contract [(get native-values name)])
+                        field))
+                    prepared)))))
 
 (defn- input-value-text
   "Render native text inputs once, after the guide has inspected their values.
@@ -207,8 +322,6 @@
      (for [{:keys [name]} (:inputs spec)
            :when (not (image-names name))]
        (str (when marker? (str "[[ ## " (clojure.core/name name) " ## ]]\n"))
-            ;; Every request already carries its input field guide; retain the
-            ;; complete value without duplicating its declared meaning.
             (when-not marker? (str (clojure.core/name name) ": "))
             (input-value-text (get inputs name)))))))
 
@@ -219,20 +332,6 @@
   [spec inputs]
   (update spec :inputs (fn [fields] (filterv #(contains? inputs (:name %)) fields))))
 
-;; --------------------------------------------------------------------------- ;;
-;; Opt-in prompt caching
-;; --------------------------------------------------------------------------- ;;
-;; A node can reuse its instruction across calls with different inputs.
-;; With `:prompt-cache? true` the
-;; instruction travels as its own text part, marked `cache_control ephemeral`,
-;; ahead of a second part holding the field guide and inputs, so the stable
-;; prefix (tool definition, then instruction) is reused across calls with
-;; different inputs. The tool definition is marked too, for providers that read
-;; a marker there. Off by default: the request is then byte-identical to before.
-;; Cache support and admission depend on the provider; inspect response usage.
-;;
-;; `:generic-tool-description? true` (function mode) stops the instruction being
-;; sent a second time as the tool's description; the message already carries it.
 
 (def ^:private cache-marker {:type "ephemeral"})
 
@@ -265,9 +364,7 @@
            (request-options options))))
 
 (defn- function-request [spec inputs options]
-  (let [;; Only the inputs this request carries are shown to the model: they are
-        ;; explained by the guide and given as name: value lines. An input the
-        ;; request does not carry is named nowhere.
+  (let [
         shown-spec (update spec :inputs (fn [declared]
                                           (filterv #(contains? inputs (:name %)) declared)))
         instructions (:instructions spec)
@@ -280,8 +377,6 @@
     (merge (cond-> {:messages [{:role :user
                                 :content (message-content spec inputs instructions after prompt options)}]
                     :tools [(function-tool spec options)]}
-             ;; OPT-IN, default OFF. See below — forcing this is not safe for every
-             ;; tool schema, and every workload built on ORC to date has run without it.
              (:force-tool-choice? options)
              (assoc :tool-choice {:type "function"
                                   :function {:name "submit_response"}}))
@@ -325,39 +420,7 @@
                           "auto"))
         (update-in [:extra-body :provider] #(assoc (or % {}) :require_parameters true)))))
 
-;; --------------------------------------------------------------------------- ;;
-;; Why the forced tool call is opt-in
-;; --------------------------------------------------------------------------- ;;
-;; This request previously carried :tool_choice (underscore) while litellm's provider
-;; layer reads (:tool-choice request) (hyphen). Different Clojure keywords, so the key
-;; never matched and tool_choice never reached the wire: the forced submit_response
-;; call has been advisory for the entire life of the library.
-;;
-;; Correcting the key to :tool-choice makes the force real — and that BREAKS real
-;; workloads. Measured against the BRYC recommendation engine on
-;; google/gemini-3-flash-preview via OpenRouter, identical student and code, the only
-;; difference being this key:
-;;
-;;   forced      -> :failure, "LLM output unparseable for keys [:preference-weights]
-;;                   — no raw response text was returned by the provider" (8/8 students,
-;;                   32/40 node executions)
-;;   not forced  -> :success, preference-weights returned correctly
-;;
-;; The trigger is a `[:map-of ...]` output schema, which renders as
-;; `additionalProperties` in the tool schema. Consumers use :map-of deliberately —
-;; ORC's own executor does NOT flatten it, unlike [:map ...] — so "just use an explicit
-;; map" changes their output contract rather than being a free swap.
-;;
-;; Default OFF therefore preserves the only behaviour any consumer has ever run on.
-;; Callers whose tool schemas are free of additionalProperties can opt in per node with
-;; {:force-tool-choice? true}.
 
-;; A map key the contract declares as a string stays a string; keys the contract
-;; leaves to convention are read as keywords. Malli's stock `key-transformer`
-;; keywordizes every key regardless of the declared key type, which made
-;; `[:map ["0" :double]]` unsatisfiable. (The same transformer lives in
-;; orc-service's executor for non-provider leaves; the llm public boundary is
-;; deliberately closed, so it is not exported.)
 (def ^:private declared-string-key-transformer
   (mt/transformer
    {:decoders
@@ -374,10 +437,6 @@
                                     (contains? declared-keys k) k
                                     (and (string? k) (not (contains? string-keys k)))
                                     (keyword k)
-                                    ;; A declared string key may arrive as the same
-                                    ;; un-namespaced keyword (SIO parses provider JSON
-                                    ;; with :key-fn keyword). Namespaced keywords and
-                                    ;; undeclared names never map.
                                     (and (keyword? k) (nil? (namespace k))
                                          (contains? string-keys (name k)))
                                     (name k)
@@ -408,8 +467,6 @@
      declared-string-key-transformer
      (mt/json-transformer))))
 
-(declare prepare-multi-dispatches)
-
 (defn- map-entry-value [value key]
   (when (map? value)
     (cond
@@ -417,14 +474,14 @@
       (and (keyword? key) (contains? value (name key)))
       [(name key) (get value (name key))])))
 
-(defn- prepare-map-children [schema value]
+(defn- prepare-map-children [prepare-child schema value]
   (if-not (map? value)
     value
     (reduce
      (fn [result [key _ child-schema]]
        (if-let [[actual-key child-value] (map-entry-value result key)]
          (assoc result actual-key
-                (prepare-multi-dispatches child-schema child-value))
+                (prepare-child child-schema child-value))
          result))
      value
      (m/children schema))))
@@ -438,16 +495,16 @@
             [branch-value branch-schema]))
         (m/children schema)))
 
-(defn- prepare-multi [schema value]
+(defn- prepare-multi [prepare-child schema value]
   (let [dispatch (:dispatch (m/properties schema))]
     (if (and (keyword? dispatch) (map? value))
       (if-let [[actual-key dispatch-value] (map-entry-value value dispatch)]
         (if-let [[branch-value branch-schema]
                  (matching-multi-branch schema dispatch-value)]
-          (prepare-multi-dispatches branch-schema
-                                    (-> value
-                                        (dissoc actual-key)
-                                        (assoc dispatch branch-value)))
+          (prepare-child branch-schema
+                         (-> value
+                             (dissoc actual-key)
+                             (assoc dispatch branch-value)))
           value)
         value)
       value)))
@@ -460,8 +517,8 @@
   (let [schema (m/schema schema)
         children (m/children schema)]
     (case (m/type schema)
-      :map (prepare-map-children schema value)
-      :multi (prepare-multi schema value)
+      :map (prepare-map-children prepare-multi-dispatches schema value)
+      :multi (prepare-multi prepare-multi-dispatches schema value)
       (:vector :sequential :list :set)
       (if (sequential? value)
         (mapv #(prepare-multi-dispatches (first children) %) value)
@@ -499,8 +556,6 @@
    Canonical JSON keyword spellings become keywords; string enums and numeric
    strings retain their declared semantics."
   [schema value]
-  ;; Strict paired decoders already return canonical domain values. Reapplying
-  ;; JSON coercion can turn typed dictionary enum keys back into strings.
   (if (m/validate schema value)
     value
     (m/decode schema
@@ -543,12 +598,6 @@
         (let [dispatch-key (:dispatch d)
               dispatch-value (when (and (keyword? dispatch-key) (map? value))
                                 (get value dispatch-key))
-              ;; The provider's raw JSON dispatch value is a string (there is
-              ;; no JSON keyword), while a branch tag declared in the schema
-              ;; form is typically a keyword — the same string/keyword
-              ;; equivalence `matching-multi-branch` applies once decoding
-              ;; has run. This walk happens BEFORE decoding, so it must
-              ;; tolerate that mismatch itself to find the right branch.
               branch (some (fn [{:keys [tag schema]}]
                              (when (or (= tag dispatch-value)
                                        (and (keyword? tag)
@@ -602,18 +651,18 @@
           outputs fields))
 
 (defn- validate-outputs [fields outputs]
-  ;; Presence is independent of value nullability. Decode only supplied values;
-  ;; never turn an absent required nullable field into a fabricated explicit nil.
   (reduce
    (fn [decoded {:keys [name spec optional] :as field}]
-     (when (and (not optional) (not (contains? decoded name)))
-       (throw (ex-info (str "Missing required output field " name)
-                       {:field name :missing? true})))
-     (if (and spec (contains? decoded name))
-       (let [value (decode-provider-value spec (get decoded name))]
-         (sio/validate-field field value)
-         (assoc decoded name value))
-       decoded))
+     (let [field (close-field-spec field)
+           spec (:spec field)]
+       (when (and (not optional) (not (contains? decoded name)))
+         (throw (ex-info (str "Missing required output field " name)
+                         {:field name :missing? true})))
+       (if (and spec (contains? decoded name))
+         (let [value (decode-provider-value spec (get decoded name))]
+           (sio/validate-field field value)
+           (assoc decoded name value))
+         decoded)))
    outputs
    fields))
 
@@ -683,6 +732,78 @@
             :provider-evidence evidence}
            cause))
 
+(defn- reasoning-token-count [usage]
+  (let [details (or (:completion-tokens-details usage) (:completion_tokens_details usage))]
+    (or (:reasoning-tokens details) (:reasoning_tokens details))))
+
+(defn- reply-truncated-failure
+  "A reply that ended at the provider's length limit before any declared output
+   field was produced. The evidence names the limit asked for and any hidden
+   reasoning the provider reported, so the caller can raise :max-tokens."
+  [options evidence cause]
+  (let [limit (:max-tokens options)
+        reasoning (reasoning-token-count (:usage evidence))
+        completion (get-in evidence [:usage :completion-tokens])]
+    (structured-failure
+     (str "Reply was cut off at the provider's length limit before any output field was produced"
+          (cond limit (str " (:max-tokens " limit ")")
+                completion (str " (" completion " completion tokens)"))
+          (when reasoning (str "; hidden reasoning used " reasoning " tokens"))
+          ". Raise :max-tokens.")
+     :reply-truncated
+     (cond-> evidence
+       limit (assoc :max-tokens limit)
+       reasoning (assoc :reasoning-tokens reasoning))
+     cause)))
+
+(defn- no-field-produced? [parsed]
+  (or (nil? parsed) (not (map? parsed)) (every? nil? (vals parsed))))
+
+(defn- provider-finish-failure
+  "The failure of a reply the provider itself reports as finished with an error."
+  [evidence]
+  (structured-failure
+   (str "Provider finished with an error"
+        (when-let [detail (:native-finish-reason evidence)]
+          (str ": " detail)))
+   :provider-finish-error evidence))
+
+(defn- truncated-open-value
+  "The value of a marker or function-call reply cut off at the length limit: what
+   `parse` yields when it yields a field, else a truncated reply."
+  [options evidence parse]
+  (let [attempt (try {:value (parse)} (catch Exception e {:error e}))]
+    (if (or (:error attempt) (no-field-produced? (:value attempt)))
+      (throw (reply-truncated-failure options evidence (:error attempt)))
+      (:value attempt))))
+
+(defn- strict-terminal-value
+  "The decoded value of a strict or paired reply that has ended, under the
+   terminal rules every such reply follows, streamed or not. A reply cut off at
+   the length limit never admits its value: with no field produced it is a
+   truncated reply, otherwise an incomplete strict response. A refusal or a
+   content_filter ending is an incomplete strict response. Any other ending is
+   decoded by `parse`, and a failure of `parse` is passed through
+   `on-parse-failure` when one is given."
+  [response evidence options parse on-parse-failure]
+  (cond
+    (:output-truncated? evidence)
+    (let [attempt (try {:value (parse)} (catch Exception e {:error e}))]
+      (if (or (:error attempt) (no-field-produced? (:value attempt)))
+        (throw (reply-truncated-failure options evidence (:error attempt)))
+        (throw (structured-failure "Provider did not complete the strict response"
+                                   :schema-validation-failed evidence))))
+
+    (or (some? (get-in response [:choices 0 :message :refusal]))
+        (= "content_filter" (:finish-reason evidence)))
+    (throw (structured-failure "Provider did not complete the strict response"
+                               :schema-validation-failed evidence))
+
+    on-parse-failure
+    (try (parse) (catch Exception error (throw (on-parse-failure error))))
+
+    :else (parse)))
+
 (defn- provider-not-configured?
   "True when the router refused the call because no configuration is registered
    under the provider's name. The router reports it structurally: the thrown
@@ -692,8 +813,6 @@
     (and (contains? data :config-name) (contains? data :available))))
 
 (def ^:private transport-error-types
-  ;; Explicit public allowlist from the pinned client; arbitrary exception data
-  ;; and future client categories do not silently expand the durable contract.
   #{:litellm/invalid-request :litellm/invalid-config
     :litellm/authentication-error :litellm/authorization-error
     :litellm/provider-not-found :litellm/model-not-found
@@ -724,36 +843,90 @@
               (instance? java.util.concurrent.TimeoutException e)) true
           :else (recur (.getCause ^Throwable e) (conj seen e)))))))
 
+(def ^:private provider-error-keys
+  [:message :failed-routing-step :provider-name :upstream-message])
+
+(def ^:private provider-error-string-cap 500)
+
+(defn- provider-error-evidence
+  "The provider's stated reason for a refusal, from the sanitized
+   :provider-error map the provider layer attaches: only its four reason keys,
+   strings capped. The raw response body is never read."
+  [data]
+  (let [reason (:provider-error data)]
+    (when (map? reason)
+      (not-empty
+       (reduce (fn [acc k]
+                 (let [v (get reason k)]
+                   (if (and (string? v) (not (str/blank? v)))
+                     (assoc acc k (subs v 0 (min (count v) provider-error-string-cap)))
+                     acc)))
+               {}
+               provider-error-keys)))))
+
 (defn- transport-evidence [^Exception e]
-  (let [{:keys [type http-status]} (ex-data e)]
+  (let [data (ex-data e)
+        {:keys [type]} data
+        http-status (:http-status data)
+        provider-error (provider-error-evidence data)]
     (not-empty
      (cond-> {}
        (contains? transport-error-types type) (assoc :type type)
        (and (nil? type) (transport-timeout? e)) (assoc :type :litellm/timeout)
        (and (integer? http-status) (<= 100 http-status 599))
-       (assoc :http-status http-status)))))
+       (assoc :http-status http-status)
+       provider-error (assoc :provider-error provider-error)))))
+
+(def ^:private strict-mode-hint-types
+  #{:litellm/model-not-found :litellm/invalid-request})
+
+(def ^:private marker-remedy
+  "use a model that accepts this reply contract, or set :output-mode :marker for this node or provider.")
 
 (defn- call-failure
   "The failure of one provider invocation. A provider that was never configured
    is its own kind, so a caller can say how to configure one; every other
-   failure of the call is a transport failure."
-  [provider ^Exception e]
+   failure of the call is a transport failure. When the provider states why it
+   refused the request, the message carries that reason (its upstream message,
+   else its own), and a strict request adds the remedy: use a model that
+   accepts the reply contract, or set :output-mode :marker. A routing filter
+   that found no endpoint reads as the model having no endpoint that supports
+   the requested parameters. Without a stated reason, a strict request names
+   the marker override as one of two possible causes."
+  [provider ^Exception e & [request-mode]]
   (let [evidence {:provider (provider-name provider)}]
     (if (provider-not-configured? e)
-      (structured-failure (str "LLM provider is not configured; register it, "
-                               "or declare a model the runtime can reach")
+      (structured-failure "LLM provider is not configured; register it, or declare a model the runtime can reach"
                           :provider-not-configured evidence)
-      (let [{:keys [type http-status] :as transport} (transport-evidence e)]
+      (let [{:keys [type http-status provider-error] :as transport} (transport-evidence e)
+            strict-hint? (and (= :json-schema request-mode)
+                              (contains? strict-mode-hint-types type))
+            reason (some-> (or (:upstream-message provider-error) (:message provider-error))
+                           (str/replace #"[\s.]+$" ""))
+            routing-filter? (and reason (= "Filter by Parameters" (:failed-routing-step provider-error)))]
         (structured-failure
          (str "LLM provider call failed"
               (when type (str " [" (name type) "]"))
-              (when http-status (str " (HTTP " http-status ")")))
+              (when http-status (str " (HTTP " http-status ")"))
+              (cond
+                reason
+                (str ": "
+                     (if routing-filter?
+                       (str "this model has no endpoint that supports the requested parameters (" reason ")")
+                       reason)
+                     (when strict-hint? (str ". To proceed, " marker-remedy)))
+                strict-hint?
+                (str " in strict mode. If this model has no provider endpoint that supports strict structured"
+                     " replies, or the provider rejects this output contract, set :output-mode :marker"
+                     " for this node or provider.")))
          :transport-failure
-         (cond-> evidence transport (assoc :transport transport)))))))
+         (cond-> evidence
+           transport (assoc :transport transport)
+           strict-hint? (assoc :request-mode request-mode)))))))
 
 (defn- selected-output-mode [provider options]
   (let [mode (or (:output-mode options) (:output-mode (router/get-config provider)))]
-    (when-not (contains? #{nil :json-schema :function-calling} mode)
+    (when-not (contains? #{nil :marker :json-schema :function-calling} mode)
       (throw (structured-failure "Unsupported output mode"
                                  :schema-validation-failed {:provider (provider-name provider)})))
     mode))
@@ -775,8 +948,6 @@
     compiled))
 
 (defn- compile-paired-output [provider spec]
-    ;; Only ORC-built fields carry this provenance. Direct caller descriptions
-    ;; are authored text and remain untouched. Legacy modes never take this path.
     (try (add-output-group-meanings
           (structured-output/compile-contract
            (update spec :outputs
@@ -786,7 +957,7 @@
                               (let [description (:orc/strict-description field)]
                                 (cond-> (dissoc field :description :orc/strict-description)
                                   (some? description) (assoc :description description)))
-                              field)) fields))))
+                              field)) (mapv wire-contract-field fields)))))
           (:orc/output-groups spec))
          (catch Exception error
            (throw (structured-failure
@@ -864,24 +1035,11 @@
                       (if malformed? :tool-call-parsing-failed :schema-validation-failed)
                       evidence error)))))))
 
-;; --------------------------------------------------------------------------- ;;
-;; Decision protocol (native decision models)
-;; --------------------------------------------------------------------------- ;;
-;; A provider registered with :protocol :decision (e.g. typesafe/jev via
-;; OpenRouter's /api/alpha/decisions) is reached through the ordinary `predict`
-;; call. Declared inputs become the assessed state; each declared output
-;; becomes one question (boolean -> noul, enum -> choice). Answers are
-;; validated against the offered question and are NEVER repaired or replaced.
 
 (def ^:private default-decisions-url "https://openrouter.ai/api/alpha/decisions")
 
 (def ^:private decision-tolerance 1e-6)
 
-;; The resolution at which a provider reports probabilities and confidence.
-;; Real OpenRouter Jev responses (captured 2026-10-05) round both to 0.01 while
-;; computing confidence from the unrounded distribution, so the documented
-;; definitions hold only to within that rounding. A provider config may declare
-;; :reported-resolution (0 = exact values).
 (def ^:private default-reported-resolution 0.01)
 
 (defn- registered-config [provider]
@@ -963,7 +1121,6 @@
        :instructions instructions
        :criteria {"true" (str "The following holds: " (or description (name (:name output))))
                   "false" (str "The following does not hold: " (or description (name (:name output))))}}
-      ;; Score levels are an ORDERED array; a level's index is its position.
       :band
       {:type "score"
        :instructions instructions
@@ -1030,17 +1187,11 @@
                  (+ (* (count probs) (/ resolution 2.0)) decision-tolerance))
           (invalid! qname "distribution does not sum to one" evidence))
         (let [pmax (apply max (map double (vals probs)))]
-          ;; Rounding can tie or invert options closer than one step; any
-          ;; option within one step of the maximum may be the true argmax.
           (when (< (double (get probs choice)) (- pmax resolution decision-tolerance))
             (invalid! qname "selected option is not the most probable option" evidence))))
       (when (some? conf)
         (when-not (finite-prob? conf)
           (invalid! qname "confidence is non-finite or out of range" evidence))
-        ;; Confidence is only checkable against the documented definition
-        ;; (pmax - 1/n) / (1 - 1/n) when a distribution accompanies it. A
-        ;; confidence reported WITHOUT probabilities is accepted as reported
-        ;; and recorded, because there is nothing to check it against.
         (when probs
           (let [n (count probs)
                 pmax (apply max (map double (vals probs)))
@@ -1156,15 +1307,40 @@
       (and (some? in) (some? out)) (assoc :total_tokens (+ in out))
       (some? cost) (assoc :cost cost))))
 
-(defn- decision-call-failure [base-evidence ^Throwable e]
-  ;; Preserve only allowlisted native transport data, never raw messages/causes.
-  ;; Bare 429 remains unclassified; an explicit typed category may disambiguate it.
+(defn- status-transport-type
+  "The failure type litellm gives an HTTP status on a chat call. Only the status
+   and the body (for the quota reading of a 429) are passed in; the error's
+   message, provider and cause are not read."
+  [status body]
+  (let [type (:type (ex-data (litellm-errors/http-status->error
+                              status "decision-transport" "decision-transport" :body body)))]
+    (when (transport-error-types type) type)))
+
+(defn- caused-by-io-exception?
+  "True when an IOException appears anywhere in the cause chain. Cycle guarded."
+  [^Throwable throwable]
+  (loop [e throwable seen #{}]
+    (cond
+      (or (nil? e) (contains? seen e)) false
+      (instance? java.io.IOException e) true
+      :else (recur (.getCause e) (conj seen e)))))
+
+(defn- decision-call-failure
+  "A decision transport failure with the same typed evidence a chat call's has:
+   an explicit litellm type, else a deadline, else the type of the HTTP status,
+   else a connection error for an IOException in the cause chain, else untyped.
+   No exception text, body or cause is carried."
+  [base-evidence ^Throwable e]
   (let [data (ex-data e)
         raw-status (or (:http-status data) (:status data))
         status (when (and (integer? raw-status) (<= 100 raw-status 599)) raw-status)
+        type (cond
+               (transport-error-types (:type data)) (:type data)
+               (and (nil? (:type data)) (transport-timeout? e)) :litellm/timeout
+               status (status-transport-type status (:body data))
+               (caused-by-io-exception? e) :litellm/connection-error)
         transport (cond-> {}
-                    (transport-error-types (:type data)) (assoc :type (:type data))
-                    (and (nil? (:type data)) (transport-timeout? e)) (assoc :type :litellm/timeout)
+                    type (assoc :type type)
                     status (assoc :http-status status))]
     (structured-failure
      (str "Decision transport failed" (when status (str " (HTTP " status ")")))
@@ -1184,9 +1360,7 @@
               :schema-validation-failed base-evidence)))
     (let [transport (or (:decision-transport (:config config))
                         (default-decision-transport (:config config) options))
-          ;; A per-request model (e.g. a node's model choice) overrides the
-          ;; provider's configured default, as on the conversational path.
-          view (input-identity/prepare-inputs (:inputs spec) inputs)
+          view (prepare-request-inputs (:inputs spec) inputs)
           request (decision-request (or (:model options) (:model config))
                                     (assoc spec :inputs (:inputs view)) (:native-values view) kinds)
           response (try (transport request)
@@ -1216,6 +1390,51 @@
           (:with-provider-evidence? options) (assoc :provider-evidence evidence))
         outputs))))
 
+(defn- strict-contract
+  "The compiled strict contract, or nil when this provider or contract cannot
+   use strict mode. Used only to choose a default; a mode the caller named is
+   compiled directly and its rejection is reported."
+  [provider spec options]
+  (try
+    (when (= :openrouter (:provider (router/get-config provider)))
+      (compile-strict-output provider spec options))
+    (catch Exception _ nil)))
+
+(def ^:dynamic *strict-by-default?*
+  "Whether a request that names no mode uses strict mode when it can. ADR 0010
+   makes this true."
+  true)
+
+(defn- caller-default-mode
+  "The mode a caller used before strict mode became the default, for requests
+   where strict does not apply. The ORC step runner and researcher name marker
+   through :orc/default-request-mode; a direct predict uses function calling
+   when the provider supports it. This is a default, never an explicit setting."
+  [provider options]
+  (or (:orc/default-request-mode options)
+      (if (try (router/supports-function-calling? provider) (catch Exception _ false))
+        :function
+        :marker)))
+
+(defn- resolve-request-mode
+  "Choose the request mode once, before the request is sent. A mode named on the
+   request or the provider wins, including :marker; so does an explicit
+   :use-function-calling?. With none named, every request, streamed or not,
+   uses strict mode when the provider is OpenRouter and the contract compiles,
+   marker mode otherwise.
+   Returns {:mode :json-schema|:function-calling|:function|:marker
+            :source :explicit|:default :compiled _}."
+  [provider spec options]
+  (let [named (selected-output-mode provider options)]
+    (cond
+      (= :marker named) {:mode :marker :source :explicit}
+      named {:mode named :source :explicit}
+      (contains? options :use-function-calling?)
+      {:mode (if (:use-function-calling? options) :function :marker) :source :explicit}
+      :else (if-let [compiled (when *strict-by-default?* (strict-contract provider spec options))]
+              {:mode :json-schema :source :default :compiled compiled}
+              {:mode (caller-default-mode provider options) :source :default}))))
+
 (defn- predict-chat
   "Perform one structured provider invocation.
 
@@ -1227,19 +1446,14 @@
   (let [options (or options {})
         validate? (get options :validate? true)
         inputs (if validate? (sio/validate-inputs (:inputs spec) inputs) inputs)
-        view (input-identity/prepare-inputs (:inputs spec) inputs)
+        view (prepare-request-inputs (:inputs spec) inputs)
         request-spec (assoc spec :inputs (:inputs view))
-        mode (selected-output-mode provider options)
+        {:keys [mode] default-compiled :compiled} (resolve-request-mode provider spec options)
         strict? (= :json-schema mode)
         paired-function? (= :function-calling mode)
-        compiled (cond strict? (compile-strict-output provider spec options)
+        compiled (cond strict? (or default-compiled (compile-strict-output provider spec options))
                        paired-function? (compile-function-output provider spec options))
-        function-calling?
-        (and (not strict?) (or paired-function? (if (contains? options :use-function-calling?)
-          (:use-function-calling? options)
-          (try
-            (router/supports-function-calling? provider)
-            (catch Exception _ false)))))
+        function-calling? (= :function mode)
         response (try
                    (router/completion
                     provider
@@ -1248,14 +1462,11 @@
                           function-calling? (function-request request-spec (:values view) options)
                           :else (marker-request request-spec (:values view) options)))
                    (catch Exception e
-                     (throw (call-failure provider e))))
+                     (throw (call-failure provider e mode))))
         evidence (provider-evidence provider response)
         observations (provider-observations provider response)]
     (try
       (let [
-        ;; SIO consumes Clojure's kebab-case response vocabulary. Some provider
-        ;; adapters expose the wire spelling instead; normalize only this known
-        ;; structural key while retaining the original response for evidence.
         parse-response (let [message (-> response :choices first :message)]
                          (if (and (:tool_calls message)
                                   (not (:tool-calls message)))
@@ -1263,30 +1474,8 @@
                                      (:tool_calls message))
                            response))
         raw-response (-> response :choices first :message :content)
-        parsed-result (cond
-                 (provider-finish-error? response)
-                 (throw (structured-failure
-                         (str "Provider finished with an error"
-                              (when-let [detail (:native-finish-reason evidence)]
-                                (str ": " detail)))
-                         :provider-finish-error evidence))
-
-                 (and (or strict? paired-function?)
-                      (or (:output-truncated? evidence)
-                          (some? (get-in response [:choices 0 :message :refusal]))
-                          (= "content_filter" (:finish-reason evidence))))
-                 (throw (structured-failure "Provider did not complete the strict response"
-                                            :schema-validation-failed evidence))
-
-                 paired-function?
-                 (parse-paired-function compiled parse-response evidence (:force-tool-choice? options))
-
-                 strict?
-                 (try (structured-output/parse-output compiled raw-response)
-                      (catch Exception error
-                        (throw (structured-failure "Strict response violates the output contract"
-                                                   :schema-validation-failed evidence error))))
-
+        parse-open (fn []
+               (cond
                  (and function-calling? (empty? (:choices response)))
                  (throw (structured-failure "Provider returned an empty structured response"
                                             :empty-provider-response evidence))
@@ -1305,7 +1494,26 @@
                                                 :tool-call-parsing-failed evidence e))))
 
                  :else
-                 (sio/parse-output raw-response (wire-spec-outputs spec)))
+                 (sio/parse-output raw-response (wire-spec-outputs spec))))
+        parsed-result (cond
+                 (provider-finish-error? response)
+                 (throw (provider-finish-failure evidence))
+
+                 (or strict? paired-function?)
+                 (strict-terminal-value
+                  response evidence options
+                  (if paired-function?
+                    #(parse-paired-function compiled parse-response evidence
+                                            (:force-tool-choice? options))
+                    #(structured-output/parse-output compiled raw-response))
+                  (when strict?
+                    #(structured-failure "Strict response violates the output contract"
+                                         :schema-validation-failed evidence %)))
+
+                 (:output-truncated? evidence)
+                 (truncated-open-value options evidence parse-open)
+
+                 :else (parse-open))
         parsed (if (and function-calling?
                         (:tool-call-present? evidence)
                         (seq (-> parse-response :choices first :message :tool-calls))
@@ -1313,12 +1521,6 @@
                  (throw (structured-failure "Tool call arguments could not be decoded"
                                             :tool-call-parsing-failed evidence))
                  parsed-result)
-        ;; A null for an optional field is absence, never a present null —
-        ;; that is normalization of what the provider returned, not
-        ;; validation of it. It runs whether or not :validate? does, so a
-        ;; caller who has never opted into validation is not suddenly handed
-        ;; nulls it never saw before merely because the wire now offers
-        ;; optional fields as nullable.
         normalized (if paired-function? parsed (drop-null-optional-outputs (:outputs spec) parsed))
         outputs (if validate?
                   (try
@@ -1337,9 +1539,6 @@
         (assoc :provider-evidence evidence))
       outputs))
       (catch Exception error
-        ;; A response already exists. Keep its observations even when parsing
-        ;; or contract validation rejects the task output; transport failures
-        ;; above have no response and cannot fabricate this evidence.
         (throw (ex-info (.getMessage error)
                         (assoc (or (ex-data error) {})
                                :provider-observations observations)
@@ -1361,18 +1560,24 @@
       (throw (structured-failure "LLM provider is not configured"
                                  :provider-not-configured
                                  {:provider (provider-name selected)})))
-    (let [output-mode (when-not route (selected-output-mode selected resolved-options))]
+    (let [{:keys [mode compiled source]} (when-not route (resolve-request-mode selected spec resolved-options))
+          output-mode (when (contains? #{:json-schema :function-calling} mode) mode)
+          options (case mode
+                    :json-schema (assoc resolved-options :output-mode :json-schema)
+                    :marker (-> resolved-options (dissoc :output-mode) (assoc :use-function-calling? false))
+                    :function (assoc resolved-options :use-function-calling? true)
+                    resolved-options)]
       (if route
         (when (some #(nil? (output-kind (:spec %))) (:outputs spec))
           (throw (structured-failure "Decision provider cannot satisfy the output contract"
                                      :schema-validation-failed
                                      {:provider (provider-name selected)})))
-        (case output-mode
-          :json-schema (compile-strict-output selected spec resolved-options)
+        (case mode
+          :json-schema (or compiled (compile-strict-output selected spec resolved-options))
           :function-calling (compile-function-output selected spec resolved-options)
           nil))
-      {:provider selected :model (or (:model resolved-options) (:model config))
-       :protocol (if route :decision :chat) :output-mode output-mode :options resolved-options})))
+      {:provider selected :model (or (:model options) (:model config))
+       :protocol (if route :decision :chat) :output-mode output-mode :mode-source source :options options})))
 
 (defn predict
   "Perform one structured provider invocation.
@@ -1400,14 +1605,23 @@
     (assoc usage :total-tokens (+ prompt-tokens completion-tokens))
     usage))
 
-(defn- safe-stream-failure [provider chunk]
+(defn- safe-stream-failure [provider chunk & [request-mode]]
   (let [type (or (:error-type chunk) (:type chunk))
         status (:http-status chunk)
         transport (cond-> {}
                     (transport-error-types type) (assoc :type type)
-                    (and (integer? status) (<= 100 status 599)) (assoc :http-status status))]
-    (structured-failure "LLM streaming transport failed" :transport-failure
-                        (cond-> {:provider (provider-name provider)} (seq transport) (assoc :transport transport)))))
+                    (and (integer? status) (<= 100 status 599)) (assoc :http-status status))
+        strict-hint? (and (= :json-schema request-mode)
+                          (contains? strict-mode-hint-types (:type transport)))]
+    (structured-failure (str "LLM streaming transport failed"
+                             (when strict-hint?
+                               (str " in strict mode. If this model has no provider endpoint that supports"
+                                    " strict structured replies, or the provider rejects this output"
+                                    " contract, set :output-mode :marker for this node or provider.")))
+                        :transport-failure
+                        (cond-> {:provider (provider-name provider)}
+                          (seq transport) (assoc :transport transport)
+                          strict-hint? (assoc :request-mode request-mode)))))
 
 (defn- error-event [error]
   {:orc/event :error
@@ -1445,7 +1659,223 @@
         (close! output-ch)))
     output-ch))
 
-(declare predict-chat-stream)
+(defn- entries-as-map
+  "A map-of field's wire entries as the map they describe, each value passed
+   through `structure-value`. An entry whose value has not started has not
+   finished its key, so it is left out."
+  [entries structure-value]
+  (when (sequential? entries)
+    (into {}
+          (keep (fn [entry]
+                  (when (and (map? entry) (contains? entry :key) (contains? entry :value))
+                    (let [k (:key entry)]
+                      [(if (and (map? k) (contains? k :value)) (:value k) k)
+                       (structure-value (:value entry))]))))
+          entries)))
+
+(defn- union-branch
+  "The one branch of a compiled union that can hold a partial value of this
+   shape, or nil when the shape does not choose exactly one."
+  [node value]
+  (let [fits? (fn [branch]
+                (cond
+                  (map? value) (and (= :map (:kind branch))
+                                    (every? (set (map (comp keyword :wire-name) (:entries branch)))
+                                            (keys value)))
+                  (sequential? value) (contains? #{:vector :map-of} (:kind branch))
+                  :else false))
+        fitting (filter fits? (:branches node))]
+    (when (= 1 (count fitting)) (first fitting))))
+
+(defn- structure-partial
+  "A partial reply value read against its compiled node: every map-of at any
+   depth is the map its wire entries describe. Values are otherwise as they
+   arrived, and a part the node cannot place is left as it is."
+  [node value]
+  (cond
+    (nil? node) value
+    (= :entries-v1 (:map-encoding node))
+    (or (entries-as-map value #(structure-partial (:value-node node) %)) value)
+    (and (= :vector (:kind node)) (sequential? value))
+    (mapv #(structure-partial (:child node) %) value)
+    (= :maybe (:kind node)) (when (some? value) (structure-partial (:child node) value))
+    (and (= :map (:kind node)) (map? value))
+    (reduce (fn [acc {:keys [key wire-name node presence-encoding]}]
+              (if-let [[_ raw] (find value (keyword wire-name))]
+                (let [inner (if presence-encoding
+                              (when (and (map? raw) (= "present" (:presence raw)))
+                                (:value raw))
+                              raw)]
+                  (if (some? inner)
+                    (assoc acc key (structure-partial node inner))
+                    acc))
+                acc))
+            {} (:entries node))
+    (contains? #{:or :multi} (:kind node))
+    (if-let [branch (union-branch node value)]
+      (structure-partial branch value)
+      value)
+    :else value))
+
+(defn- strict-stream-fields
+  "The values of a strict reply so far, from its unfinished JSON text: each
+   declared output that has started, under its output name. Values are as they
+   arrived and are not decoded, except that every list and map is a structured
+   value, a map-of included, at any depth. A null value is not yet a value."
+  [compiled text]
+  (let [partial-value (partial-json/read-partial text)]
+    (when (map? partial-value)
+      (into {}
+            (keep (fn [{:keys [name wire-name presence-encoding node]}]
+                    (when-let [[_ raw] (find partial-value (keyword wire-name))]
+                      (let [value (if presence-encoding
+                                    (when (and (map? raw) (= "present" (:presence raw)))
+                                      (:value raw))
+                                    raw)]
+                        (when (some? value)
+                          [name (structure-partial node value)])))))
+            (:fields compiled)))))
+
+(defn- structured-wire-kind
+  "Whether a wire output is a list or a map, as :list or :map, else nil."
+  [wire-spec]
+  (try
+    (let [schema (m/schema wire-spec)
+          schema (if (= :maybe (m/type schema)) (first (m/children schema)) schema)]
+      (case (m/type schema)
+        (:vector :sequential :set :tuple) :list
+        (:map :map-of) :map
+        nil))
+    (catch Exception _ nil)))
+
+(defn- marker-field-text
+  "The text of one field's marker block so far, or nil before its marker."
+  [text field-name]
+  (get (sio/parse-output text {:outputs [{:name field-name :spec :string}
+                                         {:name ::no-such-field :spec :string}]})
+       field-name))
+
+(defn- marker-stream-fields
+  "The values of a marker reply so far. A list or map field is the structured
+   value read from its own text, never a fragment of raw text."
+  [text wire-spec]
+  (reduce (fn [fields {:keys [name spec]}]
+            (if-let [kind (structured-wire-kind spec)]
+              (let [value (some-> (marker-field-text text name) partial-json/read-partial)
+                    value (if (and (= :list kind) (some? value) (not (sequential? value)))
+                            [value]
+                            value)]
+                (cond (some? value) (assoc fields name value)
+                      (contains? fields name) (assoc fields name nil)
+                      :else fields))
+              fields))
+          (sio/parse-streaming-output text wire-spec)
+          (:outputs wire-spec)))
+
+(defn- predict-chat-stream
+  [provider spec inputs & [options]]
+  (let [options (or options {})
+        validate? (get options :validate? false)
+        output-ch (chan)]
+    (try
+      (let [{:keys [mode source] default-compiled :compiled} (resolve-request-mode provider spec options)]
+        (when (or (= :function-calling mode)
+                  (and (= :function mode) (= :explicit source)))
+          (throw (structured-failure
+                  "Function-call replies do not stream; use strict or marker mode for a streamed reply"
+                  :schema-validation-failed {:provider (provider-name provider)})))
+        (let [strict? (= :json-schema mode)
+              compiled (when strict? (or default-compiled (compile-strict-output provider spec options)))
+              inputs (if validate? (sio/validate-inputs (:inputs spec) inputs) inputs)
+              view (prepare-request-inputs (:inputs spec) inputs)
+              request-spec (assoc spec :inputs (:inputs view))
+              request (if strict?
+                        (json-schema-request request-spec (:values view) options compiled)
+                        (marker-request request-spec (:values view) options))
+              stream-ch (try (router/completion provider (assoc request :stream true))
+                             (catch Exception e (throw (call-failure provider e mode))))
+              debounce-ms (get options :debounce-ms 50)
+              wire-spec (wire-spec-outputs spec)
+              accumulated (atom "")
+              usage (atom nil)
+              model (atom nil)
+              response-id (atom nil)
+              finish (atom nil)
+              refusal (atom "")
+              last-fields-at (atom 0)]
+          (go-loop []
+            (if-let [chunk (<! stream-ch)]
+              (if (streaming/is-error-chunk? chunk)
+                (do
+                  (>! output-ch (error-event (safe-stream-failure provider chunk mode)))
+                  (close! stream-ch)
+                  (close! output-ch))
+                (do
+                  (when-let [chunk-usage (:usage chunk)]
+                    (swap! usage accumulate-stream-usage chunk-usage))
+                  (when-let [chunk-model (:model chunk)]
+                    (reset! model chunk-model))
+                  (when-let [chunk-id (:id chunk)]
+                    (reset! response-id chunk-id))
+                  (when-let [choice (-> chunk :choices first)]
+                    (when-let [reason (or (:finish-reason choice) (:finish_reason choice))]
+                      (reset! finish {:choice choice}))
+                    (when-let [refused (get-in choice [:delta :refusal])]
+                      (when (string? refused) (swap! refusal str refused))))
+                  (when-let [delta (streaming/extract-content chunk)]
+                    (swap! accumulated str delta)
+                    (>! output-ch {:orc/event :delta :text delta})
+                    (let [now (System/currentTimeMillis)]
+                      (when (>= (- now @last-fields-at) debounce-ms)
+                        (let [fields (if strict?
+                                       (strict-stream-fields compiled @accumulated)
+                                       (marker-stream-fields @accumulated wire-spec))]
+                          (when (and (seq fields) (some some? (vals fields)))
+                            (>! output-ch {:orc/event :fields :fields fields}))
+                          (reset! last-fields-at now)))))
+                  (recur)))
+              (try
+                (let [response {:id @response-id :model @model
+                                :usage (some-> @usage finalize-stream-usage)
+                                :choices (if-let [choice (:choice @finish)]
+                                           [(cond-> choice
+                                              (seq @refusal) (assoc :message {:refusal @refusal}))]
+                                           [])}
+                      evidence (provider-evidence provider response)
+                      _ (when (provider-finish-error? response)
+                          (throw (provider-finish-failure evidence)))
+                      parsed (if strict?
+                               (strict-terminal-value
+                                response evidence options
+                                #(structured-output/parse-output compiled @accumulated)
+                                #(structured-failure "Strict response violates the output contract"
+                                                     :schema-validation-failed evidence %))
+                               (let [parse #(sio/parse-output @accumulated wire-spec)]
+                                 (if (:output-truncated? evidence)
+                                   (truncated-open-value options evidence parse)
+                                   (parse))))
+                      normalized (drop-null-optional-outputs (:outputs spec) parsed)
+                      outputs (if validate?
+                                (if strict?
+                                  (try (validate-outputs (:outputs spec) normalized)
+                                       (catch Exception e
+                                         (throw (structured-failure (.getMessage e)
+                                                                    :schema-validation-failed evidence e))))
+                                  (validate-outputs (:outputs spec) normalized))
+                                normalized)]
+                  (>! output-ch {:orc/event :final
+                                 :outputs outputs
+                                 :usage (:usage response)
+                                 :model @model
+                                 :raw-response @accumulated}))
+                (catch Throwable error
+                  (>! output-ch (error-event error)))
+                (finally
+                  (close! output-ch)))))))
+      (catch Throwable error
+        (async/put! output-ch (error-event error)
+                    (fn [_] (close! output-ch)))))
+    output-ch))
 
 (defn predict-stream-v2
   "Return a core.async channel of typed ORC events.
@@ -1457,84 +1887,3 @@
   (if-let [[decision-provider config options] (decision-route provider (or options {}))]
     (predict-decision-stream decision-provider config spec inputs options)
     (predict-chat-stream provider spec inputs options)))
-
-(defn- predict-chat-stream
-  [provider spec inputs & [options]]
-  (let [options (or options {})
-        validate? (get options :validate? false)
-        output-ch (chan)]
-    (try
-      (when (contains? #{:json-schema :function-calling} (selected-output-mode provider options))
-        (throw (structured-failure "Strict JSON streaming is not supported"
-                                   :schema-validation-failed {:provider (provider-name provider)})))
-      (let [inputs (if validate? (sio/validate-inputs (:inputs spec) inputs) inputs)
-            view (input-identity/prepare-inputs (:inputs spec) inputs)
-            stream-ch (router/completion
-                       provider
-                       (assoc (marker-request (assoc spec :inputs (:inputs view)) (:values view) options) :stream true))
-            debounce-ms (get options :debounce-ms 50)
-            accumulated (atom "")
-            usage (atom nil)
-            model (atom nil)
-            response-id (atom nil)
-            finish (atom nil)
-            last-fields-at (atom 0)]
-        (go-loop []
-          (if-let [chunk (<! stream-ch)]
-            (if (streaming/is-error-chunk? chunk)
-              (do
-                (>! output-ch (error-event (safe-stream-failure provider chunk)))
-                (close! stream-ch)
-                (close! output-ch))
-              (do
-                (when-let [chunk-usage (:usage chunk)]
-                  (swap! usage accumulate-stream-usage chunk-usage))
-                (when-let [chunk-model (:model chunk)]
-                  (reset! model chunk-model))
-                (when-let [chunk-id (:id chunk)]
-                  (reset! response-id chunk-id))
-                (when-let [choice (-> chunk :choices first)]
-                  (when-let [reason (or (:finish-reason choice) (:finish_reason choice))]
-                    (reset! finish {:choice choice})))
-                (when-let [delta (streaming/extract-content chunk)]
-                  (swap! accumulated str delta)
-                  (>! output-ch {:orc/event :delta :text delta})
-                  (let [now (System/currentTimeMillis)]
-                    (when (>= (- now @last-fields-at) debounce-ms)
-                      (let [fields (sio/parse-streaming-output @accumulated (wire-spec-outputs spec))]
-                        (when (and (seq fields) (some some? (vals fields)))
-                          (>! output-ch {:orc/event :fields :fields fields}))
-                        (reset! last-fields-at now)))))
-                (recur)))
-            (try
-              (let [_ (when-let [choice (:choice @finish)]
-                        (let [response {:id @response-id :model @model
-                                        :usage (some-> @usage finalize-stream-usage)
-                                        :choices [choice]}]
-                          (when (provider-finish-error? response)
-                            (let [evidence (provider-evidence provider response)]
-                              (throw (structured-failure
-                                      (str "Provider finished with an error"
-                                           (when-let [detail (:native-finish-reason evidence)]
-                                             (str ": " detail)))
-                                      :provider-finish-error evidence))))))
-                    parsed (sio/parse-output @accumulated (wire-spec-outputs spec))
-                    ;; See the matching comment in `predict`: dropping a null
-                    ;; optional is normalization, independent of :validate?.
-                    normalized (drop-null-optional-outputs (:outputs spec) parsed)
-                    outputs (if validate?
-                              (validate-outputs (:outputs spec) normalized)
-                              normalized)]
-                (>! output-ch {:orc/event :final
-                               :outputs outputs
-                               :usage (some-> @usage finalize-stream-usage)
-                               :model @model
-                               :raw-response @accumulated}))
-              (catch Throwable error
-                (>! output-ch (error-event error)))
-              (finally
-                (close! output-ch))))))
-      (catch Throwable error
-        (async/put! output-ch (error-event error)
-                    (fn [_] (close! output-ch)))))
-    output-ch))
