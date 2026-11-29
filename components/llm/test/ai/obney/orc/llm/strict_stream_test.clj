@@ -193,3 +193,32 @@
       (is (str/includes? (get-in event [:error :message]) ":output-mode :marker"))
       (is (= :json-schema (get-in event [:error :provider-evidence :request-mode])))
       (is (not (str/includes? (pr-str event) "SYNTHETIC-PRIVATE"))))))
+
+(deftest a-marker-stream-cut-off-at-the-length-limit-is-explained
+  (testing "no field produced is a truncated reply, never a final"
+    (let [result (stream-events spec {:output-mode :marker :max-tokens 64}
+                                (sse (by-char "I will think about") "length"))
+          event (terminal result)]
+      (is (= :error (:orc/event event)))
+      (is (= :reply-truncated (get-in event [:error :failure-kind])))
+      (is (str/includes? (get-in event [:error :message]) ":max-tokens"))
+      (is (not-any? #(= :final (:orc/event %)) (:events result)))))
+  (testing "a field produced before the cut is kept, as a blocking call keeps it"
+    (let [result (stream-events one-field-spec {:output-mode :marker}
+                                (sse (by-char "[[ ## answer ## ]]\nPari") "length"))]
+      (is (= {:answer "Pari"} (:outputs (terminal result)))))))
+
+(def map-spec
+  {:instructions "Answer." :inputs []
+   :outputs [{:name :scores :spec [:map-of {:description "Scores."} :string :int]}]})
+
+(deftest a-strict-stream-shows-a-map-of-field-as-a-growing-map
+  (let [text "{\"scores\":[{\"key\":\"alpha\",\"value\":1},{\"key\":\"beta\",\"value\":22}]}"
+        {:keys [events]} (stream-events map-spec {} (sse (by-char text) "stop"))
+        values (keep (comp :scores :fields) (filter #(= :fields (:orc/event %)) events))]
+    (is (seq values))
+    (is (every? map? values))
+    (is (some #{{"alpha" 1}} values))
+    (is (some #{{"alpha" 1 "beta" 2}} values))
+    (is (not-any? #(contains? % :key) values))
+    (is (= {:scores {"alpha" 1 "beta" 22}} (:outputs (terminal {:events events}))))))

@@ -753,6 +753,15 @@
           (str ": " detail)))
    :provider-finish-error evidence))
 
+(defn- truncated-open-value
+  "The value of a marker or function-call reply cut off at the length limit: what
+   `parse` yields when it yields a field, else a truncated reply."
+  [options evidence parse]
+  (let [attempt (try {:value (parse)} (catch Exception e {:error e}))]
+    (if (or (:error attempt) (no-field-produced? (:value attempt)))
+      (throw (reply-truncated-failure options evidence (:error attempt)))
+      (:value attempt))))
+
 (defn- strict-terminal-value
   "The decoded value of a strict or paired reply that has ended, under the
    terminal rules every such reply follows, streamed or not. A reply cut off at
@@ -1419,11 +1428,7 @@
                                          :schema-validation-failed evidence %)))
 
                  (:output-truncated? evidence)
-                 (let [attempt (try {:value (parse-open)}
-                                    (catch Exception e {:error e}))]
-                   (if (or (:error attempt) (no-field-produced? (:value attempt)))
-                     (throw (reply-truncated-failure options evidence (:error attempt)))
-                     (:value attempt)))
+                 (truncated-open-value options evidence parse-open)
 
                  :else (parse-open))
         parsed (if (and function-calling?
@@ -1571,6 +1576,19 @@
         (close! output-ch)))
     output-ch))
 
+(defn- entries-as-map
+  "A map-of field's wire entries as the map they describe. An entry whose value
+   has not started has not finished its key, so it is left out."
+  [entries]
+  (when (sequential? entries)
+    (into {}
+          (keep (fn [entry]
+                  (when (and (map? entry) (contains? entry :key) (contains? entry :value))
+                    (let [k (:key entry)]
+                      [(if (and (map? k) (contains? k :value)) (:value k) k)
+                       (:value entry)]))))
+          entries)))
+
 (defn- strict-stream-fields
   "The values of a strict reply so far, from its unfinished JSON text: each
    declared output that has started, under its output name. Values are as they
@@ -1579,13 +1597,16 @@
   (let [partial-value (partial-json/read-partial text)]
     (when (map? partial-value)
       (into {}
-            (keep (fn [{:keys [name wire-name presence-encoding]}]
+            (keep (fn [{:keys [name wire-name presence-encoding node]}]
                     (when-let [[_ raw] (find partial-value (keyword wire-name))]
                       (let [value (if presence-encoding
                                     (when (and (map? raw) (= "present" (:presence raw)))
                                       (:value raw))
                                     raw)]
-                        (when (some? value) [name value])))))
+                        (when (some? value)
+                          [name (if (= :entries-v1 (:map-encoding node))
+                                  (or (entries-as-map value) value)
+                                  value)])))))
             (:fields compiled)))))
 
 (defn- structured-wire-kind
@@ -1702,7 +1723,10 @@
                                 #(structured-output/parse-output compiled @accumulated)
                                 #(structured-failure "Strict response violates the output contract"
                                                      :schema-validation-failed evidence %))
-                               (sio/parse-output @accumulated wire-spec))
+                               (let [parse #(sio/parse-output @accumulated wire-spec)]
+                                 (if (:output-truncated? evidence)
+                                   (truncated-open-value options evidence parse)
+                                   (parse))))
                       normalized (drop-null-optional-outputs (:outputs spec) parsed)
                       outputs (if validate?
                                 (if strict?
