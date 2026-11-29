@@ -1384,7 +1384,8 @@
    declared Malli schema, then reject an invalid successful leaf result before
    its writes become canonical. Provider JSON numbers are canonicalized through
    the schema; numeric strings remain invalid. Non-provider leaves receive only
-   schema-directed key normalization and retain strict JVM value types."
+   schema-directed key normalization and retain strict JVM value types. A
+   provider output is validated against its schema with every map closed."
   ([blackboard result]
    (validate-outputs blackboard result false))
   ([blackboard result provider-output?]
@@ -1392,11 +1393,14 @@
      result
      (let [key-transformer declared-string-key-transformer
            rejected-writes (:outputs result)
+           declared-schema (fn [key]
+                             (when-let [schema (get-in blackboard [key :schema])]
+                               (if provider-output? (llm/close-reply-maps schema) schema)))
            normalized (reduce-kv
                        (fn [outputs key value]
                          (assoc outputs key
                                 (if-let [schema (when (durable-value? value)
-                                                  (get-in blackboard [key :schema]))]
+                                                  (declared-schema key))]
                                   (if provider-output?
                                     (llm/decode-provider-value schema value)
                                     (m/decode schema value key-transformer))
@@ -1407,7 +1411,7 @@
                 (some (fn [[key value]]
                         (if-let [unsupported (unsupported-durable-type value)]
                           [key (str "unsupported durable type " unsupported)]
-                          (when-let [schema (get-in blackboard [key :schema])]
+                          (when-let [schema (declared-schema key)]
                             (try
                               (when-not (m/validate schema value)
                                 [key (me/humanize (m/explain schema value))])
