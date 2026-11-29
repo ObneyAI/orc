@@ -1396,7 +1396,7 @@
            rejected-writes (:outputs result)
            declared-schema (fn [key]
                              (when-let [schema (get-in blackboard [key :schema])]
-                               (if provider-output? (llm/close-reply-maps schema) schema)))
+                               (if provider-output? (llm/close-unmarked-reply-maps schema) schema)))
            normalized (reduce-kv
                        (fn [outputs key value]
                          (assoc outputs key

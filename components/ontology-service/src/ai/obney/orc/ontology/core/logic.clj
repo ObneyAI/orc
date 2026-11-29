@@ -10955,8 +10955,12 @@ per input candidate."))
    the named claim before anything is dispatched.
 
    `:episodes` and `:from-legacy-corpus` are absent BY DESIGN — see element 4
-   above."
-  [:map
+   above.
+
+   Explicitly OPEN (`{:closed false}`): an operation carrying an undeclared key
+   is admitted on arrival so `prepare-operations` can reject that one operation
+   itself, leaving its valid siblings intact."
+  [:map {:closed false}
    [:operation      [:enum :add :support :contradict :edit]]
    [:target-claim   {:optional true} [:maybe :string]]
    [:kind           {:optional true} [:maybe [:enum :capability :strength :weakness

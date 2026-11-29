@@ -149,6 +149,20 @@
            (m/schema-walker
             (fn [s] (if (= :map (m/type s)) (m/-update-properties s assoc :closed true) s))))))
 
+(defn close-unmarked-reply-maps
+  "The reply-contract schema as it is checked on arrival: every `:map` that
+   carries no `:closed` property is closed, at any depth. A map the author
+   explicitly marked `{:closed false}` stays open so its consumer can judge
+   each item. Every other schema property is preserved. Accepts a schema form
+   or a Malli schema object and returns a schema form."
+  [schema]
+  (m/form
+   (m/walk (m/schema schema)
+           (m/schema-walker
+            (fn [s] (if (and (= :map (m/type s)) (not (contains? (m/properties s) :closed)))
+                      (m/-update-properties s assoc :closed true)
+                      s))))))
+
 (def ^:private plain-base-types
   {'int? :int 'pos-int? :int 'nat-int? :int 'neg-int? :int 'integer? :int
    'string? :string 'boolean? :boolean 'double? :double 'float? :double 'number? :double
@@ -214,10 +228,10 @@
                   (m/schema-walker plain-node))))
 
 (defn- close-field-spec [field]
-  (cond-> field (some? (:spec field)) (update :spec close-reply-maps)))
+  (cond-> field (some? (:spec field)) (update :spec close-unmarked-reply-maps)))
 
 (defn- wire-contract-field [field]
-  (cond-> (close-field-spec field)
+  (cond-> (cond-> field (some? (:spec field)) (update :spec close-reply-maps))
     (some? (:spec field)) (update :spec plain-json-reply-form)))
 
 (defn- wire-output

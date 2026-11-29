@@ -81,3 +81,39 @@
   (is (= {:items [{:id "a" :n 1}]}
          (marker-reply :closed-marker "[{\"id\":\"a\",\"n\":1}]")))
   (is (thrown? Exception (marker-reply :closed-marker "[{\"id\":\"a\",\"n\":1,\"extra\":true}]"))))
+
+(def explicitly-open-spec
+  {:instructions "List." :inputs []
+   :outputs [{:name :items
+              :spec [:vector [:map [:id :string]
+                              [:detail [:map {:closed false} [:note :string]]]]]}]})
+
+(defn- marker-reply-for [provider spec items-json]
+  (with-redefs [http/post (fn [_ _]
+                            (future {:status 200
+                                     :body {:id "r" :model "controlled/resolved"
+                                            :usage {:prompt_tokens 1 :completion_tokens 1 :total_tokens 2}
+                                            :choices [{:finish_reason "stop"
+                                                       :message {:role "assistant"
+                                                                 :content (str "[[ ## items ## ]]\n" items-json
+                                                                               "\n\n[[ ## completed ## ]]")}}]}}))]
+    (llm/predict provider spec {} {:validate? true :output-mode :marker})))
+
+(deftest an-explicitly-open-nested-map-admits-an-extra-key-on-arrival
+  (register! :open-marker)
+  (is (= {:items [{:id "a" :detail {:note "n" :extra true}}]}
+         (marker-reply-for :open-marker explicitly-open-spec
+                           "[{\"id\":\"a\",\"detail\":{\"note\":\"n\",\"extra\":true}}]"))))
+
+(deftest an-unmarked-map-beside-an-open-map-is-still-a-contract-miss
+  (register! :open-marker-sibling)
+  (is (thrown? Exception
+               (marker-reply-for :open-marker-sibling explicitly-open-spec
+                                 "[{\"id\":\"a\",\"extra\":true,\"detail\":{\"note\":\"n\"}}]"))))
+
+(deftest the-strict-request-still-closes-an-explicitly-open-map
+  (register! :open-strict)
+  (let [request (sent-request :open-strict explicitly-open-spec {})
+        schema (get-in request [:response_format :json_schema :schema])]
+    (is (seq (all-objects schema)))
+    (is (every? #(false? (:additionalProperties %)) (all-objects schema)))))
