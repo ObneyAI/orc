@@ -67,7 +67,7 @@
   (testing "a claim-backed target with live claims, a retired claim, nil basis, duplicate and nil episodes"
     (let [representation (logic/description->representation :node-type "tool-a" claim-value)]
       (is (= claim-value (logic/representation->description representation)))
-      (is (= "node-type:tool-a" (get-in representation [:target :uri])))
+      (is (= "learning-target:node-type:tool-a" (get-in representation [:target :uri])))
       (is (= ["claim:e1#0" "claim:e1#1" "claim:e0#0"] (mapv :uri (:claims representation))))
       (is (not (contains? (get-in representation [:claims 0 :attributes]) :kind)))
       (is (not (contains? (get-in representation [:claims 0 :attributes]) :verdict-corroborations))

@@ -1,6 +1,7 @@
 (ns ai.obney.orc.orc-service.deterministic-ontology-e2e-test
   "Deterministic end-to-end coverage for ontology and self-learning flows."
-  (:require [clojure.string :as str]
+  (:require [ai.obney.ontology.interface :as ontology-lib]
+            [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [ai.obney.orc.llm.interface :as llm]
             [ai.obney.grain.command-processor-v2.interface :as cp]
@@ -145,6 +146,12 @@
                 :total-usage {:total-tokens 0} :tree-fingerprint fingerprint
                 :status :success :duration-ms 1}))))
 
+(defn- learning-ontology-event?
+  "Whether an event is one of the ontology library's graph events, which a learning
+   decision now writes in the same append as ORC's decision event."
+  [event]
+  (contains? ontology-lib/graph-event-types (:event/type event)))
+
 (deftest det-e2e-081-seed-bootstrap
   (testing "baseline bootstrap has stable identities and graph edges across reruns"
     (h/with-async-test-context [ctx]
@@ -281,7 +288,7 @@
             (is (not (h/is-anomaly? result)))
             (is (= [:classification/behavioral-subtree-minted
                     :living-description/tree-description-updated]
-                   (mapv :event/type (:command-result/events result))))))
+                   (mapv :event/type (remove learning-ontology-event? (:command-result/events result)))))))
         (is (h/settle-until!
              #(and (= 2 (count (ontology/get-description-history
                                 ctx :tree-fingerprint target-id)))

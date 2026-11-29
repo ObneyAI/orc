@@ -749,6 +749,7 @@
                                                      [:model :string]
                                                      [:usage model-usage]]]]
     [:request-id           {:optional true} :uuid]
+    [:claim-ids            {:optional true} [:vector [:maybe :string]]]
     [:recorded-at          :string]]
 
    :living-description/promotion-evidence-excluded

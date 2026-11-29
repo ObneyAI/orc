@@ -240,7 +240,10 @@
         (Thread/sleep 100)
         (let [events (into [] (es/read (:event-store ctx)
                                         {:tenant-id (:tenant-id ctx)}))
-              concept-events (filter #(= :ontology/concept-created (:event/type %)) events)
+              learning-id (:ontology-id (ontology/learning-ontology! ctx))
+              concept-events (filter #(and (= :ontology/concept-created (:event/type %))
+                                           (not= learning-id (:ontology-id %)))
+                                     events)
               rel-events (filter #(= :ontology/relationship-created (:event/type %)) events)]
           (is (empty? concept-events)
               "No concept-created events emitted")

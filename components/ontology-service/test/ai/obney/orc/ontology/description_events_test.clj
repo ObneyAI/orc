@@ -16,7 +16,8 @@
    carrying principle-shaped strengths/weaknesses, capabilities,
    representative-uses, summary, version, and consolidated-from-event-count
    fields."
-  (:require [ai.obney.orc.ontology.core.read-models :as read-models]
+  (:require [ai.obney.ontology.interface :as ontology-lib]
+            [ai.obney.orc.ontology.core.read-models :as read-models]
             [ai.obney.orc.ontology.core.commands :as commands]
             [clojure.test :refer [deftest testing is]]
             [malli.core :as m]
@@ -89,6 +90,12 @@
    :consolidated-from-event-count 0})
 
 
+(defn- learning-ontology-event?
+  "Whether an event is one of the ontology library's graph events, which a learning
+   decision now writes in the same append as ORC's decision event."
+  [event]
+  (contains? ontology-lib/graph-event-types (:event/type event)))
+
 (deftest node-type-description-updated-event-schema-validates
   (testing "A well-formed :living-description/node-type-description-updated event passes its schema"
     (let [event {:target-type :node-type
@@ -113,8 +120,9 @@
                  :body sample-description-body}
             result (cp/process-command (assoc ctx :command cmd))
             events (:command-result/events result)]
-        (is (= 1 (count events))
-            "Exactly one event should be emitted")
+        (is (= 1 (count (remove learning-ontology-event? events)))
+            "Exactly one ORC event should be emitted")
+        (is (every? learning-ontology-event? (rest events)) "the rest are the learning ontology's writes")
         (let [e (first events)]
           (is (= :living-description/node-type-description-updated (:event/type e))
               "Event type should be :living-description/node-type-description-updated")
@@ -192,7 +200,8 @@
                  :body sample-description-body}
             result (cp/process-command (assoc ctx :command cmd))
             events (:command-result/events result)]
-        (is (= 1 (count events)))
+        (is (= 1 (count (remove learning-ontology-event? events))))
+        (is (every? learning-ontology-event? (rest events)))
         (let [e (first events)]
           (is (= :living-description/node-instance-description-updated (:event/type e)))
           (is (= :node-instance (:target-type e)))
@@ -209,7 +218,8 @@
                  :body sample-description-body}
             result (cp/process-command (assoc ctx :command cmd))
             events (:command-result/events result)]
-        (is (= 1 (count events)))
+        (is (= 1 (count (remove learning-ontology-event? events))))
+        (is (every? learning-ontology-event? (rest events)))
         (let [e (first events)]
           (is (= :living-description/tree-description-updated (:event/type e)))
           (is (= :tree-fingerprint (:target-type e)))
@@ -226,7 +236,8 @@
                  :body sample-description-body}
             result (cp/process-command (assoc ctx :command cmd))
             events (:command-result/events result)]
-        (is (= 1 (count events)))
+        (is (= 1 (count (remove learning-ontology-event? events))))
+        (is (every? learning-ontology-event? (rest events)))
         (let [e (first events)]
           (is (= :living-description/tree-description-updated (:event/type e)))
           (is (= :tree-class (:target-type e)))
