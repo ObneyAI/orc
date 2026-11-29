@@ -666,3 +666,31 @@ Merged after slice 28's round 2: the lib suite passes (356 tests) and the ledger
    - The storage-format bump is not mutation-tested: that would need an index written by an earlier version. Its reason is in its docstring.
 5. **A test of mine was wrong, and the agent stopped on it correctly.** My fault test expected `search` to throw, but the lib returns a signal fault as an anomaly. I fixed the test to read the returned fault, which is the same behaviour.
 6. **Process.** The agent watched the first test go red to green step by step. The next four flipped together on the same change, and it said so.
+
+## Slice 31a (description recall through the library), merged
+
+1. **What changed.**
+   - `search-descriptions` recalls through `queries/recall-descriptions`: the library's late-interaction search over the learning ontology, on the ColBERT companion at 464 query rows and 256-token passages.
+   - Each hit is mapped to the row the old ColBERT index gave:
+     - the best passage's text as `:content`
+     - the raw MaxSim as `:score`
+     - a 1-based `:rank`
+     - the old document id and metadata, rebuilt with ORC's own `build-document-collection` from the learning target, ORC's description history and the old JSON round trip
+   - Everything after recall is unchanged. orc-dev builds the encoder on ORC's existing model cache, and the ontology-service component does not depend on the companion.
+2. **The proof: a frozen capture of the old path.**
+   - **The world.** A deterministic tenant written through ORC's real commands, with fixed ids and a fixed clock: a claim-backed tree class, long multi-passage summaries, an observed tree, a seed behavior and a minted behavior, two node types and a node instance.
+   - **The old index.** Built through the real reindex command: 9 documents, 14 passages.
+   - **The matrix.** 30 searches: 5 queries (one over 464 tokens) by 6 option sets (all, shapes, behaviors, node types, reranked, reranked with exclusion), with a deterministic reranker stub and the real domain penalty.
+   - **The capture.** Two captures were byte-identical. The new path reproduces all 30.
+3. **The decided changes are tested:** a description is found by the next search (E15), and each tenant searches only its own (E9).
+4. **The agent found a gap in my brief, and its fix exposed a second one.**
+   - The agent's catch: a tenant with no learning ontology made the library search return not-found, which would have thrown where the old search returned `[]`.
+   - Its first fix returned `[]`. That skipped the cold path, so a reranked search called the LLM reranker with zero candidates, which the old search never did. I wrote a test, which was red, and the agent changed it so a recall with no hits takes the cold path.
+   - A mutant then showed the test missed a learning ontology that exists but holds no description. I extended the test.
+5. **Inspection.**
+   - All 12 mutants were killed: content from the whole summary, the fused score, the metadata without the JSON round trip, last-update from the claim attribute or the first version, granularity not routed by scope, rank from 0, `k` ignored, the cold path with an index defined, the node-type and node-instance URI inverses, and an empty recall not cold.
+   - The gate matches the baseline exactly: wide 7 (identical failing set), oracle and goldens 246, port 25, the learning runner at 138, load, lint, poly and the spec.
+   - The golden harness's recall stub moved to the new seam, recording the same calls. The goldens are unchanged.
+6. **Test churn.**
+   - Eleven test files that fed `search-descriptions` through `colbert/search` now stub `recall-descriptions` with the same rows. No assertion changed.
+   - The dead `list-indexes` fakes are gone.
