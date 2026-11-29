@@ -99,9 +99,11 @@
     (register! :mode-provider-marker {:output-mode :marker})
     (is (= :marker (wire-mode (sent-request :mode-provider-marker spec {}))))))
 
-(deftest a-caller-that-streams-fields-keeps-marker-mode
+(deftest a-caller-that-streams-fields-uses-the-same-mode-as-any-other-caller
   (register! :mode-default)
-  (is (= :marker (wire-mode (sent-request :mode-default spec {:streaming? true})))))
+  (is (= :strict (wire-mode (sent-request :mode-default spec {:streaming? true}))))
+  (is (= :marker (wire-mode (sent-request :mode-default uncompilable-spec {:streaming? true}))))
+  (is (= :marker (wire-mode (sent-request :mode-default spec {:streaming? true :output-mode :marker})))))
 
 (deftest preflight-records-the-chosen-mode
   (register! :mode-default)
@@ -113,10 +115,10 @@
     (let [r (llm/preflight-provider! :mode-default uncompilable-spec {})]
       (is (nil? (:output-mode r)))
       (is (false? (get-in r [:options :use-function-calling?])))))
-  (testing "a streaming caller's marker choice is recorded"
+  (testing "a streaming caller's choice is the same as any other caller's"
     (let [r (llm/preflight-provider! :mode-default spec {:streaming? true})]
-      (is (nil? (:output-mode r)))
-      (is (false? (get-in r [:options :use-function-calling?]))))))
+      (is (= :json-schema (:output-mode r)))
+      (is (= :json-schema (get-in r [:options :output-mode]))))))
 
 (deftest a-strict-request-the-provider-layer-rejects-names-the-marker-override
   (register! :mode-default)

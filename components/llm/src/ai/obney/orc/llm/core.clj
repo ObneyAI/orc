@@ -10,6 +10,7 @@
             [hato.client :as http]
             [litellm.router :as router]
             [litellm.streaming :as streaming]
+            [ai.obney.orc.llm.core.partial-json :as partial-json]
             [malli.core :as m]
             [malli.transform :as mt]
             [sio.core :as sio]
@@ -743,6 +744,42 @@
 (defn- no-field-produced? [parsed]
   (or (nil? parsed) (not (map? parsed)) (every? nil? (vals parsed))))
 
+(defn- provider-finish-failure
+  "The failure of a reply the provider itself reports as finished with an error."
+  [evidence]
+  (structured-failure
+   (str "Provider finished with an error"
+        (when-let [detail (:native-finish-reason evidence)]
+          (str ": " detail)))
+   :provider-finish-error evidence))
+
+(defn- strict-terminal-value
+  "The decoded value of a strict or paired reply that has ended, under the
+   terminal rules every such reply follows, streamed or not. A reply cut off at
+   the length limit never admits its value: with no field produced it is a
+   truncated reply, otherwise an incomplete strict response. A refusal or a
+   content_filter ending is an incomplete strict response. Any other ending is
+   decoded by `parse`, and a failure of `parse` is passed through
+   `on-parse-failure` when one is given."
+  [response evidence options parse on-parse-failure]
+  (cond
+    (:output-truncated? evidence)
+    (let [attempt (try {:value (parse)} (catch Exception e {:error e}))]
+      (if (or (:error attempt) (no-field-produced? (:value attempt)))
+        (throw (reply-truncated-failure options evidence (:error attempt)))
+        (throw (structured-failure "Provider did not complete the strict response"
+                                   :schema-validation-failed evidence))))
+
+    (or (some? (get-in response [:choices 0 :message :refusal]))
+        (= "content_filter" (:finish-reason evidence)))
+    (throw (structured-failure "Provider did not complete the strict response"
+                               :schema-validation-failed evidence))
+
+    on-parse-failure
+    (try (parse) (catch Exception error (throw (on-parse-failure error))))
+
+    :else (parse)))
+
 (defn- provider-not-configured?
   "True when the router refused the call because no configuration is registered
    under the provider's name. The router reports it structurally: the thrown
@@ -1290,9 +1327,9 @@
 (defn- resolve-request-mode
   "Choose the request mode once, before the request is sent. A mode named on the
    request or the provider wins, including :marker; so does an explicit
-   :use-function-calling?. With none named, a caller that streams fields keeps
-   marker mode, and every other request uses strict mode when the provider is
-   OpenRouter and the contract compiles, marker mode otherwise.
+   :use-function-calling?. With none named, every request, streamed or not,
+   uses strict mode when the provider is OpenRouter and the contract compiles,
+   marker mode otherwise.
    Returns {:mode :json-schema|:function-calling|:function|:marker
             :source :explicit|:default :compiled _}."
   [provider spec options]
@@ -1302,7 +1339,6 @@
       named {:mode named :source :explicit}
       (contains? options :use-function-calling?)
       {:mode (if (:use-function-calling? options) :function :marker) :source :explicit}
-      (:streaming? options) {:mode :marker :source :default}
       :else (if-let [compiled (when *strict-by-default?* (strict-contract provider spec options))]
               {:mode :json-schema :source :default :compiled compiled}
               {:mode (caller-default-mode provider options) :source :default}))))
@@ -1369,43 +1405,25 @@
                  (sio/parse-output raw-response (wire-spec-outputs spec))))
         parsed-result (cond
                  (provider-finish-error? response)
-                 (throw (structured-failure
-                         (str "Provider finished with an error"
-                              (when-let [detail (:native-finish-reason evidence)]
-                                (str ": " detail)))
-                         :provider-finish-error evidence))
+                 (throw (provider-finish-failure evidence))
+
+                 (or strict? paired-function?)
+                 (strict-terminal-value
+                  response evidence options
+                  (if paired-function?
+                    #(parse-paired-function compiled parse-response evidence
+                                            (:force-tool-choice? options))
+                    #(structured-output/parse-output compiled raw-response))
+                  (when strict?
+                    #(structured-failure "Strict response violates the output contract"
+                                         :schema-validation-failed evidence %)))
 
                  (:output-truncated? evidence)
-                 (if (or strict? paired-function?)
-                   (let [attempt (try {:value (if paired-function?
-                                                (parse-paired-function compiled parse-response evidence
-                                                                       (:force-tool-choice? options))
-                                                (structured-output/parse-output compiled raw-response))}
-                                      (catch Exception e {:error e}))]
-                     (if (or (:error attempt) (no-field-produced? (:value attempt)))
-                       (throw (reply-truncated-failure options evidence (:error attempt)))
-                       (throw (structured-failure "Provider did not complete the strict response"
-                                                  :schema-validation-failed evidence))))
-                   (let [attempt (try {:value (parse-open)}
-                                      (catch Exception e {:error e}))]
-                     (if (or (:error attempt) (no-field-produced? (:value attempt)))
-                       (throw (reply-truncated-failure options evidence (:error attempt)))
-                       (:value attempt))))
-
-                 (and (or strict? paired-function?)
-                      (or (some? (get-in response [:choices 0 :message :refusal]))
-                          (= "content_filter" (:finish-reason evidence))))
-                 (throw (structured-failure "Provider did not complete the strict response"
-                                            :schema-validation-failed evidence))
-
-                 paired-function?
-                 (parse-paired-function compiled parse-response evidence (:force-tool-choice? options))
-
-                 strict?
-                 (try (structured-output/parse-output compiled raw-response)
-                      (catch Exception error
-                        (throw (structured-failure "Strict response violates the output contract"
-                                                   :schema-validation-failed evidence error))))
+                 (let [attempt (try {:value (parse-open)}
+                                    (catch Exception e {:error e}))]
+                   (if (or (:error attempt) (no-field-produced? (:value attempt)))
+                     (throw (reply-truncated-failure options evidence (:error attempt)))
+                     (:value attempt)))
 
                  :else (parse-open))
         parsed (if (and function-calling?
@@ -1499,14 +1517,23 @@
     (assoc usage :total-tokens (+ prompt-tokens completion-tokens))
     usage))
 
-(defn- safe-stream-failure [provider chunk]
+(defn- safe-stream-failure [provider chunk & [request-mode]]
   (let [type (or (:error-type chunk) (:type chunk))
         status (:http-status chunk)
         transport (cond-> {}
                     (transport-error-types type) (assoc :type type)
-                    (and (integer? status) (<= 100 status 599)) (assoc :http-status status))]
-    (structured-failure "LLM streaming transport failed" :transport-failure
-                        (cond-> {:provider (provider-name provider)} (seq transport) (assoc :transport transport)))))
+                    (and (integer? status) (<= 100 status 599)) (assoc :http-status status))
+        strict-hint? (and (= :json-schema request-mode)
+                          (contains? strict-mode-hint-types (:type transport)))]
+    (structured-failure (str "LLM streaming transport failed"
+                             (when strict-hint?
+                               (str " in strict mode. If this model has no provider endpoint that supports"
+                                    " strict structured replies, or the provider rejects this output"
+                                    " contract, set :output-mode :marker for this node or provider.")))
+                        :transport-failure
+                        (cond-> {:provider (provider-name provider)}
+                          (seq transport) (assoc :transport transport)
+                          strict-hint? (assoc :request-mode request-mode)))))
 
 (defn- error-event [error]
   {:orc/event :error
@@ -1544,80 +1571,156 @@
         (close! output-ch)))
     output-ch))
 
+(defn- strict-stream-fields
+  "The values of a strict reply so far, from its unfinished JSON text: each
+   declared output that has started, under its output name. Values are as they
+   arrived and are not decoded; a null value is not yet a value."
+  [compiled text]
+  (let [partial-value (partial-json/read-partial text)]
+    (when (map? partial-value)
+      (into {}
+            (keep (fn [{:keys [name wire-name presence-encoding]}]
+                    (when-let [[_ raw] (find partial-value (keyword wire-name))]
+                      (let [value (if presence-encoding
+                                    (when (and (map? raw) (= "present" (:presence raw)))
+                                      (:value raw))
+                                    raw)]
+                        (when (some? value) [name value])))))
+            (:fields compiled)))))
+
+(defn- structured-wire-kind
+  "Whether a wire output is a list or a map, as :list or :map, else nil."
+  [wire-spec]
+  (try
+    (let [schema (m/schema wire-spec)
+          schema (if (= :maybe (m/type schema)) (first (m/children schema)) schema)]
+      (case (m/type schema)
+        (:vector :sequential :set :tuple) :list
+        (:map :map-of) :map
+        nil))
+    (catch Exception _ nil)))
+
+(defn- marker-field-text
+  "The text of one field's marker block so far, or nil before its marker."
+  [text field-name]
+  (get (sio/parse-output text {:outputs [{:name field-name :spec :string}
+                                         {:name ::no-such-field :spec :string}]})
+       field-name))
+
+(defn- marker-stream-fields
+  "The values of a marker reply so far. A list or map field is the structured
+   value read from its own text, never a fragment of raw text."
+  [text wire-spec]
+  (reduce (fn [fields {:keys [name spec]}]
+            (if-let [kind (structured-wire-kind spec)]
+              (let [value (some-> (marker-field-text text name) partial-json/read-partial)
+                    value (if (and (= :list kind) (some? value) (not (sequential? value)))
+                            [value]
+                            value)]
+                (cond (some? value) (assoc fields name value)
+                      (contains? fields name) (assoc fields name nil)
+                      :else fields))
+              fields))
+          (sio/parse-streaming-output text wire-spec)
+          (:outputs wire-spec)))
+
 (defn- predict-chat-stream
   [provider spec inputs & [options]]
   (let [options (or options {})
         validate? (get options :validate? false)
         output-ch (chan)]
     (try
-      (when (contains? #{:json-schema :function-calling} (selected-output-mode provider options))
-        (throw (structured-failure "Strict JSON streaming is not supported"
-                                   :schema-validation-failed {:provider (provider-name provider)})))
-      (let [inputs (if validate? (sio/validate-inputs (:inputs spec) inputs) inputs)
-            view (prepare-request-inputs (:inputs spec) inputs)
-            stream-ch (router/completion
-                       provider
-                       (assoc (marker-request (assoc spec :inputs (:inputs view)) (:values view) options) :stream true))
-            debounce-ms (get options :debounce-ms 50)
-            accumulated (atom "")
-            usage (atom nil)
-            model (atom nil)
-            response-id (atom nil)
-            finish (atom nil)
-            last-fields-at (atom 0)]
-        (go-loop []
-          (if-let [chunk (<! stream-ch)]
-            (if (streaming/is-error-chunk? chunk)
-              (do
-                (>! output-ch (error-event (safe-stream-failure provider chunk)))
-                (close! stream-ch)
-                (close! output-ch))
-              (do
-                (when-let [chunk-usage (:usage chunk)]
-                  (swap! usage accumulate-stream-usage chunk-usage))
-                (when-let [chunk-model (:model chunk)]
-                  (reset! model chunk-model))
-                (when-let [chunk-id (:id chunk)]
-                  (reset! response-id chunk-id))
-                (when-let [choice (-> chunk :choices first)]
-                  (when-let [reason (or (:finish-reason choice) (:finish_reason choice))]
-                    (reset! finish {:choice choice})))
-                (when-let [delta (streaming/extract-content chunk)]
-                  (swap! accumulated str delta)
-                  (>! output-ch {:orc/event :delta :text delta})
-                  (let [now (System/currentTimeMillis)]
-                    (when (>= (- now @last-fields-at) debounce-ms)
-                      (let [fields (sio/parse-streaming-output @accumulated (wire-spec-outputs spec))]
-                        (when (and (seq fields) (some some? (vals fields)))
-                          (>! output-ch {:orc/event :fields :fields fields}))
-                        (reset! last-fields-at now)))))
-                (recur)))
-            (try
-              (let [_ (when-let [choice (:choice @finish)]
-                        (let [response {:id @response-id :model @model
-                                        :usage (some-> @usage finalize-stream-usage)
-                                        :choices [choice]}]
-                          (when (provider-finish-error? response)
-                            (let [evidence (provider-evidence provider response)]
-                              (throw (structured-failure
-                                      (str "Provider finished with an error"
-                                           (when-let [detail (:native-finish-reason evidence)]
-                                             (str ": " detail)))
-                                      :provider-finish-error evidence))))))
-                    parsed (sio/parse-output @accumulated (wire-spec-outputs spec))
-                    normalized (drop-null-optional-outputs (:outputs spec) parsed)
-                    outputs (if validate?
-                              (validate-outputs (:outputs spec) normalized)
-                              normalized)]
-                (>! output-ch {:orc/event :final
-                               :outputs outputs
-                               :usage (some-> @usage finalize-stream-usage)
-                               :model @model
-                               :raw-response @accumulated}))
-              (catch Throwable error
-                (>! output-ch (error-event error)))
-              (finally
-                (close! output-ch))))))
+      (let [{:keys [mode source] default-compiled :compiled} (resolve-request-mode provider spec options)]
+        (when (or (= :function-calling mode)
+                  (and (= :function mode) (= :explicit source)))
+          (throw (structured-failure
+                  "Function-call replies do not stream; use strict or marker mode for a streamed reply"
+                  :schema-validation-failed {:provider (provider-name provider)})))
+        (let [strict? (= :json-schema mode)
+              compiled (when strict? (or default-compiled (compile-strict-output provider spec options)))
+              inputs (if validate? (sio/validate-inputs (:inputs spec) inputs) inputs)
+              view (prepare-request-inputs (:inputs spec) inputs)
+              request-spec (assoc spec :inputs (:inputs view))
+              request (if strict?
+                        (json-schema-request request-spec (:values view) options compiled)
+                        (marker-request request-spec (:values view) options))
+              stream-ch (try (router/completion provider (assoc request :stream true))
+                             (catch Exception e (throw (call-failure provider e mode))))
+              debounce-ms (get options :debounce-ms 50)
+              wire-spec (wire-spec-outputs spec)
+              accumulated (atom "")
+              usage (atom nil)
+              model (atom nil)
+              response-id (atom nil)
+              finish (atom nil)
+              refusal (atom "")
+              last-fields-at (atom 0)]
+          (go-loop []
+            (if-let [chunk (<! stream-ch)]
+              (if (streaming/is-error-chunk? chunk)
+                (do
+                  (>! output-ch (error-event (safe-stream-failure provider chunk mode)))
+                  (close! stream-ch)
+                  (close! output-ch))
+                (do
+                  (when-let [chunk-usage (:usage chunk)]
+                    (swap! usage accumulate-stream-usage chunk-usage))
+                  (when-let [chunk-model (:model chunk)]
+                    (reset! model chunk-model))
+                  (when-let [chunk-id (:id chunk)]
+                    (reset! response-id chunk-id))
+                  (when-let [choice (-> chunk :choices first)]
+                    (when-let [reason (or (:finish-reason choice) (:finish_reason choice))]
+                      (reset! finish {:choice choice}))
+                    (when-let [refused (get-in choice [:delta :refusal])]
+                      (when (string? refused) (swap! refusal str refused))))
+                  (when-let [delta (streaming/extract-content chunk)]
+                    (swap! accumulated str delta)
+                    (>! output-ch {:orc/event :delta :text delta})
+                    (let [now (System/currentTimeMillis)]
+                      (when (>= (- now @last-fields-at) debounce-ms)
+                        (let [fields (if strict?
+                                       (strict-stream-fields compiled @accumulated)
+                                       (marker-stream-fields @accumulated wire-spec))]
+                          (when (and (seq fields) (some some? (vals fields)))
+                            (>! output-ch {:orc/event :fields :fields fields}))
+                          (reset! last-fields-at now)))))
+                  (recur)))
+              (try
+                (let [response {:id @response-id :model @model
+                                :usage (some-> @usage finalize-stream-usage)
+                                :choices (if-let [choice (:choice @finish)]
+                                           [(cond-> choice
+                                              (seq @refusal) (assoc :message {:refusal @refusal}))]
+                                           [])}
+                      evidence (provider-evidence provider response)
+                      _ (when (provider-finish-error? response)
+                          (throw (provider-finish-failure evidence)))
+                      parsed (if strict?
+                               (strict-terminal-value
+                                response evidence options
+                                #(structured-output/parse-output compiled @accumulated)
+                                #(structured-failure "Strict response violates the output contract"
+                                                     :schema-validation-failed evidence %))
+                               (sio/parse-output @accumulated wire-spec))
+                      normalized (drop-null-optional-outputs (:outputs spec) parsed)
+                      outputs (if validate?
+                                (if strict?
+                                  (try (validate-outputs (:outputs spec) normalized)
+                                       (catch Exception e
+                                         (throw (structured-failure (.getMessage e)
+                                                                    :schema-validation-failed evidence e))))
+                                  (validate-outputs (:outputs spec) normalized))
+                                normalized)]
+                  (>! output-ch {:orc/event :final
+                                 :outputs outputs
+                                 :usage (:usage response)
+                                 :model @model
+                                 :raw-response @accumulated}))
+                (catch Throwable error
+                  (>! output-ch (error-event error)))
+                (finally
+                  (close! output-ch)))))))
       (catch Throwable error
         (async/put! output-ch (error-event error)
                     (fn [_] (close! output-ch)))))
