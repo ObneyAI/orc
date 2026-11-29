@@ -275,7 +275,12 @@ Execute an LLM call with structured input/output.
 - `:instruction` - Prompt sent to the LLM
 - `:reads` - Blackboard keys to include as context
 - `:writes` - Blackboard keys to write results to
-- `:retry` - Optional retry configuration
+- `:retry` - Optional retry configuration. A step retries a temporary transport
+  failure (a rate limit, a timeout, a dropped connection or a server error) within
+  its budget. A permanent refusal (an invalid request, failed authentication or
+  permission, an unknown model or endpoint, an exhausted quota or a content filter)
+  ends the call on its first attempt with the provider's reason. A reply that does
+  not parse or fails its contract is retried either way.
 - `:options` - Optional provider/executor controls. With no request mode
   named, an OpenRouter node uses strict structured output (a `response_format`
   JSON schema) when its declared contract compiles, and marker mode otherwise;
@@ -1901,10 +1906,11 @@ confidence/abstention behavior; missing confidence is never invented. An
 incompatible strict-output adapter is rejected, not silently downgraded.
 
 When backups are configured, the default is one request per candidate. Explicit
-`:options {:max-retries n}` permits bounded retries before moving on. All physical
+`:options {:max-retries n}` permits bounded retries of temporary transport failures
+before moving on; a permanent refusal is not retried. All physical
 requests retain the family budget and absolute deadline. Exhaustion does not
 restart the candidate list through an outer node retry. Nodes without configured
-backups retain their existing retry behavior.
+backups follow the same retry rule.
 
 #### Researcher model roles
 
