@@ -866,7 +866,7 @@
 (defn- transport-evidence [^Exception e]
   (let [data (ex-data e)
         {:keys [type]} data
-        http-status (or (:http-status data) (get-in data [:context :http-status]))
+        http-status (:http-status data)
         provider-error (provider-error-evidence data)]
     (not-empty
      (cond-> {}

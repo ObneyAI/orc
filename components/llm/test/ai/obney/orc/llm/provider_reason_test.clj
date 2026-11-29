@@ -28,6 +28,8 @@
   (let [failure (refused 400 union-limit-400)
         data (ex-data failure)]
     (is (= :transport-failure (:failure-kind data)))
+    (is (= 400 (get-in data [:provider-evidence :transport :http-status])))
+    (is (str/includes? (ex-message failure) "(HTTP 400)"))
     (is (str/includes? (ex-message failure) "too many parameters with union types"))
     (is (str/includes? (ex-message failure) ":output-mode :marker"))
     (is (str/includes? (ex-message failure) "(limit: 16 parameters with unions). To proceed,"))
@@ -41,7 +43,7 @@
 (deftest a-refusal-without-a-usable-body-keeps-the-hedged-message
   (doseq [body ["" "not json at all"]]
     (let [failure (refused 400 body)]
-      (is (= (str "LLM provider call failed [invalid-request] in strict mode. If this model has no"
+      (is (= (str "LLM provider call failed [invalid-request] (HTTP 400) in strict mode. If this model has no"
                   " provider endpoint that supports strict structured replies, or the provider"
                   " rejects this output contract, set :output-mode :marker for this node or provider.")
              (ex-message failure))
