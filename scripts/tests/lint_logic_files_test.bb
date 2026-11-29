@@ -120,6 +120,22 @@
                      (assoc sources (str prefix "effects.clj")
                             "(ns fixture.effects (:require [fixture.reads :as reads])) (defn hidden [ctx] (reads/lookup ctx))")))))))
 
+(deftest ontology-library-calls-are-effects-except-its-pure-helpers
+  (let [prefix "components/orc-service/src/ai/obney/orc/orc_service/core/"
+        reads (fn [body] {(str prefix "read_models.clj")
+                          (str "(ns fixture.reads (:require [ai.obney.ontology.interface :as lib])) " body)})]
+    (is (empty? (lint-logic-files/inspect-sources (reads "(defn claims [ctx oid] (lib/get-relationships ctx oid {}))")))
+        "a library read keeps its caller in an orchestration file")
+    (is (empty? (lint-logic-files/inspect-sources
+                 (merge (reads "(defn claims [ctx oid] (lib/get-relationships ctx oid {}))")
+                        {(str prefix "queries.clj") "(ns fixture.queries (:require [fixture.reads :as reads])) (defn penalty [ctx oid] (count (reads/claims ctx oid)))"})))
+        "and so does a call through such a reader")
+    (is (= 1 (count (lint-logic-files/inspect-sources (reads "(defn score [a b] (lib/cosine-similarity a b))"))))
+        "a pure library helper does not")
+    (is (= 1 (count (lint-logic-files/inspect-sources
+                     {(str prefix "read_models.clj") "(ns fixture.reads (:require [ai.obney.orc.ontology.interface :as orc])) (defn claims [ctx] (orc/whatever ctx))"})))
+        "a namespace that only resembles the library is not the library")))
+
 (deftest versioned-service-placement-is-enforced
   (is (= 1 (count (lint-logic-files/inspect-sources
                    {"components/future-service-v2/src/ai/obney/orc/future_service_v2/core/helpers.clj"

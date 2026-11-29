@@ -225,7 +225,7 @@
       (let [expected (:query (f body claims))
             b (budget)
             captured (atom {})]
-        (with-redefs [read-models/get-claims (fn [_ctx _g _t] claims)
+        (with-redefs [read-models/learning-claims (fn [_ctx _g _t] claims)
                       ontology/classify-task
                       (fn [_ctx {:keys [task-signature]}]
                         (swap! captured assoc :parent task-signature)

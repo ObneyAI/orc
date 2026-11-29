@@ -128,7 +128,7 @@
    deltas share one retry path."
   [context class-id build-deltas]
   (loop [attempt 0]
-    (let [claims (read-models/get-claims context :tree-class class-id)
+    (let [claims (read-models/learning-claims context :tree-class class-id)
           version (read-models/get-claim-set-version context :tree-class class-id)
           deltas (build-deltas claims)]
       (when (seq deltas)
@@ -198,8 +198,8 @@
                (some? tree-fingerprint) (some? source-text))
       (when-let [class-id (read-models/get-tree-class-for-occurrence
                             context source-sheet-id source-tick-id)]
-        (let [claims (read-models/get-claims context :tree-class class-id)
-              legacy-only? (and (some? (read-models/get-description context :tree-class class-id))
+        (let [claims (read-models/learning-claims context :tree-class class-id)
+              legacy-only? (and (some? (read-models/learning-current-description context :tree-class class-id))
                                 (empty? claims))]
           (if legacy-only?
             (u/log :ai.obney.orc.ontology.core.todo-processors/enrichment-skipped-legacy-body
@@ -475,7 +475,7 @@
                 :lifetime-judge-averages judge-avgs
                 :candidate? (:candidate? report))
          (when (:candidate? report)
-           (let [desc (read-models/get-description ctx :tree-class class-id)
+           (let [desc (read-models/learning-current-description ctx :tree-class class-id)
                  parent (queries/nearest-abstract-behavior ctx class-id)
                  body (logic/harvest-body ctx desc occurrences class-id)]
              (cond
@@ -877,7 +877,7 @@
    fallback arm exists for degraded contexts only: the QUERY then degrades to
    the legacy render instead of the whole hydration failing."
   [context target-type target-id]
-  (try (read-models/get-claims context target-type target-id)
+  (try (read-models/learning-claims context target-type target-id)
        (catch Exception e
          (u/log :ai.obney.orc.ontology.core.consolidator/inference-claims-read-unavailable
                 :target-id target-id
@@ -1049,8 +1049,8 @@
    just-in-time case at the consolidation boundary, and CC-12 should either
    reuse `legacy-body->claim-deltas` or supersede this."
   [context target-type target-id]
-  (let [body (read-models/get-description context target-type target-id)
-        claims (read-models/get-claims context target-type target-id)]
+  (let [body (read-models/learning-current-description context target-type target-id)
+        claims (read-models/learning-claims context target-type target-id)]
     (when (and body (empty? claims))
       (let [deltas (logic/legacy-body->claim-deltas body)]
         (when (seq deltas)
@@ -1070,7 +1070,7 @@
    detected."
   [context target-type target-id]
   (maybe-backfill-legacy-body! context target-type target-id)
-  (let [claims (read-models/get-claims context target-type target-id)
+  (let [claims (read-models/learning-claims context target-type target-id)
         recent-events (gather-recent-events context target-type target-id)
         aggregate-metrics (gather-aggregate-metrics context target-type target-id)
         recent-vs-historical-delta (logic/compute-delta aggregate-metrics recent-events)
@@ -1173,7 +1173,7 @@
    that instruction is still the right one — but the ask is no longer backed by
    a string-matching valve that read every rephrasing as an erasure."
   [context target-type target-id]
-  (let [current-description (read-models/get-description context target-type target-id)
+  (let [current-description (read-models/learning-current-description context target-type target-id)
         recent-events (gather-recent-events context target-type target-id)
         aggregate-metrics (gather-aggregate-metrics context target-type target-id)
         recent-vs-historical-delta (logic/compute-delta aggregate-metrics recent-events)

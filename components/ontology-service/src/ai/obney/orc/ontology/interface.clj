@@ -141,6 +141,9 @@
 
    Returns nil if no description has been recorded for the target.
 
+   Read from the learning ontology, which every description decision writes in
+   the same append as ORC's decision event.
+
    CC-3 (ADR 0021) — WHERE THE BODY COMES FROM. The returned SHAPE is
    unchanged (`schemas/description-body`), and every existing consumer
    reads it unchanged. What changed is provenance: a target that has
@@ -161,7 +164,7 @@
    without sorting (EL-2's `enrich-candidate-evidence` takes 3 in body
    order) keep the strongest evidence."
   [ctx granularity target-id]
-  (read-models/get-description ctx granularity target-id))
+  (read-models/learning-current-description ctx granularity target-id))
 
 (defn get-description-history
   "Return the full chronological history of every description version
@@ -181,14 +184,15 @@
 
    Same (granularity, target-id) key and arg order as `get-description`;
    a target's claims and its assembled body are two views of one Living
-   Description. Disjoint targets never share claims.
+   Description. Disjoint targets never share claims. Read from the learning
+   ontology.
 
    Each claim is
    {:claim-id :kind :content :context-guard :recommendation :support
     :status :supporting-episodes :contradicting-episodes
     :legacy-provenance :created-at :updated-at}."
   [ctx granularity target-id]
-  (read-models/get-claims ctx granularity target-id))
+  (read-models/learning-claims ctx granularity target-id))
 
 (defn get-retired-claims
   "CC-2 (ADR 0021): return the target's ClaimRetired facts, oldest first;
@@ -203,9 +207,10 @@
    Retirement at exhausted support is the ONLY way a claim leaves the
    claim set — there is no delete operation — so this is the complete
    record of everything the target has stopped believing, and it never
-   shrinks. Retired claims do NOT appear in `get-claims`."
+   shrinks. Retired claims do NOT appear in `get-claims`. Read from the
+   learning ontology."
   [ctx granularity target-id]
-  (read-models/get-retired-claims ctx granularity target-id))
+  (read-models/learning-retired-claims ctx granularity target-id))
 
 (defn get-enforcing-claims
   "CC-7 (ADRs 0021/0022): return only the target's VALIDATED claims —
@@ -230,9 +235,12 @@
    Ordering is deliberate and differs from `get-claims`' insertion order:
    the consumer is a ranker, and downstream truncation is unsorted, so the
    strongest claim must arrive first. Tie-break is `:claim-id`, so the order
-   is stable across a rebuild from the log."
+   is stable across a rebuild from the log.
+
+   The claims are read from the learning ontology; the filter and the order
+   are `logic/enforcing-claims`, the function the read model applies too."
   [ctx granularity target-id]
-  (read-models/get-enforcing-claims ctx granularity target-id))
+  (read-models/learning-enforcing-claims ctx granularity target-id))
 
 (defn get-claim-set-version
   "CC-1 (ADR 0021): return the target's current claim-set version (0 when
@@ -1259,7 +1267,7 @@
    value: `{:current :claims :retired-claims :updated-at}` for a claim-backed target and
    `{:current}` for a wholesale one. Nil when the ontology holds no such target."
   [ctx granularity target-id]
-  (logic/learning-description ctx granularity target-id))
+  (read-models/learning-description ctx granularity target-id))
 
 (defn learning-replay!
   "Write the state an ordered learning event log implies into the tenant's learning

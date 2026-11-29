@@ -234,6 +234,23 @@
                "core/todo_processors.clj" "core/periodic_tasks.clj"}
              (service-relative path)))
 
+(def ^:private ontology-library-namespaces
+  "The ontology library's public namespaces. A call into them reads or appends to the event
+   store, as a Grain runtime call does, except for the pure helpers named below."
+  #{"ai.obney.ontology.interface" "ai.obney.ontology.grain"})
+
+(def ^:private pure-ontology-library-vars
+  '#{fuse bm25-scores cosine-similarity graph-event-types index-processor})
+
+(defn effect-reference?
+  "Whether sym reaches the event store: a Grain runtime reference, or an ontology library call
+   other than its pure helpers."
+  [sym]
+  (or (lint-grain-logic/forbidden? sym)
+      (and (symbol? sym)
+           (contains? ontology-library-namespaces (namespace sym))
+           (not (contains? pure-ontology-library-vars (symbol (name sym)))))))
+
 (defn grain-bound-vars [parsed]
   (let [dependencies
         (into {} (for [{:keys [info forms]} parsed form forms
@@ -243,7 +260,7 @@
                           (filter symbol? (mapcat #(code-forms info %) (drop 2 form))))]))]
     (loop [bound #{}]
       (let [more (into bound (for [[v deps] dependencies
-                                  :when (some #(or (lint-grain-logic/forbidden? %) (contains? bound %)) deps)] v))]
+                                  :when (some #(or (effect-reference? %) (contains? bound %)) deps)] v))]
         (if (= bound more) bound (recur more))))))
 
 (defn- forwarded-call? [info call]

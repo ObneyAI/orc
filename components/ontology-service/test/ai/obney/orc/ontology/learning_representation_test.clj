@@ -9,6 +9,7 @@
             [ai.obney.ontology.grain :as grain]
             [ai.obney.ontology.interface :as lib]
             [ai.obney.orc.ontology.core.logic :as logic]
+            [ai.obney.orc.ontology.core.read-models :as read-models]
             [ai.obney.orc.ontology.interface :as ontology]))
 
 (defn- start []
@@ -29,7 +30,7 @@
   [ctx granularity target-id value]
   (ontology/learning-ontology! ctx)
   (let [operations (logic/representation-operations
-                    (logic/read-representation ctx granularity target-id) granularity target-id value)]
+                    (read-models/read-representation ctx granularity target-id) granularity target-id value)]
     (when (seq operations)
       (let [prepared (grain/prepare ctx operations)
             result (if (category prepared)
