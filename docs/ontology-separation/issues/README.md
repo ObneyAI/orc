@@ -43,9 +43,10 @@ Source documents:
 | 21 | [Freeze the learning oracle (E13, E17)](21-orc-freeze-oracle-fixtures.md) | AFK | orc | — |
 | 21b | [Freeze the behaviour goldens](21b-orc-freeze-behavior-goldens.md) | AFK | orc | — |
 | 22 | [Namespace move with alias table](22-orc-namespace-move.md) | AFK | orc | 21 |
+| 22b | [ORC consumes the separation lib](22b-orc-consume-separation-lib.md) | AFK, orchestrator | orc | 03–07 |
 | 23 | [S0: no private requires](23-orc-s0-no-private-requires.md) | AFK | orc | 12, 15, 34 |
 | 24 | [Remove `colbert-service`](24-orc-remove-colbert-service.md) | AFK | orc | 18 |
-| 25 | [Learning-ontology schema](25-orc-learning-ontology-schema.md) | AFK | orc | 03, 10 |
+| 25 | [Learning-ontology schema](25-orc-learning-ontology-schema.md) | AFK | orc | 03, 10, 22b |
 | 26 | [Replay-parity harness](26-orc-replay-parity-harness.md) | AFK | orc | 21, 25 |
 | 27 | [Claim write path](27-orc-claim-write-path.md) | AFK | orc | 05, 06, 26 |
 | 28 | [Read path](28-orc-read-path.md) | AFK | orc | 27 |
