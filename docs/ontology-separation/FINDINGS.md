@@ -232,3 +232,21 @@ Recorded in `prototypes/P-A-merged-guard.md`. One Grain compare-and-set expresse
 4. **The agent skipped the `declare-class!` docstring.** I wrote it.
 5. **TDD discipline slipped a fourth time.** Tests 2 to 4 and 5 to 6 went green in pairs, and the agent's own tests were written after the code. Every agent so far has done this despite explicit briefs. Mutation batteries remain the compensating check.
 
+## While inspecting lib slice 10b (schema evolution)
+
+1. **A slice 05 defect: batch operations skipped value validation.**
+   - PreparedBatchesChain promises that each batch operation "is validated the same way" as its single form. It wasn't.
+     - single operations dispatch through Grain's command processor, which validates the command schema
+     - `grain/prepare` staging checked only key names
+   - Examples:
+     - `create-concept` with `:indicators "x"` was accepted in a batch
+     - `:alt-labels 5` threw `IllegalArgumentException` out of `grain/prepare` instead of returning an anomaly
+     - `declare-class` accepted invalid write-once paths
+   - ORC will send every learning write through `prepare`, so round 2 fixes it at the root: batch operations are validated against the same command schemas.
+   - My slice 05 inspection missed this, because I probed guard merging and never value shapes.
+2. **Three 10b test gaps from mutation testing:**
+   - no batch whose schema change leaves violations
+   - no batch `update-predicate` with a view-shaping key
+   - no prepared write racing a concurrent predicate or metadata update
+   - Round 2 adds the tests.
+
