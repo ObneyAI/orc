@@ -613,3 +613,28 @@ Merged after slice 28's round 2: the lib suite passes (356 tests) and the ledger
    - The weight mutant survived until I added a test where a fused tie hinges on one graph rank.
    - The gate matches the baseline exactly: wide 7, port 25, oracle and goldens 246, load, poly and spec clean.
 
+
+## Lib slice 18c (the ColBERT companion), merged
+
+1. **What it is.** `companions/colbert`: a ColBERT late-interaction model and a reranker for the core's protocols, through DJL with OnnxRuntime.
+   - An **encoder** loads the checkpoint once. It comes from a named directory, or is downloaded once into a cache, each file verified by its pinned size.
+   - Several **models** share one encoder. Each sets its query rows, its passage size and whether to split.
+   - `score-texts` scores texts in memory. `query-truncation` reports what a long query loses. The **reranker** scores each candidate's text.
+   - The core gained `late-interaction/score`, the index's MaxSim offered alone. The reranker and `score-texts` use it, so in-memory scores equal index scores.
+2. **Parity, held to two frozen fixtures.**
+   - **The reference Python rerank:** identical rankings, largest difference 5e-6.
+   - **ORC's own encoder** (captured by me from `colbert-service` before any port), over six texts at 32 and 464 query rows, split at 256 tokens and kept whole: passages, skipped positions, row sums, truncation reports and scores. The scores are bit-identical.
+   - The fixture shows why passages matter: a long text whose ending answers the query scores 30.59 split and 29.15 whole, because the whole form cuts the ending off.
+3. **Live QA.**
+   - With the companion's cache emptied, the suite downloaded the real checkpoint from Hugging Face through the default fetch. Every file is byte-identical to ORC's copy, no partial files are left, and all tests pass.
+   - The core suite has 413 tests and 0 failures; lint and the obligation check are clean; ORC loads all 388 test namespaces against the merged lib.
+4. **Inspection.**
+   - 19 mutants: 16 were killed at once.
+   - Three survived and now have tests:
+     - **Passage snapping:** every boundary in my fixture's long texts happened to fall on a word start. I recaptured the fixture with a text of multi-piece words, where the first raw boundary falls on `##lei`. Every earlier fixture value is unchanged.
+     - **A cached file of the wrong size:** no test had one. It is now fetched again, alone.
+     - **Close:** after a close, a use failed only because DJL's released resources threw. The test now requires the encoder's own refusal.
+   - One mutant is equivalent: never skipping the CLS, `[D]` and SEP positions, which are not punctuation ids.
+   - I also fixed a test the agent added: it read the default cache without filling it, and its file sorts first, so it would fail on a fresh machine.
+5. **Process.** The agent reported that it wrote the whole namespace before running the tests, rather than one test at a time. The mutation run is the check on the tests.
+6. **Defaults that differ from ORC, by design.** The companion defaults to the checkpoint's own 32 query rows and caches under `~/.cache/ai.obney.ontology/`. ORC's 464 rows and its cache path are ORC policy, which slice 31 passes in.
