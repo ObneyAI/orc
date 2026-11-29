@@ -16,6 +16,9 @@
             [ai.obney.orc.ontology.interface :as ontology]
             [ai.obney.orc.ontology.interface.schemas]
             [ai.obney.orc.ontology.test-helpers :as th]
+            [ai.obney.orc.ontology.core.learning-ontology :as learning]
+            [ai.obney.ontology.embedder :as embedder]
+            [ai.obney.ontology.index-store :as index-store]
             [ai.obney.grain.command-processor-v2.interface :as cp]
             [ai.obney.grain.event-store-v3.interface :as es]
             [ai.obney.grain.time.interface :as time]))
@@ -40,6 +43,17 @@
   (cp/process-command (assoc ctx :command command)))
 
 (defn- tree-class-uri [id] (str "tree-class:" id))
+
+(defn- with-family-index
+  "The context with the family index of birth descriptions, embedded by `e`."
+  [ctx e]
+  (assoc ctx :ontology/store-id (random-uuid)
+         :ontology/index-store (index-store/directory-index-store
+                                (.toFile (java.nio.file.Files/createTempDirectory "rs3-family-index-" (make-array java.nio.file.attribute.FileAttribute 0))))
+         :ontology/indexes {logic/family-index-id (logic/family-index-definition e)}))
+
+(defn- constant-embedder [v]
+  (reify embedder/Embedder (model-id [_] "constant") (embed-texts [_ texts] (mapv (constantly v) texts))))
 
 (deftest mint-domain-child-births-the-child-concept-and-parent-edge
   (testing "the child's tree-class concept exists with :label = the domain
@@ -68,57 +82,59 @@
             "the parent's narrower set contains the child — the same edge
              walk-down's own child lookup reads")))))
 
-(deftest graph-api-can-find-the-born-family-by-identity-and-vector
-  (th/with-test-context [ctx]
-    (let [ctx (assoc ctx :command-registry (cp/global-command-registry))
-          child (random-uuid)
-          cmd (assoc (mint-command (random-uuid) child "race-planning")
-                     :birth-description "Plans a race training schedule.")
-          result (with-redefs [logic/embedding-embed-text (constantly [0.25 0.75])]
-                   (dispatch! ctx cmd))
-          event (first (filter #(= :classification/domain-child-minted (:event/type %))
-                               (:command-result/events result)))
-          concept (ontology/get-concept-by-uri ctx (tree-class-uri child))
-          oid (:ontology-id concept)
-          cid (:concept-id concept)]
-      (is (some? event))
-      (is (uuid? oid))
-      (is (uuid? cid))
-      (is (= concept (graph/get-concept ctx oid cid)))
-      (is (nil? (graph/get-concept (assoc ctx :tenant-id (random-uuid)) oid cid)))
-      (is (= [0.25 0.75] (:embedding concept)))
-      (is (= cid (:concept-id (first (graph/search ctx oid
-                                      {:query-text "training" :embed-query (constantly [0.25 0.75])
-                                       :embedding-model logic/default-model-id
-                                       :weights {:embedding 1 :graph 0 :lexical 0} :limit 1})))))
-      (let [revision (graph/get-revision ctx oid)]
-        (is (empty? (:command-result/events (dispatch! ctx (assoc cmd :command/id (random-uuid))))))
-        (is (= revision (graph/get-revision ctx oid)))))))
-
-(deftest a-family-birth-whose-embedding-fails-is-refused-and-appends-nothing
-  (testing "orchestrator inspection (DomainFamilyDescribesItselfFromBirth): a
-            family born with a birth description must be embedded at birth;
-            when the embedding cannot be generated the mint is refused
-            loudly and nothing lands, never an unembedded family"
+(deftest graph-api-can-find-the-born-family-by-identity-and-meaning
+  (testing "the born family is found by identity in the graph API, and by meaning through the
+            derived index of birth descriptions (embeddings are index data, never stored on
+            a concept)"
     (th/with-test-context [base]
-      (let [ctx (assoc base :command-registry (cp/global-command-registry))
-            parent-id (random-uuid)
+      (let [ctx (with-family-index (assoc base :command-registry (cp/global-command-registry))
+                  (constant-embedder [0.25 0.75]))
+            child (random-uuid)
+            cmd (assoc (mint-command (random-uuid) child "race-planning")
+                       :birth-description "Plans a race training schedule.")
+            result (dispatch! ctx cmd)
+            event (first (filter #(= :classification/domain-child-minted (:event/type %))
+                                 (:command-result/events result)))
+            concept (ontology/get-concept-by-uri ctx (tree-class-uri child))
+            oid (:ontology-id concept)
+            cid (:concept-id concept)
+            family-uri (logic/learning-target-uri :tree-class child)]
+        (is (some? event))
+        (is (uuid? oid))
+        (is (uuid? cid))
+        (is (= concept (graph/get-concept ctx oid cid)))
+        (is (nil? (graph/get-concept (assoc ctx :tenant-id (random-uuid)) oid cid)))
+        (is (nil? (:embedding concept)) "no concept carries a stored vector")
+        (is (= "Plans a race training schedule."
+               (:description (graph/get-concept-by-uri ctx learning/learning-ontology-id family-uri))))
+        (is (= family-uri (:uri (first (graph/search ctx learning/learning-ontology-id
+                                                     {:query-text "training" :signals #{:embedding}
+                                                      :index logic/family-index-id :limit 1})))))
+        (let [revision (graph/get-revision ctx oid)]
+          (is (empty? (:command-result/events (dispatch! ctx (assoc cmd :command/id (random-uuid))))))
+          (is (= revision (graph/get-revision ctx oid))))))))
+
+(deftest a-family-whose-birth-description-cannot-be-embedded-is-born-and-searching-it-by-meaning-fails-loudly
+  (testing "embeddings are derived index data: the family is born with its birth description,
+            and a search by meaning fails loudly, naming the embedding signal, until the
+            embedder works; there is never a family without its description"
+    (th/with-test-context [base]
+      (let [broken (reify embedder/Embedder
+                     (model-id [_] "broken")
+                     (embed-texts [_ _] (throw (ex-info "the embedder is down" {}))))
+            ctx (with-family-index (assoc base :command-registry (cp/global-command-registry)) broken)
             child-id (random-uuid)
-            cmd (assoc (mint-command parent-id child-id "marathon-training-plan")
-                       :birth-description "Plans a marathon build toward a race date.")
-            outcome (with-redefs [logic/embedding-embed-text (fn [& _] nil)]
-                      (try {:result (dispatch! ctx cmd)}
-                           (catch Throwable t {:thrown t})))
-            minted (into [] (es/read (:event-store ctx)
-                                     {:tenant-id (:tenant-id ctx)
-                                      :types #{:classification/domain-child-minted
-                                               :ontology/concept-created
-                                               :ontology/concept-embedded}}))]
-        (is (or (:thrown outcome)
-                (not (seq (:command-result/events (:result outcome)))))
-            (str "the mint is refused: " (pr-str (select-keys (:result outcome) [:command-result/events :error/message]))))
-        (is (empty? minted) "no concept, no embedding, no mint event landed")
-        (is (nil? (ontology/get-concept-by-uri ctx (tree-class-uri child-id))))))))
+            cmd (assoc (mint-command (random-uuid) child-id "marathon-training-plan")
+                       :birth-description "Plans a marathon build toward a race date.")]
+        (is (seq (:command-result/events (dispatch! ctx cmd))) "the mint lands")
+        (is (= "Plans a marathon build toward a race date."
+               (:description (graph/get-concept-by-uri ctx learning/learning-ontology-id
+                                                       (logic/learning-target-uri :tree-class child-id)))))
+        (is (empty? (into [] (es/read (:event-store ctx) {:tenant-id (:tenant-id ctx) :types #{:ontology/concept-embedded}}))))
+        (let [r (graph/search ctx learning/learning-ontology-id
+                              {:query-text "marathon" :signals #{:embedding} :index logic/family-index-id})]
+          (is (= :cognitect.anomalies/fault (:cognitect.anomalies/category r)))
+          (is (re-find #"embedding" (str (:cognitect.anomalies/message r)))))))))
 
 (deftest mint-domain-child-is-idempotent-on-the-same-identity
   (testing "minting the same child identity again emits nothing new"

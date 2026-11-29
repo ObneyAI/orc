@@ -1282,6 +1282,16 @@
   "The relationship from a tree fingerprint to its tree class."
   learning-ontology/instance-of-property)
 
+(def family-index-id
+  "The id of the derived vector index of the domain families' birth descriptions, the key a
+   host defines in `:ontology/indexes`."
+  logic/family-index-id)
+
+(def family-index-definition
+  "The definition of the family index for an embedder: the `:description` of every
+   `learning:DomainFamily`. A host puts it in `:ontology/indexes` under `family-index-id`."
+  logic/family-index-definition)
+
 (defn learning-description
   "A target's description as the learning ontology holds it, shaped as today's fold
    value: `{:current :claims :retired-claims :updated-at}` for a claim-backed target and

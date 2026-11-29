@@ -298,10 +298,11 @@ contract TaskClassification {
         -- drawn from the verdict's reasoning and the task), the shape it was born
         -- under and that shape's role, the signature that minted it, and the
         -- slots that fill as evidence lands (worked pattern, successes,
-        -- failures, related families); its concept is embedded at birth so the
-        -- hybrid search over the tree-class ontology (graph proximity and
-        -- embedding similarity, rank-fused) finds it by meaning. Retrieval and
-        -- the merge judge compare substance, never labels alone (grill C2).
+        -- failures, related families); its birth description is indexed for
+        -- meaning, so the search over families (graph proximity in the learning
+        -- ontology and embedding similarity, rank-fused) finds it by meaning.
+        -- Retrieval and the merge judge compare substance, never labels alone
+        -- (grill C2).
 
     @invariant DomainFamilyMergeIsJudged
         -- A classification that would mint a domain family first retrieves the

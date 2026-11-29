@@ -51,7 +51,10 @@
             [ai.obney.orc.ontology.test-helpers :as th]
             [ai.obney.grain.command-processor-v2.interface :as cp]
             [ai.obney.grain.event-store-v3.interface :as es]
-            [ai.obney.grain.time.interface :as time]))
+            [ai.obney.grain.time.interface :as time]
+            [ai.obney.ontology.embedder :as embedder]
+            [ai.obney.ontology.index-store :as index-store]
+            [ai.obney.ontology.interface :as lib]))
 
 (def golden-source-dir
   "components/ontology-service/test/ai/obney/orc/ontology/fixtures/separation_goldens")
@@ -122,6 +125,16 @@
     (fn
       ([text] (embed text))
       ([text _opts] (embed text)))))
+
+
+(defn- fake-index-embedder
+  "The same fixed-vocabulary vectors as `fake-embedder`, as the library's Embedder, for the
+   derived index of the families' birth descriptions."
+  [vocabulary]
+  (let [embed (fake-embedder vocabulary)]
+    (reify embedder/Embedder
+      (model-id [_] "golden-fixed-vocabulary")
+      (embed-texts [_ texts] (mapv embed texts)))))
 
 (defn- inject-index-created!
   "Append the :colbert/index-created event that puts search-descriptions on
@@ -313,7 +326,13 @@
     (try
     (let [world (-> base
                     (assoc :command-registry (cp/global-command-registry)
-                           :domain-penalty-config {:scorer :embedding})
+                           :domain-penalty-config {:scorer :embedding}
+                           :ontology/store-id (random-uuid)
+                           :ontology/index-store (index-store/directory-index-store
+                                                  (.toFile (java.nio.file.Files/createTempDirectory
+                                                            "golden-family-index-" (make-array java.nio.file.attribute.FileAttribute 0))))
+                           :ontology/indexes {logic/family-index-id
+                                              (logic/family-index-definition (fake-index-embedder vocabulary))})
                     (merge ctx))
           calls (atom {:colbert [] :reranker [] :merge-judge []})
           raw (colbert-docs->raw colbert-documents)]
@@ -375,21 +394,18 @@
 (defmethod replay 'ai.obney.orc.ontology.core.logic/nearest-families
   [_ inputs]
   (let [seen (atom [])
-        orig @#'logic/hybrid-search*]
-    (with-redefs [logic/hybrid-search*
-                  (fn [ctx opts]
-                    (let [r (orig ctx opts)]
-                      (swap! seen conj
-                             {:opts opts
-                              :results (mapv #(select-keys % [:uri :score :graph-rank :embedding-rank])
-                                             (:results r))})
+        orig lib/fuse]
+    (with-redefs [lib/fuse
+                  (fn [& args]
+                    (let [r (apply orig args)]
+                      (swap! seen conj (mapv #(select-keys % [:uri :score :ranks]) r))
                       r))]
       (run-world inputs
                  (fn [ctx]
                    {:families (logic/nearest-families ctx (:query inputs))
                     :families-with-proposed (logic/nearest-families
                                               ctx (assoc (:query inputs) :proposed (:proposed inputs)))
-                    :hybrid-search @seen})))))
+                    :fused @seen})))))
 
 (defn- search-opts
   "The EDN-safe name for the exclusion predicate classify-task hands
