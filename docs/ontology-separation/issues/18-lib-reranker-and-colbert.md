@@ -56,3 +56,17 @@ These are the Core disciplines from the global CLAUDE.md, copied verbatim:
 **Behaviour preservation.** Behaviour stays identical except for the decided changes listed in `BEHAVIOR-PRESERVATION.md`. Any other observed change is a defect.
 
 **Generality (lib slices).** Tests use a non-ORC domain fixture. No ORC vocabulary or assumption enters the lib (P2).
+
+## Split (after P-D)
+- **18a: the Reranker protocol (core).** It defines `:ontology/rerankers`, the request keys `:rerank` and `:rerank-depth`, statuses per call, and loud failure unless the search is `:partial`.
+- **18b: the late-interaction index kind (core).**
+  - A late-interaction model protocol: a document gives passages of token rows with a skip mask, and a query gives token rows.
+  - Exact MaxSim in primitive loops over arrays prepared once. P-D found today's loop about eight times slower than the arithmetic.
+  - A compact binary encoding for index entries, which EDN cannot hold at the size of token rows.
+  - The `:late-interaction` signal is served from such an index.
+- **18c: the ColBERT companion.**
+  - The DJL OnnxRuntime encoder, passage splitting and skiplist, implementing the model protocol.
+  - A ColBERT reranker.
+  - It is held to the ColBERT golden parity fixtures, and its own JVM test run covers E12 and E9.
+- **The ORC side** (removing `colbert-service` and repointing to the companion) stays in ORC's O1b slice and slice 31.
+
