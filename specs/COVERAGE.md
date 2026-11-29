@@ -1219,6 +1219,13 @@ allium analyse specs target/ontology-spec
 Verification with the pinned dependency covers 13 specs and reports 203 informational
 diagnostics, 38 warnings, zero errors and zero process findings.
 
+During the ontology separation, ORC builds against the library's separation branch through
+`:local/root` (slice 22b). With that branch's graph specification refreshed into
+`target/ontology-spec`, `allium check` and `allium analyse` over the 13 specs report 109
+informational diagnostics, 38 warnings, zero errors and zero process findings. The one
+informational diagnostic added against the earlier pin is the library's new
+`Ontology.classes` field, which no rule references.
+
 At extraction, the combined checks reported 198 informational diagnostics and
 34 warnings. ORC's ontology module accounted
 for 49 diagnostics (44 information and 5 warnings). The library contributed
