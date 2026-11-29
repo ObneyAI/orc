@@ -2,7 +2,9 @@
   "Ontology event projections and tenant-scoped read-model access."
   (:require [ai.obney.orc.orc-service.interface :as names]
             [ai.obney.grain.read-model-processor-v2.interface :as rmp]
+            [ai.obney.orc.ontology.core.learning-ontology :as learning]
             [ai.obney.orc.ontology.core.logic :as logic]
+            [ai.obney.ontology.interface :as ontology-lib]
             [clojure.set :as set]))
 
 ;; --- Evidence guard ---
@@ -120,10 +122,7 @@
    The tie-break is `:claim-id`, deterministic from the recording event, so a
    rebuild from the log reproduces a byte-identical order."
   [ctx granularity target-id]
-  (into []
-        (logic/read-models-by-earned-support
-          (filter #(= :validated (:status %))
-                  (get-claims ctx granularity target-id)))))
+  (logic/enforcing-claims (get-claims ctx granularity target-id)))
 
 (defn get-claim-set-version
   "CC-1 (ADR 0021): return the target's current claim-set version — the
@@ -509,3 +508,83 @@
        (filter (fn [[_id state]] (:embedded? state)))
        (map first)
        set))
+
+;; --- Learning ontology ---
+
+(defn learning-ontology-state
+  "Whether the tenant has its learning ontology: `:present`, `:absent`, or the
+   anomaly the read returned."
+  [ctx]
+  (let [found (ontology-lib/get-ontology ctx learning/learning-ontology-id)
+        category (:cognitect.anomalies/category found)]
+    (cond (= :cognitect.anomalies/not-found category) :absent
+          category found
+          (nil? found) :absent
+          :else :present)))
+
+(def ^:private claim-kinds-by-predicate
+  "The claim kind each claim relationship stands for."
+  (set/map-invert learning/claim-properties))
+
+(defn read-representation
+  "A target's stored representation, read through the library's public reads: the target
+   concept and, through the general claim relationship, every claim node of every kind.
+   Nil when the target has no concept. Each entry also carries the library identifiers
+   (`:concept-id`, and `:relationship-id` for a claim) that operations name."
+  [ctx granularity target-id]
+  (let [oid learning/learning-ontology-id
+        uri (logic/learning-target-uri granularity target-id)
+        concept (ontology-lib/get-concept-by-uri ctx oid uri)]
+    (when (and (map? concept) (not (:cognitect.anomalies/category concept)))
+      {:target {:uri uri
+                :concept-id (:concept-id concept)
+                :attributes (:attributes concept)}
+       :claims (into []
+                     (keep (fn [relationship]
+                             (let [claim (ontology-lib/get-concept-by-uri ctx oid (:target-uri relationship))]
+                               (when (map? claim)
+                                 {:uri (:uri claim)
+                                  :kind (get claim-kinds-by-predicate (:predicate relationship))
+                                  :description (:description claim)
+                                  :attributes (:attributes claim)
+                                  :concept-id (:concept-id claim)
+                                  :relationship-id (:relationship-id relationship)}))))
+                     (ontology-lib/get-relationships ctx oid {:property learning/description-claim-property
+                                                              :concept uri}))})))
+
+(defn learning-description
+  "A target's description as the learning ontology holds it, shaped as today's fold
+   value: `{:current :claims :retired-claims :updated-at}` for a claim-backed target and
+   `{:current}` for a wholesale one. Nil when the ontology holds no such target."
+  [ctx granularity target-id]
+  (some-> (read-representation ctx granularity target-id) logic/representation->description))
+
+(defn learning-current-description
+  "A target's current description body from the learning ontology, nil when it holds none."
+  [ctx granularity target-id]
+  (:current (learning-description ctx granularity target-id)))
+
+(defn learning-claims
+  "A target's claim set from the learning ontology, in creation order; `[]` when it holds none."
+  [ctx granularity target-id]
+  (or (:claims (learning-description ctx granularity target-id)) []))
+
+(defn learning-retired-claims
+  "A target's retirement records from the learning ontology, oldest first; `[]` when it holds none."
+  [ctx granularity target-id]
+  (or (:retired-claims (learning-description ctx granularity target-id)) []))
+
+(defn learning-enforcing-claims
+  "A target's validated claims from the learning ontology, best-supported first: the claims
+   `learning-claims` reads, through `enforcing-claims`."
+  [ctx granularity target-id]
+  (logic/enforcing-claims (learning-claims ctx granularity target-id)))
+
+(defn learning-assembled-body
+  "The body `assemble-body` makes from the claims the learning ontology holds for a
+   target, carrying forward the keys of the target's stored body. `evidence-event-count`
+   is what a claim decision records. Nil when the ontology holds no claim-backed target."
+  [ctx granularity target-id evidence-event-count]
+  (let [{:keys [current claims]} (learning-description ctx granularity target-id)]
+    (when (some? claims)
+      (logic/assemble-body claims current evidence-event-count))))

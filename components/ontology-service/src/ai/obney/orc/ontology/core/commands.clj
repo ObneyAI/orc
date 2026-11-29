@@ -243,7 +243,7 @@
   [ctx]
   (let [created {:ontology-id learning/learning-ontology-id}
         category :cognitect.anomalies/category
-        present (logic/learning-ontology-state ctx)]
+        present (read-models/learning-ontology-state ctx)]
     (if (not= :absent present)
       (if (= :present present) created present)
       (let [prepared (grain/prepare ctx (logic/learning-ontology-operations))
@@ -255,7 +255,7 @@
         (cond
           (nil? (category result)) created
           (and (= :cognitect.anomalies/conflict (category result))
-               (= :present (logic/learning-ontology-state ctx))) created
+               (= :present (read-models/learning-ontology-state ctx))) created
           :else result)))))
 
 (defn- target-events
@@ -298,7 +298,7 @@
                 operations (into []
                                  (mapcat (fn [[[granularity target-id] value]]
                                            (logic/representation-operations
-                                            (logic/read-representation lctx granularity target-id)
+                                            (read-models/read-representation lctx granularity target-id)
                                             granularity target-id value)))
                                  values)]
             (if (empty? operations)
@@ -1058,7 +1058,7 @@
       (let [steps (logic/description-steps events)
             targets (into #{} (mapcat (comp keys :targets)) steps)
             stored (into {} (map (fn [[granularity target-id :as target]]
-                                   [target (logic/learning-description ctx granularity target-id)]))
+                                   [target (read-models/learning-description ctx granularity target-id)]))
                          targets)
             resume (logic/replay-resume-points steps stored)]
         (loop [[{:keys [event-index targets]} & more] steps
@@ -1069,7 +1069,7 @@
                                    (mapcat (fn [[[granularity target-id :as target] value]]
                                              (when (> event-index (get resume target -1))
                                                (logic/representation-operations
-                                                (logic/read-representation ctx granularity target-id)
+                                                (read-models/read-representation ctx granularity target-id)
                                                 granularity target-id value))))
                                    targets)]
               (if (empty? operations)

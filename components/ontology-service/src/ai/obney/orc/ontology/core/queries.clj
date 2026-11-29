@@ -80,7 +80,7 @@
   (let [tid (logic/coerce-evidence-target-id target-id)]
     (some (fn [scope]
             (when scope
-              (when-let [body (read-models/get-description ctx scope tid)]
+              (when-let [body (read-models/learning-current-description ctx scope tid)]
                 {:body body :granularity scope :target-id tid})))
           (distinct [granularity :tree-fingerprint :tree-class]))))
 
@@ -104,7 +104,7 @@
    per-weakness guards as an open second door for exactly the same unproven
    claim."
   [ctx granularity target-id]
-  (when (seq (read-models/get-claims ctx granularity target-id))
+  (when (seq (read-models/learning-claims ctx granularity target-id))
     (into []
           (comp (keep (fn [{:keys [kind content context-guard]}]
                         (case kind
@@ -112,7 +112,7 @@
                           :weakness context-guard
                           nil)))
                 (distinct))
-          (read-models/get-enforcing-claims ctx granularity target-id))))
+          (read-models/learning-enforcing-claims ctx granularity target-id))))
 
 (defn- enrich-candidate-evidence
   "Add :avoid-when (top-level body guards + per-weakness guards) and compact

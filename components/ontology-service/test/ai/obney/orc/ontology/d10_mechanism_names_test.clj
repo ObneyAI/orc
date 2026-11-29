@@ -101,6 +101,9 @@
     (let [legacy (legacy-claim-event)
           target (:target-identifier legacy)]
       (is (not (:cognitect.anomalies/category (append-legacy! ctx legacy))))
+      (is (not (:cognitect.anomalies/category
+                (ontology/learning-replay! ctx (into [] (es/read (:event-store ctx) {:tenant-id (:tenant-id ctx)})))))
+          "the cutover replays legacy history into the learning ontology, which the readers read")
       (let [legacy-version (ontology/get-claim-set-version ctx :tree-class target)
             legacy-claims (count (ontology/get-claims ctx :tree-class target))]
         (is (pos? legacy-version) "legacy history counts toward the claim-set version")

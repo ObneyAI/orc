@@ -7336,6 +7336,15 @@ per input candidate."))
   [claims]
   (sort-by (juxt (comp - :support) :claim-id) claims))
 
+(defn enforcing-claims
+  "The VALIDATED claims of `claims`, best-supported first with `:claim-id` as the
+   tie-break, as a vector. Both `get-enforcing-claims` readers (the read model and the
+   learning ontology's) apply this one function to their claim set."
+  [claims]
+  (into []
+        (read-models-by-earned-support
+          (filter #(= :validated (:status %)) claims))))
+
 ;; --- Consolidator ---
 
 (def ^:private consolidator-by-earned-support
@@ -8448,7 +8457,7 @@ per input candidate."))
    place in the graph."
   [:parent-tree-id :scope :composes-into :parent-behavior :behavioral-subtree-ids])
 
-(defn- assemble-body
+(defn assemble-body
   "The spec's `assemble_body(description.claims)` — a pure function of the
    claim set (plus the carried-forward graph metadata and the previous
    version number). Called from the fold, so it must never read a clock or
@@ -10106,24 +10115,9 @@ per input candidate."))
         (map (fn [[op request]] [op (assoc request :ontology-id learning/learning-ontology-id)]))
         learning/schema-operations))
 
-(defn learning-ontology-state
-  "Whether the tenant has its learning ontology: `:present`, `:absent`, or the
-   anomaly the read returned."
-  [ctx]
-  (let [found (ontology-lib/get-ontology ctx learning/learning-ontology-id)
-        category (:cognitect.anomalies/category found)]
-    (cond (= :cognitect.anomalies/not-found category) :absent
-          category found
-          (nil? found) :absent
-          :else :present)))
-
 (def ^:private claim-internal-attributes
   "The claim attributes the representation adds to the fold's own fields."
   [:position :retired? :retirement :retirement-position])
-
-(def ^:private claim-kinds-by-predicate
-  "The claim kind each claim relationship stands for."
-  (set/map-invert learning/claim-properties))
 
 (defn description-value
   "The part of a fold node that the learning ontology represents: `:current`, and for a
@@ -10217,39 +10211,6 @@ per input candidate."))
 
       (contains? attributes :description-updated-at)
       (assoc :updated-at (:description-updated-at attributes)))))
-
-(defn read-representation
-  "A target's stored representation, read through the library's public reads: the target
-   concept and, through the general claim relationship, every claim node of every kind.
-   Nil when the target has no concept. Each entry also carries the library identifiers
-   (`:concept-id`, and `:relationship-id` for a claim) that operations name."
-  [ctx granularity target-id]
-  (let [oid learning/learning-ontology-id
-        uri (learning-target-uri granularity target-id)
-        concept (ontology-lib/get-concept-by-uri ctx oid uri)]
-    (when (and (map? concept) (not (:cognitect.anomalies/category concept)))
-      {:target {:uri uri
-                :concept-id (:concept-id concept)
-                :attributes (:attributes concept)}
-       :claims (into []
-                     (keep (fn [relationship]
-                             (let [claim (ontology-lib/get-concept-by-uri ctx oid (:target-uri relationship))]
-                               (when (map? claim)
-                                 {:uri (:uri claim)
-                                  :kind (get claim-kinds-by-predicate (:predicate relationship))
-                                  :description (:description claim)
-                                  :attributes (:attributes claim)
-                                  :concept-id (:concept-id claim)
-                                  :relationship-id (:relationship-id relationship)}))))
-                     (ontology-lib/get-relationships ctx oid {:property learning/description-claim-property
-                                                              :concept uri}))})))
-
-(defn learning-description
-  "A target's description as the learning ontology holds it, shaped as today's fold
-   value: `{:current :claims :retired-claims :updated-at}` for a claim-backed target and
-   `{:current}` for a wholesale one. Nil when the ontology holds no such target."
-  [ctx granularity target-id]
-  (some-> (read-representation ctx granularity target-id) representation->description))
 
 (defn- claim-operations
   "The operations that bring one stored claim node to the wanted one, or that create it."
