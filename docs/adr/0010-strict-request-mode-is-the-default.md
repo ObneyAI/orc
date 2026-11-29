@@ -44,6 +44,10 @@ values. Function-call replies do not stream yet.
 - A contract shape the strict compiler cannot express stays in marker mode and is reported as such in the request's
   recorded mode. An endpoint without strict support, or one that refuses a schema as too large, fails visibly; the
   author sets `:output-mode :marker` on that node or provider.
+- Types without a JSON value of their own travel in their plain JSON form and are converted back on arrival:
+  keywords and UUIDs as text, sets and sequences as lists, and a constrained value as its base type, with the full
+  declared schema checked after conversion. Only a custom function check or a fixed-position tuple keeps a request in
+  marker mode.
 - A marker-mode reply that carries a key its reply contract does not declare is a contract miss and goes through the
   normal repair attempt.
 - A run whose model plan was recorded in marker mode resumes in marker mode.

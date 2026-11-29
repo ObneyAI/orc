@@ -606,6 +606,16 @@ contract LeafExecutor {
         -- application inputs are validated against the author's schema as
         -- declared.
 
+    @invariant ReplyValuesTravelInPlainJsonForm
+        -- A reply contract field whose declared type has a plain JSON form is
+        -- requested in that form and converted to its declared type on
+        -- arrival: keywords and UUIDs as text, sets and sequences as lists,
+        -- and a constrained value (a predicate, a conjunction, a pattern or a
+        -- bound) as its base type. The converted value is then checked
+        -- against the whole declared schema, and a value that fails is a
+        -- contract miss. Only a custom function check or a fixed-position
+        -- tuple keeps the request in marker mode.
+
     @invariant StreamedReplyFieldsAreStructured
         -- While a strict or marker reply streams, each field event carries the
         -- reply's values as they have arrived: text and numbers may be
