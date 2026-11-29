@@ -53,8 +53,21 @@
                                                                             :arguments (json/generate-string wire)}}]}
                                                   {:role "assistant" :content (json/generate-string wire)})}]
                             :usage {:prompt_tokens 8 :completion_tokens 5 :total_tokens 13}}
-                  bytes (.getBytes (json/generate-string response) "UTF-8")]
-              (.set (.getResponseHeaders exchange) "Content-Type" "application/json")
+                  content (json/generate-string wire)
+                  event (fn [choice] (str "data: " (json/generate-string
+                                                    {:id "controlled-profile-response" :model "fixture/resolved"
+                                                     :choices [choice]
+                                                     :usage {:prompt_tokens 8 :completion_tokens 5 :total_tokens 13}})
+                                          "\n\n"))
+                  streamed? (and (:stream request) (not (:tools request)))
+                  bytes (.getBytes (if streamed?
+                                     (str (apply str (map #(event {:index 0 :delta {:content (str %)}}) content))
+                                          (event {:index 0 :delta {} :finish_reason "stop"})
+                                          "data: [DONE]\n\n")
+                                     (json/generate-string response))
+                                   "UTF-8")]
+              (.set (.getResponseHeaders exchange) "Content-Type"
+                    (if streamed? "text/event-stream" "application/json"))
               (.sendResponseHeaders exchange 200 (alength bytes))
               (with-open [out (.getResponseBody exchange)] (.write out bytes)))
             (catch Throwable e (swap! errors conj {:class (.getName (class e))}))
@@ -127,7 +140,7 @@
       (is (= :stream-closed (:orc.stream/type (last envelopes))))
       (is (not-any? #(#{:llm-raw-delta :llm-fields} (:orc.stream/type %)) envelopes)))))
 
-(deftest strict-json-profile-remains-json-through-subscribed-execution
+(deftest strict-json-profile-streams-json-through-subscribed-execution
   (let [{:keys [result requests producer-writes consumer-reads envelopes]}
         (run-case! :function-calling :json-schema)
         request (first requests)]
@@ -136,7 +149,9 @@
     (is (= 1 (count requests)))
     (is (true? (get-in request [:response_format :json_schema :strict])))
     (is (not (contains? request :tools)))
-    (is (not (true? (:stream request))))
+    (is (true? (:stream request)))
+    (is (some #(= :llm-raw-delta (:orc.stream/type %)) envelopes))
+    (is (some #(= :llm-fields (:orc.stream/type %)) envelopes))
     (is (= :stream-closed (:orc.stream/type (last envelopes))))))
 
 (deftest invalid-inherited-profile-fails-durably-before-http

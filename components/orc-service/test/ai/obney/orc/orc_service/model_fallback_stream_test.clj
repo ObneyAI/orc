@@ -38,7 +38,7 @@
             (catch java.io.IOException _) (finally (.close ex)))))))
     (.start server)
     (try
-      (llm/register-provider! :stream-fallback-fixture {:provider :openrouter :model "fixture/startup"
+      (llm/register-provider! :stream-fallback-fixture {:provider :openrouter :output-mode :marker :model "fixture/startup"
         :config {:api-base (str "http://127.0.0.1:" (.getPort (.getAddress server))) :api-key "fixture-only" :timeout 5000}})
       (h/with-async-test-context [ctx {:context {:tenant-id (random-uuid) :llm-provider :stream-fallback-fixture}}]
         (doseq [primary ["fixture/startup" "fixture/partial"]]
