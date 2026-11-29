@@ -1,17 +1,14 @@
 (ns ai.obney.orc.orc-service.rr24-mint-iteration-provenance-test
   "RR-24 — contract tests: a behaviour minted by a researcher campaign records the
    iteration and attempt that minted it; provenance distinguishes a first-attempt
-   mint from a late fallback; a replayed iteration neither re-mints nor forces a
-   second reindex; mint identity stays stable. Propagated structural obligations
+   mint from a late fallback; a replayed iteration neither re-mints nor records a
+   second description; mint identity stays stable. Propagated structural obligations
    `entity-fields.EffectClaim` and `entity-fields.CampaignIteration` are checked at
    their schema seams (expected already green — a finding, kept as guards).
 
    Contract tests are never weakened to pass. Seams: the real sandbox
    `mint-behavior!` under the landed RR-7 durable-effect options, the real
-   `:classification/mint-behavioral-subtree` command, the registered forced-reindex
-   processor with `colbert-ops/create-index!` stubbed exactly as
-   `deterministic_ontology_e2e_test` does (the colbert interface namespace must be
-   loaded or the reindex dispatch skips itself)."
+   `:classification/mint-behavioral-subtree` command."
   (:require [clojure.test :refer [deftest is testing]]
             [malli.core :as m]
             [ai.obney.orc.orc-service.interface.schemas :as orc-schemas]
@@ -21,9 +18,6 @@
             [ai.obney.orc.ontology.core.commands]
             [ai.obney.orc.ontology.core.read-models]
             [ai.obney.orc.ontology.core.todo-processors]
-            [ai.obney.orc.colbert.interface]
-            [ai.obney.orc.colbert.interface.schemas]
-            [ai.obney.orc.colbert.core.logic :as colbert-ops]
             [ai.obney.grain.schema-util.interface :as schema-util]
             [ai.obney.grain.command-processor-v2.interface :as cp]
             [ai.obney.grain.event-store-v3.interface :as es]
@@ -61,12 +55,6 @@
 
 (defmacro with-ctx [[sym procs] & body]
   `(let [~sym (create-ctx ~procs)] (try ~@body (finally (stop-ctx ~sym)))))
-
-(defn- settle-until! [pred & {:keys [timeout-ms] :or {timeout-ms 4000}}]
-  (let [deadline (+ (System/currentTimeMillis) timeout-ms)]
-    (loop [] (cond (pred) true
-                   (> (System/currentTimeMillis) deadline) false
-                   :else (do (Thread/sleep 25) (recur))))))
 
 (def ^:private body
   {:capabilities ["x"] :strengths [] :weaknesses [] :representative-uses ["x"] :avoid-when ["x"]
@@ -126,31 +114,21 @@
         (is (= {:iteration-index 5 :attempt-ordinal 3 :ownership-epoch 2 :first-attempt? false}
                (prov "rr24-fallback")))))))
 
-(deftest a-replayed-iteration-neither-re-mints-nor-forces-a-second-reindex
-  (testing "the same logical action minted twice (a replayed iteration) yields one minted event, one description, one derived id and ONE forced reindex"
-    (with-ctx [ctx #{:ontology/on-behavioral-subtree-minted-force-rebuild}]
-      (let [rebuilds (atom [])
-            claims (atom [])
+(deftest a-replayed-iteration-neither-re-mints-nor-records-a-second-description
+  (testing "the same logical action minted twice (a replayed iteration) yields one minted event, one description and one derived id"
+    (with-ctx [ctx #{}]
+      (let [claims (atom [])
             sheet (random-uuid) tick (random-uuid) node (random-uuid)
             args {:sheet-id sheet :tick-id tick :node-id node :iteration 2 :attempt 0 :epoch 1
-                  :code-hash "same-code" :claims claims :name "rr24-replayed"}]
-        (with-redefs [colbert-ops/create-index! (fn [_ctx opts] (swap! rebuilds conj opts)
-                                                  {:index-id (random-uuid) :index-path "/tmp/rr24-idx"
-                                                   :num-passages 0 :duration-ms 1 :document-ids []
-                                                   :document-count 0 :model-name "colbert-ir/colbertv2.0"
-                                                   :index-name (:index-name opts)
-                                                   :config {:split-documents? true :max-document-length 256 :use-faiss? false}})]
-          (let [first-result (mint-via-sandbox! ctx args)
-                _ (is (settle-until! #(= 1 (count @rebuilds))) "the first mint forces one rebuild")
-                replay-result (mint-via-sandbox! ctx (assoc args :attempt 1 :epoch 2))]
-            (Thread/sleep 400)
-            (is (= 1 (count (minted-events ctx))) "a replayed iteration does not re-mint")
-            (is (= 1 (count (into [] (es/read (:event-store ctx) {:tenant-id (:tenant-id ctx)
-                                                                  :types #{:living-description/tree-description-updated}}))))
-                "…and records no second description")
-            (is (= 1 (count @rebuilds)) "…and forces no second reindex")
-            (is (= (str (:target-id (first (minted-events ctx)))) (str (:raw-result first-result)) (str (:raw-result replay-result)))
-                "both dispatches resolve to the one minted concept")))))))
+                  :code-hash "same-code" :claims claims :name "rr24-replayed"}
+            first-result (mint-via-sandbox! ctx args)
+            replay-result (mint-via-sandbox! ctx (assoc args :attempt 1 :epoch 2))]
+        (is (= 1 (count (minted-events ctx))) "a replayed iteration does not re-mint")
+        (is (= 1 (count (into [] (es/read (:event-store ctx) {:tenant-id (:tenant-id ctx)
+                                                              :types #{:living-description/tree-description-updated}}))))
+            "…and records no second description")
+        (is (= (str (:target-id (first (minted-events ctx)))) (str (:raw-result first-result)) (str (:raw-result replay-result)))
+            "both dispatches resolve to the one minted concept")))))
 
 (deftest mint-identity-remains-stable-across-attempts-and-replays
   (with-ctx [ctx #{}]

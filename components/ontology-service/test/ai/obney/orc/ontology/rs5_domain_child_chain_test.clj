@@ -14,6 +14,8 @@
              :tree-fingerprint (gap A).
    Cycle 4 — RED: the harvested body carries no :domain-label (gap B)."
   (:require [ai.obney.orc.ontology.core.todo-processors :as processors]
+            [ai.obney.orc.ontology.core.learning-ontology :as learning]
+            [ai.obney.ontology.interface :as ontology-lib]
             [ai.obney.orc.ontology.core.read-models]
             [ai.obney.orc.ontology.core.queries :as queries]
             [ai.obney.orc.ontology.core.logic :as logic]
@@ -42,7 +44,8 @@
          cache-dir (str "/tmp/rs5-test-" (random-uuid))
          cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test"}))
          tenant-id (random-uuid)
-         base-ctx {:event-store event-store
+         base-ctx {:ontology/store-id (random-uuid)
+                   :event-store event-store
                    :cache cache
                    :tenant-id tenant-id
                    :event-pubsub ps
@@ -220,27 +223,32 @@
 
 
 (deftest cycle1-domain-child-feeds-the-document-collection
-  (testing "the child's :tree-class birth-claim description is collected AND
-            built into the document-collection feed exactly like any other
-            :tree-class description"
+  (testing "the child's :tree-class birth-claim description is held by the learning
+            ontology's description index AND built into the document-collection feed
+            exactly like any other :tree-class description"
     (with-test-ctx [ctx]
       (let [parent-id (random-uuid)
             child-id (random-uuid)
             signature "marathon training plan: 16-week schedule for a first-time marathoner"]
         (dispatch! ctx (mint-command parent-id child-id "marathon-training-plan"))
         (dispatch! ctx (claim-command ctx child-id signature))
-        (let [descriptions (#'processors/collect-current-descriptions ctx)
-              entry (some #(when (and (= :tree-class (:granularity %))
-                                       (= child-id (:target-id %)))
-                             %)
-                          descriptions)]
-          (is (some? entry) "the child's :tree-class description is in the collected set")
+        (let [concept (logic/checked-graph-result
+                       (ontology-lib/get-concept-by-uri ctx learning/learning-ontology-id
+                                                        (logic/learning-target-uri :tree-class child-id)))
+              body (get-in concept [:attributes :living-description])
+              entry (when body
+                      {:granularity :tree-class
+                       :target-id child-id
+                       :body body
+                       :recorded-at (:recorded-at (last (ontology/get-description-history ctx :tree-class child-id)))})
+              descriptions (cond-> [] entry (conj entry))]
+          (is (some? entry) "the child's :tree-class description is in the learning ontology the index reads")
           (is (str/includes? (-> entry :body :summary) signature)
               "the injected CV-1 signature reaches the assembled :summary")
           (is (= 0 (-> entry :body :consolidated-from-event-count))
               "the birth claim's :evidence-event-count 0 carries through")
           (let [{:keys [collection document-ids document-metadatas]}
-                (#'logic/build-document-collection descriptions)
+                (logic/build-document-collection descriptions)
                 expected-doc-id (str :tree-class ":" (pr-str child-id))
                 idx (.indexOf ^java.util.List document-ids expected-doc-id)]
             (is (not= -1 idx)

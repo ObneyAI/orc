@@ -681,20 +681,6 @@
                      :excluded-at (logic/now-str)}
               (some? request-id) (assoc :request-id request-id))})]})
 
-(cp/defcommand :ontology set-reindex-config
-  "C-2b-1: set the global ColBERT re-index config (event-count threshold
-   + timer-minutes). Emits :ontology/reindex-config-set; the reindex-config
-   read-model projects this for runtime lookup. Defaults (10 events, 5
-   minutes) apply when no override has been set."
-  [{{:keys [reindex-threshold-events reindex-timer-minutes]} :command}]
-  {:command-result/events
-   [(es/->event
-     {:type :ontology/reindex-config-set
-      :tags #{[:description-target (logic/stable-uuid-from "reindex-config")]}
-      :body {:reindex-threshold-events reindex-threshold-events
-             :reindex-timer-minutes reindex-timer-minutes
-             :set-at (logic/now-str)}})]})
-
 (cp/defcommand :classification assign-task-class
   "C-2c-2 + C-2d-2: record an auto-classification decision. Takes the
    result of `ontology/classify-task` plus the (source-sheet-id,
@@ -1005,24 +991,6 @@
             {:types (names/name-types :classification/behavioral-subtree-minted)
              :tags #{logical-action-tag}
              :predicate-fn logic/no-events?})))))
-
-(cp/defcommand :ontology mark-mint-reindex-forced
-  "RR-24: durable at-most-once marker recording that the forced ColBERT
-   reindex triggered by one specific :classification/behavioral-subtree-minted
-   event id has already run. CAS'd on that event id so a redelivered
-   trigger conflicts and the caller skips the (expensive) rebuild instead
-   of re-paying it."
-  [{{:keys [minted-event-id]} :command}]
-  {:command-result/events
-   [(es/->event
-     {:type :ontology/mint-reindex-forced
-      :tags #{(logic/mint-reindex-forced-tag minted-event-id)}
-      :body {:minted-event-id minted-event-id :forced-at (logic/now-str)}})]
-   :command-result/cas
-   {:types #{:ontology/mint-reindex-forced}
-    :tags #{(logic/mint-reindex-forced-tag minted-event-id)}
-    :predicate-fn logic/no-events?}})
-
 
 ;; --- Legacy command names ---
 

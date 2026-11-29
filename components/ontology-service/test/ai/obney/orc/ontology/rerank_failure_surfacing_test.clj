@@ -146,32 +146,6 @@
 
 
 
-(defn- inject-index-created!
-  "Append a :colbert/index-created event so search-descriptions has an
-   index to find. Mirrors the pattern from reranker_test.clj.
-
-   NOTE: kept only as documentation of the index's existence — the
-   recall is stubbed through `queries/recall-descriptions`.
-   search-descriptions does NOT read this event."
-  [ctx]
-  (es/append (:event-store ctx)
-    {:tenant-id (:tenant-id ctx)
-     :events [(es/->event
-                {:type :colbert/index-created
-                 :tags #{}
-                 :body {:index-id (random-uuid)
-                        :index-name "ontology-descriptions"
-                        :index-path "/tmp/r01-test-index"
-                        :documents ["doc-1"]
-                        :document-ids ["id-1"]
-                        :document-count 1
-                        :passage-count 1
-                        :model-name "colbert-ir/colbertv2.0"
-                        :config {:split-documents? true
-                                 :max-document-length 256
-                                 :use-faiss? false}
-                        :created-at "2026-05-28T00:00:00Z"}})]}))
-
 (def ^:private colbert-candidates
   "Three synthetic ColBERT candidates used across cycles 2/3/4."
   [{:content "node-type llm content"
@@ -194,8 +168,6 @@
 (deftest apply-rerank-success-stamps-rerank-source-reranker
   (testing "When the reranker returns valid results, every search-descriptions result has :rerank-source :reranker"
     (with-test-ctx [ctx]
-      (inject-index-created! ctx)
-      (Thread/sleep 100)
       (let [fake-rerank [{:document-id "a" :reasoning "primary" :fitness-score 0.9}
                          {:document-id "b" :reasoning "secondary" :fitness-score 0.7}
                          {:document-id "c" :reasoning "tertiary" :fitness-score 0.5}]]
@@ -219,8 +191,6 @@
 (deftest apply-rerank-fallback-nil-stamps-colbert-fallback
   (testing "When the reranker returns nil, every result has :rerank-source :colbert-fallback + :fitness-score nil + :reasoning nil"
     (with-test-ctx [ctx]
-      (inject-index-created! ctx)
-      (Thread/sleep 100)
       (do
        (with-redefs [queries/recall-descriptions (fn [_ctx _opts] (mapv logic/normalize-search-result colbert-candidates))
                      logic/reranker-rerank! (fn [_ctx _opts] nil)]
@@ -245,8 +215,6 @@
 (deftest apply-rerank-fallback-throw-stamps-colbert-fallback
   (testing "When the reranker throws, fallback path produces colbert-fallback-stamped results just like the nil-return case"
     (with-test-ctx [ctx]
-      (inject-index-created! ctx)
-      (Thread/sleep 100)
       (do
        (with-redefs [queries/recall-descriptions (fn [_ctx _opts] (mapv logic/normalize-search-result colbert-candidates))
                      logic/reranker-rerank! (fn [_ctx _opts]

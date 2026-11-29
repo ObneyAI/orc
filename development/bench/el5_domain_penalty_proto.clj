@@ -58,12 +58,7 @@
         ctx (runner/current-context)
         sig (build-sig refactor-instruction)
         enrich #'ontology-queries/enrich-candidate-evidence
-        normalize #'ontology-logic/normalize-search-result
-        latest-idx #'ontology-logic/latest-ontology-descriptions-index
-        colbert-fn #'ontology-logic/colbert-fn
-        idx (latest-idx ctx)
-        colbert-search (colbert-fn (symbol "search"))
-        raw (mapv normalize (colbert-search ctx {:query sig :index-id (:index-id idx) :k 20}))
+        raw (vec (ontology-queries/recall-descriptions ctx {:query sig :k 20}))
         beh (filterv #(= "behavioral-subtree"
                          (let [g (-> % :document-metadata :granularity)]
                            (if (keyword? g) (name g) (str g)))) raw)

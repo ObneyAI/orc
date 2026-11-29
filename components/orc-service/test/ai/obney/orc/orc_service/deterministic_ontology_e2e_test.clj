@@ -15,7 +15,6 @@
             [ai.obney.orc.ontology.core.queries]
             [ai.obney.orc.colbert.interface]
             [ai.obney.orc.colbert.interface.schemas]
-            [ai.obney.orc.colbert.core.logic :as colbert-ops]
             [ai.obney.orc.evaluation.interface.schemas]
             [ai.obney.orc.evaluation.core.commands]
             [ai.obney.orc.orc-service.test-helpers :as h]))
@@ -45,38 +44,6 @@
    :summary "Deterministic ontology description."
    :version 1
    :consolidated-from-event-count 1})
-
-(defn- index-stub [calls]
-  (fn [_ctx opts]
-    (swap! calls conj opts)
-    (let [documents (vec (:collection opts))
-          index-id (random-uuid)]
-      {:index-id index-id
-       :index-path (str "/tmp/det-e2e-index-" index-id)
-       :num-passages (count documents)
-       :duration-ms 1
-       :document-ids (or (:document-ids opts) (mapv str (range (count documents))))
-       :document-metadatas (or (:document-metadatas opts) [])
-       :document-count (count documents)
-       :model-name (or (:model-name opts) "colbert-ir/colbertv2.0")
-       :index-name (:index-name opts)
-       :config {:split-documents? true :max-document-length 256 :use-faiss? false}})))
-
-(defn- inject-index-created! [ctx]
-  (es/append (:event-store ctx)
-             {:tenant-id (:tenant-id ctx)
-              :events [(es/->event
-                        {:type :colbert/index-created :tags #{}
-                         :body {:index-id (random-uuid)
-                                :index-name "ontology-descriptions"
-                                :index-path "/tmp/det-e2e-existing"
-                                :documents [] :document-ids []
-                                :document-count 0 :passage-count 0
-                                :model-name "colbert-ir/colbertv2.0"
-                                :config {:split-documents? true
-                                         :max-document-length 256
-                                         :use-faiss? false}
-                                :created-at "2026-08-06T00:00:00Z"}})]}))
 
 (defn- record-description! [ctx target-id body]
   (command! ctx :living-description/record-node-type-description
@@ -336,47 +303,6 @@
                    (mapv (comp :summary :body) history)))
             (is (str/includes? (str (:current-description input))
                                "prior description"))))))))
-
-(deftest det-e2e-089-reindex-threshold
-  (testing "crossing the configured description threshold rebuilds exactly once and resets state"
-    (h/with-async-test-context [ctx {:context {:tenant-id (random-uuid)}}]
-      (inject-index-created! ctx)
-      (is (h/settle-until! #(true? (:index-built? (ontology/get-reindex-state ctx)))))
-      (is (= 10 (:reindex-threshold-events (ontology/get-reindex-config ctx))))
-      (let [calls (atom [])]
-        (with-redefs [colbert-ops/create-index! (index-stub calls)]
-          (dotimes [i 9]
-            (record-description! ctx (keyword (str "det-089-" i)) description-body))
-          (is (h/settle-until! #(= 9 (:events-since-last-rebuild
-                                      (ontology/get-reindex-state ctx)))))
-          (is (empty? @calls))
-          (record-description! ctx :det-089-crossing description-body)
-          (is (h/settle-until! #(and (= 1 (count @calls))
-                                     (= 0 (:events-since-last-rebuild
-                                           (ontology/get-reindex-state ctx))))))
-          (Thread/sleep 200)
-          (is (= 1 (count @calls))))))))
-
-(deftest det-e2e-090-immediate-mint-reindex
-  (testing "one mint forces a rebuild below the ordinary event threshold"
-    (h/with-async-test-context [ctx]
-      (inject-index-created! ctx)
-      (command! ctx :ontology/set-reindex-config
-                {:reindex-threshold-events 10 :reindex-timer-minutes 60})
-      (is (h/settle-until! #(true? (:index-built? (ontology/get-reindex-state ctx)))))
-      (let [calls (atom [])
-            name "det-e2e-090-mint"
-            target-id (derived-mint-id name nil)]
-        (with-redefs [colbert-ops/create-index! (index-stub calls)]
-          (command! ctx :classification/mint-behavioral-subtree
-                    {:name name :body description-body :provenance :human-authored})
-          (is (h/settle-until! #(= 1 (count @calls))))
-          (is (< 1 10))
-          (is (contains? (set (map :target-id
-                                   (:document-metadatas (first @calls))))
-                         target-id))
-          (is (= 0 (:events-since-last-rebuild
-                    (ontology/get-reindex-state ctx)))))))))
 
 (deftest det-e2e-091-harvester-threshold-crossing
   (testing "real observations mint once at the gate and replay cannot harvest twice"

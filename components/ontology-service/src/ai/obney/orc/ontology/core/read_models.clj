@@ -181,33 +181,6 @@
            [target-type target-id])
       []))
 
-(rmp/defreadmodel :ontology reindex-config
-  {:events #{:ontology/reindex-config-set} :version 1}
-  [state event] (logic/reindex-config* state event))
-
-(defn get-reindex-config
-  "Return the current re-index config (merge of defaults + any
-   :ontology/reindex-config-set event)."
-  [ctx]
-  (merge logic/default-reindex-config
-         (rmp/project ctx :ontology/reindex-config)))
-
-(rmp/defreadmodel :ontology reindex-state
-  {:events (into (names/name-types :living-description/node-type-description-updated
-                              :living-description/node-instance-description-updated
-                              :living-description/tree-description-updated
-                              :living-description/claim-deltas-recorded)
-                 #{:colbert/index-created})
-   :version 1}
-  [state event] (logic/reindex-state* state event))
-
-(defn get-reindex-state
-  "Return the current re-index state — {:events-since-last-rebuild N
-   :last-rebuild-timestamp ISO-string :index-built? bool}."
-  [ctx]
-  (merge logic/initial-reindex-state
-         (rmp/project ctx :ontology/reindex-state)))
-
 (rmp/defreadmodel :living-description recent-consolidations
   {:events (names/name-types :living-description/node-type-description-updated
                         :living-description/node-instance-description-updated
@@ -453,24 +426,6 @@
     {:concept-embeddings-count (count embeddings)
      :configured-scopes (keys configs)
      :by-model (frequencies (map :model-id (vals embeddings)))}))
-
-(rmp/defreadmodel :ontology ontology-colbert-indexes
-  {:events logic/ontology-colbert-events :version 1}
-  [state event] (logic/ontology-colbert-indexes* state event))
-
-(defn get-colbert-index-for-ontology
-  "Get the ColBERT index-id and metadata associated with an ontology.
-
-   Returns nil if no ColBERT index exists for this ontology."
-  [ctx ontology-id]
-  (get (rmp/project ctx :ontology/ontology-colbert-indexes
-                    {:tags #{[:ontology ontology-id]}})
-       ontology-id))
-
-(defn list-ontology-colbert-indexes
-  "List all ontology-to-ColBERT index mappings."
-  [ctx]
-  (rmp/project ctx :ontology/ontology-colbert-indexes))
 
 (rmp/defreadmodel :ontology ontology-embedding-state
   {:events logic/ontology-embedding-events :version 1}

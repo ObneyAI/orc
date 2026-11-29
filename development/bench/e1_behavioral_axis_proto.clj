@@ -81,13 +81,6 @@
       (let [ctx (runner/current-context)]
         ;; ---------------- RULE OUT THE HARNESS FIRST ----------------
         (println "\n--- HARNESS SANITY ---")
-        (let [idxs (filter #(= "ontology-descriptions" (:index-name %))
-                           (colbert/list-indexes ctx))]
-          (println "ontology-descriptions indexes built:" (count idxs))
-          (doseq [i idxs]
-            (println "  index:" (:index-name i)
-                     "doc-count:" (or (:document-count i) (:doc-count i) (:count i) "?"))))
-        (println "reindex-state:" (pr-str (ont/get-reindex-state ctx)))
         (println "\n--- SANITY PROBE: an obvious Code-building task should return non-empty :behaviors ---")
         (let [probe (classify-one ctx "Implement a function from a typed spec: write the executable Clojure code for it, with imports and a file path.")]
           (println "sanity probe behaviors:")
