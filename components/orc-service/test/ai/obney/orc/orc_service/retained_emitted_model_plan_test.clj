@@ -197,22 +197,41 @@
   (run-fresh-case! true false))
 
 (defn without-processor-checkpoints
-  "The tenant log with ONLY `:grain/todo-processor-checkpoint` events dropped.
-   A background processor may land one of those between two reads; every other
-   event, including `:grain/tx`, still counts."
+  "The tenant log with `:grain/todo-processor-checkpoint` events dropped, and
+   with each `:grain/tx` event dropped whose `:event-ids` are all ids of
+   checkpoint events in the same log (the event store writes one transaction
+   event for every append, including a checkpoint-only append). A `:grain/tx`
+   that lists any other event still counts, as does every other event."
   [events]
-  (into [] (remove #(= :grain/todo-processor-checkpoint (:event/type %))) events))
+  (let [checkpoint? #(= :grain/todo-processor-checkpoint (:event/type %))
+        checkpoint-ids (into #{} (comp (filter checkpoint?) (map :event/id)) events)
+        checkpoint-tx? (fn [e]
+                         (and (= :grain/tx (:event/type e))
+                              (seq (:event-ids e))
+                              (every? checkpoint-ids (:event-ids e))))]
+    (into [] (remove #(or (checkpoint? %) (checkpoint-tx? %))) events)))
 
-(deftest log-comparison-ignores-only-todo-processor-checkpoints
+(deftest log-comparison-ignores-only-todo-processor-checkpoints-and-their-transactions
   (let [log [{:event/type :sheet/tree-tick-started :event/id 1}
-             {:event/type :grain/tx :event/id 2}]
-        checkpoint {:event/type :grain/todo-processor-checkpoint :event/id 3}]
-    (is (= (without-processor-checkpoints log)
-           (without-processor-checkpoints (conj log checkpoint))))
-    (is (not= (without-processor-checkpoints log)
-              (without-processor-checkpoints (conj log {:event/type :sheet/tree-tick-started :event/id 4}))))
-    (is (not= (without-processor-checkpoints log)
-              (without-processor-checkpoints (conj log {:event/type :grain/tx :event/id 5}))))))
+             {:event/type :grain/tx :event/id 2 :event-ids #{1}}]
+        checkpoint {:event/type :grain/todo-processor-checkpoint :event/id 3}
+        checkpoint-tx {:event/type :grain/tx :event/id 6 :event-ids #{3}}]
+    (testing "a checkpoint alone is ignored"
+      (is (= (without-processor-checkpoints log)
+             (without-processor-checkpoints (conj log checkpoint)))))
+    (testing "a checkpoint plus its own transaction is ignored"
+      (is (= (without-processor-checkpoints log)
+             (without-processor-checkpoints (conj log checkpoint checkpoint-tx)))))
+    (testing "a real non-checkpoint event still counts"
+      (is (not= (without-processor-checkpoints log)
+                (without-processor-checkpoints (conj log {:event/type :sheet/tree-tick-started :event/id 4})))))
+    (testing "a transaction of a non-checkpoint event still counts"
+      (is (not= (without-processor-checkpoints log)
+                (without-processor-checkpoints (conj log {:event/type :grain/tx :event/id 5 :event-ids #{4}})))))
+    (testing "a transaction listing a checkpoint and a real event still counts"
+      (is (not= (without-processor-checkpoints log)
+                (without-processor-checkpoints
+                  (conj log checkpoint {:event/type :grain/tx :event/id 7 :event-ids #{3 4}})))))))
 
 (deftest canonical-specialist-start-read-failure-and-partial-metadata-refuse
   (prime/staged-prime!
