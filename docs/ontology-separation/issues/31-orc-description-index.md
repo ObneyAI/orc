@@ -17,6 +17,11 @@ The description corpus becomes a lib index over the derived description field, o
 - [ ] The processors are deleted
 - [ ] Family search on full descriptions: after the parity above, the nearest-family search for the merge judge reads the late-interaction index over each family's birth description and Living Description. The ranking change is measured on the frozen scenarios and reported (see DECISIONS.md, "Found after slice 30c")
 
+## Found while planning
+- **What the old index held.** The old reindex indexed each current description body's `:summary` text, one document per target, across every granularity. A behavioural seed's document is routed to `:behavioral-subtree` by its body's `:scope`.
+- **Where that text lives now.** In the learning ontology it is the target concept's `[:attributes :living-description :summary]`.
+- **Lib need.** An index definition selects only top-level concept fields today. The lib therefore needs a general way for a `:fields` entry to name a path of keys. A family search on full descriptions needs the same thing: `[:description [:attributes :living-description :summary]]`.
+
 ## Spec obligations covered
 rule-success.SearchLivingDescriptions, prose.SignalFailureIsNeverSilent
 
