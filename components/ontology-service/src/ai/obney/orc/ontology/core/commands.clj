@@ -1,6 +1,7 @@
 (ns ai.obney.orc.ontology.core.commands
   "Commands for the event-sourced ontology."
-  (:require [ai.obney.orc.orc-service.interface :as names]
+  (:require [clojure.set :as set]
+            [ai.obney.orc.orc-service.interface :as names]
             [ai.obney.ontology.interface :as ontology-lib]
             [ai.obney.ontology.grain :as grain]
             [ai.obney.grain.command-processor-v2.interface :as cp]
@@ -234,12 +235,91 @@
             {:command-result/data {:embedded-count result :total-concepts (count selected)}
              :command-result/events []})))))
 
+(defn learning-ontology!
+  "Return `{:ontology-id uuid}` of the tenant's learning ontology, creating it with its
+   whole schema in one append the first time. When it exists nothing is written. When
+   a concurrent caller created it first, the conflict is resolved by reading it back;
+   any other failure is returned as the anomaly."
+  [ctx]
+  (let [created {:ontology-id learning/learning-ontology-id}
+        category :cognitect.anomalies/category
+        present (logic/learning-ontology-state ctx)]
+    (if (not= :absent present)
+      (if (= :present present) created present)
+      (let [prepared (grain/prepare ctx (logic/learning-ontology-operations))
+            result (if (category prepared)
+                     prepared
+                     (es/append (:event-store ctx) {:tenant-id (:tenant-id ctx)
+                                                    :events (vec (:command-result/events prepared))
+                                                    :cas (:command-result/cas prepared)}))]
+        (cond
+          (nil? (category result)) created
+          (and (= :cognitect.anomalies/conflict (category result))
+               (= :present (logic/learning-ontology-state ctx))) created
+          :else result)))))
+
+(defn- target-events
+  "The learning events already recorded about `targets`, in order, each read through the
+   tags its own target's events carry and never by scanning the tenant."
+  [{:keys [event-store tenant-id]} targets]
+  (let [types (set/union logic/description-events logic/claim-events)
+        wanted (set targets)]
+    (->> (for [[granularity target-id] wanted
+               tag (logic/learning-target-tags granularity target-id)
+               event (into [] (es/read event-store {:types types :tags #{tag} :tenant-id tenant-id}))]
+           event)
+         (filter #(contains? wanted (logic/decision-target %)))
+         (into {} (map (juxt :event/id identity)))
+         vals
+         (sort-by :event/id)
+         vec)))
+
+(defn- learning-decision
+  "Add the learning-ontology writes of a command's decision to its result, so ORC's
+   decision event, the changes to the learning ontology and the re-derived Living
+   Description commit in one append under one guard. Each decision event is applied with
+   today's fold to the target's value in today's read model, and the library operations
+   that bring the stored representation to that value are prepared. The command's own
+   guard, when it has one, is merged with the prepared guard. A result with no decision
+   event, a refused decision, and a decision that changes nothing in the representation
+   pass through unchanged. An anomaly from the library is returned as the result."
+  [ctx result]
+  (let [category :cognitect.anomalies/category
+        decisions (filterv logic/learning-decision-event? (:command-result/events result))]
+    (if (or (empty? decisions) (:ontology/refused result))
+      result
+      (let [lctx (dissoc ctx :command)
+            ensured (learning-ontology! lctx)]
+        (if (category ensured)
+          ensured
+          (let [values (logic/decision-values
+                   (target-events lctx (map logic/decision-target decisions))
+                   decisions)
+                operations (into []
+                                 (mapcat (fn [[[granularity target-id] value]]
+                                           (logic/representation-operations
+                                            (logic/read-representation lctx granularity target-id)
+                                            granularity target-id value)))
+                                 values)]
+            (if (empty? operations)
+              result
+              (let [prepared (grain/prepare lctx operations)]
+                (if (category prepared)
+                  prepared
+                  (-> result
+                      (update :command-result/events into (:command-result/events prepared))
+                      (assoc :command-result/cas
+                             (if-let [own (:command-result/cas result)]
+                               (grain/merge-guards own (:command-result/cas prepared))
+                               (:command-result/cas prepared)))))))))))))
+
 (cp/defcommand :living-description record-node-type-description
   "Record (or update) the description for a node-type — a cross-sheet
    aggregation across every node of this :type. Emits the
    :living-description/node-type-description-updated event."
-  [{{:keys [target-id body model-provenance request-id]} :command}]
-  {:command-result/events
+  [{{:keys [target-id body model-provenance request-id]} :command :as ctx}]
+  (learning-decision ctx
+   {:command-result/events
    [(es/->event
      {:type :living-description/node-type-description-updated
       :tags #{[:description-target (logic/stable-uuid-from (str "node-type:" target-id))]}
@@ -248,15 +328,16 @@
                      :body body
                      :recorded-at (logic/now-str)
                      :model-provenance model-provenance}
-              (some? request-id) (assoc :request-id request-id))})]})
+              (some? request-id) (assoc :request-id request-id))})]}))
 
 (cp/defcommand :living-description record-node-instance-description
   "Record (or update) the description for a specific node instance —
    keyed by [sheet-id node-id]. Emits the
    :living-description/node-instance-description-updated event."
-  [{{:keys [target-id body model-provenance request-id]} :command}]
+  [{{:keys [target-id body model-provenance request-id]} :command :as ctx}]
   (let [[sheet-id node-id] target-id]
-    {:command-result/events
+    (learning-decision ctx
+     {:command-result/events
      [(es/->event
        {:type :living-description/node-instance-description-updated
         :tags #{[:sheet sheet-id]
@@ -268,14 +349,15 @@
                        :body body
                        :recorded-at (logic/now-str)
                        :model-provenance model-provenance}
-                (some? request-id) (assoc :request-id request-id))})]}))
+                (some? request-id) (assoc :request-id request-id))})]})))
 
 (cp/defcommand :living-description record-tree-description
   "Record (or update) the description for a tree-fingerprint —
    identifying all trees with the same canonical structure. Emits the
    :living-description/tree-description-updated event."
-  [{{:keys [target-id body model-provenance request-id]} :command}]
-  {:command-result/events
+  [{{:keys [target-id body model-provenance request-id]} :command :as ctx}]
+  (learning-decision ctx
+   {:command-result/events
    [(es/->event
      {:type :living-description/tree-description-updated
       :tags #{[:description-target (logic/stable-uuid-from
@@ -285,7 +367,7 @@
                      :body body
                      :recorded-at (logic/now-str)
                      :model-provenance model-provenance}
-              (some? request-id) (assoc :request-id request-id))})]})
+              (some? request-id) (assoc :request-id request-id))})]}))
 
 (cp/defcommand :living-description record-tree-class-description
   "C-Loop-1: record (or update) the description for a tree-class —
@@ -294,8 +376,9 @@
    SHAs of observed trees; :tree-class keys on the stable seed UUID
    (or fresh-mint root UUID) the classifier assigns. Emits the same
    :living-description/tree-description-updated event with :target-type :tree-class."
-  [{{:keys [target-id body model-provenance request-id]} :command}]
-  {:command-result/events
+  [{{:keys [target-id body model-provenance request-id]} :command :as ctx}]
+  (learning-decision ctx
+   {:command-result/events
    [(es/->event
      {:type :living-description/tree-description-updated
       :tags #{[:description-target (logic/stable-uuid-from
@@ -305,7 +388,7 @@
                      :body body
                      :recorded-at (logic/now-str)
                      :model-provenance model-provenance}
-              (some? request-id) (assoc :request-id request-id))})]})
+              (some? request-id) (assoc :request-id request-id))})]}))
 
 (cp/defcommand :living-description record-claim-deltas
   "CC-1: record a consolidation's proposed claim deltas against a target's
@@ -396,6 +479,7 @@
                   dropped)]
         (if (empty? kept)
           {:command-result/events exclusion-events}
+          (learning-decision ctx
           {:command-result/events
            (into [(es/->event
                     {:type :living-description/claim-deltas-recorded
@@ -405,6 +489,9 @@
                                     :deltas kept
                                     :evidence-event-count (or evidence-event-count 0)
                                     :claim-set-version claim-set-version
+                                    :claim-ids (logic/derived-claim-ids
+                                                granularity target-identifier
+                                                (get-in ctx [:command :command/id]) kept)
                                     :recorded-at (logic/now-str)}
                              (some? model-provenance)
                              (assoc :model-provenance model-provenance)
@@ -415,7 +502,7 @@
            {:types (names/name-types :living-description/claim-deltas-recorded)
             :tags #{[:claim-target target-uuid]}
             :predicate-fn (fn [existing]
-                            (= claim-set-version (count (into [] existing))))}})))))
+                            (= claim-set-version (count (into [] existing))))}}))))))
 
 (cp/defcommand :living-description record-consolidation-failure
   "CC-28, the spec's FailureIsVisible: record a reflection call that never
@@ -844,7 +931,8 @@
             minted-by-sheet-id minted-by-tick-id
             harvested-from-tree-class logical-action-identity
             attempt-identity researcher-iteration
-            attempt-ordinal ownership-epoch]} :command}]
+            attempt-ordinal ownership-epoch]} :command
+    :as ctx}]
   (when (and harvested-from-tree-class logical-action-identity)
     (throw (ex-info
             (str "mint-behavioral-subtree cannot combine the harvested "
@@ -869,7 +957,8 @@
         logical-action-tag
         (when logical-action-identity
           (logic/researcher-logical-action-tag logical-action-identity))]
-    (cond->
+    (learning-decision ctx
+     (cond->
      {:command-result/events
        [(es/->event
           {:type :classification/behavioral-subtree-minted
@@ -908,7 +997,7 @@
      (assoc :command-result/cas
             {:types (names/name-types :classification/behavioral-subtree-minted)
              :tags #{logical-action-tag}
-             :predicate-fn logic/no-events?}))))
+             :predicate-fn logic/no-events?})))))
 
 (cp/defcommand :ontology mark-mint-reindex-forced
   "RR-24: durable at-most-once marker recording that the forced ColBERT
@@ -951,29 +1040,6 @@
 (register-legacy-command-aliases!)
 
 ;; --- Learning ontology ---
-
-(defn learning-ontology!
-  "Return `{:ontology-id uuid}` of the tenant's learning ontology, creating it with its
-   whole schema in one append the first time. When it exists nothing is written. When
-   a concurrent caller created it first, the conflict is resolved by reading it back;
-   any other failure is returned as the anomaly."
-  [ctx]
-  (let [created {:ontology-id learning/learning-ontology-id}
-        category :cognitect.anomalies/category
-        present (logic/learning-ontology-state ctx)]
-    (if (not= :absent present)
-      (if (= :present present) created present)
-      (let [prepared (grain/prepare ctx (logic/learning-ontology-operations))
-            result (if (category prepared)
-                     prepared
-                     (es/append (:event-store ctx) {:tenant-id (:tenant-id ctx)
-                                                    :events (vec (:command-result/events prepared))
-                                                    :cas (:command-result/cas prepared)}))]
-        (cond
-          (nil? (category result)) created
-          (and (= :cognitect.anomalies/conflict (category result))
-               (= :present (logic/learning-ontology-state ctx))) created
-          :else result)))))
 
 (defn learning-replay!
   "Write the state an ordered learning event log implies into the tenant's learning

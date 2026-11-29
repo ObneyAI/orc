@@ -7907,9 +7907,14 @@ per input candidate."))
    `event`. Derived from the recording event's id, which is permanent, so
    a rebuild from the log reproduces byte-identical claim ids — and so a
    later delta can name this claim by string as the spec's
-   `ClaimDelta.target_claim` requires."
+   `ClaimDelta.target_claim` requires.
+
+   An event recorded with `:claim-ids` carries the identity its handler derived before
+   the commit, and that identity wins. An event without one keeps the identity the
+   event's own id gives, so every earlier recording folds exactly as it did."
   [event idx]
-  (str (:event/id event) "#" idx))
+  (or (get (:claim-ids event) idx)
+      (str (:event/id event) "#" idx)))
 
 (def ^:private authored-basis
   "The spec's `EvidenceBasis.authored` — designer-written corpus knowledge.
@@ -10072,10 +10077,12 @@ per input candidate."))
 ;; --- Learning ontology ---
 
 (defn learning-target-uri
-  "The identity of a description target, qualified by its granularity, so one
-   identifier at two granularities is two targets."
+  "The identity of a description target in the learning ontology, qualified by its
+   granularity, so one identifier at two granularities is two targets. It carries a
+   `learning-target:` prefix so it never shares a URI with the managed graph's concept
+   for the same tree-class or behavioral subtree, which readers key by URI."
   [granularity id]
-  (str (name granularity) ":" id))
+  (str "learning-target:" (name granularity) ":" id))
 
 (defn learning-target-class
   "The class of the description targets at a granularity."
@@ -10299,6 +10306,59 @@ per input candidate."))
             :else [])
           (mapcat #(claim-operations oid (:uri target) (get stored-by-uri (:uri %)) %))
           wanted)))
+
+(defn derived-claim-id
+  "The identity of the claim a command's `idx`th delta creates, known before the decision
+   commits: a name-based UUID of the target type, the target identifier, the command's
+   identifier and the delta's position, as a string."
+  [granularity target-id command-id idx]
+  (str (stable-uuid-from (str "claim:" granularity ":" (pr-str target-id) ":" command-id ":" idx))))
+
+(defn derived-claim-ids
+  "The identities a command's deltas carry, a vector aligned with `deltas`: the derived
+   identity where a delta adds a claim and nil where it adds none. The same command
+   identifier derives the same vector."
+  [granularity target-id command-id deltas]
+  (into [] (map-indexed (fn [idx delta]
+                          (when (= :add (:operation delta))
+                            (derived-claim-id granularity target-id command-id idx))))
+        deltas))
+
+(defn learning-decision-event?
+  "Whether an event records a learning decision: a wholesale description body or a batch
+   of claim deltas."
+  [event]
+  (contains? (set/union description-events claim-events) (:event/type event)))
+
+(defn decision-target
+  "The `[granularity target-id]` a learning decision event is about."
+  [event]
+  (if (contains? claim-events (:event/type event))
+    [(:granularity event) (:target-identifier event)]
+    [(:target-type event) (:target-id event)]))
+
+(defn learning-target-tags
+  "The event tags under which every learning event about a target is recorded: the
+   description tag the record-* commands give a wholesale body, the claim-set tag of its
+   claim deltas, and, for a target identified by a UUID, the raw description tag that a
+   minted behavioral subtree's body carries."
+  [granularity target-id]
+  (cond-> [[:description-target (description-target-uuid granularity target-id)]
+           [:claim-target (claim-target-uuid granularity target-id)]]
+    (uuid? target-id) (conj [:description-target target-id])))
+
+(defn decision-values
+  "The fold values the learning decision `events` leave their targets with. `prior` is
+   the learning events already recorded, in order; only those about the touched targets
+   are folded. Each decision event is then applied with today's fold, and the result
+   maps every touched `[granularity target-id]` to its value after, as
+   `description-value` shapes it."
+  [prior events]
+  (let [targets (distinct (map decision-target events))
+        wanted (set targets)
+        before (descriptions {} (filter #(contains? wanted (decision-target %)) prior))
+        after (reduce descriptions* before events)]
+    (into {} (map (fn [target] [target (description-value (get-in after target))])) targets)))
 
 (defn description-steps
   "Fold an ordered event log with today's description fold, one event at a time. Returns

@@ -1,6 +1,7 @@
 (ns ai.obney.orc.ontology.provenance-usage-test
   "ModelProvenance usage crosses public command/event/projection boundaries."
-  (:require [ai.obney.orc.ontology.core.todo-processors :as processors]
+  (:require [ai.obney.ontology.interface :as ontology-lib]
+            [ai.obney.orc.ontology.core.todo-processors :as processors]
             [ai.obney.orc.ontology.core.queries :as queries]
             [clojure.test :refer [deftest is testing]]
             [clojure.string :as str]
@@ -37,6 +38,12 @@
 (defn events [ctx type]
   (into [] (es/read (:event-store ctx) {:tenant-id (:tenant-id ctx) :types #{type}})))
 
+(defn- learning-ontology-event?
+  "Whether an event is one of the ontology library's graph events, which a learning
+   decision now writes in the same append as ORC's decision event."
+  [event]
+  (contains? ontology-lib/graph-event-types (:event/type event)))
+
 (deftest descriptions-preserve-provider-usage-and-reject-invalid-token-counts
   (doseq [[command-name event-type granularity target]
           [[:living-description/record-node-type-description :living-description/node-type-description-updated :node-type :llm]
@@ -47,7 +54,7 @@
         (let [provenance {:trace-id (random-uuid) :model "fixture-model" :usage rich-usage}
               command {:command/name command-name :target-id target :body body :model-provenance provenance}
               result (command! ctx command)]
-          (is (= 1 (count (:command-result/events result))) (pr-str result))
+          (is (= 1 (count (remove learning-ontology-event? (:command-result/events result)))) (pr-str result))
           (is (= provenance (:model-provenance (first (events ctx event-type)))))
           (is (= body (ontology/get-description ctx granularity target)))
           (let [invalid (command! ctx (assoc-in command [:model-provenance :usage :prompt-tokens] "eleven"))]
