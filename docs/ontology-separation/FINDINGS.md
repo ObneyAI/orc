@@ -528,3 +528,19 @@ Merged after slice 28's round 2: the lib suite passes (356 tests) and the ledger
    - That mutant was weak: the last effect is the classification outcome, which may have no guard.
    - The gap is real either way. Slice 29b adds a test that the commit's merged guard rejects a concurrent claim decision on the captured target.
 
+## Slice 29b merged
+
+1. **My brief was wrong about `:parent-tree-id`.** The agent noticed the managed projection reads it only from tree-fingerprint bodies and flagged it. I traced the data:
+   - `:parent-tree-id` and `:behavioral-subtree-ids` are set only on observed trees.
+   - The consolidator's inferred behaviors compose into the observed tree.
+   - A behavior's `:composes-into` names tree classes.
+   - The managed tree-class graph conflates observed trees and tree classes.
+
+   Under preserve-behaviour, the schema gained `learning:Shape`, `composesInto` now ranges over shapes, a behavior is a kind of observed tree, and an observed tree's parent is a functional `instanceOf`. `BehaviorsAreEntities` is tended and the decision is logged.
+2. **One batch per classification commit.** It goes through the `:ontology :learning-writes` capability. Without it, a mint and its birth claims created the family three times, with two kinds, in one append; the agent's mutation showed this.
+3. **The 29a gap is closed.** A batch test proves the merged guard holds the fence, every effect's guard and the learning guard: each concurrent write that only one guard sees is refused. The agent's mutations of each guard turned it red.
+4. **Inspection.**
+   - The gate matches the baseline exactly: the focused run of 138 tests shows only the 7 baseline failures; wide 7, port 25, oracle and goldens 246, load, lint, poly, and the spec checks are clean.
+   - All 5 of my mutants were killed: a kind moved back, a composition link removed, a missing endpoint not created, replay ignoring mints, and `instanceOf` not replaced.
+5. **Known limit.** The live path folds one command's decisions to a final value per target, so two bodies for one target with different parents in one command would derive only the last one's links. No command does this today; replay works event by event.
+
