@@ -2346,20 +2346,17 @@
                                :max-retries :retry-delay-ms :validate? :unparseable-is-schema-error?
                                :model-fallback-callbacks :model-role-context :model-candidate-index :mark-output-exposed!
                                :model-request-callbacks :orc/retained-model-profile :orc/model-replay-only?}
-        streaming-fields? (logic/streaming-fields? stream)
         llm-options (merge {:validate? false
                                :with-metadata? true
                                :with-provider-evidence? true
                                :orc/default-request-mode :marker}
                               (apply dissoc options internal-option-keys)
-                              (when (:model node) {:model (:model node)})
-                              (when streaming-fields? {:streaming? true}))
+                              (when (:model node) {:model (:model node)}))
         max-retries (get options :max-retries 1)
         retry-delay-ms (get options :retry-delay-ms 500)
         unparseable-is-schema-error? (boolean (:unparseable-is-schema-error? options))
 
-        stream-profile (when (and stream
-                                  (or (:fields? stream) (:raw? stream))
+        stream-profile (when (and (logic/streaming-fields? stream)
                                   (not (:use-function-calling? llm-options)))
                          (if-let [retained (:orc/retained-model-profile options)]
                            {:output-mode (get-in retained [:profile :output-mode])}
@@ -2368,8 +2365,7 @@
                              (catch Exception error {:error error}))))
         predict-stream-v2 (when (and stream-profile
                                      (not (:error stream-profile))
-                                     (not (contains? #{:json-schema :function-calling}
-                                                     (:output-mode stream-profile))))
+                                     (not= :function-calling (:output-mode stream-profile)))
                             llm/predict-stream-v2)
         output-exposed? (atom false)
         mark-output-exposed! (:mark-output-exposed! options)
@@ -2800,8 +2796,7 @@
                         :provider-reservation-context :tick-id :node-attempt :max-node-attempts
                         :exec-context :start-provider-attempt! :complete-provider-attempt!
                         :model-fallback-callbacks :model-role-context :model-request-callbacks}
-            task-options (cond-> (assoc (apply dissoc options host-keys) :orc/default-request-mode :marker)
-                           (logic/streaming-fields? stream) (assoc :streaming? true))
+            task-options (assoc (apply dissoc options host-keys) :orc/default-request-mode :marker)
             module (dissoc (logic/build-module node blackboard) :output-mapping)
             policy (or (:fallback-policy node) :temporary-transport)
             role-context (:model-role-context options)

@@ -84,9 +84,7 @@
               {:value value :end (+ start (count word)) :complete? true}))
           [["true" true] ["false" false] ["null" nil]])))
 
-(declare read-value)
-
-(defn- read-object [^String s ^long start]
+(defn- read-object [read-value ^String s ^long start]
   (let [n (.length s)]
     (loop [i (inc start) acc {}]
       (let [i (skip-whitespace s i)]
@@ -110,7 +108,7 @@
                           {:value acc :end n :complete? false}))))))
               :else {:value acc :end n :complete? false})))))))
 
-(defn- read-array [^String s ^long start]
+(defn- read-array [read-value ^String s ^long start]
   (let [n (.length s)]
     (loop [i (inc start) acc []]
       (let [i (skip-whitespace s i)]
@@ -132,8 +130,8 @@
     (when (< i (.length s))
       (let [c (.charAt s i)]
         (cond
-          (= c \{) (read-object s i)
-          (= c \[) (read-array s i)
+          (= c \{) (read-object read-value s i)
+          (= c \[) (read-array read-value s i)
           (= c \") (read-string-value s i)
           (or (= c \-) (Character/isDigit c))
           (when-let [number (read-number-value s i)]

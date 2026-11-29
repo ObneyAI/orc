@@ -887,8 +887,9 @@
 
 (defn streaming-fields?
   "True when a caller asked this model call to stream fields or raw text. Such a
-   call uses marker mode for every candidate, because strict replies cannot be
-   streamed field by field."
+   call uses the same request mode as any other, strict or marker, and streams in
+   either. A function-calling call is not streamed; its caller receives the final
+   answer only."
   [stream]
   (boolean (and stream (or (:fields? stream) (:raw? stream)))))
 

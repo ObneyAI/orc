@@ -126,18 +126,107 @@
     (mapv #(get-in % [:profile :version])
           (:candidates (logic/resolve-plan fallback-node provider module options)))))
 
-(deftest a-streaming-node-with-fallback-models-plans-marker-for-every-candidate
+(deftest a-streaming-node-with-fallback-models-plans-strict-for-every-candidate
   (register!)
-  (testing "without streaming every candidate is strict"
+  (testing "the plan a streaming caller gets is the plan any caller gets"
     (is (= ["strict-json-v1" "strict-json-v1"] (plan-versions {}))))
-  (testing "a caller that streams fields keeps marker for primary and backup"
-    (is (= ["legacy-marker-v1" "legacy-marker-v1"]
-           (plan-versions (cond-> {} (logic/streaming-fields? {:fields? true}) (assoc :streaming? true)))))
-    (is (= ["legacy-marker-v1" "legacy-marker-v1"]
-           (plan-versions (cond-> {} (logic/streaming-fields? {:raw? true}) (assoc :streaming? true))))))
   (testing "a stream request for neither fields nor raw text is not a streaming caller"
+    (is (true? (logic/streaming-fields? {:fields? true})))
+    (is (true? (logic/streaming-fields? {:raw? true})))
     (is (false? (logic/streaming-fields? {:sheet-id "s"})))
     (is (false? (logic/streaming-fields? nil)))))
+
+(defn- sse-chunks [deltas]
+  (str (apply str (map (fn [delta]
+                         (str "data: " (json/generate-string
+                                        {:id "s" :model "controlled/resolved"
+                                         :choices [{:index 0 :delta {:content delta}}]})
+                              "\n\n"))
+                       deltas))
+       "data: " (json/generate-string
+                 {:id "s" :model "controlled/resolved"
+                  :choices [{:index 0 :delta {} :finish_reason "stop"}]
+                  :usage {:prompt_tokens 3 :completion_tokens 2 :total_tokens 5}})
+       "\n\ndata: [DONE]\n\n"))
+
+(def list-node
+  {:type :llm :name "lister" :instruction "List" :reads [:question]
+   :writes [:answer :items] :model "controlled/model"})
+
+(def list-blackboard
+  (assoc blackboard
+         :items {:key :items :value nil :version 0
+                 :schema [:vector [:map {:closed true} [:id :string] [:n :int]]]}))
+
+(defn- stream-step [step options content]
+  (let [requests (atom [])
+        emitted (atom [])
+        stream {:tick-id (random-uuid) :sheet-id (random-uuid) :node-id (random-uuid)
+                :fields? true :raw? true}
+        result (with-redefs [http/post (fn [_ request]
+                                         (swap! requests conj (json/parse-string (:body request) true))
+                                         (if (:stream (peek @requests))
+                                           {:status 200
+                                            :body (java.io.ByteArrayInputStream.
+                                                   (.getBytes ^String (sse-chunks (mapv str content)) "UTF-8"))}
+                                           (future {:status 200 :body (reply content)})))
+                              logic/emit! (fn [_ m] (swap! emitted conj m))]
+                 (processors/execute-ai step list-blackboard provider
+                                        :options (merge {:max-retries 0} options)
+                                        :stream stream))]
+    {:result result :requests @requests :emitted @emitted}))
+
+(def strict-list-reply
+  "{\"answer\":\"ok\",\"items\":[{\"id\":\"a\",\"n\":1},{\"id\":\"b\",\"n\":22}]}")
+
+(deftest a-streamed-model-step-with-no-mode-streams-a-strict-reply
+  (register!)
+  (let [{:keys [result requests emitted]} (stream-step list-node {:debounce-ms 0} strict-list-reply)
+        raw (filter #(= :llm-raw-delta (:orc.stream/type %)) emitted)
+        fields (filter #(= :llm-fields (:orc.stream/type %)) emitted)
+        partial-fields (remove :final? fields)]
+    (testing "the request is strict and streamed"
+      (is (= [:strict] (mapv wire-mode requests)))
+      (is (true? (:stream (first requests)))))
+    (testing "the raw stream is the JSON text as it arrived"
+      (is (= strict-list-reply (apply str (map :text raw)))))
+    (testing "field events carry structured values, the item in progress partial"
+      (is (seq partial-fields))
+      (is (some #{[{:id "a" :n 1} {:id "b"}]} (keep (comp :items :fields) partial-fields)))
+      (is (every? vector? (keep (comp :items :fields) partial-fields)))
+      (is (not-any? #(some string? %) (keep (comp :items :fields) partial-fields))))
+    (testing "the final event and the node carry the validated outputs"
+      (is (= {:answer "ok" :items [{:id "a" :n 1} {:id "b" :n 22}]}
+             (:fields (last fields))))
+      (is (true? (:final? (last fields))))
+      (is (= :success (:status result)) (pr-str result))
+      (is (= {:answer "ok" :items [{:id "a" :n 1} {:id "b" :n 22}]} (:outputs result))))))
+
+(deftest a-streamed-function-calling-step-is-not-streamed
+  (register!)
+  (let [requests (atom [])
+        emitted (atom [])
+        stream {:tick-id (random-uuid) :sheet-id (random-uuid) :node-id (random-uuid)
+                :fields? true :raw? true}
+        result (with-redefs [http/post (fn [_ request]
+                                         (swap! requests conj (json/parse-string (:body request) true))
+                                         (future {:status 200
+                                                  :body {:id "r" :model "m"
+                                                         :usage {:prompt_tokens 1 :completion_tokens 1 :total_tokens 2}
+                                                         :choices [{:finish_reason "tool_calls"
+                                                                    :message {:role "assistant" :content nil
+                                                                              :tool_calls [{:id "c" :type "function"
+                                                                                            :function {:name "submit_response"
+                                                                                                       :arguments "{\"answer\":\"ok\"}"}}]}}]}}))
+                              logic/emit! (fn [_ m] (swap! emitted conj m))]
+                 (processors/execute-ai node blackboard provider
+                                        :options {:max-retries 0 :output-mode :function-calling}
+                                        :stream stream))]
+    (is (= :success (:status result)) (pr-str result))
+    (is (= {:answer "ok"} (:outputs result)))
+    (is (= 1 (count @requests)))
+    (is (not (:stream (first @requests))))
+    (is (empty? (filter #(#{:llm-fields :llm-raw-delta} (:orc.stream/type %)) @emitted)))))
 
 (deftest a-plan-is-strict-only-when-every-candidate-is-strict-capable
   (register!)
