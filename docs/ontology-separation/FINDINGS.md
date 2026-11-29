@@ -343,3 +343,25 @@ Recorded in `prototypes/P-A-merged-guard.md`. One Grain compare-and-set expresse
 5. **Write-once and nil.** The library's write-once rule treats nil as no value, so nil may become a value. That is the general rule. ORC's anti-laundering rule (a basis declared nil never changes) is ORC policy, enforced in ORC's difference computation, as G4 intended.
 6. **TDD discipline slipped again:** two of the agent's tests and the harness went green without being watched red. The mutation battery compensates.
 
+## While inspecting slice 27b (live decision path)
+
+1. **Round 1 passed its focused run (371 assertions) and the frozen oracle and goldens, but the integrated gate failed.**
+   - The wide ontology set showed 102 failures and 2 errors against a baseline of 7. The port's known-failing set showed 46 failures and 1 error against exactly 25.
+   - The failures cluster in mint, domain-child, description-event, sandbox and researcher-claim tests, none of which were in the agent's runner.
+   - This is why the integrated gate runs on every ORC slice: a focused green run is not evidence of no regression. Round 2 root-causes the clusters, with no test edits.
+2. **Recorded design facts:**
+   - The six learning commands are the node-type, node-instance, tree and tree-class description writers, `record-claim-deltas` and `mint-behavioral-subtree`.
+   - Claim identifiers are name-based (v3, the existing `stable-uuid-from` helper), where D2's note said v5. The spec requires only "derived deterministically", so v3 conforms.
+
+## From lib slice 15a (derived indexes and checkpointed catch-up)
+
+1. **Verified and committed on its branch; the merge is held while slice 27b's regression is diagnosed,** so the lib under that diagnosis does not change.
+   - The lib branch with 15a runs 342 tests with 0 failures.
+   - A real two-process run through the public API applied each change exactly once, embedded each text once, and indexed every concept.
+2. **My mutants found three test gaps, now closed:**
+   - re-embedding unchanged texts
+   - stale entries for deleted concepts, which search hides by filtering to existing concepts
+   - a key without the tenant: my tenant test used different ontology ids, but ORC's learning ontology uses one fixed id in every tenant, so the gap was real
+   - The agent added `index-status` and a test that catches the tenant-key mutant.
+3. **Catch-up recomputes the ontology's covered entries on every catch-up that has new events,** reusing vectors by text. That is correct, but it costs a state read and O(concepts) work per catch-up. Bounded reads (slice 13) should make catch-up cost proportional to the changes.
+
