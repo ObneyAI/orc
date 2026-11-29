@@ -283,3 +283,16 @@ Recorded in `prototypes/P-A-merged-guard.md`. One Grain compare-and-set expresse
 2. **Round 2 removed inferred self-relationships.** A cycle back to the start inferred a→a, which no write can create.
 3. **Selection reads use the connected graph state** (`read-state-for`), not the scoped relationship projection. Bounded reads (slice 13) should revisit the cost for frequent claim reads.
 4. **ORC regression after the 09a merge matches the baseline.** The wide failing set is identical, the oracle and goldens pass 246 of 246, slice 25's tests pass, and the refreshed pinned spec checks clean.
+
+## From lib slice 11a (typed traversal)
+
+1. **Merged in one round.** The lib branch runs 311 tests with 0 failures, and lint and the ledger pass.
+2. **Parity with the earlier spreading activation is exact.**
+   - 108 random cases matched in ranking, scores and depths: 12 random hierarchies with related links, 3 configurations, 3 seed sets each.
+   - The key rule is that, with both directions, a relationship is followed once from each end, through its view when one exists. A narrower view therefore weighs 0.85 and is not doubled by the reverse broader at 0.9.
+3. **Mutation testing:** every mutant was killed, including the agent's set and my "stop at the first ontology".
+4. **A refinement does not inherit its parent's inverse view.**
+   - My first test expectation assumed it did, and I corrected it before dispatch.
+   - Reads and traversal agree on the views they show. Inheriting inverses would be an implication to add to both together, if ever.
+5. **TDD discipline:** the agent wrote the implementation in one pass, because the test namespace cannot compile until all four functions exist, and its extra tests were written after the code. Its mutation table compensates.
+
