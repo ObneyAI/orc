@@ -136,8 +136,8 @@ Malli schemas for every type:
 | `:rlm-tree-generated` | emit-tree! produced a tree | `:raw-dsl` (capped) |
 | `:rlm-phase2-started` | Phase 2 child tick dispatched (**recursive mode only**) | `:child-tick-id` |
 | `:rlm-phase2-completed` | Phase 2 child tick finished (**recursive mode only**) | `:child-tick-id` `:status` `:duration-ms` `:error` |
-| `:llm-fields` | *(Stage 2)* progressive per-field text from a streaming `:ai` leaf | `:fields` `:final?` |
-| `:llm-raw-delta` | *(Stage 2, opt-in)* raw text delta | `:text` |
+| `:llm-fields` | *(Stage 2)* each declared output field so far, from a streaming `:ai` leaf | `:fields` `:final?` |
+| `:llm-raw-delta` | *(Stage 2, opt-in)* raw text exactly as the provider sent it (JSON text in strict mode) | `:text` |
 | `:tick-completed` | a tick reached a terminal status | `:status` `:outputs` `:error` |
 | `:tick-cancelled` | a tick was cancelled | — |
 | `:error` | hub-level error (e.g. dispatch anomaly) | `:error` `:source` |
@@ -311,12 +311,24 @@ Opt in per subscription:
                     :raw-deltas? true)    ;; + :llm-raw-delta raw chunks (debug)
 ```
 
-`:llm-fields` events carry the **text-so-far per output field** (idempotent
-for UIs — render the latest snapshot); the last one has `:final? true`.
+`:llm-fields` events carry each declared output field **as it has arrived so
+far** (idempotent for UIs — render the latest snapshot); the last one has
+`:final? true`. Text grows as it is written, a number shows the digits that
+have arrived, and a list or map is always a structured value, never a text
+fragment: a `:map-of` is a map at any depth, and the item still being written
+shows the fields it has so far. A streamed node uses the same request mode as
+any other node, so a strict reply streams as JSON text and the fields are read
+from the unfinished text; `:llm-raw-delta` carries that text exactly as sent.
+The final answer is validated against the whole contract. A reply cut off at
+the length limit before any declared field fails as `:reply-truncated`, as it
+does without streaming, and a strict reply cut off after its fields parse is
+never admitted: it fails as `:schema-validation-failed`.
 Active only when ALL hold: a covering subscription set `:llm-deltas? true`,
 orc's LLM layer supports streaming (capability detection — older
 pins fall back to blocking execution with no delta events), and the node
-isn't using function-calling. The cross-repo chain delivering usage-correct
+isn't using function-calling (`:output-mode :function-calling` or
+`:use-function-calling? true`), which runs blocking and delivers its final
+answer only. The cross-repo chain delivering usage-correct
 token streams: litellm-clj `stream_options`/usage-in-chunks support →
 orc's streaming LLM layer (typed-event channel with a final
 `{:outputs :usage :model}` emission) → SHA bumps orc's LLM layer.

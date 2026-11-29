@@ -283,7 +283,10 @@ Execute an LLM call with structured input/output.
   profile. `{:output-mode :marker}` (or `{:use-function-calling? false}`)
   selects marker mode, `{:output-mode :json-schema}` forces strict mode, and a
   provider registration may set `:output-mode` for all its nodes. A node that
-  streams fields always uses marker mode. A strict request rejected as an
+  streams fields uses the same mode as any other node. Every map in the node's
+  reply contract admits exactly its listed keys, whether or not it is marked
+  `{:closed true}`; values from tools, code leaves and application inputs keep
+  the author's schema. A strict request rejected as an
   unknown model or an invalid request fails with a transport failure whose
   message names the marker override. Use
   `{:use-function-calling? true}` to request tool-backed structured output and
