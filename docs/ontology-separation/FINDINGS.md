@@ -651,3 +651,18 @@ Merged after slice 28's round 2: the lib suite passes (356 tests) and the ledger
    - 7 mutants: 6 were killed (a path read as its first key, string keys rejected, the relationship check on paths dropped, nested values rendered with `pr-str`, validation removed, a non-keyword root accepted).
    - One is equivalent: accepting an empty path changes nothing, because an empty path has no keyword root and is rejected anyway.
 3. **Process.** As in 18c, the agent wrote the implementation in one pass rather than one test at a time, and said so. The mutation run is the check on the tests.
+
+## Lib slice 18d (best passage), merged
+
+1. **What it is.**
+   - A late-interaction passage may carry its text. Each result the late-interaction signal ranks names its best passage, `{:index i :text t}`, the first of equal ones. A reranked record keeps it.
+   - The ColBERT companion gives every passage its verbatim text: the chunk when splitting, the text as given when whole.
+   - Index entries now hold passage texts, and rows are reused by text, so the storage format moves to `fressian-2` and older indexes rebuild once.
+2. **Why.** ORC's `search-descriptions` returns each hit's best-scoring passage as `:content`, which the LLM reranker, R-Inject and the domain penalty read. Without the passage, slice 31a could not preserve `:content`.
+3. **Parity.** I captured from ORC's encoder which passage scored best for every query, text and query-row setting. No two passages tied. A companion test requires the lib search to name the same passage, by position and text.
+4. **Inspection.**
+   - The core suite has 429 tests and 0 failures. Both companion suites, lint, the obligation check and the spec are clean. ORC's family tests pass against the merged lib (35 tests).
+   - All 7 mutants were killed: the last of equal passages chosen, the text not kept, a passage on every result, a passage dropped by rerank, a non-string text accepted, a cut whole-text passage, and a companion passage without text.
+   - The storage-format bump is not mutation-tested: that would need an index written by an earlier version. Its reason is in its docstring.
+5. **A test of mine was wrong, and the agent stopped on it correctly.** My fault test expected `search` to throw, but the lib returns a signal fault as an anomaly. I fixed the test to read the returned fault, which is the same behaviour.
+6. **Process.** The agent watched the first test go red to green step by step. The next four flipped together on the same change, and it said so.
