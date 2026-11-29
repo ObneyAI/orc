@@ -516,3 +516,15 @@ Merged after slice 28's round 2: the lib suite passes (356 tests) and the ledger
    - The unbounded-candidates mutant survives because only the cost changes, not any behaviour. A lexical search scores every concept anyway, so it is not a bounded read; the bound is a constant-factor saving.
 4. **My mis-step.** I merged 18a into the lib checkout while the slice 29a agent was running ORC tests against it, breaking my own hold-merges rule. 18a leaves search unchanged unless `:rerank` is named, and the slice 29a gate re-runs ORC against the merged lib.
 
+## Slice 29a merged
+
+1. **Change.** ORC's guard composer is deleted. The classification commit merges through `:ontology :merge-guards`, which forwards to the library, because orc-service does not depend on the library.
+2. **The agent found two bugs in my test** and did not edit it.
+   - A 64-bit literal (`0x8000000000000000`) overflowed.
+   - My `fn?` check forced the capability to be a function value against ORC's convention of registering Vars.
+   - I fixed both (`unchecked-add Long/MIN_VALUE`, and `ifn?`) and registered the capability as a Var.
+3. **Gate.** It matches the baseline exactly: wide 7, port 25, oracle and goldens 246, load, lint. The equivalence test passes on 500 generated cases (1003 assertions).
+4. **A gap that predates this slice.** No test notices when the commit drops an effect's guard; my mutant dropping the last effect's guard survived.
+   - That mutant was weak: the last effect is the classification outcome, which may have no guard.
+   - The gap is real either way. Slice 29b adds a test that the commit's merged guard rejects a concurrent claim decision on the captured target.
+
