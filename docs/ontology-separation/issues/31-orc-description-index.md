@@ -22,6 +22,34 @@ The description corpus becomes a lib index over the derived description field, o
 - **Where that text lives now.** In the learning ontology it is the target concept's `[:attributes :living-description :summary]`.
 - **Lib need.** An index definition selects only top-level concept fields today. The lib therefore needs a general way for a `:fields` entry to name a path of keys. A family search on full descriptions needs the same thing: `[:description [:attributes :living-description :summary]]`.
 
+## Split (after the production map)
+- **Lib 18d (first).** The late-interaction signal names each result's best passage and its text. ORC's `:content` is the matching passage of a 256-token split, not the whole summary.
+- **31a: recall through the lib.**
+  - **The index.** The description index is a lib late-interaction index:
+    - classes `learning:DescriptionTarget`
+    - field `[:attributes :living-description :summary]`
+    - the ColBERT companion at 464 query rows and 256-token passages, on ORC's cache path or `-Dcolbert.model.path`
+  - **The search.** `search-descriptions` recalls through `ontology-lib/search` (`:signals #{:late-interaction}`) and maps each hit to the old row:
+    - `:content` from the best passage
+    - `:score` from the MaxSim
+    - `:rank`
+    - `:document-id` in the old format
+    - `:document-metadata {:granularity :target-id :confidence :last-update}`, with granularity routed by the body's `:scope`
+  - **The pipeline after recall is unchanged.**
+  - **Proof.**
+    - A parity test runs the old ColBERT index and the new lib index, both real, over the same descriptions and queries: rows, order, scores and content must be identical.
+    - The goldens' search stub moves to the new recall seam and records the same `k` values.
+- **31b: the domain penalty and query truncation on the companion.**
+  - `batch-colbert-scorer` scores through `score-texts`, with texts kept whole at 464 rows; the `:linear` and `:sigmoid` ceiling comes from the truncation report. The banked-cell tests stay unchanged.
+  - `bounded-inference-query` measures through the companion's `query-truncation`.
+  - The `*colbert-resolver*` seam is replaced by an injected companion capability, with the same absent, explicit and degrade semantics.
+- **31c: delete the reindex and projection processors.**
+  - The reindex config and state, the mint-reindex marker and the managed-graph projection processors go.
+  - E15 (a new description is searchable on the next search) and E9 (per-tenant index) are the decided changes.
+- **31d: the family search on full descriptions.**
+  - After parity, the nearest-family search reads the late-interaction index over `[:description [:attributes :living-description :summary]]`.
+  - The change is measured on the frozen scenarios and reported.
+
 ## Spec obligations covered
 rule-success.SearchLivingDescriptions, prose.SignalFailureIsNeverSilent
 

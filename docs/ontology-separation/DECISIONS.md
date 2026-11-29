@@ -573,3 +573,33 @@ Two adversarial reviews of the consolidated plan, checked against the code, refi
 - **Decision (the user's intent; recommended).** In slice 31, after the old ranking is reproduced exactly, the family search moves to the late-interaction index over each family's birth description and Living Description. The change is measured on the frozen scenarios and reported before it is kept. It is listed as a decided change in `issues/BEHAVIOR-PRESERVATION.md`.
 - **Lib need.** An index definition selects top-level concept fields only. The Living Description is held under the concept's `:attributes`, so the lib index definition gains a general way to select a nested field. Slice 31's description index needs the same thing.
 
+
+## Found while planning slice 31: the LLM reranker and the domain penalty stay ORC steps
+
+- **What the code does.** `search-descriptions` recalls rows from the ColBERT description index, then runs ORC's own pipeline:
+  1. the granularity and exclusion filters
+  2. one representative row per tree class
+  3. evidence enrichment from the learning ontology
+  4. the structural richness cap
+  5. the LLM reranker
+  6. restoring axis siblings
+  7. the domain penalty over the reranker's fitness
+  8. a re-sort and the final `k`
+
+  The LLM reranker returns judgments that later steps read: `:reasoning`, `:fitness-score`, `:domain-coverage`, `:domain-label` and `:domain-reasoning`. The domain penalty scales that fitness by MaxSim contrasts of the task against avoid and good-when texts.
+- **Why not the lib's Reranker protocol.** The protocol reorders a search's fused candidates and returns `{:uri :score}`. Through it:
+  - ORC's reranker would see candidates before ORC's folding and enrichment.
+  - Its judgments could not come back.
+  - Candidates it leaves out would be kept, where ORC drops them.
+
+  Preserving behaviour is therefore impossible through the protocol as it is. Working around it, by having the reranker do ORC's folding or by passing its judgments through a side channel, would break P1.
+- **Decision (preserve behaviour; recommended).**
+  - ORC's search recalls through the lib's late-interaction search.
+  - Its pipeline stays ORC policy (P3).
+  - The domain penalty scores texts through the ColBERT companion's `score-texts`, with each text kept whole at 464 query rows, as the old in-memory rerank did.
+  - PRD user story 44 is met in part: the domain penalty uses the companion, but neither step plugs into the lib's Reranker protocol.
+- **For the end-of-arc grill.** Should the lib's Reranker protocol let a reranker annotate what it ranks (for example, reasoning kept on each result), so a judging reranker like ORC's could plug in without loss?
+- **Also found.**
+  - **Matched passage.** ORC's search returns each hit's best-scoring passage as `:content`, not the whole summary, and the reranker, R-Inject and the domain penalty read it. Lib slice 18d makes the late-interaction signal name each result's best passage and its text, so `:content` is preserved exactly.
+  - **Dead code.** `hybrid-search`'s ColBERT signal has no production caller, so it goes with the dead groups (slice 36).
+  - **Query truncation.** The consolidator's `query-truncation` budget is reachable only for tree-fingerprint claims, which no writer records. It moves to the companion's `query-truncation` unchanged.
