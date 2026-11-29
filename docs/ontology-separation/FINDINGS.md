@@ -638,3 +638,16 @@ Merged after slice 28's round 2: the lib suite passes (356 tests) and the ledger
    - I also fixed a test the agent added: it read the default cache without filling it, and its file sorts first, so it would fail on a fresh machine.
 5. **Process.** The agent reported that it wrote the whole namespace before running the tests, rather than one test at a time. The mutation run is the check on the tests.
 6. **Defaults that differ from ORC, by design.** The companion defaults to the checkpoint's own 32 query rows and caches under `~/.cache/ai.obney.ontology/`. ORC's 464 rows and its cache path are ORC policy, which slice 31 passes in.
+
+## Lib slice 15c (index field paths), merged
+
+1. **What it is.** An index field is a concept field, or a path from one through keyword or string keys into its value, such as `[:attributes :living-description :summary]`.
+   - A value absent or blank at a field gives no text.
+   - An ill-formed field is incorrect, naming it.
+   - A path rooted at a relationship view is caught up when relationships change.
+   - This is what slice 31 needs: the old description index held each body's `:summary`, which the learning ontology keeps in the target's attributes.
+2. **Inspection.**
+   - The core suite has 422 tests and 0 failures; both companion suites, lint, the obligation check and the spec are clean. ORC's nearest-family and family-read tests pass against the merged lib (35 tests).
+   - 7 mutants: 6 were killed (a path read as its first key, string keys rejected, the relationship check on paths dropped, nested values rendered with `pr-str`, validation removed, a non-keyword root accepted).
+   - One is equivalent: accepting an empty path changes nothing, because an empty path has no keyword root and is rejected anyway.
+3. **Process.** As in 18c, the agent wrote the implementation in one pass rather than one test at a time, and said so. The mutation run is the check on the tests.
