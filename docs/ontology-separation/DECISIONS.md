@@ -506,6 +506,11 @@ Two adversarial reviews of the consolidated plan, checked against the code, refi
   - Claim kinds refine `learning:hasDescriptionClaim`.
   - `learning:composesInto` has its inverse `learning:composedOf`.
   - **Deviation from G7's text:** `learning:instanceOf` is at most one, not exactly one, because ORC records descriptions of tree fingerprints before they are classified. Slice 29 revisits it with evidence from the classification batch.
+- **D2 retired claims (refined from slice 26's finding).** Today's fold keeps a retired claim's pre-retirement status (`:candidate` or `:validated`). Behaviour is preserved by default, so a retired claim node keeps that status and carries a separate retirement marker, and it stays out of the derived description. The decision's "status `:retired`" means marked retired, not a status value. Slice 27 implements it.
+- **Search signals (decided while preparing slice 12a).**
+  - The late-interaction signal is named `:late-interaction`, not after ColBERT. ColBERT is the companion that provides it (P2).
+  - A request's `:ontology-id` is accepted and ignored, because the positional ontology always controls. The boundary tests pin that a request can never redirect a call's scope.
+  - A failing signal returns a `:cognitect.anomalies/fault` naming the signal and cause, instead of propagating the exception.
 - **G4 (refined while preparing slice 10a).**
   - A write-once "property" is a path into the concept, declared per class: a mutable concept field such as the entity type (the builder's concept kind), or one attribute key (ORC's evidence basis, the builder's minting pointer).
   - Write-once and identity-stable rules bind instances of the class and its subclasses, and instances that existed before the declaration.

@@ -296,3 +296,29 @@ Recorded in `prototypes/P-A-merged-guard.md`. One Grain compare-and-set expresse
    - Reads and traversal agree on the views they show. Inheriting inverses would be an implication to add to both together, if ever.
 5. **TDD discipline:** the agent wrote the implementation in one pass, because the test namespace cannot compile until all four functions exist, and its extra tests were written after the code. Its mutation table compensates.
 
+## From slice 26 (the replay-parity harness)
+
+1. **Merged.** The harness loads, and its 30 parity assertions fail naming the two missing seams, as designed.
+   - The harness self-check and the oracle self-check pass, all 378 namespaces load, and lint passes.
+   - With fake seams built from the real fold, the agent showed every parity test can pass.
+2. **ORC's lint bans `requiring-resolve`.** The harness resolves seams with `require` plus `find-var` instead, which fails visibly when the namespace itself has a load error.
+3. **`cc22b_legacy_baseline.edn` is not a claim set.** It holds 86 legacy wholesale bodies with parent-inference signatures. The harness replays them as wholesale events, and for a true `assemble-body` check proposes the `cc22b_claimset_*.edn` fixtures in slice 28.
+4. **Eight carried-key findings for slice 27** (in `E13-PARITY-RULES.md`):
+   - both claim identity forms must come back
+   - retired claims keep their pre-retirement status (decided above)
+   - nil evidence basis is a set value
+   - episode lists keep order, duplicates and nils
+   - timestamps are not normalised
+   - verdict corroborations stay absent until the first
+   - claim and retirement order need ordering attributes
+   - the stored body is computed by ORC at decision time from the previous body, not derived from live claims alone
+5. **ORC regression after the 11a merge matches the baseline.**
+
+## While inspecting lib slice 12a (search signals)
+
+1. **My red test had a zero-argument `#(throw ...)` embedder.** The search called it with the query and got an arity error. The agent caught it, and I fixed the test.
+2. **A random-graph comparison of old and new default search found duplicated results.**
+   - When the lexical and graph signals both reach a concept, it was fused as two items: graph items carry the qualified identity and lexical items did not.
+   - My frozen characterization fixture had no overlap between the two signals, so it missed this.
+   - Round 2 fixes it, and the probe must show identical old and new rankings.
+
