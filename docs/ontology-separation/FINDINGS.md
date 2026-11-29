@@ -249,4 +249,9 @@ Recorded in `prototypes/P-A-merged-guard.md`. One Grain compare-and-set expresse
    - no batch `update-predicate` with a view-shaping key
    - no prepared write racing a concurrent predicate or metadata update
    - Round 2 adds the tests.
+3. **Merged after round 2.**
+   - The lib branch runs 282 tests with 0 failures, and lint and the ledger pass.
+   - Batch operations are now validated against the same command schemas as single operations. A probe of every earlier malformed case returns incorrect, and nothing throws.
+   - My three surviving mutants are killed by the new tests.
+   - The in-change check for view-shaping keys is now a second line of defence behind the command schema.
 
