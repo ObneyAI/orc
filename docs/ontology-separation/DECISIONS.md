@@ -501,7 +501,7 @@ Two adversarial reviews of the consolidated plan, checked against the code, refi
   - Slice 09 is split. 09a covers refinements, subclasses and transitivity, which ORC's claim reads need. 09b covers equivalent classes and properties and non-destructive same-as.
   - Slice 11 builds traversal on the same closures.
 - **ORC learning schema (decided while preparing slice 25).**
-  - Target URIs keep today's `<granularity>:<id>` form.
+  - **Corrected in slice 27b:** target URIs are `learning-target:<granularity>:<id>`, not today's `<granularity>:<id>`. The managed graphs persist after the cutover, and ORC's tenant-wide URI-keyed readers (`get-concept-map` and its URI lookups) broke when the same URI appeared in two ontologies. Claim URIs stay `claim:<id>`.
   - Classes are `learning:*`, under a common `learning:DescriptionTarget`, with `DomainFamily` under `TreeClass`.
   - Claim kinds refine `learning:hasDescriptionClaim`.
   - `learning:composesInto` has its inverse `learning:composedOf`.
