@@ -26,7 +26,7 @@
       events)))
 
 (deftest public-boundary-exposes-only-the-structured-prediction-contract
-  (is (= '#{predict predict-stream-v2 decode-provider-value close-reply-maps
+  (is (= '#{predict predict-stream-v2 decode-provider-value close-reply-maps close-unmarked-reply-maps
             preflight-provider! transport-timeout? register-provider! quick-setup! list-providers}
          (set (keys (ns-publics 'ai.obney.orc.llm.interface))))))
 
