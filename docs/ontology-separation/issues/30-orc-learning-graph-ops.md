@@ -53,3 +53,18 @@ These are the Core disciplines from the global CLAUDE.md, copied verbatim:
 **Behaviour preservation.** Behaviour stays identical except for the decided changes listed in `BEHAVIOR-PRESERVATION.md`. Any other observed change is a defect.
 
 **Generality (lib slices).** Tests use a non-ORC domain fixture. No ORC vocabulary or assumption enters the lib (P2).
+
+## Split (from a full map of ORC's managed-graph reads)
+- **30a: a family's identity in the learning ontology.**
+  - The family's target carries its domain label and birth description, and the mint event carries the birth description for replay.
+  - The six family reads use the `DomainFamily` class and its `skos:broader` parent: the family list, a parent's families and their labels, a class's label, a family's parent, and newborn status.
+- **30b: structure.**
+  - The walk-down children are incoming `instanceOf` on the tree class.
+  - The `classify-behaviors` composers are incoming `composesInto` on both the tree-class and the observed-tree target of the context id, because the managed graph conflated the two.
+  - The harvest ancestor walk follows `skos:broader` between behaviors.
+- **30c: domain-family nearest.**
+  - It uses the library's search over the learning ontology: graph from the seed classes, plus embedding over a vector index of family birth descriptions through the `embed-djl` companion.
+  - ORC's context gains the index keys, which ORC sets nowhere today.
+  - It may need two library request options so results stay identical: graph traversal limited to hierarchy relations, and an embedding similarity floor of 0.0.
+  - The mint's `:ontology/concept-embedded` write and the managed birth embedding go.
+
