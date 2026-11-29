@@ -200,7 +200,8 @@ delegating strict adapters and arbitrary model compatibility remain outside scop
 
 `DecisionProtocolPrediction.NativeTransportStatusSurvivesPublicBoundaries` has
 separate coverage (DET-E2E-324). Direct hato top-level integer status100–599 survives
-as status-only transport evidence; no category is inferred. The same map reaches
+as transport evidence and is typed with the status table chat calls use (a 429 is a
+rate limit). The same map reaches
 native completion, trace detail and the one-response wrapper's error terminal,
 followed by close. Author and independent observations each passed2 tests/51
 assertions, zero failures/errors, and exactly three loopback requests. The original

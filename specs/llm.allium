@@ -219,9 +219,10 @@ contract StructuredPrediction {
         -- non-timeout failure or transport category takes precedence over a
         -- conflicting marker or nested deadline; prose/status alone never proves
         -- timeout. Missing response/model/status/usage remains missing.
-        -- Classification is evidence, not authorization to retry or choose a
-        -- different model. Native decision and asynchronous streaming failure
-        -- surfaces require separate verification.
+        -- Classification is evidence: this component does not retry or choose
+        -- a different model; the caller decides both from the classification.
+        -- Native decision and asynchronous streaming failures are stated by
+        -- their own invariants.
 
     @invariant CandidatePreflightDoesNotDispatch
         -- Candidate preflight resolves registered routes and validates supported
@@ -255,12 +256,22 @@ contract DecisionProtocolPrediction {
     predict_decision: (provider: Any, specification: Any, inputs: Any, options: Any) -> Any
 
     @invariant NativeTransportStatusSurvivesPublicBoundaries
-        -- A native decision transport failure retains its known top-level HTTP
-        -- status, when it is an integer from 100 through 599, as optional
-        -- provider-evidence.transport.http-status. A status alone never invents
-        -- an error category or proves eligibility for another model. Missing or
-        -- malformed status is omitted. Public diagnostics use a safe summary
-        -- and never retain the original message, request, response body or cause.
+        -- A native decision transport failure is typed the way a conversational
+        -- call's failure is. Its known top-level HTTP status, when it is an
+        -- integer from 100 through 599, is kept as
+        -- provider-evidence.transport.http-status and typed with the same
+        -- status table conversational failures use: an invalid request, failed
+        -- authentication or
+        -- permission, an unknown model, a timeout, a rate limit (an exhausted
+        -- quota when the provider's reply says so), a server error, or
+        -- otherwise a provider error. A failure caused by a dropped connection
+        -- is a connection error. A recognized category already on the failure
+        -- takes precedence over the status. The type, not the bare status,
+        -- decides whether the caller may retry or try another model, as for a
+        -- conversational call. Missing or malformed status is omitted, and a
+        -- failure with neither a status nor a dropped connection acquires no
+        -- category. Public diagnostics use a safe summary and never retain the
+        -- original message, request, response body or cause.
         -- The same evidence survives ordinary completion and the native
         -- one-response streaming wrapper's single error terminal. That wrapper
         -- closes after the error; this is not a contract for partial chat streams.
