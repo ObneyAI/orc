@@ -26,7 +26,6 @@
             [ai.obney.orc.ontology.interface :as ontology]
             [ai.obney.orc.ontology.interface.schemas]
             [ai.obney.orc.ontology.core.commands]
-            [ai.obney.orc.ontology.core.read-models :as ontology-rm]
             [ai.obney.grain.command-processor-v2.interface :as cp]
             [ai.obney.grain.event-store-v3.interface :as es]
             [ai.obney.grain.event-store-v3.interface.schemas]
@@ -128,20 +127,6 @@
               "and the signature is in :summary — the field ColBERT indexes, so
                convergence still works"))))))
 
-
-(deftest a-claim-write-drives-the-reindex-trigger
-  (testing "a claim-delta write moves the reindex counter, so an assembled body
-            reaches the ColBERT corpus exactly as a recorded body did"
-    (with-test-ctx [ctx]
-      (let [class-id (random-uuid)
-            rm #'ontology-rm/get-reindex-state]
-        (is (zero? (:events-since-last-rebuild (rm ctx)))
-            "control: the counter starts at zero")
-        (with-redefs [ontology/classify-task (fn [_ _] (fresh-mint-result class-id))
-                      ontology/classify-behaviors (fn [_ _] no-behaviors)]
-          (tp/maybe-auto-classify-and-set-context (node) ctx))
-        (is (pos? (:events-since-last-rebuild (rm ctx)))
-            "the capture registered as index-relevant work")))))
 
 (deftest a-match-captures-nothing
   (testing "THRASH CONTROL — a MATCH (:was-fresh-mint? false) records no claim

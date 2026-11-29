@@ -80,10 +80,6 @@
     (runner/start!)
     (let [ctx (runner/current-context)]
       (println "\n--- HARNESS SANITY ---")
-      (let [idxs (filter #(= "ontology-descriptions" (:index-name %))
-                         (colbert/list-indexes ctx))]
-        (println "ontology-descriptions indexes built:" (count idxs)))
-      (println "reindex-state:" (pr-str (ont/get-reindex-state ctx)))
       (let [coding (render-for ctx "CODING TASK (above-threshold expected)" coding-task)
             ood (render-for ctx "OOD TASK (below-threshold / mint expected)" ood-task)]
         (println "\n\n=== ASSERTIONS (real render) ===")

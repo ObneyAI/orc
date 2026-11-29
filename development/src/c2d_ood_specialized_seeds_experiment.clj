@@ -42,8 +42,7 @@
    `development/bench/ood-stress-results/<ts>-with-specialized/`."
   (:require [ai.obney.grain.command-processor-v2.interface :as cp]
             [ai.obney.grain.time.interface :as time]
-            [ai.obney.orc.ontology.interface :as ontology]
-            [ai.obney.orc.ontology.core.todo-processors :as ont-tp]
+            [ai.obney.orc.ontology.interface]
             [c2d-ood-stress-live :as live]
             [ai.obney.orc.ontology.test-support.c2d-ood-stress-test :as ood]
             [runner]
@@ -182,18 +181,14 @@
                          :body body})))
 
 (defn install-experimental-seeds!
-  "Emit the 2 specialized behavioral seeds + force ColBERT re-index so
-   the wedge classifier can find them."
+  "Emit the 2 specialized behavioral seeds. A description search catches its
+   index up first, so the wedge classifier finds them with no rebuild."
   [ctx]
   (println "Installing 2 specialized experimental behavioral seeds...")
   (doseq [seed experimental-seeds]
     (emit-experimental-seed! ctx seed)
     (println "  emitted:" (-> seed :body :summary (subs 0 (min 80 (count (:summary (:body seed)))))) "..."))
-  (Thread/sleep 500)
-  (println "Triggering ColBERT re-index (force-rebuild via QP-3-like path)...")
-  (ont-tp/force-rebuild! ctx)
-  (Thread/sleep 1000)
-  (println "Index state after rebuild:" (pr-str (ontology/get-reindex-state ctx))))
+  (Thread/sleep 500))
 
 ;; =============================================================================
 ;; Experiment runner

@@ -30,7 +30,6 @@
             [ai.obney.grain.event-store-v3.interface :as es]
             [ai.obney.orc.orc-service.interface :as orc]
             [ai.obney.orc.ontology.interface :as ontology]
-            [ai.obney.orc.ontology.core.todo-processors :as ont-tp]
             [ai.obney.orc.ontology.test-support.c2d-ood-stress-test :as ood]
             [rs6-specialisation-sweep :as rs6]
             [rs6-usefulness-bench :as rs6-useful]
@@ -228,9 +227,9 @@
    re-append every event (ids/timestamps re-assigned by the store, exactly
    like any other event construction), `drive-projectors!` (now public) to
    force the concept-graph + behavioral-subtree projections over the
-   replayed events synchronously (no async pubsub race), then
-   `force-rebuild!` the ColBERT index so retrieval reflects the restored
-   state. Returns the restored ctx."
+   replayed events synchronously (no async pubsub race). A search catches
+   its description index up first, so retrieval reflects the restored
+   state with no rebuild. Returns the restored ctx."
   [snapshot]
   (runner/start!)
   (let [ctx (runner/current-context)
@@ -238,18 +237,7 @@
     (when (seq appendable)
       (es/append (:event-store ctx) {:tenant-id (:tenant-id ctx) :events appendable}))
     (runner/drive-projectors! ctx)
-    (ont-tp/force-rebuild! ctx)
     ctx))
-
-(defn- maybe-reindex! [ctx reindex-policy completed-count]
-  (when (and (map? reindex-policy)
-             (pos-int? (:every-k reindex-policy))
-             (pos? completed-count)
-             (zero? (mod completed-count (:every-k reindex-policy))))
-    (ont-tp/force-rebuild! ctx)))
-
-(defn- active-index-id [ctx]
-  (runner/active-index-id ctx))
 
 (defn resume-decision
   "PURE: given a slug's PRIOR persisted record (or nil, when none exists)
@@ -347,9 +335,6 @@
      :manifest-path   - REQUIRED, `manifest.edn` path
      :results-dir     - REQUIRED
      :pass            - REQUIRED, 1 or 2
-     :reindex-policy  - :none | {:every-k K} | :processor (default :none).
-                        :processor assumes the caller already started it via
-                        `runner/start-reindex-processor!` before calling.
      :retry-errors?   - re-run slugs whose persisted record has :status
                         :error (default false — resume just skips them)
      :corpus-filter   - predicate over the manifest entry (fixture subsets)
@@ -372,9 +357,9 @@
    (atomic), `events-snapshot-<n>.edn` every `:snapshot-every` tasks (+ one
    at n=0, before any task runs — `restore!` on THAT one reproduces
    `tree-before.edn`), `tree-before.edn` / `tree-after.edn`, and `run.edn`."
-  [ctx {:keys [corpus-path manifest-path results-dir pass reindex-policy retry-errors?
+  [ctx {:keys [corpus-path manifest-path results-dir pass retry-errors?
                corpus-filter task-timeout-ms snapshot-every store]
-        :or {reindex-policy :none retry-errors? false
+        :or {retry-errors? false
              task-timeout-ms default-task-timeout-ms snapshot-every default-snapshot-every}}]
   (when (= 2 pass)
     (let [prior (maybe-read-run-edn results-dir)
@@ -394,10 +379,8 @@
         boundary (store-boundary ctx)
         tee (install-tee!)
         pdir (pass-dir results-dir pass)
-        minted-index-at (atom {})
         run-edn-base {:corpus-sha256 (:corpus-sha256 manifest)
                       :task-order task-order
-                      :reindex-policy reindex-policy
                       :parallelism 1
                       :thresholds {:rerank-timeout-ms ontology-logic/default-rerank-timeout-ms}
                       :started-at started-at
@@ -421,28 +404,17 @@
                           skip? (resume-decision prior retry-errors?)]]
                 (if skip?
                   prior
-                  (let [index-before (active-index-id ctx)
-                        record (-> (run-one-task! ctx pass entry task-timeout-ms)
+                  (let [record (-> (run-one-task! ctx pass entry task-timeout-ms)
                                    (merge (tee-summary (:captured tee) slug))
                                    (assoc :corpus-group (get-in entry [:ground-truth :group])
                                           :corpus-in-domain? (get-in entry [:ground-truth :in-domain?])
                                           :expected-seed-id (get-in entry [:ground-truth :expected-seed-id])
-                                          :confounder-of (get-in entry [:ground-truth :confounder-of])
-                                          :index-id-at-classify index-before))
+                                          :confounder-of (get-in entry [:ground-truth :confounder-of])))
                         via (when (= :ok (:status record)) (reached-via ctx record))
-                        aid (:assigned-tree-id record)
-                        newborn-in-index? (when (and via (contains? #{:mint :index-match :graph-land :walk-down} via))
-                                            (if (contains? #{:mint :mint-domain-child :mint-sibling-domain-child}
-                                                            (:assigned-via record))
-                                              (do (swap! minted-index-at assoc aid index-before) false)
-                                              (when (contains? @minted-index-at aid)
-                                                (not= index-before (get @minted-index-at aid)))))
                         record (cond-> record
-                                 via (assoc :reached-via via)
-                                 (some? newborn-in-index?) (assoc :newborn-in-index? newborn-in-index?))]
+                                 via (assoc :reached-via via))]
                     (atomic-spit! (record-file results-dir pass slug) (with-out-str (pp/pprint record)))
                     (let [completed (inc i)]
-                      (maybe-reindex! ctx reindex-policy completed)
                       (when (or (zero? (mod completed snapshot-every)) (= completed (count corpus)))
                         (atomic-spit! (io/file pdir (str "events-snapshot-" completed ".edn"))
                                       (with-out-str (pp/pprint (events-since ctx boundary))))))

@@ -250,18 +250,7 @@
                 "every mint invocation retains its originating workflow")
             (is (not-any? #(= behavior-id (:behavior-id %)) (:behaviors before))
                 "pre-mint classification cannot retrieve the future identity")
-            (is (h/settle-until!
-                 #(and (:index-built? (ontology/get-reindex-state ctx))
-                       (zero? (:events-since-last-rebuild
-                               (ontology/get-reindex-state ctx))))
-                 :timeout-ms 180000)
-                "mint-triggered index rebuild must activate")
-            (let [index-events (live/events ctx :colbert/index-created)
-                  indexed? (some (fn [event]
-                                   (some #(= behavior-id (:target-id %))
-                                         (:document-metadatas event)))
-                                 index-events)
-                  classified (ontology/classify-behaviors
+            (let [classified (ontology/classify-behaviors
                               ctx {:task-signature signature :threshold 0.6 :top-n 5
                                    :model live/openrouter-strong-model})
                   match (some #(when (= behavior-id (:behavior-id %)) %) 
@@ -280,7 +269,6 @@
                                              (:trace-id later-result))
                   description (ontology/get-description
                                ctx :tree-fingerprint behavior-id)]
-              (is indexed? "the active index source corpus names the minted identity")
               (is match (pr-str classified))
               (is (>= (:confidence match) 0.6))
               (is (= mint-sentinel (first (str/split (:summary description) #" "))))

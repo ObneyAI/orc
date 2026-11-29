@@ -22,17 +22,6 @@
   (:import ai.djl.huggingface.translator.TextEmbeddingTranslatorFactory
            ai.djl.repository.zoo.Criteria))
 
-;; --- Interface ---
-
-(defn colbert-fn
-  "Lazily resolve a fn from the colbert component. Returns nil when colbert
-   is not on the classpath, so the ontology builds and runs without it — the
-   ColBERT-backed Living-Description search simply returns no results, while
-   graph + embedding retrieval is unaffected. (ColBERT is an optional Layer-5
-   upgrade; see COMPONENT-MAP.md.)"
-  [fn-name]
-  (integrations/capability :colbert (keyword fn-name)))
-
 ;; --- Static ontology ---
 
 (def FAILURE_ONTOLOGY_CORE
@@ -509,17 +498,6 @@
    (if scope
      (get-concepts-by-scope scope)
      (get-all-static-concepts))))
-
-(defn latest-ontology-descriptions-index
-  "Return the most-recently-created active ColBERT index with name
-   'ontology-descriptions', or nil if none exists."
-  [ctx]
-  (let [candidates (filter #(= "ontology-descriptions" (:index-name %))
-                           (if-let [list-indexes (colbert-fn 'list-indexes)]
-                             (list-indexes ctx)
-                             []))]
-    (when (seq candidates)
-      (last (sort-by :created-at candidates)))))
 
 (defn granularity-name
   "Granularity field round-trips through ColBERT's Python bridge as a
@@ -3105,12 +3083,6 @@ whose grounding cannot be established must not become a durable claim.")
   [{:keys [generated-tree generated-tree-source]}]
   (or generated-tree-source (some-> generated-tree pr-str)))
 
-(def ontology-descriptions-index-name
-  "Stable :index-name used for every rebuild of the ontology descriptions
-   corpus. Per the C-2b sub-grill (Decision 1): one giant index across all
-   3 granularities, distinguished only by metadata."
-  "ontology-descriptions")
-
 (defn- average-confidence
   "Average :confidence across a description body's :strengths vector.
    Returns 0.0 for empty/missing strengths."
@@ -3161,79 +3133,6 @@ whose grounding cannot be established must not become a durable claim.")
             (assoc :document-metadatas (conj document-metadatas metadata)))))
     {:collection [] :document-ids [] :document-metadatas []}
     descriptions))
-
-(defn minutes-since
-  "Whole minutes elapsed between an ISO-string timestamp and now. Returns
-   Long/MAX_VALUE if ts is nil (so the timer-condition always fires when
-   no rebuild has happened).
-
-   Non-private so tests can with-redefs it to simulate elapsed time
-   without sleeping."
-  [iso-str]
-  (if (nil? iso-str)
-    Long/MAX_VALUE
-    (try
-      (let [past (java.time.OffsetDateTime/parse iso-str)
-            now (java.time.OffsetDateTime/now)]
-        (.toMinutes (java.time.Duration/between past now)))
-      (catch Exception _ Long/MAX_VALUE))))
-
-(defn should-rebuild?
-  "Decide whether the current reindex-state crosses either the threshold
-   or timer trigger from the reindex-config. Cold-start (no index built
-   yet) always rebuilds when there are any descriptions to index."
-  [reindex-state reindex-config descriptions-count]
-  (let [{:keys [events-since-last-rebuild last-rebuild-timestamp index-built?]} reindex-state
-        {:keys [reindex-threshold-events reindex-timer-minutes]} reindex-config]
-    (cond
-      (and (pos? descriptions-count) (not index-built?))
-      true
-
-      (>= events-since-last-rebuild reindex-threshold-events)
-      true
-
-      (and (pos? events-since-last-rebuild)
-           (>= (minutes-since last-rebuild-timestamp) reindex-timer-minutes))
-      true
-
-      :else false)))
-
-(defonce
-  ^{:private true
-    :doc "In-process coalescing latches for the threshold/timer reindex
-   trigger, keyed by [tenant-id index-name], each holding
-   {:running? bool :dirty? bool}.
-
-   WHY: grain's todo-processor processes events CONCURRENTLY — the
-   execution-fn spawns one thread per event. A burst of N
-   *-description-updated events therefore lands N handler threads in
-   maybe-rebuild! at once. Each independently reads
-   events-since-last-rebuild via the read-model, all observe it >=
-   threshold (the :colbert/index-created reset from any one rebuild isn't
-   appended/visible until after the others have already read), and each
-   dispatches a redundant — and expensive — ColBERT rebuild. Observed: a
-   10-event burst produced 2..10 rebuilds.
-
-   FIX: a per-(tenant,index) coalescing latch with re-check. One thread
-   becomes the runner; concurrent threads mark the latch :dirty? instead
-   of dispatching. The runner re-reads-and-redecides until no work is
-   pending, so a burst collapses into a single rebuild WITHOUT a
-   lost-wakeup (the event that crosses the threshold always forces at
-   least one more pass that observes it). In-memory per JVM (grain
-   reindex processors are singleton per tenant). The mint force-rebuild!
-   path is intentionally NOT latched — it must always rebuild so a
-   freshly-minted behavior is indexed immediately."}
-  reindex-latches*
-  (atom {}))
-
-(defn reindex-latch
-  "Return the coalescing latch (an atom holding {:running? :dirty?}) for
-   `k`, creating it on first use. Idempotent under contention."
-  [k]
-  (or (get @reindex-latches* k)
-      (get (swap! reindex-latches* update k
-                  (fn [existing] (or existing (atom {:running? false :dirty? false}))))
-           k)))
 
 ;; --- Serialization ---
 
@@ -8897,61 +8796,6 @@ per input candidate."))
   [initial-state events]
   (reduce reflection-evidence-exclusions* initial-state events))
 
-(def default-reindex-config
-  {:reindex-threshold-events 10
-   :reindex-timer-minutes 5})
-
-(defmulti reindex-config*
-  (fn [_state event] (:event/type event)))
-
-(defmethod reindex-config* :default [state _] state)
-
-(defmethod reindex-config* :ontology/reindex-config-set
-  [_state event]
-  {:reindex-threshold-events (:reindex-threshold-events event)
-   :reindex-timer-minutes (:reindex-timer-minutes event)})
-
-(defn reindex-config
-  "Build the re-index config state from a seq of events."
-  [initial-state events]
-  (reduce reindex-config* initial-state events))
-
-(def initial-reindex-state
-  {:events-since-last-rebuild 0
-   :last-rebuild-timestamp nil
-   :index-built? false})
-
-(defmulti reindex-state*
-  (fn [_state event] (names/canonical-name (:event/type event))))
-
-(defmethod reindex-state* :default [state _] state)
-
-(defmethod reindex-state* :living-description/node-type-description-updated [state _event]
-  (update state :events-since-last-rebuild (fnil inc 0)))
-
-(defmethod reindex-state* :living-description/node-instance-description-updated [state _event]
-  (update state :events-since-last-rebuild (fnil inc 0)))
-
-(defmethod reindex-state* :living-description/tree-description-updated [state _event]
-  (update state :events-since-last-rebuild (fnil inc 0)))
-
-(defmethod reindex-state* :living-description/claim-deltas-recorded [state _event]
-  (update state :events-since-last-rebuild (fnil inc 0)))
-
-(defmethod reindex-state* :colbert/index-created [state event]
-  (if (= "ontology-descriptions" (:index-name event))
-    (assoc state
-           :events-since-last-rebuild 0
-           :last-rebuild-timestamp (str (or (:event/timestamp event)
-                                            (java.time.Instant/now)))
-           :index-built? true)
-    state))
-
-(defn reindex-state
-  "Build the re-index state from a seq of events."
-  [initial-state events]
-  (reduce reindex-state* (or initial-state initial-reindex-state) events))
-
 (defmulti recent-consolidations*
   (fn [_state event] (names/canonical-name (:event/type event))))
 
@@ -9210,35 +9054,6 @@ per input candidate."))
   "Build embedding configuration from events."
   [initial-state events]
   (reduce embedding-config* initial-state events))
-
-(def ontology-colbert-events
-  "Events that track ontology-to-ColBERT index mappings."
-  #{:evolutionary/colbert-indexed
-    :evolutionary/colbert-index-updated})
-
-(defn ontology-colbert-indexes*
-  "Reducer for ontology-colbert-indexes read model.
-   Tracks which ColBERT index is associated with each ontology.
-
-   NB: events arrive with :event/type and their body flattened to the top level
-   (v3 event store), exactly like every other read model here — NOT as a nested
-   {:type :body}. Reading :type/:body meant this projection never fired."
-  [state event]
-  (case (:event/type event)
-    :evolutionary/colbert-indexed
-    (assoc state (:ontology-id event)
-           {:colbert-index-id (:index-id event)
-            :index-name (:index-name event)
-            :colbert-fields (vec (:colbert-fields event))
-            :document-count (:document-count event)
-            :indexed-at (:indexed-at event)})
-
-    :evolutionary/colbert-index-updated
-    (update state (:ontology-id event) merge
-            {:colbert-index-id (:index-id event)
-             :updated-at (:updated-at event)})
-
-    state))
 
 (def ontology-embedding-events
   "Events that track ontology embedding state."
@@ -9521,13 +9336,6 @@ per input candidate."))
                 (= source-sheet-id (:source-sheet-id event))
                 (= source-tick-id (:source-tick-id event))))
          events)))
-
-(defn mint-reindex-forced-tag
-  "Stable event-store tag guarding at-most-once forced reindex per minted
-   event id."
-  [minted-event-id]
-  [:mint-reindex-forced
-   (stable-uuid-from (str "mint-reindex-forced:" minted-event-id))])
 
 ;; --- Reranker ---
 

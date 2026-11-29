@@ -1112,10 +1112,6 @@
     [:ownership-epoch {:optional true} [:and :int [:>= 1]]]
     [:harvested-from-tree-class {:optional true} [:or :uuid :string]]]
 
-   :ontology/mark-mint-reindex-forced
-   [:map
-    [:minted-event-id :uuid]]
-
    :living-description/request-consolidation
    [:map
     [:target-type [:enum :node-type :node-instance :tree-fingerprint :tree-class]]
@@ -1147,11 +1143,6 @@
     [:oldest-excluded-at [:maybe :string]]
     [:newest-excluded-at [:maybe :string]]
     [:request-id {:optional true} :uuid]]
-
-   :ontology/set-reindex-config
-   [:map
-    [:reindex-threshold-events :int]
-    [:reindex-timer-minutes :int]]
 
    :ontology/configure-embedding-model
    [:map

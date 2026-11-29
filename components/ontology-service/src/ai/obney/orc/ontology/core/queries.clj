@@ -408,35 +408,10 @@
     (do
       (u/log :ai.obney.orc.ontology.interface/search-cold-no-index
              :query query
-             :note "No ontology-descriptions index has been built yet. Returning empty results.")
+             :note "The context defines no description index. Returning empty results.")
       []))))
 
 ;; --- Interface ---
-
-(defn preload-ontology-cache!
-  "Read the standalone graph and preload cached ORC read models.
-
-   Call this at application startup to avoid cold-start latency.
-   Grain's rmp/project provides L1/L2 caching, but the first call
-   must build the projection from events.
-
-   Preloads:
-   - Concepts graph
-   - Concept embeddings
-   - ColBERT index mappings
-
-   Returns map with:
-   - :preloaded - vector of preloaded read model names
-   - :elapsed-ms - time taken to preload"
-  [ctx]
-  (let [start (System/currentTimeMillis)]
-    (logic/get-concept-map ctx)
-    (logic/read-models-get-all-concept-embeddings ctx)
-    (rmp/project ctx :ontology/ontology-colbert-indexes)
-
-    (let [elapsed (- (System/currentTimeMillis) start)]
-      {:preloaded [:concepts :concept-embeddings :ontology-colbert-indexes]
-       :elapsed-ms elapsed})))
 
 ;; --- Evidence guard ---
 

@@ -126,11 +126,6 @@
       (let [ctx (runner/current-context)]
 
         (println "\n############ 0. RULE-OUT-HARNESS ############")
-        (let [idxs (filter #(= "ontology-descriptions" (:index-name %)) (colbert/list-indexes ctx))]
-          (println "ontology-descriptions indexes built:" (count idxs))
-          (doseq [i idxs]
-            (println "  index doc-count:" (or (:document-count i) (:doc-count i) (:count i) "?"))))
-        (println "reindex-state:" (pr-str (ont/get-reindex-state ctx)))
 
         (println "\n--- POOL PROBE: :tree-fingerprint (the structural axis) ---")
         (let [tf (ont/search-descriptions ctx

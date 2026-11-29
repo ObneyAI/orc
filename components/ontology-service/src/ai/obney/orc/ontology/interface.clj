@@ -25,7 +25,7 @@
             [ai.obney.orc.orc-service.interface :as names]
             [ai.obney.orc.ontology.core.queries :as queries]
             [ai.obney.orc.ontology.core.read-models :as read-models]
-            [ai.obney.orc.ontology.core.todo-processors :as processors]
+            [ai.obney.orc.ontology.core.todo-processors]
             [ai.obney.orc.ontology.interface.schemas :as schemas]))
 
 (def name-aliases
@@ -463,34 +463,6 @@
   [ctx target-type]
   (read-models/get-recent-consolidation-count ctx target-type))
 
-(defn get-reindex-config
-  "C-2b-1: return the current ColBERT re-index configuration —
-   {:reindex-threshold-events N :reindex-timer-minutes T}. Falls back
-   to defaults (10 events, 5 minutes) when no :ontology/set-reindex-config
-   command has been emitted."
-  [ctx]
-  (read-models/get-reindex-config ctx))
-
-(defn get-reindex-state
-  "C-2b-1: return the current re-index state for the ColBERT description
-   corpus — {:events-since-last-rebuild N :last-rebuild-timestamp
-   ISO-string :index-built? bool}. The re-index processor reads this to
-   decide threshold-or-timer trigger firing."
-  [ctx]
-  (read-models/get-reindex-state ctx))
-
-(defn bootstrap-reindex!
-  "C-2b-1: bootstrap the ColBERT ontology-descriptions index. Call this
-   once during application startup, AFTER tp/start has wired up the
-   re-index processor. If descriptions already exist in the event store
-   AND no index has been built yet, this triggers an initial rebuild so
-   the search API has something to retrieve from immediately.
-
-   Idempotent — if the index already exists, this is a no-op (the
-   threshold-or-timer trigger handles future rebuilds)."
-  [ctx]
-  (processors/maybe-rebuild! ctx))
-
 (def family-label-list-bound
   "CV-A (domain-child convergence, item 1 + item 6): the bound on the
    tenant-wide family-label list — one number shared by the classifier's
@@ -591,9 +563,9 @@
        ;; Present only when :rerank-with-intent was provided:
        :reasoning \"...\" :fitness-score 0.87}]
 
-   Cold-search semantics: if no ontology-descriptions index has been
-   built yet, returns [] and logs ::search-cold-no-index. NEVER
-   triggers a synchronous rebuild (would block the caller ~30-60s).
+   Cold-search semantics: if the context defines no description index
+   (`description-index-id` in `:ontology/indexes`), returns [] and logs
+   ::search-cold-no-index. Recall is `recall-descriptions`.
 
    Rerank-failure semantics: if the LLM call throws or returns nil,
    fall back to the pure-ColBERT top-K + log ::rerank-failed. The
@@ -1155,41 +1127,6 @@
                       :or {confidence-threshold 0.7 fallback-to-heuristic true}}])}
   [ctx schema data & options]
   (apply logic/analyze-and-embed ctx schema data options))
-
-(defn preload-ontology-cache!
-  "Read the standalone graph and preload cached ORC read models.
-
-   Call this at application startup to avoid cold-start latency.
-   Grain's rmp/project provides L1/L2 caching, but the first call
-   must build the projection from events.
-
-   Preloads:
-   - Concepts graph
-   - Concept embeddings
-   - ColBERT index mappings
-
-   Returns map with:
-   - :preloaded - vector of preloaded read model names
-   - :elapsed-ms - time taken to preload"
-  [ctx]
-  (queries/preload-ontology-cache! ctx))
-
-(defn get-colbert-index-for-ontology
-  "Get the ColBERT index-id and metadata associated with an ontology.
-
-   Returns nil if no ColBERT index exists for this ontology.
-
-   Example:
-   ```clojure
-   (get-colbert-index-for-ontology ctx ontology-id)
-   ;; => {:colbert-index-id uuid
-   ;;     :index-name \"ontology-abc123\"
-   ;;     :colbert-fields [:label :description]
-   ;;     :document-count 150
-   ;;     :indexed-at \"2024-01-15T...\"}
-   ```"
-  [ctx ontology-id]
-  (read-models/get-colbert-index-for-ontology ctx ontology-id))
 
 (defn merge-guards
   "Merge Grain CAS guards into one that rejects exactly when at least one input

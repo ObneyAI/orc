@@ -66,26 +66,6 @@
   `(let [~sym (create-context)]
      (try ~@body (finally (stop-context ~sym)))))
 
-(defn- inject-index-created!
-  [ctx]
-  (es/append (:event-store ctx)
-    {:tenant-id (:tenant-id ctx)
-     :events [(es/->event
-                {:type :colbert/index-created
-                 :tags #{}
-                 :body {:index-id (random-uuid)
-                        :index-name "ontology-descriptions"
-                        :index-path "/tmp/family-leaf-test-index"
-                        :documents ["doc-1"]
-                        :document-ids ["id-1"]
-                        :document-count 1
-                        :passage-count 1
-                        :model-name "colbert-ir/colbertv2.0"
-                        :config {:split-documents? true
-                                 :max-document-length 256
-                                 :use-faiss? false}
-                        :created-at "2026-05-27T00:00:00Z"}})]}))
-
 (defn- tree-class-row [id score]
   {:content (str "tree-class " id) :score score :rank 1
    :document-id (str id)
@@ -105,8 +85,6 @@
             own :exclude? wiring (family-candidate?) drops every family before
             the reranker ever sees them, so the seed alone is ranked and wins"
     (with-test-ctx [ctx]
-      (inject-index-created! ctx)
-      (Thread/sleep 100)
       (let [seed-id (random-uuid)
             family-ids (vec (repeatedly 5 random-uuid))
             family-set (set family-ids)
@@ -134,8 +112,6 @@
             (30) but within the CV-E :exclude? EXTRA 2x over-fetch (60) — so
             the seed still reaches the reranker and is assigned"
     (with-test-ctx [ctx]
-      (inject-index-created! ctx)
-      (Thread/sleep 100)
       (let [seed-id (random-uuid)
             family-ids (vec (repeatedly 40 random-uuid))
             family-set (set family-ids)
@@ -157,8 +133,6 @@
             family-candidate? treats it as excluded, never lets an unverified
             class compete for the reranker slot"
     (with-test-ctx [ctx]
-      (inject-index-created! ctx)
-      (Thread/sleep 100)
       (let [ok-id (random-uuid)
             unverifiable-id (random-uuid)
             docs [(tree-class-row unverifiable-id 0.95) (tree-class-row ok-id 0.5)]]
@@ -182,8 +156,6 @@
             :exclude? wiring never excludes anything — the ordinary top-1
             match is unaffected"
     (with-test-ctx [ctx]
-      (inject-index-created! ctx)
-      (Thread/sleep 100)
       (let [shape-id (random-uuid)
             docs [(tree-class-row shape-id 0.95)]]
         (with-redefs [queries/recall-descriptions (fn [_ctx opts] (mapv logic/normalize-search-result (vec (take (:k opts) docs))))

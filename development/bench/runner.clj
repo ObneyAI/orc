@@ -23,7 +23,6 @@
             [ai.obney.orc.ontology.interface.schemas]
             [ai.obney.orc.ontology.core.commands]
             [ai.obney.orc.ontology.core.read-models]
-            [ai.obney.orc.ontology.core.todo-processors :as ont-tp]
             [model-registry :as mr]
             [ai.obney.orc.colbert.interface :as colbert]
             [ai.obney.orc.colbert.interface.schemas]
@@ -155,16 +154,13 @@
                   :ontology-reranker-model (:reranker-model config)
                   :injection-capture-rendered-block? true
                   ::cache-dir cache-dir}
-        skip-procs #{:ontology/on-description-updated-maybe-reindex}
         processors (reduce-kv
                     (fn [acc proc-name {:keys [handler-fn topics]}]
-                      (if (contains? skip-procs proc-name)
-                        acc
-                        (assoc acc proc-name
-                               (tp/start {:event-pubsub ps
-                                          :topics topics
-                                          :handler-fn handler-fn
-                                          :context base-ctx}))))
+                      (assoc acc proc-name
+                             (tp/start {:event-pubsub ps
+                                        :topics topics
+                                        :handler-fn handler-fn
+                                        :context base-ctx})))
                     {}
                     @tp/processor-registry*)]
     (assoc base-ctx :event-pubsub ps :processors processors))))
@@ -356,11 +352,12 @@
                        :version 1
                        :consolidated-from-event-count 0}})))))
 
-(defn- seed-corpus-and-build-index!
+(defn- seed-corpus!
   "Seed the description corpus (R05a's 22 + 11 + 12 = 45 seeds + 80
-   synthetic padding entries for FAISS), drive both concept-graph
-   projectors, and rebuild the ColBERT index so the wedge's
-   classify-task + classify-behaviors find candidates above threshold."
+   synthetic padding entries for FAISS) and drive both concept-graph
+   projectors. A description search catches its index up first, so the
+   wedge's classify-task + classify-behaviors find the seeds with no
+   rebuild step."
   [ctx]
   (println "Emitting synthetic padding (80 entries for FAISS clustering floor)...")
   (emit-synthetic-padding! ctx 80)
@@ -369,10 +366,7 @@
   (Thread/sleep 1000)
   (println "Driving concept-graph projectors...")
   (drive-projectors! ctx)
-  (println "Building ColBERT description index (one-time, expect 2-4 min)...")
-  (ont-tp/maybe-rebuild! ctx)
-  (Thread/sleep 1000)
-  (println "Index state:" (pr-str (ontology/get-reindex-state ctx))))
+  :seeded)
 
 (defn- tenant-has-events?
   "RS7-PS: decide 'already seeded' from the STORE'S OWN events for this
@@ -383,9 +377,9 @@
                                   {:tenant-id (:tenant-id ctx) :limit 1})))))
 
 (defn start!
-  "Initialize the benchmark system. Also seeds the description corpus and
-   builds the ColBERT index so tasks with `:rlm {:auto-classify? true}`
-   can exercise the R05 classifier path (R-Inject).
+  "Initialize the benchmark system. Also seeds the description corpus so
+   tasks with `:rlm {:auto-classify? true}` can exercise the R05 classifier
+   path (R-Inject).
 
    RS7-PS: accepts an optional options map, forwarded verbatim to
    `create-context` (`:event-store-conn` / `:tenant-id` / `:cache-dir`).
@@ -393,9 +387,8 @@
    normal case on resuming a killed run against a persistent Postgres
    store), the corpus and padding documents are NOT re-seeded: instead the
    existing events are projected (`drive-projectors!`, the same path
-   `rs7-traffic-sweep/restore!` uses) and the ColBERT index is rebuilt once
-   (`ont-tp/force-rebuild!`) so retrieval reflects the restored state. A
-   fresh/empty store (the default in-memory case, or a brand-new Postgres
+   `rs7-traffic-sweep/restore!` uses); a search catches the description
+   index up to the restored state. A fresh/empty store (the default in-memory case, or a brand-new Postgres
    database) still seeds normally. Every existing zero-arg caller keeps
    working unchanged.
 
@@ -416,51 +409,12 @@
        (do
          (println "RS7-PS: existing events found for tenant" (:tenant-id ctx)
                    "— resuming without reseeding.")
-         (drive-projectors! ctx)
-         (println "Rebuilding ColBERT description index from restored state...")
-         (ont-tp/force-rebuild! ctx)
-         (println "Index state:" (pr-str (ontology/get-reindex-state ctx))))
-       (seed-corpus-and-build-index! ctx)))
+         (drive-projectors! ctx))
+       (seed-corpus! ctx)))
    (println "\n" (apply str (repeat 60 "=")) "\n")
-   (println "  ORC RLM Benchmark Runner started (corpus seeded, index built)")
+   (println "  ORC RLM Benchmark Runner started (corpus seeded)")
    (println "\n" (apply str (repeat 60 "=")) "\n")
    :started))
-
-(defn start-reindex-processor!
-  "RS-7: start the `:ontology/on-description-updated-maybe-reindex`
-   processor on the ALREADY-RUNNING system (`create-context` skips it by
-   default — see its `skip-procs` comment) for the `:processor` reindex
-   policy arm, which wants the faithful async-reindex path rather than the
-   harness's synchronous `{:every-k K}` trigger. Call once, after
-   `start!`. Idempotent-ish: calling twice just re-subscribes a second
-   processor instance under the same key (the first is orphaned, not
-   stopped) — callers should call it exactly once per `start!`."
-  []
-  (let [ctx @system-state
-        _ (when-not ctx (throw (ex-info "System not started — call (runner/start!) first" {})))
-        {:keys [handler-fn topics]} (get @tp/processor-registry*
-                                         :ontology/on-description-updated-maybe-reindex)
-        proc (tp/start {:event-pubsub (:event-pubsub ctx)
-                        :topics topics
-                        :handler-fn handler-fn
-                        :context ctx})]
-    (swap! system-state update :processors assoc
-           :ontology/on-description-updated-maybe-reindex proc)
-    :started))
-
-(defn active-index-id
-  "RS-7: the :index-id of the most-recently-created 'ontology-descriptions'
-   ColBERT index, or nil if none has been built yet. Mirrors
-   ontology.interface's PRIVATE `latest-ontology-descriptions-index`
-   (duplicated here because that fn is private and this is a dev-only
-   reporting need — which index a classify call resolved against — not a
-   production retrieval path)."
-  [ctx]
-  (->> (colbert/list-indexes ctx)
-       (filter #(= "ontology-descriptions" (:index-name %)))
-       (sort-by :created-at)
-       last
-       :index-id))
 
 (defn stop!
   "Stop the benchmark system."

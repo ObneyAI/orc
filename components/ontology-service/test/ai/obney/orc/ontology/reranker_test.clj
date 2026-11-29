@@ -178,34 +178,9 @@
                   "Full result vector validates against the schema"))))))))
 
 
-(defn- inject-index-created!
-  "Append a :colbert/index-created event so latest-ontology-descriptions-index
-   has something to find. Used to put search-descriptions into its non-cold
-   path without spinning up real ColBERT."
-  [ctx]
-  (es/append (:event-store ctx)
-    {:tenant-id (:tenant-id ctx)
-     :events [(es/->event
-                {:type :colbert/index-created
-                 :tags #{}
-                 :body {:index-id (random-uuid)
-                        :index-name "ontology-descriptions"
-                        :index-path "/tmp/c2b2-test-index"
-                        :documents ["doc-1"]
-                        :document-ids ["id-1"]
-                        :document-count 1
-                        :passage-count 1
-                        :model-name "colbert-ir/colbertv2.0"
-                        :config {:split-documents? true
-                                 :max-document-length 256
-                                 :use-faiss? false}
-                        :created-at "2026-05-27T00:00:00Z"}})]}))
-
 (deftest search-without-rerank-intent-skips-reranker
   (testing "When :rerank-with-intent is NOT provided, search-descriptions returns pure ColBERT and never invokes the reranker workflow"
     (with-test-ctx [ctx]
-      (inject-index-created! ctx)
-      (Thread/sleep 100)
       (let [rerank-called? (atom false)
             colbert-results [{:content "doc A" :score 0.9 :rank 1
                               :document-id "a"
@@ -231,8 +206,6 @@
 (deftest search-with-rerank-intent-invokes-reranker
   (testing "When :rerank-with-intent is provided, search-descriptions calls reranker/rerank! with (query, intent, candidates) and the reranker's ordering is reflected in the final result"
     (with-test-ctx [ctx]
-      (inject-index-created! ctx)
-      (Thread/sleep 100)
       (let [captured-args (atom nil)
             colbert-results [{:content "node-type llm content"
                               :score 0.9 :rank 1
@@ -280,8 +253,6 @@
 (deftest search-with-rerank-overfetches-2x
   (testing "When the caller asks for :k 10 with :rerank-with-intent, search-descriptions asks ColBERT for 20 candidates (2x over-fetch) so the reranker has signal"
     (with-test-ctx [ctx]
-      (inject-index-created! ctx)
-      (Thread/sleep 100)
       (let [captured-colbert-k (atom nil)]
         (with-redefs [queries/recall-descriptions (fn [_ctx opts] (mapv logic/normalize-search-result (do (reset! captured-colbert-k (:k opts)) (mapv (fn [i]
                                                 {:content (str "doc " i)
@@ -309,8 +280,6 @@
 
 (deftest search-with-rerank-and-a-filter-gives-the-reranker-a-full-allowed-set
   (with-test-ctx [ctx]
-    (inject-index-created! ctx)
-    (Thread/sleep 100)
     (let [seen (atom nil)
           asked-k (atom nil)
           docs (vec (concat
@@ -337,8 +306,6 @@
 
 (deftest search-with-rerank-shows-the-reranker-distinct-tree-classes
   (with-test-ctx [ctx]
-    (inject-index-created! ctx)
-    (Thread/sleep 100)
     (let [seen (atom nil)
           row (fn [i gran] {:content (str "class " i) :score (- 1.0 (* 0.01 i)) :rank (inc i)
                             :document-id (str gran ":" i)
@@ -373,8 +340,6 @@
             the take, and over-fetches enough that the reranker still gets its
             full allowed count from the survivors"
     (with-test-ctx [ctx]
-      (inject-index-created! ctx)
-      (Thread/sleep 100)
       (let [seen (atom nil)
             asked-k (atom nil)
             docs (vec (for [i (range 20)]
@@ -400,8 +365,6 @@
 
   (testing "with no :exclude? at all, behaviour is byte-identical to before this opt existed"
     (with-test-ctx [ctx]
-      (inject-index-created! ctx)
-      (Thread/sleep 100)
       (let [asked-k (atom nil)
             docs (vec (for [i (range 20)]
                         {:content (str "tree " i) :score (- 1.0 (* 0.01 i)) :rank (inc i)
@@ -422,8 +385,6 @@
             id, even though a tree class appears on both tree axes — without
             caching each id would be checked twice"
     (with-test-ctx [ctx]
-      (inject-index-created! ctx)
-      (Thread/sleep 100)
       (let [calls (atom {})
             row (fn [i gran] {:content (str "class " i) :score (- 1.0 (* 0.01 i)) :rank (inc i)
                               :document-id (str gran ":" i)
@@ -447,8 +408,6 @@
 (deftest search-with-rerank-hard-caps-at-50
   (testing "When the caller asks for :k 100 with rerank, ColBERT is asked for at most 50 (the hard cap), not 200"
     (with-test-ctx [ctx]
-      (inject-index-created! ctx)
-      (Thread/sleep 100)
       (let [captured-colbert-k (atom nil)]
         (with-redefs [queries/recall-descriptions (fn [_ctx opts] (mapv logic/normalize-search-result (do (reset! captured-colbert-k (:k opts)) (mapv (fn [i]
                                                 {:content (str "doc " i)
@@ -549,8 +508,6 @@
 (deftest search-fail-soft-on-rerank-error
   (testing "If the reranker workflow throws, search-descriptions returns the pure-ColBERT top-K stamped as fallback (post-R01 contract)"
     (with-test-ctx [ctx]
-      (inject-index-created! ctx)
-      (Thread/sleep 100)
       (let [colbert-results [{:content "A" :score 0.9 :rank 1 :document-id "a"
                               :document_metadata {:granularity "node-type" :target-id "a"
                                                   :confidence 0.8 :last-update "2026"}}
@@ -578,8 +535,6 @@
 (deftest search-fail-soft-on-rerank-empty-result
   (testing "If the reranker returns nil/empty, search-descriptions still returns the pure-ColBERT top-K (graceful degradation)"
     (with-test-ctx [ctx]
-      (inject-index-created! ctx)
-      (Thread/sleep 100)
       (let [colbert-results [{:content "A" :score 0.9 :rank 1 :document-id "a"
                               :document_metadata {:granularity "node-type" :target-id "a"
                                                   :confidence 0.8 :last-update "2026"}}]]

@@ -8,12 +8,13 @@
             [ai.obney.orc.ontology.core.read-models :as read-models]
             [ai.obney.orc.ontology.core.commands :as commands]
             [ai.obney.orc.integrations.interface :as integrations]
-            [ai.obney.grain.read-model-processor-v2.interface :as rmp]
             [ai.obney.grain.event-store-v3.interface :as es]
             [ai.obney.grain.command-processor-v2.interface :as cp]
             [ai.obney.grain.time.interface :as time]
             [ai.obney.grain.todo-processor-v2.interface :as tp]
             [ai.obney.orc.ontology.core.logic :as logic]
+            [ai.obney.orc.ontology.core.learning-ontology :as learning]
+            [ai.obney.ontology.interface :as ontology-lib]
             [ai.obney.orc.ontology.core.queries :as queries]
             [com.brunobonacci.mulog :as u]))
 
@@ -303,123 +304,6 @@
                                       (:recommendation existing)
                                       :campaign-verdict))))
                    fingerprints))))))))
-
-(defn- collect-current-descriptions
-  "Project the descriptions read-model and flatten into a vector of
-   document records. Each record: {:granularity :target-id :body
-   :recorded-at}. Used by the rebuild path to construct the ColBERT
-   document collection + per-document metadata."
-  [ctx]
-  (let [state (rmp/project ctx :living-description/descriptions)]
-    (vec
-      (for [[granularity by-target] state
-            [target-id {:keys [current history]}] by-target
-            :when current]
-        {:granularity granularity
-         :target-id target-id
-         :body current
-         :recorded-at (some-> history last :recorded-at)}))))
-
-(defn- dispatch-create-index!
-  "Build the document collection and dispatch the :colbert/create-index
-   defcommand. Extracted so both the gated path (maybe-rebuild!) and the
-   forced path (force-rebuild!) share the same dispatch — keeps the
-   :split-documents? / :max-document-length / :model-name knobs in one
-   place."
-  [context descriptions reason-metadata]
-  (if-not (integrations/capability :colbert :create-index!)
-    (u/log :ai.obney.orc.ontology.core.todo-processors/reindex-skipped-no-colbert
-           :reason "colbert component not on classpath")
-    (let [{:keys [collection document-ids document-metadatas]}
-          (logic/build-document-collection descriptions)]
-    (u/log :ai.obney.orc.ontology.core.todo-processors/reindex-triggered
-           :document-count (count collection)
-           :reason-metadata reason-metadata)
-    (try
-      (cp/process-command
-        (assoc context :command
-               {:command/name :colbert/create-index
-                :command/id (random-uuid)
-                :command/timestamp (time/now)
-                :collection collection
-                :index-name logic/ontology-descriptions-index-name
-                :document-ids document-ids
-                :document-metadatas document-metadatas
-                :model-name "colbert-ir/colbertv2.0"
-                :split-documents? true
-                :max-document-length 256}))
-      (catch Exception e
-        (u/log :ai.obney.orc.ontology.core.todo-processors/reindex-failed
-               :error (.getMessage e)))))))
-
-(defn- run-rebuild-pass!
-  "One read-decide-dispatch pass. Returns nil. Reads the authoritative
-   reindex-state (the read-model revalidates with l1-ttl 0) so each pass
-   sees every event appended so far, including a prior pass's
-   :colbert/index-created reset."
-  [context]
-  (let [reindex-state (read-models/get-reindex-state context)
-        reindex-config (read-models/get-reindex-config context)
-        descriptions (collect-current-descriptions context)]
-    (when (logic/should-rebuild? reindex-state reindex-config (count descriptions))
-      (dispatch-create-index! context descriptions
-        {:event-count (:events-since-last-rebuild reindex-state)
-         :threshold (:reindex-threshold-events reindex-config)
-         :cold-start? (not (:index-built? reindex-state))}))))
-
-(defn maybe-rebuild!
-  "Read reindex-state + config; if the trigger conditions are met, build
-   the document collection from the current descriptions read-model and
-   dispatch the :colbert/create-index command. The
-   :colbert/index-created event emitted by the command handler is what
-   resets the counter via the reindex-state projection.
-
-   We dispatch via the command processor (NOT colbert/create-index!
-   directly) because the interface fn bypasses event emission — it
-   returns the bridge result but never emits :colbert/index-created.
-   The defcommand is the only path that emits the event.
-
-   Concurrency: grain runs one handler thread per event, so this is
-   wrapped in a per-(tenant,index) coalescing latch with re-check (see
-   `reindex-latches*`). A concurrent burst of description-updated events
-   collapses into a single rebuild — the winning thread re-reads and
-   re-decides until no peer has marked work pending, which both coalesces
-   redundant rebuilds and guarantees the threshold-crossing event is
-   never lost."
-  [context]
-  (let [latch (logic/reindex-latch [(:tenant-id context) logic/ontology-descriptions-index-name])
-        [old _] (swap-vals! latch (fn [{:keys [running?] :as s}]
-                                    (if running?
-                                      (assoc s :dirty? true)
-                                      {:running? true :dirty? false})))]
-    (when-not (:running? old)
-      (try
-        (loop []
-          (swap! latch assoc :dirty? false)
-          (run-rebuild-pass! context)
-          (let [[before _] (swap-vals! latch
-                                       (fn [s] (if (:dirty? s)
-                                                 (assoc s :dirty? false)
-                                                 {:running? false :dirty? false})))]
-            (when (:dirty? before) (recur))))
-        (catch Throwable t
-          (reset! latch {:running? false :dirty? false})
-          (throw t))))))
-
-(defn force-rebuild!
-  "QP-3: dispatch :colbert/create-index unconditionally, bypassing the
-   should-rebuild? gate. Used by the mint-triggered re-index path so a
-   single behavioral mint surfaces on the next classify-behaviors call
-   instead of waiting for the threshold (default 10 events).
-
-   Safe to call even when no descriptions exist — the dispatch becomes
-   a no-op rebuild of an empty corpus (the defcommand handles it).
-   Mints are low-frequency, so per-mint rebuild cost is bounded."
-  [context]
-  (let [descriptions (collect-current-descriptions context)]
-    (dispatch-create-index! context descriptions
-      {:forced? true
-       :document-count (count descriptions)})))
 
 ;; --- Harvest ---
 
@@ -1409,56 +1293,20 @@
   [context]
   (corroborate-worked-patterns-from-occurrence! context))
 
-(tp/defprocessor :ontology on-description-updated-maybe-reindex
-  {:topics (names/name-types :living-description/node-type-description-updated
-                        :living-description/node-instance-description-updated
-                        :living-description/tree-description-updated
-                        :living-description/claim-deltas-recorded)}
-  "C-2b-1: after each description-updated or claim-deltas-recorded event,
-   check whether the reindex-state has crossed the threshold OR timer
-   trigger; if so, rebuild the ColBERT ontology-descriptions index via
-   create-index!."
-  [context]
-  (maybe-rebuild! context))
-
-(tp/defprocessor :ontology on-behavioral-subtree-minted-force-rebuild
-  {:topics (names/name-types :classification/behavioral-subtree-minted)}
-  "QP-3: agent (or hand-authored) mints are low-frequency, authoritative
-   contributions — they must surface on the very next classify-behaviors
-   call, not after 9 more unrelated description events accumulate to
-   cross the threshold-10 gate. This processor subscribes ONLY to the
-   audit-trail :classification/behavioral-subtree-minted event and forces a
-   ColBERT rebuild unconditionally.
-
-   The companion :living-description/tree-description-updated event the mint
-   defcommand also emits fires the threshold-gated processor above;
-   that's fine — the index rebuild this processor dispatches sets
-   :index-built? true and resets events-since-last-rebuild to 0, so the
-   threshold-gated processor's call on the same event is a no-op (the
-   newly-rebuilt corpus already includes the mint).
-
-   RR-24: grain's todo-processor-v2 checkpoints a pure-result handler
-   (like this one) AFTER its body runs — the already-checkpointed?
-   replay guard only exists on the :result/effect + :result/checkpoint
-   :after path, which this handler doesn't use. Without a guard of our
-   own, an at-least-once redelivery of the SAME triggering event (a
-   pubsub/catch-up race, or a crash after force-rebuild! ran but before
-   the processor's checkpoint landed) would re-pay the full ColBERT
-   rebuild. Dispatch a durable, event-store-backed CAS marker keyed on
-   the triggering event's id FIRST; only call force-rebuild! when that
-   dispatch is NOT a conflict. A process-local atom would not survive a
-   crash/restart or be shared across nodes, so the marker is a real
-   durable event, not in-memory state."
+(tp/defprocessor :ontology on-learning-change-catch-up-indexes
+  {:topics ontology-lib/graph-event-types}
+  "Keep ORC's learning indexes (the description and family indexes the context defines) caught
+   up as learning-ontology changes arrive, through the ontology library's index processor.
+   A search still catches its index up first, so freshness never depends on this processor.
+   Changes to any other ontology are ignored."
   [{:keys [event] :as context}]
-  (let [minted-event-id (:event/id event)
-        mark-result (commands/run-command! context
-                      {:command/id (random-uuid)
-                       :command/timestamp (time/now)
-                       :command/name :ontology/mark-mint-reindex-forced
-                       :minted-event-id minted-event-id})]
-    (if (= :cognitect.anomalies/conflict (:cognitect.anomalies/category mark-result))
-      (u/log :ai.obney.orc.ontology.core.todo-processors/mint-reindex-already-forced :minted-event-id minted-event-id)
-      (force-rebuild! context))))
+  (if (= learning/learning-ontology-id (:ontology-id event))
+    (let [defined (set (keys (:ontology/indexes context)))
+          indexes (filterv defined [logic/description-index-id logic/family-index-id])]
+      (if (seq indexes)
+        ((ontology-lib/index-processor {:indexes indexes}) context)
+        {}))
+    {}))
 
 (tp/defprocessor :ontology on-tree-description-updated-project-concept
   {:topics (names/name-types :living-description/tree-description-updated)}
