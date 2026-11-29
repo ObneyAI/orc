@@ -29,6 +29,8 @@ Each change below comes from a recorded decision, and each has a proving experim
 | A newly written or minted description is searchable on the next search. Previously it became searchable after a threshold or timer rebuild. | D11 | E15 |
 | A retrieval signal that fails is reported, never dropped silently. ORC's classifier asks for a partial search, so its visible fallback behaviour is preserved and each degraded signal is recorded. | Signal failure | E12 |
 | The tree-profile system, A1 builder, static vocabulary initialisation and dead groups are removed. Nothing in production used them. | D6, D7 | Re-grep record; tests |
+| A domain family whose birth description cannot be embedded is still created, with its description. A search of the families by meaning then fails loudly, naming the embedding signal, until the embedder works. Previously the mint was refused. | D11 | `rs3_domain_child_birth_test` (slice 30c) |
+| The nearest-family search for the merge judge matches the would-be family against each family's full description (its birth description and its learned claims), on the ColBERT add-on, instead of the birth description alone. Applied only after slice 31 proves the old ranking is reproduced exactly, and kept only after the change is measured on the frozen scenarios. | Found after slice 30c | Slice 31: ranking parity first, then the measured switch |
 
 ## Changes that only appear to change behaviour
 

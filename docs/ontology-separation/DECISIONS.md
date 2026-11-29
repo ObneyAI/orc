@@ -562,3 +562,14 @@ Two adversarial reviews of the consolidated plan, checked against the code, refi
   - Other links stay add-only, as the managed graphs' links are.
 - **Spec.** `BehaviorsAreEntities` is tended accordingly.
 
+## Found after slice 30c: the family search reads only birth descriptions
+
+- **What the code does, before the separation and after it.**
+  - The merge judge's nearest-family search matches the would-be family (its signature and the researcher's reasoning) against each existing family's birth description: the one or two sentences written at the mint.
+  - What a family learns afterwards (its claims, assembled into its Living Description) is never part of that search.
+  - The classifier's description search is different: the old reindex put every target's current Living Description into the ColBERT index, families included.
+- **Why it matters.** Descriptions exist so the system can find the family that fits a situation. A family's learned claims say where it applied, so they are the text a new situation should match.
+- **Why the embedding index alone cannot do it.** The MiniLM embedder reads only its first 256 tokens, so a long Living Description would be mostly cut off. ColBERT matches passage by passage, so a situation can match the one part of a description that fits.
+- **Decision (the user's intent; recommended).** In slice 31, after the old ranking is reproduced exactly, the family search moves to the late-interaction index over each family's birth description and Living Description. The change is measured on the frozen scenarios and reported before it is kept. It is listed as a decided change in `issues/BEHAVIOR-PRESERVATION.md`.
+- **Lib need.** An index definition selects top-level concept fields only. The Living Description is held under the concept's `:attributes`, so the lib index definition gains a general way to select a nested field. Slice 31's description index needs the same thing.
+

@@ -15,6 +15,7 @@ The description corpus becomes a lib index over the derived description field, o
 - [ ] E9: tenant isolation
 - [ ] Description search parity on fixtures
 - [ ] The processors are deleted
+- [ ] Family search on full descriptions: after the parity above, the nearest-family search for the merge judge reads the late-interaction index over each family's birth description and Living Description. The ranking change is measured on the frozen scenarios and reported (see DECISIONS.md, "Found after slice 30c")
 
 ## Spec obligations covered
 rule-success.SearchLivingDescriptions, prose.SignalFailureIsNeverSilent
