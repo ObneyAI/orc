@@ -559,3 +559,18 @@ Merged after slice 28's round 2: the lib suite passes (356 tests) and the ledger
 3. **Correction to P-D.** The microbenchmark shows ORC's `max-sim` was never the bottleneck. The library loop is correct but about 35% slower than ORC's in the microbenchmark (see the P-D note).
 4. **The merge is held** while the slice 30a agent runs ORC against the library checkout.
 
+## Slice 30a merged; lib slice 18b merged
+
+1. **30a.**
+   - A family's learning target carries its domain label and birth description, and the mint event carries the birth description for replay.
+   - The six family reads use the `DomainFamily` class and its `skos:broader` parent through the library's public API.
+   - The reads treat a tenant with no learning ontology yet as having no families, which preserves the managed read's empty answer. The agent found this through one failing test and fixed its root cause.
+2. **My test gaps, closed before inspection.**
+   - A family recorded before its mint.
+   - Replay restoring label and description; my replay test had compared only the reads.
+3. **Inspection.**
+   - All 4 mutants were killed: a read left on the managed graph, the label not set on an existing target, the birth description ignored, and families oldest first.
+   - The gate matches the baseline exactly: wide 7, port 25, oracle and goldens 246, the learning runner of 138 tests at baseline, load, lint, poly and spec clean.
+   - No existing test relied on a family set up only in the managed graph.
+4. **18b merged** once no ORC agent was running against the library checkout. The ORC regression against it is running.
+
