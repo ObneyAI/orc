@@ -587,7 +587,7 @@ Record unexpected outcomes even when the final returned status is successful.
 
 - [x] **DET-E2E-164 — Researcher security and execution configuration survives public round-trips.**
   - **Purpose:** Prove export, DSL rendering/evaluation, and EDN import cannot strip a researcher's behavior-affecting public configuration or turn a gated workflow into an ungated one.
-  - **Falsifiable predictions:** A researcher carrying tool contracts, a consumer tool-gate builder, browser tools, ontology context, and execution options retains those exact values in the exported node, evaluated DSL definition, and re-imported durable node. `:options :optional-writes` remains present so output optionality cannot change after transport.
+  - **Falsifiable predictions:** A researcher carrying tool contracts, a consumer tool-gate builder, ontology context, and execution options retains those exact values in the exported node, evaluated DSL definition, and re-imported durable node. `:options :optional-writes` remains present so output optionality cannot change after transport.
   - **Verified:** `dsl-roundtrip-test` exercises public `build-workflow!`, `export-sheet`, `export-to-dsl`, evaluated DSL, and `import-sheet` boundaries through the real command/event/projection path. It covers both populated configuration and explicit empty `:rlm {}` / `:context {}` choices. The complete namespace passed 17 tests and 33 assertions.
 
 ## Checkpointed researcher tranche
