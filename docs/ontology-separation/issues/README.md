@@ -110,3 +110,7 @@ Each gate runs before its slice's handoff is written. Its findings go into that 
 ## Experiments
 
 S0 and E1–E21 are defined in the PRD and the plan. Each slice's acceptance criteria name the experiments it advances. Slice 43 runs all of them live, and each becomes a durable test.
+
+## Follow-ups found during the build
+- **Lint: library calls banned in `logic.clj`.** Turn on the ban once slice 23, the managed-graph retirement and O3 have deleted the managed-graph, embedding and hybrid-search code that still calls the library from ORC's `logic.clj`. Then move the survivors to their orchestration files. The orchestration-side rule landed in slice 28.
+

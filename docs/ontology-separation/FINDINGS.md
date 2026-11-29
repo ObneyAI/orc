@@ -454,3 +454,26 @@ Merged after slice 27b.
 3. **Inspection.** All 5 mutants were killed: put-concept not recorded, put-edge not recorded, the existence check ignoring views, the existence check always false, and the touched keys not passed. The suite is 356 tests with 0 failures.
 4. **The merge is held** until the slice 28 agent returns, because ORC builds against the lib checkout.
 
+## Lib slice 13a merged
+
+Merged after slice 28's round 2: the lib suite passes (356 tests) and the ledger checks. ORC's regression against it is the slice 28 gate.
+
+## Slice 28 rounds 2 and 3: the lint's blind spot
+
+1. **The rule was blind to library calls.** ORC's `lint_logic_files.bb` keeps a function in an orchestration file only when it reaches the Grain runtime. Calls into the ontology library read and append to the event store as Grain calls do, but the rule did not count them. So effectful learning readers were placed in `logic.clj`, and switching the retrieval-penalty and inference sites to them would have forced those functions into `logic.clj` too.
+2. **Fixed now, for the orchestration rule only.** A library call other than its pure helpers counts as an effect. `scripts/tests/lint_logic_files_test.bb` gains a test that fails without the change. These rule tests are not wired into `lint.sh` or CI, so I run them by hand.
+3. **Not switched on yet: the ban on library calls inside `logic.clj`.** About 50 existing functions in ORC's `logic.clj` reach the library, directly or transitively:
+   - the managed-graph writers `ensure-concept!` and `ensure-edge!`
+   - `embed-stored-concept!`
+   - the hybrid-search wrappers
+   - the domain-family helpers
+   - the learning readers
+
+   Most of them are removed by slice 23 (S0), the managed-graph retirement and O3. The ban turns on after those deletions; it is recorded as a follow-up in the issues README.
+4. **Round 3:**
+   - move the learning readers into `read_models.clj`
+   - switch the last four sites: the retrieval penalty, evidence resolution, the claims check, and `claims-for-inference`
+   - update one test's stub target, which I approved
+
+   `collect-current-descriptions` (the ColBERT rebuild's enumeration of every target) stays on the read model until the slice that replaces that rebuild.
+
