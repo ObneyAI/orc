@@ -586,4 +586,7 @@ Merged after slice 28's round 2: the lib suite passes (356 tests) and the ledger
 3. **The golden harness's `:ensure-narrower` seed op** wrote a managed-graph edge directly, which production never does.
    - It now writes the edge the production way: the child's observed-tree description with `:parent-tree-id`, then the managed projection.
    - The golden inputs and outputs are unchanged. With the new seed, all 24 golden assertions still pass on the pre-30b code. I changed the harness myself; it is the orchestrator's, and the goldens stay frozen.
+4. **Merged after round 2.**
+   - The gate matches the baseline exactly: wide 7, port 25, oracle and goldens 246 (all goldens green), the learning runner of 138 at baseline, load, lint and poly.
+   - All 5 mutants were killed: observed trees dropped from the narrower set, families dropped, composers from one form only, the walk stopping after one step, and a UUID after a step.
 
