@@ -44,7 +44,7 @@
             [ai.obney.grain.command-processor-v2.interface :as cp]
             [ai.obney.grain.event-store-v3.interface :as es]
             [ai.obney.grain.time.interface :as time]
-            [ai.obney.ontology.embed-djl :as embed-djl]
+            [ai.obney.ontology.colbert :as colbert]
             [ai.obney.ontology.index-store :as index-store]))
 
 
@@ -411,17 +411,18 @@
 
 
 (defn- with-family-index
-  "The context with the family index of birth descriptions, embedded by `e`."
-  [ctx e]
+  "The context with the family index of full descriptions, encoded by the late-interaction `model`."
+  [ctx model]
   (assoc ctx :ontology/store-id (random-uuid)
          :ontology/index-store (index-store/directory-index-store
                                 (.toFile (java.nio.file.Files/createTempDirectory "family-index-" (make-array java.nio.file.attribute.FileAttribute 0))))
-         :ontology/indexes {logic/family-index-id (logic/family-index-definition e)}))
+         :ontology/indexes {logic/family-index-id (logic/family-index-definition model)}))
 
 (deftest nearest-families-finds-real-born-families-by-meaning
   (th/with-test-context [base]
-    (with-open [e ^java.lang.AutoCloseable (embed-djl/embedder)]
-    (let [ctx (with-family-index (assoc base :command-registry (cp/global-command-registry)) e)
+    (with-open [encoder ^java.lang.AutoCloseable (colbert/encoder {})]
+    (let [ctx (with-family-index (assoc base :command-registry (cp/global-command-registry))
+                  (colbert/model encoder ontology/description-model-settings))
           recipe-id (random-uuid) marathon-id (random-uuid) shape-id (random-uuid)
           birth (fn [child label description]
                   (dispatch! ctx (assoc (mint-command shape-id child label)

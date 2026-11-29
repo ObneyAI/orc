@@ -4796,19 +4796,22 @@ per input candidate."))
   (existing-domain-families* ctx))
 
 (def family-index-id
-  "The id of the derived vector index of the domain families' birth descriptions. A host
-   defines it in `:ontology/indexes` as `{:kind :vector :fields [:description]
-   :classes [\"learning:DomainFamily\"] :embedder e}`; without it the nearest-family ranking
-   is the graph signal alone."
+  "The id of the derived late-interaction index of the domain families' full descriptions: each
+   family's birth description plus its learned summary. A host defines it in `:ontology/indexes`
+   with `family-index-definition`; without it the nearest-family ranking is the graph signal
+   alone."
   "orc-domain-families")
 
 (defn family-index-definition
-  "The definition of the family index for `embedder`: the `:description` of every
-   `learning:DomainFamily`."
-  [embedder]
-  {:kind :vector :fields [:description]
+  "The definition of the family index for a late-interaction `model`: the full description of
+   every `learning:DomainFamily`, its birth `:description` and the learned summary of its Living
+   Description (`[:attributes :living-description :summary]`, the claims assembled from every
+   task that landed on it)."
+  [model]
+  {:kind :late-interaction
+   :fields [:description [:attributes :living-description :summary]]
    :classes [learning/learning-domain-family-class]
-   :embedder embedder})
+   :model model})
 
 (def description-index-id
   "The id of the derived late-interaction index of the learning ontology's Living Descriptions.
@@ -4846,18 +4849,18 @@ per input candidate."))
 
 (defn- family-index-similar
   "The families nearest in meaning to `query-text`, in rank order, as `{:uri :similarity}`, each
-   with a cosine similarity of at least 0.0: the embedding signal's own score, which the
+   with a score of at least 0.0: the late-interaction signal's own score, which the
    library reports on each result as `:signal-scores`. A failure of the search propagates."
   [ctx query-text limit]
   (into []
         (keep (fn [hit]
-                (let [similarity (get-in hit [:signal-scores :embedding])]
+                (let [similarity (get-in hit [:signal-scores :late-interaction])]
                   (when (and similarity (>= similarity 0.0))
                     {:uri (:uri hit) :similarity similarity}))))
         (learning-read
          (ontology-lib/search ctx learning/learning-ontology-id
-                              {:query-text query-text :signals #{:embedding}
-                               :index family-index-id :limit limit})
+                              {:query-text query-text :signals #{:late-interaction}
+                               :late-interaction-index family-index-id :limit limit})
          [])))
 
 (defn- learning-concept-exists? [ctx uri]
@@ -4871,8 +4874,8 @@ per input candidate."))
    ontology through the ontology library: a graph signal (`expand` over the
    hierarchy links from the RANKING's :tree-class candidates, seeded with both
    the tree class and the observed tree of each id) and, when the context
-   defines `family-index-id`, an embedding signal (the families' birth
-   descriptions, similarity floor 0.0), rank-fused (`fuse`, k 60, equal
+   defines `family-index-id`, a meaning signal (late-interaction match
+   on the families' full descriptions, birth plus learned summary, floor 0.0), rank-fused (`fuse`, k 60, equal
    weights). Only families are kept (an ordinary shape class anywhere in the
    neighbourhood is never shown to the judge), bounded to merge-candidate-count.
    Rank order PRESERVED; no score is ever read for a decision (grill C3) — the
