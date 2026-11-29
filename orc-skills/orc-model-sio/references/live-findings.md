@@ -2,7 +2,7 @@
 
 ## Current finite nodes
 
-At ORC `1851212396cced2fc4533fda30b824bd4b691390`, the old condition metadata mismatch below is repaired. Use `llm-condition` for boolean eligibility and `llm-decision` for one finite answer; both retain model/evidence/usage and participate in family policy. Registered `:protocol :decision` providers support Noul/Choice; Score remains a custom protocol. The finite conversational path defaults to function calling, while ordinary `llm` defaults to markers. Descriptions still require verification at the actual outgoing boundary. See [decision setup](../../orc-decision-models/references/jev.md).
+At ORC `1851212396cced2fc4533fda30b824bd4b691390`, the old condition metadata mismatch below is repaired. Use `llm-condition` for boolean eligibility and `llm-decision` for one finite answer; both retain model/evidence/usage and participate in family policy. Registered `:protocol :decision` providers support Noul, Choice and Score (through `:bands-from`). The finite conversational path defaults to function calling, while ordinary `llm` defaults to strict mode on OpenRouter when its contract compiles, and marker mode otherwise. Descriptions still require verification at the actual outgoing boundary. See [decision setup](../../orc-decision-models/references/jev.md).
 
 ## Current nullable scalar boundary
 
