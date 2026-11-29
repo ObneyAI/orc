@@ -228,8 +228,9 @@
                            (:command-result/cas prepared))))))))
 
 (cp/defcommand :classification mint-domain-child
-  "Prepare the parent, child, edge, birth embedding and audit record for one append, and the
-   family's target, kind and link in the learning ontology."
+  "Prepare the parent, child, edge and audit record for one append, and the family's target,
+   kind and link in the learning ontology. The birth description is embedded by the derived
+   family index, never into the managed graph."
   [{{:keys [parent-tree-id child-tree-id domain-label birth-description
             source-sheet-id source-tick-id source-node-id]} :command :as ctx}]
   (let [parent-uri (str "tree-class:" parent-tree-id)
@@ -247,32 +248,13 @@
                      :relationships [{:source-uri child-uri :target-uri parent-uri
                                       :predicate "skos:broader"}]})))
         plan (prepare child)
-        new-child (fn [result]
-                    (some #(when (and (= :ontology/concept-created (:event/type %))
-                                      (= child-uri (:uri %))) %)
-                          (:command-result/events result)))
-        vector (when (and (seq birth-description) (new-child plan))
-                 (or (logic/embedding-embed-text birth-description)
-                     (throw (ex-info "Failed to generate the domain family's birth embedding"
-                                     {:child-tree-id child-tree-id :uri child-uri}))))
-        plan (if vector (prepare (assoc child :embedding (mapv double vector)
-                                       :embedding-model logic/default-model-id)) plan)
-        born (new-child plan)
-        oid (get-in plan [:command-result/data :ontology-id])
         now (logic/now-str)]
     (if (empty? (:command-result/events plan)) plan
       (->> (-> plan
           (assoc :command-result/data {:parent-tree-id parent-tree-id :child-tree-id child-tree-id
                                        :domain-label domain-label})
           (update :command-result/events
-                  (fn [events]
-                    (cond-> events
-                      (and born vector) (conj (es/->event
-                        {:type :ontology/concept-embedded :tags #{[:concept (:concept-id born)]}
-                         :body {:concept-id (:concept-id born) :uri child-uri :ontology-id oid
-                                :scope :tree-class :text-embedded birth-description :field-source "birth-description"
-                                :embedding (mapv double vector) :model-id logic/default-model-id :embedded-at now}}))
-                      true (conj (es/->event
+                  conj (es/->event
                         {:type :classification/domain-child-minted
                          :tags #{[:tree-class-child child-tree-id] [:description-target child-tree-id]}
                          :body (cond-> {:parent-tree-id parent-tree-id :child-tree-id child-tree-id
@@ -280,7 +262,7 @@
                                  (seq birth-description) (assoc :birth-description birth-description)
                                  source-sheet-id (assoc :source-sheet-id source-sheet-id)
                                  source-tick-id (assoc :source-tick-id source-tick-id)
-                                 source-node-id (assoc :source-node-id source-node-id))}))))))
+                                 source-node-id (assoc :source-node-id source-node-id))})))
           (learning-decision ctx)))))
 
 (cp/defcommand :ontology configure-embedding-model

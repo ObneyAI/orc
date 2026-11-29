@@ -31,11 +31,14 @@
             [ai.obney.orc.evaluation.interface.schemas]
             [ai.obney.orc.colbert.interface]
             [ai.obney.orc.colbert.interface.schemas]
-            [ai.obney.orc.ontology.interface]
+            [ai.obney.orc.ontology.interface :as ontology]
             [ai.obney.orc.ontology.interface.schemas]
             [ai.obney.orc.mcp-sheet-builder.interface]
             [ai.obney.orc.mcp-sheet-builder.interface.schemas]
             [ai.obney.orc.langfuse.interface]
+
+            [ai.obney.ontology.embed-djl :as embed-djl]
+            [ai.obney.ontology.index-store :as index-store]
 
             [integrant.core :as ig]
             [config.core :refer [env]]))
@@ -46,8 +49,31 @@
 
 (def system-tenant-id #uuid "00000000-0000-0000-0000-000000000000")
 
+(def default-ontology-store-id
+  "The stable identifier of this development event store for the ontology library's derived
+   indexes. Override it with `:ontology-store-id` in the configuration (a UUID string); every
+   process that shares one event store must use the same value."
+  #uuid "6f1b7a3e-0c52-4d8e-9a41-5b2d7c0e9f13")
+
+(def default-ontology-index-root
+  "The directory of the ontology library's derived indexes. Override it with the
+   `ontology.index.root` system property or `:ontology-index-root` in the configuration."
+  ".orc-ontology-indexes")
+
+(defn- ontology-store-id []
+  (if-let [id (:ontology-store-id env)]
+    (java.util.UUID/fromString (str id))
+    default-ontology-store-id))
+
+(defn- ontology-index-root []
+  (or (System/getProperty "ontology.index.root")
+      (:ontology-index-root env)
+      default-ontology-index-root))
+
 (def system
   {::logger {}
+
+   ::ontology-embedder {}
 
    ::event-store {:logger (ig/ref ::logger)
                   :event-pubsub (ig/ref ::event-pubsub)
@@ -71,6 +97,7 @@
               :event-store (ig/ref ::event-store)
               :cache (ig/ref ::cache)
               :event-pubsub (ig/ref ::event-pubsub)
+              :ontology-embedder (ig/ref ::ontology-embedder)
               :command-registry (cp/global-command-registry)
               :query-registry (qp/global-query-registry)
               :llm-provider (when-let [p (:llm-provider env)]
@@ -127,8 +154,20 @@
 (defmethod ig/halt-key! ::periodic-tasks [_ triggers]
   (pt/stop-periodic-triggers! triggers))
 
-(defmethod ig/init-key ::context [_ context]
-  context)
+(defmethod ig/init-key ::ontology-embedder [_ _]
+  (embed-djl/embedder))
+
+(defmethod ig/halt-key! ::ontology-embedder [_ embedder]
+  (.close ^java.lang.AutoCloseable embedder))
+
+(defmethod ig/init-key ::context [_ {:keys [ontology-embedder] :as context}]
+  (-> context
+      (dissoc :ontology-embedder)
+      (assoc :ontology/store-id (ontology-store-id)
+             :ontology/index-store (index-store/directory-index-store
+                                    (java.io.File. ^String (ontology-index-root)))
+             :ontology/indexes {ontology/family-index-id
+                                (ontology/family-index-definition ontology-embedder)})))
 
 ;; =============================================================================
 ;; Public API

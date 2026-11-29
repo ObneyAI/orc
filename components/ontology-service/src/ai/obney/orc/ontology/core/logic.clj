@@ -4194,10 +4194,6 @@ per input candidate."))
   ((integrations/capability :ontology :existing-domain-families)
    ctx))
 
-(defn- hybrid-search* [ctx opts]
-  ((integrations/capability :ontology :hybrid-search)
-   ctx opts))
-
 ;; --- Reranker ---
 
 (def ^:private family-schema
@@ -4884,38 +4880,69 @@ per input candidate."))
   [ctx]
   (existing-domain-families* ctx))
 
-(defn- family-concept?
-  "Same discriminator `default-domain-family-parent-fn` / `existing-domain-
-   families` use: agent-authored provenance, a non-blank :label that is not
-   the concept's own bare id (the generic placeholder an ordinary,
-   non-domain tree-class concept carries as its label)."
-  [concept bare-id]
-  (and concept
-       (= :agent-authored (:kind (:provenance concept)))
-       (string? (:label concept))
-       (not (str/blank? (:label concept)))
-       (not= (:label concept) (str bare-id))))
+(def family-index-id
+  "The id of the derived vector index of the domain families' birth descriptions. A host
+   defines it in `:ontology/indexes` as `{:kind :vector :fields [:description]
+   :classes [\"learning:DomainFamily\"] :embedder e}`; without it the nearest-family ranking
+   is the graph signal alone."
+  "orc-domain-families")
+
+(defn family-index-definition
+  "The definition of the family index for `embedder`: the `:description` of every
+   `learning:DomainFamily`."
+  [embedder]
+  {:kind :vector :fields [:description]
+   :classes [learning/learning-domain-family-class]
+   :embedder embedder})
+
+(def ^:private nearest-families-expand-properties
+  "The hierarchy links, in both of their views: a followed link is a step by the view of the
+   concept it leaves, so the inverse names are followed too."
+  ["skos:broader" "skos:narrower" learning/instance-of-property learning/has-instance-property])
+
+(def ^:private nearest-families-expand-weights
+  "The step weights of the managed hierarchy graph: a step up weighs 0.9 and a step down 0.85,
+   for the family-to-class link and the tree-to-class link alike. `skos:narrower` and
+   `learning:hasInstance` are the inverse views."
+  {"skos:broader" 0.9 "skos:narrower" 0.85
+   learning/instance-of-property 0.9 learning/has-instance-property 0.85})
+
+(defn- family-index-similar
+  "The families nearest in meaning to `query-text`, in rank order, as `{:uri :similarity}`, each
+   with a cosine similarity of at least 0.0: the embedding signal's own score, which the
+   library reports on each result as `:signal-scores`. A failure of the search propagates."
+  [ctx query-text limit]
+  (into []
+        (keep (fn [hit]
+                (let [similarity (get-in hit [:signal-scores :embedding])]
+                  (when (and similarity (>= similarity 0.0))
+                    {:uri (:uri hit) :similarity similarity}))))
+        (learning-read
+         (ontology-lib/search ctx learning/learning-ontology-id
+                              {:query-text query-text :signals #{:embedding}
+                               :index family-index-id :limit limit})
+         [])))
+
+(defn- learning-concept-exists? [ctx uri]
+  (map? (learning-read
+         (ontology-lib/get-concept-by-uri ctx learning/learning-ontology-id uri)
+         nil)))
 
 (defn nearest-families
   "CV-C item 3 (`DomainFamilyMergeIsJudged`) — the nearest EXISTING domain
-   families BY RANK for a would-be mint's merge judge: `ontology/hybrid-
-   search` (graph + embedding, rank-fused) over the tree-class ontology,
-   query text = signature + reasoning, seeded by the RANKING's own
-   :tree-class candidate URIs, filtered to agent-authored family concepts
-   (an ordinary shape class anywhere in the neighbourhood is dropped —
-   never shown to the judge), bounded to merge-candidate-count. Rank order
-   PRESERVED; no score is ever read for a decision (grill C3) — and
-   `:min-similarity` is pinned to 0.0 so hybrid-search's own similarity
-   floor can never silently act as the cutoff the spec forbids ('no
-   similarity cutoff').
+   families BY RANK for a would-be mint's merge judge, read from the learning
+   ontology through the ontology library: a graph signal (`expand` over the
+   hierarchy links from the RANKING's :tree-class candidates, seeded with both
+   the tree class and the observed tree of each id) and, when the context
+   defines `family-index-id`, an embedding signal (the families' birth
+   descriptions, similarity floor 0.0), rank-fused (`fuse`, k 60, equal
+   weights). Only families are kept (an ordinary shape class anywhere in the
+   neighbourhood is never shown to the judge), bounded to merge-candidate-count.
+   Rank order PRESERVED; no score is ever read for a decision (grill C3) — the
+   0.0 similarity floor admits any family a meaning match reaches, never a
+   cutoff the spec forbids ('no similarity cutoff').
 
-   `:label`/`:description` are re-read from the LIVE event-sourced concept
-   (`get-concept-by-uri`), never taken from hybrid-search's own enrichment:
-   `fuse-and-enrich` resolves :label/:description from the STATIC seed
-   ontology only (`static-ontology/get-concept-by-uri`), which never
-   contains a runtime-minted :tree-class family — trusting it would show
-   the judge every family with a BLANK body (found by reading the
-   retrieval code, not assumed; root-caused rather than routed around).
+   `:label`/`:description` are read from the learning ontology's family target.
 
    CV-D (`DomainFamilyMergeIsJudged`, revised C3'): `:proposed` — the
    family a landing would choose without a judge (a tenant-wide canonical-
@@ -4933,38 +4960,48 @@ per input candidate."))
    as \"no families\"."
   [ctx {:keys [signature reasoning ranking proposed]}]
   (let [merge-candidate-count (or (:merge-candidate-count ctx) default-merge-candidate-count)
+        limit (* 4 merge-candidate-count)
+        oid learning/learning-ontology-id
         seed-uris (into []
                         (comp (filter tree-class-candidate?)
                               (keep candidate-class-id)
-                              (map #(str tree-class-uri-prefix %))
-                              (distinct))
+                              (mapcat #(map (fn [g] (learning-target-uri g %)) [:tree-class :tree-fingerprint]))
+                              (distinct)
+                              (filter #(learning-concept-exists? ctx %)))
                         ranking)
         query-text (str/trim (str (or signature "") " " (or reasoning "")))
-        {:keys [results]} (hybrid-search* ctx {:seed-uris seed-uris
-                                               :query-text query-text
-                                               :scope :tree-class
-                                               :min-similarity 0.0
-                                               :limit (* 4 merge-candidate-count)})
+        graph (when (seq seed-uris)
+                (learning-read
+                 (ontology-lib/expand ctx oid {:seeds seed-uris
+                                               :properties nearest-families-expand-properties
+                                               :direction :both
+                                               :decay 0.6
+                                               :max-depth 2
+                                               :min-activation 0.01
+                                               :max-results (* 2 limit)
+                                               :weights nearest-families-expand-weights})
+                 []))
+        embedding (when (and (contains? (:ontology/indexes ctx) family-index-id)
+                             (not (str/blank? query-text)))
+                    (family-index-similar ctx query-text (* 2 limit)))
+        lists (cond-> {}
+                (seq graph) (assoc :graph (mapv #(select-keys % [:uri]) graph))
+                (seq embedding) (assoc :embedding (mapv #(select-keys % [:uri]) embedding)))
+        fused (if (seq lists) (checked-graph-result (ontology-lib/fuse lists)) [])
+        family (fn [id]
+                 (when-let [concept (learning-family-concept ctx id)]
+                   {:id id :label (:label concept) :description (:description concept)}))
         found (into []
                     (comp (keep (fn [{:keys [uri]}]
-                                  (let [id (uri->target-id uri)
-                                        concept (task-classifier-get-concept-by-uri ctx uri)]
-                                    (when (family-concept? concept id)
-                                      {:id id
-                                       :label (:label concept)
-                                       :description (:description concept)}))))
+                                  (when (str/starts-with? uri "learning-target:tree-class:")
+                                    (family (learning-target-uri->target-id uri)))))
                           (take merge-candidate-count))
-                    results)]
+                    (take limit fused))]
     (if (or (nil? proposed) (some #(= proposed (:id %)) found))
       found
-      (let [proposed-uri (str tree-class-uri-prefix proposed)
-            proposed-concept (task-classifier-get-concept-by-uri ctx proposed-uri)]
-        (if (family-concept? proposed-concept proposed)
-          (into [{:id proposed
-                  :label (:label proposed-concept)
-                  :description (:description proposed-concept)}]
-                (take (dec merge-candidate-count) found))
-          found)))))
+      (if-let [proposed-family (family proposed)]
+        (into [proposed-family] (take (dec merge-candidate-count) found))
+        found))))
 
 (defn default-domain-merge-fn
   "CV-C (`DomainFamilyMergeIsJudged`) — the seam's real default: retrieves

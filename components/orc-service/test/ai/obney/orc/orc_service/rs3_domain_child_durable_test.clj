@@ -34,7 +34,9 @@
             [ai.obney.grain.kv-store.interface :as kv]
             [ai.obney.grain.kv-store-lmdb.interface :as lmdb]
             [ai.obney.orc.ontology.core.logic :as ontology-logic]
-            [ai.obney.orc.ontology.core.queries :as ontology-queries]))
+            [ai.obney.orc.ontology.core.queries :as ontology-queries]
+            [ai.obney.orc.ontology.core.learning-ontology :as learning]
+            [ai.obney.ontology.interface :as graph]))
 
 
 (defn- create-context []
@@ -139,12 +141,12 @@
             (is (= class-id (:parent-tree-id mint-event)))
             (is (= child-id (:child-tree-id mint-event)))
             (is (= "marathon-training-plan" (:domain-label mint-event))))
-          (testing "the embedding (CV-A item 5, at birth, inside the mint's own event batch)"
-            (let [embedded (events-of ctx :ontology/concept-embedded)]
-              (is (= 1 (count embedded)))
-              (is (= (tree-class-uri child-id) (:uri (first embedded))))
-              (is (= :tree-class (:scope (first embedded))))
-              (is (seq (:embedding (first embedded))))))
+          (testing "the birth description (CV-A item 5, at birth, inside the mint's own commit), which the family index embeds"
+            (let [family (graph/get-concept-by-uri ctx learning/learning-ontology-id
+                                                   (ontology-logic/learning-target-uri :tree-class child-id))]
+              (is (= learning/learning-domain-family-class (:entity-type family)))
+              (is (re-find #"marathon-training-plan" (str (:description family))))
+              (is (empty? (events-of ctx :ontology/concept-embedded)) "no stored vector is written at birth")))
           (testing "the claim"
             (let [claims (ontology/get-claims ctx :tree-class child-id)]
               (is (= 2 (count claims))
@@ -374,12 +376,12 @@
                          (tree-class-uri child-id)))
           (is (= 2 (count (ontology/get-claims ctx :tree-class child-id)))
               "CV-A: the checkpointed commit publishes the 3-claim birth description")
-          (is (= 1 (count (events-of ctx :ontology/concept-embedded)))
-              "the child concept was embedded AT BIRTH, inside the same
-               mint-domain-child event batch the commit published")
-          (is (= (tree-class-uri child-id) (:uri (first (events-of ctx :ontology/concept-embedded)))))
-          (is (= "birth-description"
-                 (:field-source (first (events-of ctx :ontology/concept-embedded))))))))))
+          (is (re-find #"marathon-training-plan"
+                       (str (:description (graph/get-concept-by-uri ctx learning/learning-ontology-id
+                                                                    (ontology-logic/learning-target-uri :tree-class child-id)))))
+              "the family's birth description landed AT BIRTH, inside the same commit, for the
+               family index to embed")
+          (is (empty? (events-of ctx :ontology/concept-embedded)) "no stored vector is written at birth"))))))
 
 (deftest checkpointed-commit-publishes-the-domain-deferral-beside-the-assignment
   (testing "on the checkpointed path an :unknown verdict stages the structural

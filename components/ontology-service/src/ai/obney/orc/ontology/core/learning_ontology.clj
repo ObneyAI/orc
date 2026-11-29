@@ -48,6 +48,11 @@
   "The relationship from a tree fingerprint to its tree class."
   "learning:instanceOf")
 
+(def has-instance-property
+  "The relationship from a tree class to a tree fingerprint that is an instance of it: the
+   inverse of `learning:instanceOf`, so a step down it weighs as a step down a hierarchy."
+  "learning:hasInstance")
+
 (def target-class
   "The class of every description target."
   "learning:DescriptionTarget")
@@ -89,7 +94,12 @@
    [:register-predicate {:predicate instance-of-property
                          :policy {:domain (:tree-fingerprint learning-target-classes)
                                   :range (:tree-class learning-target-classes)
-                                  :functional? true}}]
+                                  :functional? true
+                                  :inverse has-instance-property}}]
+   [:register-predicate {:predicate has-instance-property
+                         :policy {:domain (:tree-class learning-target-classes)
+                                  :range (:tree-fingerprint learning-target-classes)
+                                  :inverse instance-of-property}}]
    [:update-class {:class learning-claim-class
                    :exactly-once [{:property description-claim-property :direction :incoming}]}]])
 

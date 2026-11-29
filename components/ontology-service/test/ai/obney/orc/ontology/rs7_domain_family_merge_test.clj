@@ -43,7 +43,9 @@
             [ai.obney.orc.ontology.test-helpers :as th]
             [ai.obney.grain.command-processor-v2.interface :as cp]
             [ai.obney.grain.event-store-v3.interface :as es]
-            [ai.obney.grain.time.interface :as time]))
+            [ai.obney.grain.time.interface :as time]
+            [ai.obney.ontology.embed-djl :as embed-djl]
+            [ai.obney.ontology.index-store :as index-store]))
 
 
 (defn- tree-class-candidate
@@ -408,9 +410,18 @@
           (is (= family-id (:assigned-tree-id classified-ev))))))))
 
 
+(defn- with-family-index
+  "The context with the family index of birth descriptions, embedded by `e`."
+  [ctx e]
+  (assoc ctx :ontology/store-id (random-uuid)
+         :ontology/index-store (index-store/directory-index-store
+                                (.toFile (java.nio.file.Files/createTempDirectory "family-index-" (make-array java.nio.file.attribute.FileAttribute 0))))
+         :ontology/indexes {logic/family-index-id (logic/family-index-definition e)}))
+
 (deftest nearest-families-finds-real-born-families-by-meaning
   (th/with-test-context [base]
-    (let [ctx (assoc base :command-registry (cp/global-command-registry))
+    (with-open [e ^java.lang.AutoCloseable (embed-djl/embedder)]
+    (let [ctx (with-family-index (assoc base :command-registry (cp/global-command-registry)) e)
           recipe-id (random-uuid) marathon-id (random-uuid) shape-id (random-uuid)
           birth (fn [child label description]
                   (dispatch! ctx (assoc (mint-command shape-id child label)
@@ -430,7 +441,7 @@
             (str "both born families are found, nothing else: " (pr-str found)))
         (is (= recipe-id (first ids)) "the recipe family ranks first for a recipe-scaling task")
         (is (not (contains? (set ids) shape-id)) "the ordinary shape class is never shown to the judge")
-        (is (every? #(seq (:description %)) found) "each family carries its own birth description")))))
+        (is (every? #(seq (:description %)) found) "each family carries its own birth description"))))))
 
 (deftest a-same-verdict-stands-only-on-both-axes
   (is (= :same (logic/combine-merge-verdict :same "yes" "yes")))
