@@ -17,7 +17,7 @@ How a model leaf asks for its structured answer: strict mode (a JSON schema the 
 _Avoid_: transport, protocol
 
 **Reply contract**:
-The fields a model must return for one request, with their types and meanings. Every map in a reply contract admits exactly its listed keys, whether or not its schema is marked closed.
+The fields a model must return for one request, with their types and meanings. Every map in a reply contract admits exactly its listed keys, unless its schema is explicitly marked open.
 _Avoid_: output schema, response format
 
 **Input field**:
