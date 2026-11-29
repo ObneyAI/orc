@@ -23,6 +23,11 @@ The schema's implying rules are applied. This fixes custom predicates being invi
 - [ ] Spreading activation reproduces ORC's current domain-family settings (decay 0.6, depth 2) for parity
 - [ ] There are no private-namespace requirements
 
+## Split (decided while preparing the slice)
+- **11a:** neighbours, spreading-activation expand (parity with the earlier concept-field expansion), ancestors and descendants. ORC's classifier, harvest, composition and domain-family reads need these. Tests: `traversal_test`. Handoff: `handoffs/11a-lib-typed-traversal.md`.
+- **11b:** bounded paths and subgraphs. Its handoff is written after 11a lands.
+- Traversal follows the same views reads show. A relationship is followed once from each end: through its view from that end when one exists, otherwise in reverse with its stored predicate. A refinement does not inherit its parent's inverse view.
+
 ## Spec obligations covered
 prose.TypedTraversal (prose IDs fixed when slice 02 tends the lib spec)
 

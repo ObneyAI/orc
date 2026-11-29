@@ -282,4 +282,4 @@ Recorded in `prototypes/P-A-merged-guard.md`. One Grain compare-and-set expresse
 1. **Merged after round 2.** The lib branch runs 295 tests with 0 failures, and lint and the ledger pass. All 6 of my mutants were killed, including direct-only refinements, ignored views, defaulting to both directions, repeated inferred pairs, skipping the transitive check and ignoring subclasses.
 2. **Round 2 removed inferred self-relationships.** A cycle back to the start inferred a→a, which no write can create.
 3. **Selection reads use the connected graph state** (`read-state-for`), not the scoped relationship projection. Bounded reads (slice 13) should revisit the cost for frequent claim reads.
-
+4. **ORC regression after the 09a merge matches the baseline.** The wide failing set is identical, the oracle and goldens pass 246 of 246, slice 25's tests pass, and the refreshed pinned spec checks clean.
