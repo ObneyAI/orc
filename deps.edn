@@ -51,7 +51,6 @@
                               orc/colbert-service           {:local/root "components/colbert-service"}
                               orc/ontology-service          {:local/root "components/ontology-service"}
                               orc/mcp-sheet-builder {:local/root "components/mcp-sheet-builder"}
-                              orc/agent-browser     {:local/root "components/agent-browser"}
                               orc/langfuse          {:local/root "components/langfuse"}
                               orc/file-store        {:local/root "components/file-store"}
                               orc/file-store-local  {:local/root "components/file-store-local"}
@@ -62,7 +61,8 @@
                               orc/predict-rlm-redaction-tools {:local/root "components/predict-rlm-redaction-tools"}
                               orc/predict-rlm-invoice-tools {:local/root "components/predict-rlm-invoice-tools"}}}
 
-           :test {:extra-paths ["components/llm/test"
+           :test {:extra-paths ["components/integrations/test"
+                                "components/llm/test"
                                 "components/orc-service/test"
                                 "components/gepa-service/test"
                                 "components/colbert-service/test"
@@ -74,6 +74,7 @@
                                 "components/predict-rlm-redaction-tools/test"
                                 "components/predict-rlm-invoice-tools/test"]}
 
+           :ci-shard {:extra-paths ["scripts/ci"]}
            :poly {:main-opts ["-m" "polylith.clj.core.poly-cli.core"]
                   :extra-deps {polylith/clj-poly {:mvn/version "0.2.22"}}
                   :jvm-opts ["--add-opens=java.base/java.nio=ALL-UNNAMED"

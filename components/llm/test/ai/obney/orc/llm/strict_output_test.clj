@@ -32,7 +32,7 @@
       (is (= :schema-validation-failed (:failure-kind (ex-data failure))) (pr-str options))
       (is (zero? @calls) (pr-str options)))))
 
-(deftest unsupported-strict-streaming-fails-without-marker-dispatch
+(deftest conflicting-strict-controls-fail-a-streamed-request-before-dispatch
   (llm/register-provider! :strict-stream-preflight
     {:provider :openrouter :model "controlled/model" :output-mode :json-schema
      :config {:api-key "synthetic-not-sent"}})
@@ -40,10 +40,12 @@
         event (with-redefs [http/post (fn [& _]
                                        (swap! calls inc)
                                        (throw (java.io.IOException. "Controlled unexpected dispatch")))]
-                (let [ch (llm/predict-stream-v2 :strict-stream-preflight spec {})
+                (let [ch (llm/predict-stream-v2 :strict-stream-preflight spec {}
+                                                {:extra-body {:stream true}})
                       [event _] (async/alts!! [ch (async/timeout 3000)])]
                   event))]
     (is (= :error (:orc/event event)))
+    (is (= :schema-validation-failed (get-in event [:error :failure-kind])))
     (is (zero? @calls))))
 
 (deftest strict-profile-rejects-unimplemented-provider-adapter

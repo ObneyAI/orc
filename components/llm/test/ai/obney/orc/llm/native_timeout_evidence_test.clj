@@ -35,7 +35,7 @@
       (is (true? (llm/transport-timeout? result))))))
 (deftest native-prose-and-status-remain-unclassified-as-deadline
   (let [result (run-failure (ex-info (str canary " request timed out") {:http-status 504}))]
-    (is (= {:http-status 504} (get-in (ex-data result) [:provider-evidence :transport])))
+    (is (= {:type :litellm/server-error :http-status 504} (get-in (ex-data result) [:provider-evidence :transport])))
     (is (false? (llm/transport-timeout? result)))))
 (deftest explicit-native-non-timeout-category-beats-nested-deadline
   (let [result (run-failure (ex-info canary {:type :litellm/invalid-request}

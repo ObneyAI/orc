@@ -4,8 +4,7 @@
             [clojure.string :as str]))
 
 (def ^:private providers
-  {:agent-browser 'ai.obney.orc.agent-browser.interface
-   :colbert 'ai.obney.orc.colbert.interface
+  {:colbert 'ai.obney.orc.colbert.interface
    :evaluation 'ai.obney.orc.evaluation.interface
    :gepa 'ai.obney.orc.gepa.interface
    :ontology 'ai.obney.orc.ontology.interface
@@ -26,12 +25,16 @@
   nil)
 
 (defn load-provider!
-  "Load an installed ORC interface, including its declarations and bindings."
+  "Load an installed ORC interface, including its declarations and bindings.
+   A package that must not depend on this brick declares its operations as a
+   public `integration-capabilities` map of Vars; it is registered here."
   [provider]
   (when-let [interface (get providers provider)]
     (let [stem (-> (str interface) (str/replace "." "/") (str/replace "-" "_"))]
       (when (some #(io/resource (str stem %)) [".clj" ".cljc" "__init.class"])
         (require interface)
+        (when-let [declared (some-> (find-ns interface) (ns-resolve 'integration-capabilities))]
+          (register-capabilities! provider @declared))
         true))))
 
 (defn capability

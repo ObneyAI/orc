@@ -883,11 +883,21 @@
       (and (integer? http-status) (or (= 408 http-status) (<= 500 http-status 599)))
     (case type
       :litellm/rate-limit (or (nil? http-status) (= 429 http-status))
+      :litellm/streaming-error (= 429 http-status)
       :litellm/timeout (or (nil? http-status) (#{408 504} http-status))
       :litellm/connection-error (nil? http-status)
       (:litellm/server-error :litellm/provider-error)
       (and (integer? http-status) (<= 500 http-status 599))
       false))))
+
+(defn permanent-transport-failure?
+  "True when `outcome` is a transport failure whose transport evidence is not a
+   temporary failure: an invalid request, failed authentication or permission,
+   an unknown model or endpoint, an exhausted quota or a content filter. Another
+   attempt at the same request cannot succeed, so a retry loop ends the call."
+  [{:keys [failure-kind provider-evidence]}]
+  (and (= :transport-failure failure-kind)
+       (not (temporary-transport? (:transport provider-evidence)))))
 
 (defn admission
   "Classify the actual final candidate completion, never error prose."
@@ -933,6 +943,14 @@
        (every? #(or (not (contains? o %)) (number? (get o %)))
                [:temperature :top-p :frequency-penalty :presence-penalty])
        (or (not (contains? o :seed)) (integer? (:seed o)))))
+
+(defn streaming-fields?
+  "True when a caller asked this model call to stream fields or raw text. Such a
+   call uses the same request mode as any other, strict or marker, and streams in
+   either. A function-calling call is not streamed; its caller receives the final
+   answer only."
+  [stream]
+  (boolean (and stream (or (:fields? stream) (:raw? stream)))))
 
 (defn candidate-plan
   "Resolve an ordered request plan. Omitted backup providers always inherit the
@@ -1020,9 +1038,18 @@
                      :error "Model fallback selection could not be persisted"}
                     result)))))))))))
 
+(def browser-tools-removed-message
+  (str "Browser tools were removed from the researcher. Supply a browser as an "
+       "ordinary tool: name it in :mcp-tools, or provide :tool-caller-fn with "
+       ":tool-contracts."))
+
 (defn validate-config!
   "Validate node routing and inherited subcall configuration before building."
   [node]
+  (when (and (= :repl-researcher (or (:node-type node) (:type node)))
+             (seq (:browser-tools node)))
+    (throw (ex-info browser-tools-removed-message
+                    {:node (:name node) :browser-tools (vec (:browser-tools node))})))
   (when (contains? node :model-fallback-policy)
     (throw (ex-info "Composite model fallback is obsolete; configure fallback-models on a model node"
                     {:type :invalid-model-fallback :node (:name node)})))
@@ -1417,7 +1444,8 @@
    declared Malli schema, then reject an invalid successful leaf result before
    its writes become canonical. Provider JSON numbers are canonicalized through
    the schema; numeric strings remain invalid. Non-provider leaves receive only
-   schema-directed key normalization and retain strict JVM value types."
+   schema-directed key normalization and retain strict JVM value types. A
+   provider output is validated against its schema with every map closed."
   ([blackboard result]
    (validate-outputs blackboard result false))
   ([blackboard result provider-output?]
@@ -1425,11 +1453,14 @@
      result
      (let [key-transformer declared-string-key-transformer
            rejected-writes (:outputs result)
+           declared-schema (fn [key]
+                             (when-let [schema (get-in blackboard [key :schema])]
+                               (if provider-output? (llm/close-unmarked-reply-maps schema) schema)))
            normalized (reduce-kv
                        (fn [outputs key value]
                          (assoc outputs key
                                 (if-let [schema (when (durable-value? value)
-                                                  (get-in blackboard [key :schema]))]
+                                                  (declared-schema key))]
                                   (if provider-output?
                                     (llm/decode-provider-value schema value)
                                     (m/decode schema value key-transformer))
@@ -1440,7 +1471,7 @@
                 (some (fn [[key value]]
                         (if-let [unsupported (unsupported-durable-type value)]
                           [key (str "unsupported durable type " unsupported)]
-                          (when-let [schema (get-in blackboard [key :schema])]
+                          (when-let [schema (declared-schema key)]
                             (try
                               (when-not (m/validate schema value)
                                 [key (me/humanize (m/explain schema value))])
@@ -1454,6 +1485,30 @@
                     :outputs {}
                     :rejected-writes (rejection-evidence rejected-writes)))
          (assoc result :outputs normalized))))))
+
+(defn delegate-handback-rejection
+  "DelegateOutputsSatisfyParentContract: check every value a delegated child
+   hands back (`values`, {key value}, copied and resolved-by-reference alike)
+   against the PARENT's declared schema for that key (`blackboard`, {key
+   {:schema s}}). Returns nil when all satisfy their schema, otherwise
+   {:error message-naming-the-key :rejected-writes evidence} in the same shape
+   `validate-outputs` gives a leaf. Strict: the values already crossed the
+   child's own boundary, so no decoding is applied here."
+  [blackboard values]
+  (when-let [[key explanation]
+             (some (fn [[key value]]
+                     (when-let [schema (get-in blackboard [key :schema])]
+                       (try
+                         (when-not (m/validate schema value)
+                           [key (me/humanize (m/explain schema value))])
+                         (catch Exception e
+                           [key {:invalid-schema (.getMessage e)}]))))
+                   values)]
+    {:error (str "Blackboard schema validation failed for "
+                 (pr-str key) ": " explanation
+                 " (value handed back by a delegated child did not satisfy"
+                 " the parent's declared schema)")
+     :rejected-writes (rejection-evidence values)}))
 
 ;; --- Profile ---
 
@@ -2009,9 +2064,7 @@
   "The explicitly declared schema for `side` (:arguments / :result) of `tool`,
    or nil when none is declared."
   [contracts tool side]
-  (let [schema (get-in contracts [tool side])]
-    (when (and (some? schema) (not= :untyped schema))
-      schema)))
+  (get-in contracts [tool side]))
 
 (defn- outcome
   ([kind tool message] (outcome kind tool message nil))
@@ -2106,6 +2159,22 @@
                              " violate the declared contract at "
                              (pr-str (failing-paths schema value)))))))))
 
+(defn validate-contract!
+  "Throw {:orc.tool/outcome :invalid-contract} when a declared side of the
+   stored contract for `tool` is not a valid schema, before the tool runs. A
+   contract saved by an older ORC can still carry `:untyped`; current authoring
+   refuses it. No-op for an undeclared side."
+  [contracts tool]
+  (doseq [side [:arguments :result]
+          :let [schema (declared contracts tool side)]
+          :when (some? schema)]
+    (when-not (try (m/schema schema) true (catch Exception _ false))
+      (throw (outcome :invalid-contract tool
+                      (str "Tool `" tool "` has an invalid " (name side) " contract: "
+                           (if (= :untyped schema)
+                             "`:untyped` is no longer supported; omit the side"
+                             "the declared value is not a valid schema")))))))
+
 (defn validate-arguments!
   "Throw {:orc.tool/outcome :invalid-arguments} unless `args` honour the
    declared argument contract of `tool`. No-op without a declared contract."
@@ -2152,7 +2221,9 @@
     call-tool-fn
     (let [guarded (fn [tool args invoke]
                     (let [typed? (contracted? contracts tool)]
-                      (when typed? (validate-arguments! contracts tool args))
+                      (when typed?
+                        (validate-contract! contracts tool)
+                        (validate-arguments! contracts tool args))
                       (let [result (if wrap-tool-errors?
                                      (try
                                        (invoke)
@@ -2328,7 +2399,7 @@
     tool-caller-fn (assoc :tool-caller-fn tool-caller-fn)
     tool-contracts (assoc :tool-contracts tool-contracts)
     max-iterations (assoc :max-iterations max-iterations)
-    browser-tools (assoc :browser-tools (vec browser-tools))
+    (seq browser-tools) (assoc :browser-tools (vec browser-tools))
     (some? rlm) (assoc :rlm rlm)
     timeout-ms (assoc :timeout-ms timeout-ms)
     options (assoc :options options)))
@@ -2928,48 +2999,25 @@
                      {}
                      (group-by :server ns-tools))})))
 
-(defn- build-browser-tool-bindings
-  "Build SCI bindings for agent-browser tools.
-
-   browser-tools is a vector of tool names to expose.
-   Returns a map of {symbol -> fn}."
-  [browser-tools]
-  (when (seq browser-tools)
-    (try
-      (let [all-tools @(integrations/capability :agent-browser :browser-tools)
-            selected (select-keys all-tools browser-tools)]
-        (reduce-kv
-         (fn [acc name fn]
-           (assoc acc (symbol name) fn))
-         {}
-         selected))
-      (catch Exception e
-        (u/log :ai.obney.orc.orc-service.core.sci-sandbox/browser-tools-not-available :error (.getMessage e))
-        {}))))
-
 ;; ============================================================================
 ;; SCI Context Building
 ;; ============================================================================
 
 (defn build-sci-context
-  "Build a SCI execution context with MCP and browser tools injected.
+  "Build a SCI execution context with MCP tools injected.
 
    The context provides:
    - Safe subset of clojure.core
    - MCP tools as callable functions (via :call-tool-fn)
-   - Browser tools as direct functions (via :browser-tools)
    - Custom bindings for print functions (capture stdout)
 
    Options:
    - :call-tool-fn - Function (tool-name args-map) -> result for MCP calls
    - :mcp-tools - Vector of MCP tool names to inject
-   - :browser-tools - Vector of browser tool names to inject (e.g., [\"open\" \"snapshot\" \"click\"])
    - :stdout-writer - StringWriter to capture stdout (optional)
    - :deny - Additional global symbols to reject during SCI analysis (optional)"
-  [{:keys [call-tool-fn mcp-tools browser-tools stdout-writer deny]}]
+  [{:keys [call-tool-fn mcp-tools stdout-writer deny]}]
   (let [{:keys [flat namespaces]} (build-tool-bindings call-tool-fn mcp-tools)
-
-        browser-bindings (build-browser-tool-bindings browser-tools)
 
         core-publics (ns-publics 'clojure.core)
         safe-core (select-keys core-publics safe-clojure-core)
@@ -3005,14 +3053,14 @@
                           (let [realized (realize-all value)]
                             (str "FINAL_ANSWER: " (pr-str realized))))
 
-        all-bindings (merge flat browser-bindings print-bindings
+        all-bindings (merge flat print-bindings
                             {'FINAL_ANSWER final-answer-fn
                              'realize-all realize-all})]
 
     (sci/init
      {:deny deny
       :namespaces (merge {'clojure.core safe-core-final
-                          'user (merge flat browser-bindings)}
+                          'user flat}
                          namespaces)
       :bindings all-bindings
       :classes {'clojure.lang.PersistentArrayMap clojure.lang.PersistentArrayMap
@@ -3129,14 +3177,13 @@
 ;; ============================================================================
 
 (defn execute-with-mcp
-  "Execute code with MCP and/or browser tools available.
+  "Execute code with MCP tools available.
 
    This is a convenience function that builds context and executes in one step.
 
    Options:
    - :call-tool-fn - Function (tool-name args-map) -> result for MCP tools
    - :mcp-tools - Vector of MCP tool names to inject
-   - :browser-tools - Vector of agent-browser tool names to inject
    - :code - Code string to execute
 
    Returns:
@@ -3144,10 +3191,9 @@
    - :result - Evaluation result
    - :error - Error if any
    - :final-answer - Extracted answer if FINAL_ANSWER found"
-  [{:keys [call-tool-fn mcp-tools browser-tools code]}]
+  [{:keys [call-tool-fn mcp-tools code]}]
   (let [ctx (build-sci-context {:call-tool-fn call-tool-fn
-                                :mcp-tools mcp-tools
-                                :browser-tools browser-tools})
+                                :mcp-tools mcp-tools})
         exec-result (sci-sandbox-execute-code ctx code)
         raw (when (string? (:raw-result exec-result))
               (:raw-result exec-result))
@@ -3612,19 +3658,6 @@
    {:instruction \"foo\" :reads [:a]} -> [:instruction \"foo\" :reads [:a]]"
   [opts]
   (mapcat (fn [[k v]] [k v]) opts))
-
-(def ^:private default-llm-retry
-  "Default retry configuration for LLM nodes.
-   3 attempts with exponential-ish backoff: 1s, 2s, 4s"
-  {:max-attempts 3
-   :backoff-ms [1000 2000 4000]})
-
-(defn- add-default-retry
-  "Add default retry config to opts if not already present."
-  [opts]
-  (if (:retry opts)
-    opts
-    (assoc opts :retry default-llm-retry)))
 
 (defn- transform-node
   "Transform S-expr RLM DSL to canonical ORC DSL.
@@ -4153,6 +4186,19 @@
 (def trace-publication-event-types
   #{:sheet/execution-traced :sheet/execution-trace-refreshed})
 
+(defn trace-value-metadata
+  "Completion events can name the keys they forwarded without recording value profiles."
+  [{:keys [read-keys write-keys missing-write-keys rejected-write-keys
+           input-profile write-profile rejected-write-profile]}]
+  (cond-> {}
+    (seq read-keys) (assoc :read-keys read-keys)
+    (seq write-keys) (assoc :write-keys write-keys)
+    (seq missing-write-keys) (assoc :missing-write-keys missing-write-keys)
+    (seq rejected-write-keys) (assoc :rejected-write-keys rejected-write-keys)
+    (some? input-profile) (assoc :input-profile input-profile)
+    (some? write-profile) (assoc :output-profile write-profile)
+    (some? rejected-write-profile) (assoc :rejected-output-profile rejected-write-profile)))
+
 (defn execution-trace-event
   [event-type {:keys [trace-id sheet-id parent-trace-id correlation-id root-trace-id child-trace-ids
                       version-number started-at completed-at
@@ -4231,7 +4277,7 @@
                    (:model node) (assoc :model (:model node))))
           (= :repl-researcher (:type node))
           (merge (select-keys node [:instruction :reads :writes :model :options :rlm
-                                    :mcp-tools :browser-tools :tool-contracts :tool-caller-fn
+                                    :mcp-tools :tool-contracts :tool-caller-fn
                                     :max-iterations :judges]))
           (= :parallel (:type node))
           (merge {:success-policy (or (:success-policy node) :all)
@@ -4839,7 +4885,6 @@
      :tool-contracts - Map of tool name to {:arguments Malli :result Malli};
        omitted schemas are advertised to Phase 1 as :untyped
      :tool-caller-fn - FQN of a consumer builder (fn [blackboard context] call-tool-fn)
-     :browser-tools - Vector of agent-browser tool names (e.g., [\"open\" \"snapshot\" \"click\"])
      :max-iterations - Max research iterations (default 10)
      :timeout-ms - Optional positive total Phase 1 + cumulative Phase 2 budget in ms
      :rlm - Enable RLM mode with BT primitives (default: false)
@@ -4849,10 +4894,6 @@
        tool's REAL argument keys; declared tools render those keys verbatim
        in the Phase-1 tool advertisement instead of the generic
        {\"arg\" \"value\"} example (undeclared tools keep the generic shape)
-
-   Browser tools are shell-based (no session management) and include:
-     open, snapshot, click, fill, type, press, scroll, wait,
-     get-text, get-url, get-title, back, forward, screenshot
 
    RLM model defaults:
      Node routing config applies to prime calls. :rlm may separately declare
@@ -4886,8 +4927,8 @@
            :reads (vec (or reads []))
            :writes (vec (or writes []))
            :mcp-tools (vec (or mcp-tools []))
-           :browser-tools (vec (or browser-tools []))
            :max-iterations (or max-iterations 10)}
+    (seq browser-tools) (assoc :browser-tools (vec browser-tools))
     (some? rlm) (assoc :rlm rlm)
     (some? timeout-ms) (assoc :timeout-ms timeout-ms)
     judges (assoc :judges (vec judges))
@@ -5286,7 +5327,6 @@
                    (seq (:mcp-tools node)) (assoc :mcp-tools (:mcp-tools node))
                    (:tool-contracts node) (assoc :tool-contracts (:tool-contracts node))
                    (:tool-caller-fn node) (assoc :tool-caller-fn (:tool-caller-fn node))
-                   (seq (:browser-tools node)) (assoc :browser-tools (:browser-tools node))
                    (:model node) (assoc :model (:model node))
                    (:options node) (assoc :options (:options node))
                    (:max-iterations node) (assoc :max-iterations (:max-iterations node))
@@ -5452,7 +5492,6 @@
                 :mcp-tools (:mcp-tools node)
                 :tool-contracts (:tool-contracts node)
                 :tool-caller-fn (:tool-caller-fn node)
-                :browser-tools (:browser-tools node)
                 :max-iterations (:max-iterations node)
                 :timeout-ms (:timeout-ms node)
                 :rlm (:rlm node)
@@ -5914,17 +5953,16 @@
 (defn- serialize-node-trace
   "Serialize a node trace for Transit, converting timestamps."
   [nt]
-  (-> nt
-      (update :started-at instant->str)
-      (update :completed-at instant->str)))
+  (cond-> (update nt :started-at instant->str)
+    (contains? nt :completed-at) (update :completed-at instant->str)))
 
 (defn- serialize-node-trace-summary
   "Serialize a node trace summary (without inputs/outputs) for Transit."
   [nt]
-  (-> nt
-      (dissoc :inputs :outputs)
-      (update :started-at instant->str)
-      (update :completed-at instant->str)))
+  (cond-> (-> nt
+              (dissoc :inputs :outputs)
+              (update :started-at instant->str))
+    (contains? nt :completed-at) (update :completed-at instant->str)))
 
 (defn serialize-trace
   "Serialize a full trace for Transit, converting all timestamps.
@@ -6969,7 +7007,6 @@
       (assoc-in [(:node-id event) :mcp-tools] (:mcp-tools event))
       (assoc-in [(:node-id event) :tool-contracts] (:tool-contracts event))
       (assoc-in [(:node-id event) :tool-caller-fn] (:tool-caller-fn event))
-      (assoc-in [(:node-id event) :browser-tools] (:browser-tools event))
       (assoc-in [(:node-id event) :model] (:model event))
       (assoc-in [(:node-id event) :max-iterations] (:max-iterations event))
       (assoc-in [(:node-id event) :rlm] (:rlm event))
@@ -7270,9 +7307,9 @@
                     :researcher-iterations (vec (or (:researcher-iterations event) []))
                     :researcher-events (vec (or (:researcher-events event) []))
                     :node-traces (mapv (fn [node-trace]
-                                         (-> node-trace
-                                             (update :started-at canonical-string)
-                                             (update :completed-at canonical-string)))
+                                         (cond-> (update node-trace :started-at canonical-string)
+                                           (contains? node-trace :completed-at)
+                                           (update :completed-at canonical-string)))
                                        (:node-traces event))}
              (nil? (:correlation-id event)) (dissoc :correlation-id)
              (:parent-trace-id event) (assoc :parent-trace-id (:parent-trace-id event))
@@ -8950,7 +8987,7 @@
           children (or (:children snapshot-node) [])
           node-record (merge
                        (select-keys snapshot-node [:provider :fallback-models :fallback-policy
-                                                   :model-fallback-policy :rlm :browser-tools
+                                                   :model-fallback-policy :rlm
                                                    :tool-contracts :tool-caller-fn :judges])
                        {:id node-id
                        :type (:type snapshot-node)
@@ -11182,6 +11219,18 @@
     (max 0 (- (timestamp-ms (:event/timestamp completed))
               (timestamp-ms (:event/timestamp started))))))
 
+(defn record-trace-publication-failure!
+  "Record a trace publication that did not land. `publisher` names the
+   publisher (:terminal-assembler or :timeout)."
+  [trace publisher failure]
+  (u/log :ai.obney.orc.orc-service.core.trace/publication-failed
+         :tick-id (:trace-id trace)
+         :publisher publisher
+         :category (when (map? failure) (:cognitect.anomalies/category failure))
+         :message (if (instance? Throwable failure)
+                    (ex-message failure)
+                    (:cognitect.anomalies/message failure))))
+
 (defn trace-node-path [nodes-by-id node-id]
   (loop [current node-id, path (), seen #{}, depth 0]
     (if (or (nil? current) (contains? seen current) (>= depth 100))
@@ -11247,7 +11296,7 @@
   [node provider module options]
   (let [raw (candidate-plan node provider options)
         transient-keys #{:model :orc/explicit-provider? :validate? :with-metadata?
-                         :with-provider-evidence?}
+                         :with-provider-evidence? :streaming? :orc/default-request-mode}
         _ (doseq [candidate raw]
             (when-not (model-call-journal-valid-retained-options?
                        (apply dissoc (:options candidate) transient-keys))
@@ -11261,10 +11310,18 @@
                                  (:model candidate) (assoc :model (:model candidate))
                                  explicit? (assoc :orc/explicit-provider? true))]
                       (llm/preflight-provider! (:provider candidate) module opts)))
+        probes (mapv #(preflight %1 %2 nil) (range) raw)
+        chat-probes (filter #(= :chat (:protocol %)) probes)
+        force-marker? (and (seq chat-probes)
+                           (every? #(= :default (:mode-source %)) chat-probes)
+                           (not (apply = (map :output-mode chat-probes))))
         resolved
         (loop [index 0 remaining raw selected-mode :ai.obney.orc.orc-service.core.ordinary-model-plan/unset result []]
           (if-let [candidate (first remaining)]
-            (let [resolved (preflight index candidate (when-not (= :ai.obney.orc.orc-service.core.ordinary-model-plan/unset selected-mode) selected-mode))
+            (let [resolved (preflight index candidate
+                                      (if force-marker?
+                                        :marker
+                                        (when-not (= :ai.obney.orc.orc-service.core.ordinary-model-plan/unset selected-mode) selected-mode)))
                   chat? (= :chat (:protocol resolved))
                   mode (:output-mode resolved)]
               (when (and chat? (not= :ai.obney.orc.orc-service.core.ordinary-model-plan/unset selected-mode) (not= selected-mode mode))
@@ -13227,12 +13284,10 @@
 
 (defn build-code-generation-module
   "Build ORC LLM module for generating Clojure code."
-  [node blackboard-metadata history mcp-tools browser-tools]
+  [node blackboard-metadata history mcp-tools]
   (let [has-mcp? (seq mcp-tools)
-        has-browser? (seq browser-tools)
         has-namespaced? (some #(str/includes? % "/") mcp-tools)
-        mcp-tool-list (str/join ", " mcp-tools)
-        browser-tool-list (str/join ", " browser-tools)]
+        mcp-tool-list (str/join ", " mcp-tools)]
     {:inputs [{:name :task
                :spec :string
                :description "The research task to complete"}
@@ -13254,20 +13309,6 @@
                         "1. Write valid Clojure code that calls the available tools\n"
                         "2. Use println to log your progress and findings\n"
                         "3. When you have the final answer, output it as: (str \"FINAL_ANSWER: \" your-answer)\n"
-
-                        (when has-browser?
-                          (str "\n## BROWSER TOOLS (agent-browser)\n"
-                               "Available: " browser-tool-list "\n"
-                               "These control a real browser. Key functions:\n"
-                               "- (open \"https://url.com\") - Navigate to URL\n"
-                               "- (snapshot) - Get accessibility tree with @refs (e.g., @e1, @e2)\n"
-                               "- (click \"@e1\") - Click element by ref\n"
-                               "- (fill \"@e2\" \"text\") - Fill form field\n"
-                               "- (press \"Enter\") - Press key\n"
-                               "- (get-text \"@e1\") - Get element text\n"
-                               "- (get-title) - Get page title\n"
-                               "- (wait 2000) - Wait milliseconds\n\n"
-                               "Workflow: open -> snapshot -> interact using @refs -> snapshot to see result\n"))
 
                         (when has-mcp?
                           (str "\n## MCP TOOLS\n"
@@ -14017,7 +14058,9 @@
      retry-config - {:max-attempts n :backoff-ms [100 500 2000]}
      node - (optional) the node map, for retry-attempt observability
 
-   Returns the result of execute-fn, retrying on failure up to max-attempts."
+   Returns the result of execute-fn, retrying on failure up to max-attempts.
+   A permanent transport failure (see `permanent-transport-failure?`) ends the
+   call on its first attempt."
   ([execute-fn retry-config]
    (execute-with-retry execute-fn retry-config nil))
   ([execute-fn retry-config node]
@@ -14026,6 +14069,7 @@
        (let [result (execute-fn)]
          (if (or (contains? #{:success :timeout :blocked} (:status result))
                  (false? (:retryable? result))
+                 (permanent-transport-failure? result)
                  (>= (inc attempt) max-attempts))
            result
            (do

@@ -8,6 +8,8 @@ For each supplied input, shown values remain distinct from the labeled declared 
 
 The candidate resolves common raw and compiled Malli maps, local registry aliases, schema/ref wrappers, containers, nullable/union types, conjunctions and literal/comparison constraints. Recursive declarations use finite references. Unknown custom structures and regex sequences are explicitly not expanded; do not infer arbitrary-Malli support. Named-wrapper JSON key collisions remain rejected. The value codec and optional/null identities are unchanged. Verify loaded source hashes and actual requests before relying on this behavior.
 
+At this revision ORC narrows each input's declared contract to what the supplied value uses before the request is built (`request-input-contract` and `prepare-request-inputs` in `components/llm/src/ai/obney/orc/llm/core.clj`). For an `:or` the model sees only the branches the value validates against, and for a `:multi` only the branches whose dispatch tag occurs in the value; if no branch matches, all branches stay. Children with no supplied value keep their declared shape. So the descriptions of an inactive union branch do not reach the model: put any meaning the model needs in the active branch's own description or in the node instruction, and expect two runs with different branches to show different input descriptions.
+
 Historical evidence follows; its shown-only limitation is not the candidate's behavior.
 
 Verified experiment stack: ORC `9f7c27357b9f9bcf765fbd86baaedf5911261cd8`, SIO `a6013e524f36b0b1e9e49cc270c7e1de8a097c36`. These were local input-field-guide branches, not a claim about every released ORC version. Inspect the actual resolved dependencies and loaded namespace resources before applying this status to an application.

@@ -56,7 +56,11 @@ Read the canonical tick events with the v3 interface:
            {:tenant-id tenant-id :tags #{[:tick trace-id]}}))
 ```
 
-`:sheet/execution-value-written` is the canonical write record. `:sheet/get-trace` is shape only. `:sheet/node-trace-detail` rehydrates values, including file-store references, and disambiguates repeated nodes with `:trace-instance-id` and execution context. Source: `components/orc-service/src/ai/obney/orc/orc_service/core/queries.clj` lines 308–322, 326–370, 484–535, 721–760; `docs/EVENT-STORE-PATTERNS.md` single-write section.
+`:sheet/execution-value-written` is the canonical write record. `:sheet/get-trace` is shape only. `:sheet/node-trace-detail` rehydrates values, including file-store references, and disambiguates repeated nodes with `:trace-instance-id` and execution context. Source: `components/orc-service/src/ai/obney/orc/orc_service/core/queries.clj` (`get-trace`, `get-trace-family`, `get-traces`, `node-trace-detail`) over `core/read_models.clj` (`get-trace`); `docs/EVENT-STORE-PATTERNS.md` single-write section.
+
+### Trace node status while work is unfinished
+
+A node that has a start event but no completion appears in a published trace with `:status :running` and no `:completed-at` key. Earlier revisions reported `:status :unknown` and an explicit `:completed-at nil` for such a node, and the stored trace schema now rejects both. A later completion refreshes the same trace through the normal source-revision path (below). Match on `:running` plus an absent `:completed-at` when asking whether a node was still in flight at the moment the trace was published.
 
 ### Trace source revision
 
@@ -91,7 +95,7 @@ This resolves writes for each node execution, preserving node ID and iteration c
 
 A live verification harness initially used only `value-log-latest-values` on root events and reported missing delegated outputs despite four successful model leaf calls. That readback omitted the child references. Reconcile such evidence through the resolver and the returned root outputs before diagnosing execution. This identifies the measurement error; it does not establish optional file-backend behavior.
 
-Source: pinned ORC public `interface.clj` (`value-log-resolve-writes`) and `core/value_log.clj` (`execution-key`, `latest-values`, `read-tick-events`, `resolve-writes`, `resolve-source`).
+Source: ORC public `interface.clj` (`value-log-resolve-writes`, `value-log-read-tick-events`, `value-log-execution-key`) and the value-log functions: `core/read_models.clj` (`read-tick-events`, `resolve-writes`, `resolve-source`) and `core/logic.clj` (`execution-key`, `latest-values`).
 
 ## Primary execution failure and secondary missing artifacts
 
@@ -103,7 +107,7 @@ Track raw schema compatibility, native/canonical preservation, domain currentnes
 
 Trace the same node and attempt through:
 
-1. `orc_service/core/executor.clj`: `build-module` creates SIO fields; `gather-inputs` serializes complex values; `execute-ai` selects options and node `:model`.
+1. `ai.obney.orc.orc-service.interface/build-module` creates SIO fields; `ai.obney.orc.orc-service.interface/gather-inputs` gathers the node's declared reads; `execute-ai` selects options and node `:model`.
 2. `components/llm/.../core.clj`: `marker-request` or `function-request` creates one user message and optional `submit_response` tool; `predict` calls `router/completion`.
 3. Pinned `litellm/router.clj`: request `:model` overrides the registered default.
 4. Pinned provider adapter, for OpenRouter `litellm/providers/openrouter.clj`: `transform-request-impl` constructs the provider map; `make-request-impl` calls `http/post` with `:body (json/encode transformed-request)`.
@@ -112,7 +116,7 @@ Capture at step 4 when the question is **what was actually sent**. A probe at `r
 
 ## Live stream and telemetry
 
-`orc/subscribe-execution` returns live envelopes. For a bounded run, subscribe before executing and wait for the stream's root terminal closure before explicitly closing; closing immediately after `execute` can truncate delivery. `:seq` gaps reveal some consumer drops, but upstream drops may have no gap. Ephemeral deltas vanish on restart; values over about 16 KB are previews. Rebuild from tenant-scoped durable events. `orc/start-telemetry-exporter!`, `orc/telemetry-exporter-stats`, and `orc/stop-telemetry-exporter!` expose bounded forwarding and its retry/drop statistics. Source: `docs/STREAMING.md` ordering/loss and payload sections; `components/orc-service/src/ai/obney/orc/orc_service/interface.clj` lines 49–50, 177–189.
+`orc/subscribe-execution` returns live envelopes. For a bounded run, subscribe before executing and wait for the stream's root terminal closure before explicitly closing; closing immediately after `execute` can truncate delivery. `:seq` gaps reveal some consumer drops, but upstream drops may have no gap. Ephemeral deltas vanish on restart; values over about 16 KB are previews. Rebuild from tenant-scoped durable events. `orc/start-telemetry-exporter!`, `orc/telemetry-exporter-stats`, and `orc/stop-telemetry-exporter!` expose bounded forwarding and its retry/drop statistics. Source: `docs/STREAMING.md` ordering/loss and payload sections; `components/orc-service/src/ai/obney/orc/orc_service/interface.clj` (`subscribe-execution`, `execute-stream`, `start-telemetry-exporter!`, `telemetry-exporter-stats`, `stop-telemetry-exporter!`).
 
 
 ## Verify safe persisted failures

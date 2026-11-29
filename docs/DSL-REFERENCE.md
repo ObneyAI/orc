@@ -275,8 +275,31 @@ Execute an LLM call with structured input/output.
 - `:instruction` - Prompt sent to the LLM
 - `:reads` - Blackboard keys to include as context
 - `:writes` - Blackboard keys to write results to
-- `:retry` - Optional retry configuration
-- `:options` - Optional provider/executor controls. Use
+- `:retry` - Optional retry configuration. A step retries a temporary transport
+  failure (a rate limit, a timeout, a dropped connection or a server error) within
+  its budget. A permanent refusal (an invalid request, failed authentication or
+  permission, an unknown model or endpoint, an exhausted quota or a content filter)
+  ends the call on its first attempt with the provider's reason. A reply that does
+  not parse or fails its contract is retried either way.
+- `:options` - Optional provider/executor controls. With no request mode
+  named, an OpenRouter node uses strict structured output (a `response_format`
+  JSON schema) when its declared contract compiles, and marker mode otherwise;
+  the mode is chosen before the request and recorded in the node's model
+  profile. `{:output-mode :marker}` (or `{:use-function-calling? false}`)
+  selects marker mode, `{:output-mode :json-schema}` forces strict mode, and a
+  provider registration may set `:output-mode` for all its nodes. A node that
+  streams fields uses the same mode as any other node. A map in the node's
+  reply contract with no `:closed` property is closed by ORC, and so is a map
+  marked `{:closed true}`: an extra key in either is a contract miss. A map
+  marked `{:closed false}` admits extra keys when the reply arrives, while the
+  strict request still lists exactly its declared keys. Values from tools,
+  code leaves and application inputs keep the author's schema. A strict request that the provider
+  refuses fails with a transport failure whose message states the provider's
+  own reason (for example Haiku's limit of sixteen nullable-union parameters)
+  and the remedy: use a model that accepts the reply contract, or set
+  `:output-mode :marker`. The evidence under `:provider-evidence :transport
+  :provider-error` keeps the reason; when the provider gives none, the message
+  names both possible causes. Use
   `{:use-function-calling? true}` to request tool-backed structured output and
   add `:force-tool-choice? true` when the provider must call ORC's generated
   `submit_response` tool. Forced choice is opt-in because provider/schema
@@ -320,8 +343,10 @@ When structured output fails, the node remains `:failure` and its trace carries
 an optional machine-readable `:failure-kind`. Current structured failure kinds
 are `:transport-failure`, `:missing-forced-tool-call`,
 `:tool-call-parsing-failed`, `:schema-validation-failed`,
-`:empty-provider-response`, and `:provider-finish-error` (the provider itself
-finished the response with an error). The accompanying `:provider-evidence` is a
+`:empty-provider-response`, `:provider-finish-error` (the provider itself
+finished the response with an error), and `:reply-truncated` (the reply ended at
+the provider's length limit before any declared field was produced; the message
+names `:max-tokens` and any hidden-reasoning tokens). The accompanying `:provider-evidence` is a
 sanitized allowlist containing available provider/model identity, response ID,
 finish reason, the provider's native finish detail when reported, tool-call presence/name, usage, and `:output-truncated?`. It never
 contains tool arguments or an arbitrary raw provider envelope.
@@ -708,7 +733,7 @@ The system processes incoming sales leads through two parallel tracks:
 
 ### The Complete Workflow
 
-See `development/src/lead_qualification_demo.clj` for the full working implementation.
+The complete workflow follows.
 
 ```clojure
 (def lead-qualification-workflow
@@ -1383,18 +1408,46 @@ Aggregate performance data across executions:
 
 ### Version Management
 
-#### Publishing Versions
-
-Lock in a workflow state for reproducible execution:
+Versioning is exposed as Grain commands and queries, not as `sheet/` functions.
+Run commands with `cp/process-command` and queries with `qp/process-query`; the
+two helpers below add the `:command/id` / `:query/id` and timestamp every
+request needs.
 
 ```clojure
-;; Publish current draft as version 1
-(sheet/publish-version! ctx sheet-id "Initial release")
+(require '[ai.obney.grain.command-processor-v2.interface :as cp]
+         '[ai.obney.grain.query-processor.interface :as qp]
+         '[ai.obney.grain.time.interface :as time])
 
-;; Make changes to draft...
+(defn run-command [ctx command]
+  (cp/process-command
+   (assoc ctx :command (merge {:command/id (random-uuid)
+                               :command/timestamp (time/now)}
+                              command))))
 
-;; Publish as version 2
-(sheet/publish-version! ctx sheet-id "Added error handling")
+(defn run-query [ctx query]
+  (qp/process-query
+   (assoc ctx :query (merge {:query/id (random-uuid)
+                             :query/timestamp (time/now)}
+                            query))))
+```
+
+#### Publishing Versions
+
+Lock in a workflow state for reproducible execution. `:description` is optional;
+the version number is on the `:sheet/version-published` event.
+
+```clojure
+;; Publish the current draft as version 1
+(run-command ctx {:command/name :sheet/publish-version
+                  :sheet-id sheet-id
+                  :description "Initial release"})
+;; => #:command-result{:events [{:event/type :sheet/version-published
+;;                               :version-number 1 :description "Initial release" ...}]}
+
+;; Make changes to the draft, then publish version 2
+(run-command ctx {:command/name :sheet/publish-version
+                  :sheet-id sheet-id
+                  :description "Added error handling"})
 ```
 
 #### Executing Specific Versions
@@ -1406,45 +1459,59 @@ Lock in a workflow state for reproducible execution:
 ;; Execute a specific published version
 (sheet/execute ctx sheet-id inputs :use-version 1)
 
-;; Or use the command directly
-(sheet/execute-version ctx {:sheet-id sheet-id
-                            :version-number 1
-                            :inputs inputs})
+;; Or use the command (:inputs is optional)
+(run-command ctx {:command/name :sheet/execute-version
+                  :sheet-id sheet-id
+                  :version-number 1
+                  :inputs inputs})
+;; => #:command-result{:events [{:event/type :sheet/version-executed ...}]
+;;                     :data {:trace-id ... :status :success :outputs {...}
+;;                            :executed-version 1 ...}}
 ```
 
 #### Comparing Versions
 
+`:sheet/diff-versions` is a query:
+
 ```clojure
-(sheet/diff-versions ctx {:sheet-id sheet-id
-                          :from-version 1
-                          :to-version 2})
-;; => {:node-diff {:added-nodes [...]
-;;                 :removed-nodes [...]
-;;                 :modified-nodes [...]}
-;;     :blackboard-diff {:added [...]
-;;                       :removed [...]
-;;                       :modified [...]}}
+(run-query ctx {:query/name :sheet/diff-versions
+                :sheet-id sheet-id
+                :from-version 1
+                :to-version 2})
+;; => #:query{:result {:from-version 1
+;;                     :to-version 2
+;;                     :node-diff {:added-nodes [...]
+;;                                 :removed-nodes [...]
+;;                                 :modified-nodes [{:id ... :name "..." :path [...]
+;;                                                   :changes [{:field :name :old "..." :new "..."}]}]}
+;;                     :blackboard-diff {:added [...]
+;;                                       :removed [...]
+;;                                       :modified [...]}}}
 ```
 
 ### Batch Execution
 
-Run multiple inputs through the same workflow:
+Run multiple input maps through the same workflow, concurrently. `:inputs` is a
+non-empty vector of input maps; `:version-number` is optional (default: the draft).
 
 ```clojure
-(sheet/batch-execute ctx {:sheet-id sheet-id
-                          :inputs-list [input-1 input-2 input-3 ...]})
-;; => {:results [{:trace-id ... :status :success}
-;;               {:trace-id ... :status :success}
-;;               {:trace-id ... :status :failure}]
-;;     :total-executions 3
-;;     :successful-count 2
-;;     :failed-count 1
-;;     :duration-ms 5430}
+(run-command ctx {:command/name :sheet/batch-execute
+                  :sheet-id sheet-id
+                  :inputs [input-1 input-2 input-3]})
+;; => #:command-result{:events [{:event/type :sheet/batch-executed ...}]
+;;                     :data {:results [{:trace-id ... :status :success ...}
+;;                                      {:trace-id ... :status :success ...}
+;;                                      {:trace-id ... :status :failure ...}]
+;;                            :total-executions 3
+;;                            :successful-count 2
+;;                            :failed-count 1
+;;                            :duration-ms 5430}}
 
-;; With specific version
-(sheet/batch-execute ctx {:sheet-id sheet-id
-                          :version-number 2
-                          :inputs-list inputs})
+;; With a specific version
+(run-command ctx {:command/name :sheet/batch-execute
+                  :sheet-id sheet-id
+                  :version-number 2
+                  :inputs inputs})
 ```
 
 ### Langfuse Integration
@@ -1621,7 +1688,7 @@ Exports a sheet as an EDN structure.
 ;; => new-sheet-id
 ```
 
-Imports an exported sheet, creating a new sheet.
+Imports an exported sheet, creating a new sheet, and returns its id. The exported `:sheet :name` must not already exist: a name conflict throws `ex-info` with `:existing-sheet-id`, so rename (`(assoc-in exported [:sheet :name] "copy")`) when importing into the same tenant.
 
 #### `sheet/export-to-dsl`
 ```clojure
@@ -1841,10 +1908,11 @@ confidence/abstention behavior; missing confidence is never invented. An
 incompatible strict-output adapter is rejected, not silently downgraded.
 
 When backups are configured, the default is one request per candidate. Explicit
-`:options {:max-retries n}` permits bounded retries before moving on. All physical
+`:options {:max-retries n}` permits bounded retries of temporary transport failures
+before moving on; a permanent refusal is not retried. All physical
 requests retain the family budget and absolute deadline. Exhaustion does not
 restart the candidate list through an outer node retry. Nodes without configured
-backups retain their existing retry behavior.
+backups follow the same retry rule.
 
 #### Researcher model roles
 

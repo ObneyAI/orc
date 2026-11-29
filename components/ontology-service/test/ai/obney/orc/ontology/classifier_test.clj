@@ -570,8 +570,7 @@
     (let [node {:instruction "Process the document and extract entities."
                 :reads [:document]
                 :writes [:entities :summary]
-                :mcp-tools ["fetch_url" "summarize"]
-                :browser-tools ["open" "snapshot"]}
+                :mcp-tools ["fetch_url" "summarize"]}
           build-fn #'logic/build-task-signature
           sig (build-fn node)]
       (is (string? sig)
@@ -586,8 +585,8 @@
           "Includes all writes keywords")
       (is (re-find #"fetch_url" sig)
           "Includes mcp-tools names")
-      (is (re-find #"open" sig)
-          "Includes browser-tools names")))
+      (is (re-find #"BROWSER-TOOLS: \(none\)" sig)
+          "Keeps the stable BROWSER-TOOLS line, empty for every node")))
 
   (testing "Builds a signature with minimal nodes (no tools)"
     (let [node {:instruction "Simple task."

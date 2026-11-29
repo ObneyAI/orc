@@ -1,6 +1,5 @@
 {:paths ["src" "resources"]
- :deps {orc/integrations {:local/root "../integrations"}
-        com.brunobonacci/mulog {:mvn/version "0.9.0"}
+ :deps {com.brunobonacci/mulog {:mvn/version "0.9.0"}
         org.clojure/data.json {:mvn/version "2.5.1"}
         ;; Pure-JVM ColBERT signal (ADR 0002): DJL OnnxRuntime engine +
         ;; HuggingFace tokenizers run the encoder checkpoint natively.
@@ -14,4 +13,9 @@
                   ;; test classpath needs grain-test-utils. Declared here so
                   ;; `poly test brick:colbert-service` runs the brick in isolation
                   ;; rather than depending on the umbrella :dev alias.
-                  :extra-deps {orc/grain-test-utils {:local/root "../grain-test-utils"}}}}}
+                  ;; The integrations brick is a TEST-only dependency: the
+                  ;; package itself shares no ORC brick with any other package
+                  ;; (scripts/lint_package_disjointness.bb); the integrations
+                  ;; test registers :colbert by loading it through that brick.
+                  :extra-deps {orc/grain-test-utils {:local/root "../grain-test-utils"}
+                               orc/integrations {:local/root "../integrations"}}}}}

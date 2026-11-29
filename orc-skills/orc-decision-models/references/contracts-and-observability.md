@@ -32,6 +32,8 @@ Confidence floor requires abstain. At this pin the public builder incorrectly re
 
 This node fragment requires described schemas for every referenced key, a runtime catalog including lookup/none, and an injected permitted tool caller. It is not a standalone runtime. Guarding the last branch prevents a failed lookup from becoming successful no-tool handling. If clarification does not satisfy the parent's promised domain action, return a distinct incomplete outcome. Use [tools](../../orc-tools/SKILL.md) for argument/result contracts and effect proof.
 
+A decision call's transport failure is typed the same way as a chat call's: a dropped connection is a connection error, a deadline is a timeout, and an HTTP status carries the same status type (for example 429 rate limit, 503 server error, 400 invalid request). Step retries and model fallback therefore treat decision and chat calls alike: a temporary failure is retried, and a permanent refusal fails on its first attempt.
+
 ## Evidence and accounting
 
 Inspect these boundaries separately:

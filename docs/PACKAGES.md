@@ -6,26 +6,36 @@ you need** to keep your dependency footprint minimal.
 Each package is a `projects/<name>` with its own `deps.edn` that bundles exactly
 the components it needs.
 
-**You pull in ONE package and it bundles every component that capability needs
-(transitively).** You never assemble components by hand. Every package is
-git-dep'd the same way — give it a lib name that matches the package and point
-`:deps/root` at the project:
+There are two ways to depend on ORC. Pick one.
+
+**(a) The engine plus the add-ons you need.** Depend on the engine package
+`projects/orc-service`, then add any set of add-on **components**, each by its
+own coordinate. Every combination resolves, because no add-on component declares
+another ORC component in its `:deps`; the engine you list supplies what they
+need at run time (see [Add-on components](#add-on-components)).
+
+**(b) One bundle.** Depend on a single package that already includes the engine
+and what it adds (`projects/orc-evaluation`, `projects/orc-gepa`,
+`projects/orc-ontology`, `projects/orc-mcp-sheet-builder`, `projects/orc-colbert`),
+or on `projects/orc` for everything. A bundle may be combined with add-on
+components. Two bundles may not be combined, because both include the engine and
+tools.deps then resolves one brick under two library names (`No known ancestor
+relationship between local versions`).
+
+Every coordinate is git-dep'd the same way: a lib name, the repo, a pinned SHA,
+and `:deps/root`:
 
 ```clojure
-;; in your project's deps.edn — pick the ONE package you need (table below)
+;; (b) one bundle
 obneyai/orc-evaluation                  ;; lib name = the package name
 {:git/url "https://github.com/ObneyAI/orc.git"
  :git/sha "..."                         ;; pin to a reviewed commit
  :deps/root "projects/orc-evaluation"}  ;; <- the project that bundles it
 ```
 
-> **Naming matters if you combine packages.** The lib name (the map key) is what
-> Clojure's tools.deps uses to identify the dependency. Name each one after its
-> package (`obneyai/orc-evaluation`, `obneyai/orc-ontology`, …) — not all
-> `obneyai/orc` — so you can pull **more than one** in the same `deps.edn`
-> without the keys colliding. The only time you combine packages today is
-> ColBERT (see [orc-colbert](#orc-colbert)); every other capability lives in a
-> single package.
+> **Naming matters.** The lib name (the map key) is what tools.deps uses to
+> identify the dependency. Give each coordinate a distinct name after what it
+> is (`obneyai/orc-service`, `obneyai/orc-ontology-service`, …).
 
 ## Package summary
 
@@ -41,9 +51,9 @@ obneyai/orc-evaluation                  ;; lib name = the package name
 
 > The bold name is both the **lib name** to use in your `deps.edn` (e.g.
 > `obneyai/orc-evaluation`) and the **`:deps/root`** to point at (e.g.
-> `projects/orc-evaluation`). Every non-leaf package bundles the engine
-> (`orc-service` + its `langfuse` tracing layer) transitively — you never pull
-> `orc-service` separately unless you want *only* the engine.
+> `projects/orc-evaluation`). Every bundle except `orc-colbert` includes the engine
+> (`orc-service` + its `langfuse` tracing layer) transitively; list
+> `orc-service` yourself only for way (a), the engine plus add-on components.
 
 ## orc-service
 
@@ -57,9 +67,10 @@ and Nippy value encoding. No model loading.
 
 Canonical values remain inline by default. The engine includes the generic
 file-store protocol used by `:orc/value-storage {:type :file-store}`, but this
-lean package does not bundle a concrete local or S3 backend. Include the
-corresponding component in a source/workspace deployment, or use the umbrella
-package, which bundles both. See [Value Storage](VALUE-STORAGE.md).
+lean package does not bundle a concrete local or S3 backend. Add the
+`components/file-store-local` or `components/file-store-s3` add-on (see
+[Add-on components](#add-on-components)), or use the umbrella package, which
+bundles both. See [Value Storage](VALUE-STORAGE.md).
 
 ```clojure
 obneyai/orc-service {:git/url "https://github.com/ObneyAI/orc.git"
@@ -126,7 +137,7 @@ obneyai/orc-ontology {:git/url "https://github.com/ObneyAI/orc.git"
 ## orc-colbert
 
 The pure-JVM ColBERT signal — the optional Layer-5 late-interaction upgrade. A
-leaf package. Add it **alongside** `orc-ontology` to light up the third signal
+leaf package. Add it **alongside** `orc-ontology` (or the ontology add-on) to light up the third signal
 in `hybrid-search`. It pulls DJL (api + HuggingFace tokenizers + OnnxRuntime
 engine, all 0.31.1) and downloads the `answerai-colbert-small-v1` encoder
 checkpoint (~133 MB) into a local cache on first use — no Python, no setup
@@ -168,14 +179,46 @@ obneyai/orc {:git/url "https://github.com/ObneyAI/orc.git"
              :git/sha "..." :deps/root "projects/orc"}
 ```
 
+## Add-on components
+
+Add-on components sit next to the engine package. Each is a component folder
+that carries no ORC dependency of its own, so any subset resolves with
+`projects/orc-service`. The same `:git/url` and `:git/sha` apply to every entry.
+
+```clojure
+obneyai/orc-service
+{:git/url "https://github.com/ObneyAI/orc.git" :git/sha "..."
+ :deps/root "projects/orc-service"}
+;; add any of these
+obneyai/orc-ontology-service
+{:git/url "https://github.com/ObneyAI/orc.git" :git/sha "..."
+ :deps/root "components/ontology-service"}
+obneyai/orc-colbert-service
+{:git/url "https://github.com/ObneyAI/orc.git" :git/sha "..."
+ :deps/root "components/colbert-service"}
+```
+
+| Add-on | Lib name | `:deps/root` | Needs at run time |
+|--------|----------|--------------|-------------------|
+| Ontology | `obneyai/orc-ontology-service` | `components/ontology-service` | the engine |
+| Evaluation | `obneyai/orc-evaluation-service` | `components/evaluation-service` | the engine |
+| GEPA | `obneyai/orc-gepa-service` | `components/gepa-service` | the engine **and the evaluation add-on** (it requires the evaluation interface) |
+| MCP sheet builder | `obneyai/orc-mcp-sheet-builder` | `components/mcp-sheet-builder` | the engine |
+| ColBERT | `obneyai/orc-colbert-service` | `components/colbert-service` | nothing (the ontology add-on calls it when present) |
+| Local file store | `obneyai/orc-file-store-local` | `components/file-store-local` | the engine |
+| S3 file store | `obneyai/orc-file-store-s3` | `components/file-store-s3` | the engine |
+
 ## How the packages compose
 
 The engine package supplies `orc-service` and its runtime dependencies. The
-evaluation, GEPA, ontology and MCP sheet-builder packages include that same
-engine. ColBERT can be installed independently or added to ontology for hybrid
-retrieval. Combine evaluation, ontology and ColBERT with the engine for the full
-self-improving loop. The umbrella package includes them together. [Package
-manifests](../projects)
+evaluation, GEPA, ontology and MCP sheet-builder bundles include that same
+engine, so they are not combined with each other or with `projects/orc-service`:
+choose the one that includes what you need, or `projects/orc`. ColBERT shares no
+ORC code with any other package, so `projects/orc-colbert` combines with the
+engine package, with one bundle, or with the engine plus add-on components (list
+either `projects/orc-colbert` or `components/colbert-service`, not both). Add-on
+components combine with the engine package or with one bundle. For the full self-improving loop use the umbrella package, which
+includes everything. [Package manifests](../projects)
 
 See [COMPONENT-MAP.md](COMPONENT-MAP.md) for the full opt-in layer table and the
 component dependency graph.

@@ -1,8 +1,14 @@
 {:paths ["src" "resources"]
+ ;; ADD-ON COMPONENT: no :local/root in :deps. An application lists the engine
+ ;; package (projects/orc-service) plus any add-on components, and tools.deps
+ ;; checks each Git coordinate out under its own lib name, so a link to another
+ ;; ORC brick here would resolve that brick twice
+ ;; (scripts/lint_package_disjointness.bb). At run time the engine supplies the
+ ;; bricks this component calls; the :test alias lists them for brick tests.
  :deps {clj-http/clj-http {:mvn/version "3.12.3"}
         cheshire/cheshire {:mvn/version "5.13.0"}
-        orc/llm {:local/root "../llm"}
-        orc/orc-service {:local/root "../orc-service"}
         org.babashka/sci {:mvn/version "0.8.43"}}
  :aliases {:test {:extra-paths ["test"]
-                  :extra-deps {}}}}
+                  ;; Engine bricks the builder calls at run time.
+                  :extra-deps {orc/llm {:local/root "../llm"}
+                               orc/orc-service {:local/root "../orc-service"}}}}}

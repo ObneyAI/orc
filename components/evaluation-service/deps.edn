@@ -1,8 +1,17 @@
 {:paths ["src" "resources"]
- :deps {orc/integrations {:local/root "../integrations"}
-        cheshire/cheshire {:mvn/version "5.13.0"}
-        orc/llm {:local/root "../llm"}
-        ;; ORC service for evaluation workflow sheets
-        orc/orc-service {:local/root "../orc-service"}}
+ ;; ADD-ON COMPONENT: no :local/root in :deps. An application lists the engine
+ ;; package (projects/orc-service) plus any add-on components, and tools.deps
+ ;; checks each Git coordinate out under its own lib name, so a link to another
+ ;; ORC brick here would resolve that brick twice
+ ;; (scripts/lint_package_disjointness.bb). At run time the engine supplies the
+ ;; bricks this component calls; the :test alias lists them for brick tests.
+ :deps {cheshire/cheshire {:mvn/version "5.13.0"}}
  :aliases {:test {:extra-paths ["test"]
-                  :extra-deps {orc/ontology-service {:local/root "../ontology-service"}}}}}
+                  ;; Engine bricks evaluation calls at run time (the
+                  ;; integrations registry, the LLM layer, and the orc-service
+                  ;; interface for evaluation workflow sheets), plus ontology
+                  ;; for the cross-component tests.
+                  :extra-deps {orc/integrations {:local/root "../integrations"}
+                               orc/llm {:local/root "../llm"}
+                               orc/orc-service {:local/root "../orc-service"}
+                               orc/ontology-service {:local/root "../ontology-service"}}}}}

@@ -32,6 +32,13 @@
 (def malli-definition
   [:fn {:error/message "expected a Malli schema"} logic/valid-malli-schema?])
 
+(def blackboard-schema-proposal
+  "A declaration command can also receive an incomplete Malli form so its
+   handler can reject it with the offending blackboard key and field path."
+  [:or malli-definition
+   [:and [:or :keyword [:vector logic/durable-value]]
+    [:fn #(pos? (count (logic/violations %)))]]])
+
 (def exported-node
   [:schema {:registry {::exported-node
                        [:map [:id :uuid] [:name :string] [:type node-type]
@@ -47,12 +54,17 @@
    [:word-count {:optional true} [:int {:min 0}]]
    [:line-count {:optional true} [:int {:min 0}]]])
 
+(def timeout-attempts
+  "In-memory attempt states of the nodes a timeout cut off, recorded with the
+   terminal fact so every trace publisher reports the same attempt evidence."
+  [:and [:vector [:map [:node-id :uuid] [:exec-context :map]]] logic/durable-value])
+
 (def stored-node-trace
   "Early execution traces identified nodes before per-instance trace IDs existed."
   [:or ::node-trace
    [:and logic/durable-value
     [:map [:node-id :uuid] [:node-type node-type]
-     [:status [:enum :success :failure :running :partial :timeout :blocked]]
+     [:status [:enum :success :failure :running :partial :timeout :blocked :cancelled]]
      [:started-at trace-timestamp] [:completed-at {:optional true} trace-timestamp]]
     [:fn #(not (contains? % :trace-instance-id))]]])
 
@@ -187,11 +199,22 @@
 (def structured-failure-kind
   [:enum :transport-failure :missing-forced-tool-call
    :tool-call-parsing-failed :schema-validation-failed
-   :empty-provider-response :provider-finish-error
+   :empty-provider-response :provider-finish-error :reply-truncated
    :provider-not-configured
    :budget-history-unavailable
    :model-plan-incompatible
    :undecided])
+
+(def provider-error-reason
+  "The provider's stated reason for refusing a request: a non-empty map of
+   capped strings, never a payload, header, credential or raw body."
+  [:and
+   [:map {:closed true}
+    [:message {:optional true} [:string {:max 500}]]
+    [:failed-routing-step {:optional true} [:string {:max 500}]]
+    [:provider-name {:optional true} [:string {:max 500}]]
+    [:upstream-message {:optional true} [:string {:max 500}]]]
+   [:fn seq]])
 
 (def provider-transport-evidence
   [:and
@@ -205,7 +228,8 @@
       :litellm/server-error :litellm/provider-error
       :litellm/invalid-response :litellm/streaming-error :litellm/content-filter
       :litellm/internal-error :litellm/resource-exhausted]]
-    [:http-status {:optional true} [:int {:min 100 :max 599}]]]
+    [:http-status {:optional true} [:int {:min 100 :max 599}]]
+    [:provider-error {:optional true} provider-error-reason]]
    [:fn seq]])
 
 (def provider-failure-evidence
@@ -620,7 +644,7 @@
     [:path [:vector :string]]
     [:child-index {:optional true} :int]
     [:exec-context {:optional true} :map]
-    [:status [:enum :success :failure :running :partial :timeout :blocked]]
+    [:status [:enum :success :failure :running :partial :timeout :blocked :cancelled]]
     [:started-at trace-timestamp]
     [:completed-at {:optional true} trace-timestamp]
     [:duration-ms {:optional true} :int]
@@ -654,7 +678,7 @@
     [:started-at trace-timestamp]
     [:completed-at trace-timestamp]
     [:duration-ms :int]
-    [:status [:enum :success :failure :timeout :partial :blocked]]
+    [:status [:enum :success :failure :timeout :partial :blocked :cancelled]]
     [:configured-max-ticks {:optional true} [:and :int [:> 0]]]
     [:consumed-ticks {:optional true} :int]
     [:terminal-reason {:optional true} :keyword]
@@ -872,13 +896,13 @@
    [:map
     [:sheet-id :uuid]
     [:key :keyword]
-    [:schema malli-definition]]
+    [:schema blackboard-schema-proposal]]
 
    :sheet/update-key-schema
    [:map
     [:sheet-id :uuid]
     [:key :keyword]
-    [:schema malli-definition]]
+    [:schema blackboard-schema-proposal]]
 
    :sheet/set-key-value
    [:map
@@ -947,7 +971,8 @@
    [:map
     [:sheet-id :uuid]
     [:tick-id :uuid]
-    [:reason {:optional true} [:maybe :string]]]
+    [:reason {:optional true} [:maybe :string]]
+    [:cause {:optional true} [:enum :timeout]]]
 
    :sheet/resume-node-execution
    [:map
@@ -1190,7 +1215,8 @@
     [:sheet-id :uuid]
     [:tick-id :uuid]
     [:correlation-id {:optional true} :uuid]
-    [:root-status :keyword]]
+    [:root-status :keyword]
+    [:timeout-attempts {:optional true} timeout-attempts]]
 
    :sheet/store-execution-trace
    [:map
@@ -1623,7 +1649,7 @@
              [:map
               [:node-id :uuid]
               [:trace-instance-id :uuid]
-              [:status [:enum :success :failure :running :partial :timeout :blocked]]
+              [:status [:enum :success :failure :running :partial :timeout :blocked :cancelled]]
               [:node-type [:enum :condition :sequence :fallback]]]]]]
 
    :sheet/model-fallback-transition-recorded
@@ -1741,7 +1767,8 @@
     [:root-status [:enum :success :failure :running :tree-generated :partial :timeout :blocked]]
     [:output-keys {:optional true} [:vector :keyword]]
     [:block-payload {:optional true} logic/durable-value]
-    [:error {:optional true} :string]]
+    [:error {:optional true} :string]
+    [:timeout-attempts {:optional true} timeout-attempts]]
 
    :sheet/execution-value-written
    [:map
@@ -1794,7 +1821,9 @@
    [:map
     [:sheet-id :uuid]
     [:tick-id :uuid]
-    [:reason {:optional true} [:maybe :string]]]
+    [:reason {:optional true} [:maybe :string]]
+    [:cause {:optional true} [:enum :timeout]]
+    [:cut-off-attempts {:optional true} timeout-attempts]]
 
    :sheet/sequence-progress-updated
    [:map
@@ -1866,7 +1895,7 @@
     [:started-at trace-timestamp]
     [:completed-at trace-timestamp]
     [:duration-ms :int]
-    [:status [:enum :success :failure :timeout :partial :blocked]]
+    [:status [:enum :success :failure :timeout :partial :blocked :cancelled]]
     [:configured-max-ticks {:optional true} [:and :int [:> 0]]]
     [:consumed-ticks {:optional true} :int]
     [:terminal-reason {:optional true} :keyword]
@@ -1890,7 +1919,7 @@
     [:started-at trace-timestamp]
     [:completed-at trace-timestamp]
     [:duration-ms :int]
-    [:status [:enum :success :failure :timeout :partial :blocked]]
+    [:status [:enum :success :failure :timeout :partial :blocked :cancelled]]
     [:configured-max-ticks {:optional true} [:and :int [:> 0]]]
     [:consumed-ticks {:optional true} :int]
     [:terminal-reason {:optional true} :keyword]
@@ -2200,7 +2229,7 @@
     [:parent-trace-id {:optional true} :uuid]
     [:root-trace-id :uuid]
     [:child-trace-ids [:vector :uuid]]
-    [:status [:enum :success :failure :timeout :partial :blocked]]
+    [:status [:enum :success :failure :timeout :partial :blocked :cancelled]]
     [:started-at trace-timestamp]
     [:duration-ms :int]
     [:node-count :int]]
@@ -2229,7 +2258,7 @@
    [:map
     [:sheet-id :uuid]
     [:version-number {:optional true} :int]
-    [:status {:optional true} [:enum :success :failure :timeout :partial :blocked]]
+    [:status {:optional true} [:enum :success :failure :timeout :partial :blocked :cancelled]]
     [:node-id {:optional true} :uuid]
     [:since {:optional true} trace-timestamp]
     [:limit {:optional true} :int]]
@@ -2243,7 +2272,7 @@
    :sheet/runs-screen
    [:map
     [:trace-id {:optional true} :uuid]
-    [:status {:optional true} [:enum :success :failure :timeout :partial :blocked]]
+    [:status {:optional true} [:enum :success :failure :timeout :partial :blocked :cancelled]]
     [:limit {:optional true} :int]]
 
    :sheet/runs-screen-result
