@@ -49,3 +49,16 @@ These are the Core disciplines from the global CLAUDE.md, copied verbatim:
 **Behaviour preservation.** Behaviour stays identical except for the decided changes listed in `BEHAVIOR-PRESERVATION.md`. Any other observed change is a defect.
 
 **Generality (lib slices).** Tests use a non-ORC domain fixture. No ORC vocabulary or assumption enters the lib (P2).
+
+## Split
+- **29a: guards merge through the library's helper.**
+  - ORC's `compose-researcher-classification-cas` and `cas-filter-events` are deleted.
+  - The classification commit merges through an `:ontology :merge-guards` capability, because orc-service does not depend on the library.
+  - Decisions are identical to the former composer, checked on generated guard and event sets.
+- **29b: mints write the learning ontology, in one batch per classification commit.**
+  - A domain-family mint makes the family's target a `DomainFamily` with a hierarchy link to its parent tree class, creating the parent target when absent.
+  - A behaviour mint makes the behaviour a `BehavioralSubtree` that `composesInto` its parent behaviour.
+  - A classification commit's learning writes from all its effects are prepared once, so a mint and its birth claims land in one append under one merged guard.
+  - Replay (`learning-replay!`) derives the same classes and links from the logs.
+  - The managed-graph writes stay until the read path moves (slice 30) and the cutover (slice 33).
+
