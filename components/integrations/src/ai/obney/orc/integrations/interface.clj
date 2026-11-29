@@ -4,8 +4,7 @@
             [clojure.string :as str]))
 
 (def ^:private providers
-  {:agent-browser 'ai.obney.orc.agent-browser.interface
-   :colbert 'ai.obney.orc.colbert.interface
+  {:colbert 'ai.obney.orc.colbert.interface
    :evaluation 'ai.obney.orc.evaluation.interface
    :gepa 'ai.obney.orc.gepa.interface
    :ontology 'ai.obney.orc.ontology.interface

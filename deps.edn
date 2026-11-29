@@ -47,7 +47,6 @@
                               orc/colbert-service           {:local/root "components/colbert-service"}
                               orc/ontology-service          {:local/root "components/ontology-service"}
                               orc/mcp-sheet-builder {:local/root "components/mcp-sheet-builder"}
-                              orc/agent-browser     {:local/root "components/agent-browser"}
                               orc/langfuse          {:local/root "components/langfuse"}
                               orc/file-store        {:local/root "components/file-store"}
                               orc/file-store-local  {:local/root "components/file-store-local"}
