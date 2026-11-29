@@ -417,6 +417,13 @@ contract LearningOntology {
         -- granularity, so one identifier recorded at two granularities is two
         -- targets.
 
+    @invariant LearningWritesStayInTheirOntology
+        -- The learning ontology holds every learning target and relationship,
+        -- so a learning write changes only the learning ontology and never
+        -- conflicts with a concurrent write to another ontology of the tenant.
+        -- The schema is declared together with the ontology in one commit, and
+        -- declaring it again changes nothing.
+
     @invariant BehaviorsAreEntities
         -- A behavior is its own target, never a feature of a shape. It composes
         -- into any number of tree classes, and a tree class may be composed by
