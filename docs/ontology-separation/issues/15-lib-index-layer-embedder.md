@@ -22,6 +22,18 @@ Search catches up before reading by default (`latest`, or `available`).
 - [ ] E15 (lib part): a just-written concept is searchable immediately
 - [ ] Index lifecycle never touches revisions or guards
 
+## Split (decided while preparing the slice)
+- **15a (additive):**
+  - the Embedder protocol, with a fake for tests
+  - index definitions, which fields of which classes, as host configuration
+  - the directory-backed index store with checkpointed catch-up, following prototype P-B (per-key in-process and file lock, snapshot and checkpoint in one file, atomic generation pointer, stable `:ontology/store-id` required)
+  - the search embedding signal reading the caught-up index, `latest` by default or `available`
+  - an explicit catch-up call for hosts
+  - The existing `:embed-query` path keeps working until 15b.
+- **15b (breaking, coordinated):** `:embedding` and `:embedding-model` leave concepts, legacy events are stripped on apply (projection generation raised), and import resolution embeds through the index.
+  - ORC writes embeddings onto concepts today (`embed-stored-concept!`), and only slice 23 removes that.
+  - So 15b merges in the same step as ORC's removal of its embedding writes. ORC builds against the lib checkout, and an earlier merge would break it.
+
 ## Spec obligations covered
 prose.DerivedIndexes, prose.CheckpointedCatchUp (prose IDs fixed when slice 02 tends the lib spec)
 
