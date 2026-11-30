@@ -211,8 +211,8 @@ Provide the new instructions within ``` blocks.")
   "Run one built-in judge workflow on the evidence and extract its score and
    feedback. A judge that does not produce a grade is an evaluation failure,
    never a fabricated zero."
-  [context dim weight evidence]
-  (let [outcome (evaluation/run-judge context {:type dim} evidence)]
+  [context dim weight model evidence]
+  (let [outcome (evaluation/run-judge context (cond-> {:type dim} model (assoc :model model)) evidence)]
     (if (= :scored (:status outcome))
       {:dim dim
        :weight weight
@@ -278,10 +278,13 @@ Provide the new instructions within ``` blocks.")
     :else (str output)))
 
 (defn- judge-evidence
-  "The evidence a judge workflow grades: the example's inputs, the producer's
+  "The evidence a judge workflow grades: the example's values for the target's
+   input keys (the whole example when the keys are not known), the producer's
    response, and the STABLE grading task (NOT the candidate instruction)."
-  [input output task]
-  {:inputs (if (map? input) (dissoc input "answer" "expected" "label") input)
+  [input output task input-keys]
+  {:inputs (if (and (map? input) (seq input-keys))
+             (select-keys input (map name input-keys))
+             input)
    :outputs {:response (str (extract-response input output))}
    :instruction (or task default-judge-task)})
 
@@ -293,34 +296,51 @@ Provide the new instructions within ``` blocks.")
    :reasoning 0.20
    :completeness 0.25})
 
+(defn- structured-judges? [judges]
+  (and (map? judges) (some #(contains? judges %) [:weights :task :model :input-keys])))
+
+(defn- judge-weights-of [judges]
+  (let [raw (cond
+              (structured-judges? judges) (:weights judges)
+              (map? judges) judges
+              (or (set? judges) (sequential? judges)) (select-keys default-judge-weights judges)
+              :else default-judge-weights)]
+    (if (seq raw) raw default-judge-weights)))
+
+(defn judges-config-error
+  "Why a :judges value cannot configure the built-in judges, or nil: an unknown
+   dimension, a weight that is not a non-negative number, weights that sum to
+   zero, or a model that is not a non-blank string."
+  [judges]
+  (let [weights (judge-weights-of judges)
+        unknown (remove evaluation/judge-types (keys weights))
+        model (when (structured-judges? judges) (:model judges))]
+    (cond
+      (seq unknown) (str "Unknown judge dimension " (pr-str (vec unknown))
+                         "; the built-in judges are " (pr-str (vec (sort evaluation/judge-types))))
+      (not (every? #(and (number? %) (not (neg? %))) (vals weights)))
+      "Judge weights must be non-negative numbers"
+      (not (pos? (reduce + 0.0 (vals weights)))) "Judge weights must have a positive sum"
+      (and (some? model) (or (not (string? model)) (str/blank? model)))
+      "The judges' model must be a non-blank string")))
+
 (defn normalize-judge-config
-  "Normalize the :judges value into {:weights {dim -> w} :task string}.
+  "Normalize the :judges value into {:weights {dim -> w} :task string}, with
+   :model (the model every built-in judge runs on) and :input-keys when given.
 
    Accepts:
    - a weight map {:grounding 0.3 ..}                  (task defaults)
    - a set / seq of dims #{:grounding :reasoning}      (default weights for those)
-   - {:weights {..} :task \"...\"}                       (explicit, with grading task)
+   - {:weights {..} :task \"...\" :model \"...\"}        (explicit, with grading task and model)
    - true / nil                                        (all default)"
   [judges]
-  (let [explicit-task (when (and (map? judges) (contains? judges :task)) (:task judges))
-        raw-weights (cond
-                      (and (map? judges) (contains? judges :weights)) (:weights judges)
-                      (map? judges) judges
-                      (or (set? judges) (sequential? judges))
-                      (select-keys default-judge-weights judges)
-                      :else default-judge-weights)
-        weights (if (seq raw-weights) raw-weights default-judge-weights)
-        unknown (remove evaluation/judge-types (keys weights))]
-    (when (seq unknown)
-      (throw (ex-info (str "Unknown judge dimension " (pr-str (vec unknown))
-                           "; the built-in judges are " (pr-str (vec (sort evaluation/judge-types))))
-                      {:reason :invalid-judges-config :unknown (vec unknown)})))
-    (when-not (and (every? #(and (number? %) (not (neg? %))) (vals weights))
-                   (pos? (reduce + 0.0 (vals weights))))
-      (throw (ex-info "Judge weights must be non-negative numbers with a positive sum"
-                      {:reason :invalid-judges-config :weights weights})))
-    {:weights weights
-     :task (or explicit-task default-judge-task)}))
+  (when-let [message (judges-config-error judges)]
+    (throw (ex-info message {:reason :invalid-judges-config})))
+  (let [structured (when (structured-judges? judges) judges)]
+    (cond-> {:weights (judge-weights-of judges)
+             :task (or (:task structured) default-judge-task)}
+      (some? (:model structured)) (assoc :model (:model structured))
+      (seq (:input-keys structured)) (assoc :input-keys (vec (:input-keys structured))))))
 
 (defn make-judge-metric
   "Create a GEPA metric that grades with the built-in judge workflows.
@@ -336,18 +356,18 @@ Provide the new instructions within ``` blocks.")
    as :metric-fn and the optimization supplies the context its judge workflows
    run in."
   ([judges]
-   (let [{:keys [weights task]} (normalize-judge-config judges)]
+   (let [{:keys [weights task model]} (normalize-judge-config judges)]
      (with-meta (fn [_input _output]
                   (throw (ex-info "A judge metric made without a context grades only inside an optimization; pass a context to make-judge-metric to call it directly"
                                   {:reason :judge-metric-needs-context})))
-       {:ai.obney.orc.gepa.core.metrics/descriptor {:kind :judges :configuration {:weights weights :task task}}})))
+       {:ai.obney.orc.gepa.core.metrics/descriptor {:kind :judges :configuration (cond-> {:weights weights :task task} model (assoc :model model))}})))
   ([context judges]
-   (let [{:keys [weights task]} (normalize-judge-config judges)]
+   (let [{:keys [weights task model input-keys]} (normalize-judge-config judges)]
      (with-meta (fn judge-metric
        [input output]
-       (let [evidence (judge-evidence input output task)
+       (let [evidence (judge-evidence input output task input-keys)
              futs (mapv (fn [[dim weight]]
-                          [dim (future (run-judge-dimension context dim weight evidence))])
+                          [dim (future (run-judge-dimension context dim weight model evidence))])
                         weights)]
          (try
            (let [dimension-results (mapv (fn [[_dim fut]] @fut) futs)]
@@ -358,7 +378,7 @@ Provide the new instructions within ``` blocks.")
            (finally
              (doseq [[_dim fut] futs]
                (when-not (realized? fut) (future-cancel fut)))))))
-       {:ai.obney.orc.gepa.core.metrics/descriptor {:kind :judges :configuration {:weights weights :task task}}}))))
+       {:ai.obney.orc.gepa.core.metrics/descriptor {:kind :judges :configuration (cond-> {:weights weights :task task} model (assoc :model model) (seq input-keys) (assoc :input-keys input-keys))}}))))
 
 (def default-max-attempts 3)
 
@@ -3506,7 +3526,7 @@ Provide the new instructions within ``` blocks.")
 
 (defn- step-fn [step-name]
   (str "ai.obney.orc.gepa.core."
-       (if (contains? #{"mark-proposed" "mark-skipped" "judge-rubric" "judge-score"} step-name)
+       (if (contains? #{"mark-proposed" "mark-skipped" "judge-rubric" "judge-score" "judge-inputs"} step-name)
          "logic/"
          "todo-processors/tree-")
        step-name))
@@ -3540,6 +3560,12 @@ Provide the new instructions within ``` blocks.")
 (defn- judge-dimension-of [node suffix]
   (let [node-name (:name node)]
     (keyword (subs node-name 0 (- (count node-name) (count suffix))))))
+
+(defn judge-inputs
+  "Code step: the target's input values, exactly its input keys, as the judges'
+   evidence of what the producer read."
+  [{:keys [inputs node]}]
+  {:host-inputs (evaluation/host-value (select-keys inputs (:reads node)))})
 
 (defn judge-rubric
   "Code step: write the default rubric of the judge this step belongs to."
@@ -3607,14 +3633,18 @@ Provide the new instructions within ``` blocks.")
                         :instructions-from :gepa-candidate-instructions)
         (if judges
           (concat
-            [(sheet/code "judge-evidence" :fn (step-fn "judge-evidence")
-                         :reads (into [:gepa-optimization-id :gepa-example] output-keys)
-                         :writes judge-evidence-keys)]
-            (map (fn [dim]
-                   (sheet/delegate (str (name dim) "-judge")
-                                   :target-sheet-id (get-in judges [:adapters dim])
-                                   :reads judge-evidence-keys :writes [(judge-result-key dim)]))
-                 dims)
+            [(sheet/code "judge-inputs" :fn (step-fn "judge-inputs")
+                         :reads input-keys :writes [:host-inputs])
+             (sheet/code "judge-evidence" :fn (step-fn "judge-evidence")
+                         :reads (into [:gepa-optimization-id] output-keys)
+                         :writes [:host-instruction :host-outputs :original-task])
+             (apply sheet/parallel "judges"
+                    (map (fn [dim]
+                           (sheet/delegate (str (name dim) "-judge")
+                                           :target-sheet-id (get-in judges [:adapters dim])
+                                           :reads judge-evidence-keys
+                                           :writes [(judge-result-key dim)]))
+                         dims))]
             [(sheet/code "grade" :fn (step-fn "judge-grade")
                          :reads (-> [:gepa-optimization-id]
                                     (into output-keys)

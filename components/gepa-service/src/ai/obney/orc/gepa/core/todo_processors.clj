@@ -1382,14 +1382,12 @@
                       {:outcome outcome})))))
 
 (defn tree-judge-evidence
-  "Code step: lay out what the built-in judges grade: the stable grading task,
-   the example's inputs and the target's outputs."
+  "Code step: lay out what the built-in judges grade: the stable grading task
+   and the target's outputs."
   [{:keys [inputs node] :as ctx}]
-  (let [row (tree-example-row ctx (:gepa-example inputs))
-        task (get-in (tree-state-of ctx) [:metric-descriptor :configuration :task])
+  (let [task (get-in (tree-state-of ctx) [:metric-descriptor :configuration :task])
         output (select-keys inputs (logic/grading-output-keys (:reads node)))]
     {:host-instruction task
-     :host-inputs (evaluation/host-value (dissoc row "answer" "expected" "label"))
      :host-outputs (evaluation/host-value output)
      :original-task {}}))
 

@@ -594,7 +594,7 @@ calls.
 
 **File:** `components/evaluation-service/src/ai/obney/orc/evaluation/core/logic.clj`
 
-GEPA's judge metric runs the four built-in judge **workflows**, the same behaviours ORC attaches to nodes, each as a step of the example's evaluation. It does not request, read or write assessments, so a judge's purposes and rubric declaration do not apply to it, and nothing GEPA scores is recorded as an assessment. The judges run on the runtime's configured model provider. Four judges evaluate LLM outputs:
+GEPA's judge metric runs the four built-in judge **workflows**, the same behaviours ORC attaches to nodes, each as a step of the example's evaluation. It does not request, read or write assessments, so a judge's purposes and rubric declaration do not apply to it, and nothing GEPA scores is recorded as an assessment. The judges run on the runtime's configured model provider, or on the `:model` given in the `:judges` map (`{:weights {...} :task "..." :model "..."}`), which applies to every judge the metric runs and is recorded in the metric's identity. The judges see exactly the target workflow's input keys as the material the producer read, and its declared output keys as what it wrote. An invalid `:judges` configuration (an unknown dimension, negative or zero-sum weights, a model that is not a string) is refused with an incorrect-input anomaly before any event is recorded. The judges of one example run in parallel. Four judges evaluate LLM outputs:
 
 | Judge | Default weight in `make-judge-metric` | Evaluates |
 |-------|--------|-----------|

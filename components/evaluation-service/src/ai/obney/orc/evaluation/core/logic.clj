@@ -1447,10 +1447,11 @@ Fill each of these fields with a value:
   "Build (idempotently, by content) the built-in judge of `judge-type` with its
    default rubric and the runtime's configured model, and return its sheet id
    with its declared blackboard (key -> schema) so a host workflow can run it as
-   a delegate step."
-  [ctx judge-type]
+   a delegate step. `model` (nil: the judge resolves like any node) is the judge's
+   declared model."
+  [ctx judge-type model]
   (let [form (grading-form (default-rubric judge-type))
-        sheet-id (build-behaviour! ctx judge-type form {})]
+        sheet-id (build-behaviour! ctx judge-type form {:model model})]
     {:sheet-id sheet-id
      :blackboard (into {} (map (juxt :key :schema)) (orc/get-blackboard-for-sheet ctx sheet-id))}))
 

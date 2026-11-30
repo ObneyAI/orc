@@ -70,6 +70,7 @@
    'ai.obney.orc.gepa.core.todo-processors/tree-record-valset #'todo/tree-record-valset
    'ai.obney.orc.gepa.core.todo-processors/tree-settle-attempt #'todo/tree-settle-attempt
    'ai.obney.orc.gepa.core.todo-processors/tree-settle-skip #'todo/tree-settle-skip
+   'ai.obney.orc.gepa.core.logic/judge-inputs #'logic/judge-inputs
    'ai.obney.orc.gepa.core.logic/judge-rubric #'logic/judge-rubric
    'ai.obney.orc.gepa.core.logic/judge-score #'logic/judge-score
    'ai.obney.orc.gepa.core.logic/mark-proposed #'logic/mark-proposed

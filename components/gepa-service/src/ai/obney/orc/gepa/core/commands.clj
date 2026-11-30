@@ -145,12 +145,12 @@
 (defn- judge-grading
   "Build the built-in judge workflows a :judges metric grades with, and the
    adapter workflow that runs each one on an evaluated example."
-  [context contract {:keys [weights]}]
+  [context contract {:keys [weights model]}]
   (when-let [collisions (seq (logic/judge-key-collisions contract))]
     (throw (ex-info (str "The target workflow uses the keys " (pr-str (vec collisions))
                          ", which the judges read as evidence")
                     {:keys (vec collisions)})))
-  (let [judges (into {} (map (fn [dim] [dim (evaluation/build-judge-workflow! context dim)]))
+  (let [judges (into {} (map (fn [dim] [dim (evaluation/build-judge-workflow! context dim model)]))
                      (keys weights))
         adapters (into {}
                        (map (fn [[dim {:keys [sheet-id blackboard]}]]
@@ -167,17 +167,18 @@
   "Run an optimization as workflows: refuse a workflow with nothing to
    optimize, record the start, build the evaluation, round and optimization
    workflows for the target, and run the optimization workflow."
-  [context {:keys [sheet-id trainset valset config block? timeout-ms]
+  [context {:keys [sheet-id trainset valset config block? timeout-ms judges metric-fn]
             :or {block? false timeout-ms 300000}
             :as opts}]
-  (let [start-time (System/currentTimeMillis)
+  (let [judges-error (when (and judges (not metric-fn)) (logic/judges-config-error judges))
+        start-time (System/currentTimeMillis)
         nodes (sheet/get-nodes-for-sheet context sheet-id)
         components (logic/model-components nodes)
         trainset (mapv logic/normalize-example trainset)
         valset (mapv logic/normalize-example valset)
         contract (logic/target-contract nodes (sheet/get-blackboard-for-sheet context sheet-id)
                                         (concat trainset valset))
-        refusal (logic/tree-refusal components trainset valset contract)]
+        refusal (or judges-error (logic/tree-refusal components trainset valset contract))]
     (if refusal
       {::anom/category ::anom/incorrect ::anom/message refusal}
       (let [optimization-id (random-uuid)
@@ -290,7 +291,13 @@
     (optimize-tree! context opts)
   (let [optimization-id (random-uuid)
         start-time (System/currentTimeMillis)
-        metric-descriptor (logic/prepare! context optimization-id opts)
+        judges (when judges
+                 (let [examples (map logic/normalize-example (concat trainset valset))
+                       contract (logic/target-contract (sheet/get-nodes-for-sheet context sheet-id)
+                                                       (sheet/get-blackboard-for-sheet context sheet-id)
+                                                       examples)]
+                   (assoc (logic/normalize-judge-config judges) :input-keys (:input-keys contract))))
+        metric-descriptor (logic/prepare! context optimization-id (assoc opts :judges judges))
 
         effective-metric-fn (cond
                               metric-fn metric-fn
