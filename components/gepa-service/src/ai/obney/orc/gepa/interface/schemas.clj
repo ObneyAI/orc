@@ -34,6 +34,9 @@
    :gepa/minibatch-entry
    [:map [:index :int] [:fingerprint :string]]
 
+   :gepa/sampler-state
+   [:map [:epoch :int] [:shuffled [:vector :int]] [:size :int]]
+
    :gepa/example-value
    [:or :nil :boolean :string char? :keyword :symbol number? :uuid inst?
     :time/offset-date-time
@@ -364,6 +367,7 @@
     [:component :string]
     [:minibatch [:vector :gepa/minibatch-entry]]
     [:random-state :gepa/random-state]
+    [:sampler {:optional true} :gepa/sampler-state]
     [:started-at :gepa/timestamp]]
 
    :gepa/candidate-scored
@@ -423,7 +427,8 @@
     [:parent-id :uuid]
     [:component :string]
     [:minibatch [:vector :gepa/minibatch-entry]]
-    [:random-state :gepa/random-state]]
+    [:random-state :gepa/random-state]
+    [:sampler {:optional true} :gepa/sampler-state]]
 
    :gepa/record-candidate-scores
    [:map

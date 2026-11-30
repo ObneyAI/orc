@@ -1443,7 +1443,13 @@
         parent (logic/tree-candidate state (:parent-id round))
         results (logic/graded-results "Parent evaluation on the training minibatch"
                                       (:gepa-parent-results inputs))
-        plan (logic/reflection-plan {:trainset (rm/get-trainset ctx optimization-id)
+        trainset (rm/get-trainset ctx optimization-id)
+        valset (rm/get-valset ctx optimization-id)
+        contract (logic/target-contract (sheet/get-nodes-for-sheet ctx (:sheet-id state))
+                                        (sheet/get-blackboard-for-sheet ctx (:sheet-id state))
+                                        (concat trainset valset))
+        plan (logic/reflection-plan {:trainset trainset
+                                     :input-keys (:input-keys contract)
                                      :results results
                                      :config (:config state)})]
     (commands/record-scores!

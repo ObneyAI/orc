@@ -114,7 +114,7 @@ def sampler_case(gen: random.Random, case_id: int) -> dict:
     loader = ListLoader(range(size))
     pool_sizes = []
     batches = []
-    for it in range(1, rounds + 1):
+    for it in range(rounds):
         n = gen.randint(1, 30)
         pool_sizes.append(n)
         rng.choice(list(range(n)))

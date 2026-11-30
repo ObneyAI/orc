@@ -1534,7 +1534,7 @@
   "Record one round's choices: its parent, component, training minibatch and
    the random stream after them. A run has at most one undecided round, and
    recording a round that already exists records nothing."
-  [{{:keys [optimization-id round-index parent-id component minibatch random-state]} :command
+  [{{:keys [optimization-id round-index parent-id component minibatch random-state sampler]} :command
     :as ctx}]
   (let [state (rm/get-tree-state ctx optimization-id)
         open (logic/unsettled-round state)]
@@ -1553,13 +1553,14 @@
       {:command-result/events
        [(->event {:type :gepa/round-started
                   :tags #{[:optimization optimization-id]}
-                  :body {:optimization-id optimization-id
-                         :round-index round-index
-                         :parent-id parent-id
-                         :component component
-                         :minibatch minibatch
-                         :random-state random-state
-                         :started-at (time/now)}})]
+                  :body (cond-> {:optimization-id optimization-id
+                                 :round-index round-index
+                                 :parent-id parent-id
+                                 :component component
+                                 :minibatch minibatch
+                                 :random-state random-state
+                                 :started-at (time/now)}
+                          sampler (assoc :sampler sampler))})]
        :command-result/cas
        {:types #{:gepa/round-started :gepa/round-settled}
         :tags #{[:optimization optimization-id]}

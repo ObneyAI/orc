@@ -28,8 +28,8 @@
   (reduce logic/tree-state nil events))
 
 (defn- scores-by-fingerprint [valset-rows scores]
-  (into {} (map (fn [row score] [(logic/example-fingerprint row) (double score)]))
-        valset-rows scores))
+  (into {} (map (fn [row score] [(logic/example-fingerprint row) (double score)])
+                valset-rows scores)))
 
 (defn- programs-of [state]
   (filterv #(contains? (:valset-scores state) (:candidate-id %)) (:candidates state)))
@@ -73,7 +73,14 @@
         proposed? (contains? #{"reflective_accepted" "reflective_rejected"} outcome)
         accepted? (= "reflective_accepted" outcome)]
     (concat
-      [(assoc choice :event/type :gepa/round-started :round-index round-index)]
+      [(assoc choice :event/type :gepa/round-started :round-index round-index)
+       {:event/type :gepa/candidate-scored :candidate-id parent-id :scope :minibatch
+        :round-index round-index :scores {}
+        :metric-calls (count (get iteration "minibatch_ids"))}]
+      (when proposed?
+        [{:event/type :gepa/candidate-scored :candidate-id child-id :scope :minibatch
+          :round-index round-index :scores {}
+          :metric-calls (count (get iteration "minibatch_ids"))}])
       (when proposed?
         [{:event/type :gepa/candidate-created :candidate-id child-id
           :instructions (get-in iteration ["child" "candidate"])
@@ -135,7 +142,8 @@
 
 (deftest every-iteration-selects-the-component-the-library-selected
   (doseq [[run-name {:keys [replay]}] @replays
-          {:keys [iteration choice]} (:steps replay)]
+          {:keys [iteration choice]} (:steps replay)
+          :when (seq (get iteration "component"))]
     (is (= (first (get iteration "component")) (:component choice))
         (str run-name " iteration " (get iteration "iteration") " component"))))
 
@@ -181,6 +189,17 @@
   (is (= #{"planner" "writer"}
          (into #{} (for [[_ {:keys [replay]}] @replays {:keys [choice]} (:steps replay)]
                      (:component choice))))))
+
+(deftest the-budget-is-spent-and-checked-as-the-library-does
+  (doseq [[run-name {:keys [run replay]}] @replays]
+    (doseq [{:keys [iteration state]} (:steps replay)]
+      (is (= (get iteration "total_metric_calls_before") (:metric-calls state))
+          (str run-name " iteration " (get iteration "iteration") " metric calls"))
+      (is (not (logic/tree-budget-reached? state))
+          (str run-name " iteration " (get iteration "iteration") " runs while budget remains")))
+    (is (= (get-in run ["final" "total_metric_calls"]) (:metric-calls (:final-state replay))))
+    (is (logic/tree-budget-reached? (:final-state replay))
+        (str run-name " stops when the budget is reached"))))
 
 (deftest the-best-candidate-is-the-one-the-library-reports
   (doseq [[run-name {:keys [run replay]}] @replays

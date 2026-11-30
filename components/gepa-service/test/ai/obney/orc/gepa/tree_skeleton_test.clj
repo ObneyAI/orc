@@ -501,3 +501,24 @@
       (is (= {"1" 0.0 "2" 1.0 "3" 0.0 "4" 1.0 "5" 0.0 "6" 1.0 "7" 0.0 "8" 1.0} by-question)
           "each run's score is the score of the example that run evaluated"))))
 
+
+(deftest a-run-draws-its-first-round-from-the-seeded-stream-as-the-library-does
+  (with-world [ctx sheet-id provider] {:proposal improving}
+    (let [trainset (mapv row [1 2 3 4 5 6 7])
+          valset (mapv row [8 9 10 11])
+          result (optimize! ctx sheet-id {:trainset trainset :valset valset
+                                          :config {:max-metric-calls 30
+                                                   :reflection-minibatch-size 3
+                                                   :seed 5}})
+          started (gepa-events ctx (:optimization-id result) :gepa/round-started)
+          [_ after-parent] (logic/py-random-randbelow (logic/py-random-seed 5) 4)
+          expected (logic/next-minibatch {:rng after-parent :sampler nil :trainset-size 7
+                                          :minibatch-size 3 :iteration 0})]
+      (is (>= (count started) 2))
+      (is (= (:ids expected) (mapv :index (:minibatch (first started)))))
+      (is (= (:rng expected) (:random-state (first started))))
+      (is (= (:sampler expected) (:sampler (first started))))
+      (is (= 9 (count (get-in (first started) [:sampler :shuffled]))))
+      (is (= (map :random-state (butlast started))
+             (distinct (map :random-state (butlast started))))
+          "the stream advances in every round"))))

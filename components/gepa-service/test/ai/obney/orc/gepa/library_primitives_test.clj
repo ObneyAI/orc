@@ -69,7 +69,7 @@
                                                       :iteration iteration})]
                          {:rng (:rng r) :sampler (:sampler r) :out (conj out (:ids r))}))
                      {:rng (logic/py-random-seed (get c "seed")) :sampler nil :out []}
-                     (map vector (iterate inc 1) (get c "draw_sizes")))
+                     (map vector (iterate inc 0) (get c "draw_sizes")))
             [word _] (logic/py-random-getrandbits (:rng result) 32)]
         (when-not (and (= (get c "minibatches") (:out result))
                        (= (get c "next_word") word))
