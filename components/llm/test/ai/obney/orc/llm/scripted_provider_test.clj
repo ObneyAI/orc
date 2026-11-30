@@ -72,7 +72,7 @@
   (let [error (try (llm/register-provider! :fn-both {:provider :scripted :replies [reply] :reply-fn (constantly reply)})
                    nil (catch Exception e e))]
     (is (some? error))
-    (is (re-find #":replies and :reply-fn" (ex-message error)))))
+    (is (re-find #"not both" (ex-message error)))))
 
 (deftest neither-replies-nor-reply-fn-is-refused
   (is (thrown? Exception (llm/register-provider! :fn-neither {:provider :scripted}))))
@@ -86,12 +86,12 @@
   (llm/register-provider! :fn-throws {:provider :scripted :reply-fn (fn [_] (throw (ex-info "boom" {})))})
   (let [error (try (llm/predict :fn-throws spec {:question "q"} {:max-retries 0}) nil (catch Exception e e))]
     (is (some? error))
-    (is (re-find #"scripted reply function failed" (pr-str (ex-message error) (ex-data error) (some-> error ex-cause ex-message))))
+    (is (re-find #"scripted reply function failed" (ex-message error)))
     (is (= 1 (count (llm/scripted-provider-requests :fn-throws))))))
 
 (deftest a-reply-fn-returning-a-non-map-fails-as-a-provider-failure-with-the-request-recorded
   (llm/register-provider! :fn-nonmap {:provider :scripted :reply-fn (fn [_] "text")})
   (let [error (try (llm/predict :fn-nonmap spec {:question "q"} {:max-retries 0}) nil (catch Exception e e))]
     (is (some? error))
-    (is (re-find #"scripted reply function failed" (pr-str (ex-message error) (ex-data error) (some-> error ex-cause ex-message))))
+    (is (re-find #"scripted reply function failed" (ex-message error)))
     (is (= 1 (count (llm/scripted-provider-requests :fn-nonmap))))))
