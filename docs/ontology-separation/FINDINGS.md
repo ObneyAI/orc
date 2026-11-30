@@ -1147,3 +1147,13 @@ Merged after slice 28's round 2: the lib suite passes (356 tests) and the ledger
   - **one misleading statement:** `get-concept-map` keys hold the graph's UUID, not the string id the graph was created with, so a render keyed by the caller's id finds blank labels
   - no warning that the default lexical matching counts every shared word; `:lexical-method :bm25` is now named
   - how to read a recorded request, and `:max-retries 0` for fakes
+
+## Slice 43 dry run: `poly test :all-bricks`
+- **First run.** Every project before `orc-ontology` passed: `orc`, where 544 namespaces ran, including all 116 ontology namespaces; then `orc-evaluation`, `orc-gepa` and `orc-mcp-sheet-builder`. In `orc-ontology`, `cc22b_bounded_inference_query_test` errored three times: "libtokenizers.dylib already loaded in another classloader". poly stops at the first failing project.
+- **Root cause.**
+  - poly runs every project in one JVM, each in its own classloader, and a JNI library loads into one classloader only.
+  - ontology-service's tests ran in both the aggregate `orc` project and `orc-ontology`, and its companions load DJL's native tokenizer.
+  - Before the arc the ontology's embedding code swallowed this failure: a false green already recorded during the JVM-ColBERT work. The library companions fail loudly, so the arc surfaced it.
+- **Fix,** following the precedent set for `orc-colbert`: `workspace.edn` gives `orc-ontology` an empty test include. ontology-service's tests run once, in the aggregate project, where every one of them passed; no coverage is lost.
+- **Second run** (`orc-ontology` and `orc-service`): 269 namespaces, 0 failures, poly exit 0.
+- **Result.** The all-bricks suite is green. The input-identity contract failure noted on the port does not occur.

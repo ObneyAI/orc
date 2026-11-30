@@ -532,7 +532,7 @@ Two adversarial reviews of the consolidated plan, checked against the code, refi
 
 ## Open questions for the end-of-arc grill
 
-- **G6 export encodings (slice 14).** Today's export writes only a concept's label, alt labels, entity type and a `:definition` key that concepts do not have. It drops `:description` and `:attributes`, and it tags every label `@en`.
+- **G6 export encodings (slice 14). Decided by the user: the full set below.** Today's export writes only a concept's label, alt labels, entity type and a `:definition` key that concepts do not have. It drops `:description` and `:attributes`, and it tags every label `@en`.
   - The lib's concepts and ontologies have no fields yet for:
     - language-tagged labels and comments
     - see-also and is-defined-by annotations
@@ -685,3 +685,15 @@ Two adversarial reviews of the consolidated plan, checked against the code, refi
 - **What was measured.** 67 of the 477 definitions in ORC's ontology `logic.clj` reach an effect through their transitive callees: library reads, integrations capabilities, and command or query processing. Most of these effects predate the separation.
 - **Why it is not this arc's work.** Moving them to orchestration files would touch the whole classifier and domain-family machinery and its test fixtures. ORC's own lint exempts `logic.clj` from the function-home rule.
 - **For the end-of-arc grill:** defer logic purity to its own ORC arc, ending with the lint ban on effects in `logic.clj`, or do it now?
+
+## Decided in the end-of-arc grill: G6 export encodings
+- **The full encoding set (the user's choice).** Slice 14 builds all of it:
+  - **Description:** `skos:definition`.
+  - **Scalar attributes:** XSD-typed literals under the ontology's base IRI.
+  - **Nested or collection attributes:** `rdf:JSON`.
+  - **Language tags:** `{lang text}` labels; plain strings exported untagged.
+  - **Annotations and the ontology header** (see-also, is-defined-by, version, licence, creator): first-class optional fields with their standard predicates.
+  - **Custom prefixes:** an ontology-level prefix map, for Turtle only.
+  - **Relationship metadata:** reified statements on a stable IRI derived from the relationship id.
+  - **Classes and predicate policies:** exported as OWL.
+- **Round trip:** export, `import-rdf!` into a fresh ontology, export again. The two exports are identical and the concepts are equal.
