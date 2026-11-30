@@ -949,17 +949,17 @@ For a curated graph, start with an empty ontology and use the supported public m
 functions. The lifecycle and every lookup are tenant-scoped through `ctx`.
 
 ```clojure
-(require '[ai.obney.orc.ontology.interface :as ontology])
+(require '[ai.obney.ontology.interface :as lib])
 
 (def memory
-  (ontology/create-ontology!
+  (lib/create-ontology!
    ctx {:name "Contract concepts"
         :scope :custom
         :base-uri "urn:contracts:"}))
 
 (def memory-id (:ontology-id memory))
 
-(ontology/create-concept!
+(lib/create-concept!
  ctx memory-id
  {:uri "urn:contracts:governing-law"
   :label "Governing law"
@@ -967,7 +967,7 @@ functions. The lifecycle and every lookup are tenant-scoped through `ctx`.
   :scope :custom
   :provenance {:kind :human-authored}})
 
-(ontology/get-concept-by-uri ctx memory-id "urn:contracts:governing-law")
+(lib/get-concept-by-uri ctx memory-id "urn:contracts:governing-law")
 ```
 
 Persist a caller-generated `:request-id` with each graph mutation. If a response is lost, retry the same payload and request ID to recover its original result. Duplicate URIs within
@@ -1026,7 +1026,7 @@ that graph are tagged with that ID. Multiple separate graphs coexist:
 ```clojure
 ;; A second graph, totally independent from `memory` above.
 (def products
-  (ontology/create-ontology!
+  (lib/create-ontology!
    ctx {:name "Products" :scope :custom :base-uri "urn:products:"}))
 
 ;; (:ontology-id products) ≠ memory-id

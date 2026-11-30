@@ -113,7 +113,7 @@
               broader-edge? (some #(and (= child-uri (:source-uri %)) (= "skos:broader" (:predicate %))
                                         (= parent-uri (:target-uri %)))
                                   (ontology-lib/get-relationships ctx learning/learning-ontology-id))
-              concept (ont/get-concept-by-uri ctx learning/learning-ontology-id child-uri)]
+              concept (ontology-lib/get-concept-by-uri ctx learning/learning-ontology-id child-uri)]
           (println (format "  %-28s id=%s landed=%s scope=%s parent-stamped=%s skos:broader->parent=%s"
                            name id
                            (some? body)

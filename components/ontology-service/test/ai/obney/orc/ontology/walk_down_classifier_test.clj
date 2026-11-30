@@ -245,7 +245,7 @@
                                  :fitness-score 0.92})
                               candidates))]
       (with-redefs [ontology/search-descriptions       (fn [_ _] (fake-top-1 parent-id 0.85))
-                    ontology/get-narrower-concepts     fake-narrower
+                    logic/get-narrower-concepts     fake-narrower
                     ontology/get-description           fake-get-desc
                     logic/reranker-rerank!                   fake-rerank]
         (let [result (ontology/classify-task {:domain-family-parent-fn (fn [_ _] nil)}
@@ -284,7 +284,7 @@
           rerank-called? (atom false)
           fake-rerank (fn [_ _] (reset! rerank-called? true) [])]
       (with-redefs [ontology/search-descriptions   (fn [_ _] (fake-top-1 parent-id 0.85))
-                    ontology/get-narrower-concepts fake-narrower
+                    logic/get-narrower-concepts fake-narrower
                     ontology/get-description       fake-get-desc
                     logic/reranker-rerank!               fake-rerank]
         (let [result (ontology/classify-task
@@ -330,7 +330,7 @@
                                    :fitness-score (if (= tid family-id) 0.95 0.6)}))
                               candidates))]
       (with-redefs [ontology/search-descriptions   (fn [_ _] (fake-top-1 parent-id 0.85))
-                    ontology/get-narrower-concepts fake-narrower
+                    logic/get-narrower-concepts fake-narrower
                     ontology/get-description       fake-get-desc
                     logic/reranker-rerank!               fake-rerank]
         (let [result (ontology/classify-task
@@ -370,7 +370,7 @@
                                  :fitness-score 0.5})
                               candidates))]
       (with-redefs [ontology/search-descriptions   (fn [_ _] (fake-top-1 parent-id 0.85))
-                    ontology/get-narrower-concepts fake-narrower
+                    logic/get-narrower-concepts fake-narrower
                     ontology/get-description       fake-get-desc
                     logic/reranker-rerank!               fake-rerank]
         (let [result (ontology/classify-task {}
@@ -425,7 +425,7 @@
                                    :fitness-score fit}))
                               candidates))]
       (with-redefs [ontology/search-descriptions   (fn [_ _] (fake-top-1 parent-id 0.85))
-                    ontology/get-narrower-concepts fake-narrower
+                    logic/get-narrower-concepts fake-narrower
                     ontology/get-description       fake-get-desc
                     logic/reranker-rerank!               fake-rerank]
         (let [result (ontology/classify-task {:domain-family-parent-fn (fn [_ _] nil)}
@@ -473,7 +473,7 @@
                                  :fitness-score 0.95})
                               candidates))]
       (with-redefs [ontology/search-descriptions   (fn [_ _] (fake-top-1 (first ids) 0.85))
-                    ontology/get-narrower-concepts fake-narrower
+                    logic/get-narrower-concepts fake-narrower
                     ontology/get-description       fake-get-desc
                     logic/reranker-rerank!               fake-rerank]
         (let [result (ontology/classify-task {:domain-family-parent-fn (fn [_ _] nil)}
@@ -535,7 +535,7 @@
                                  :fitness-score 0.92})
                               candidates))]
       (with-redefs [ontology/search-descriptions   (fn [_ _] (fake-top-1 parent-id 0.85))
-                    ontology/get-narrower-concepts fake-narrower
+                    logic/get-narrower-concepts fake-narrower
                     ontology/get-description       fake-get-desc
                     logic/reranker-rerank!               fake-rerank]
         (ontology/classify-task {:domain-family-parent-fn (fn [_ _] nil)}

@@ -30,6 +30,7 @@
             [ai.obney.grain.event-store-v3.interface :as es]
             [ai.obney.orc.orc-service.interface :as orc]
             [ai.obney.orc.ontology.interface :as ontology]
+            [ai.obney.ontology.interface :as ontology-lib]
             [ai.obney.orc.ontology.test-support.c2d-ood-stress-test :as ood]
             [rs6-specialisation-sweep :as rs6]
             [rs6-usefulness-bench :as rs6-useful]
@@ -170,7 +171,7 @@
   [ctx assigned-tree-id]
   (when assigned-tree-id
     (when (= learning/learning-domain-family-class
-             (:entity-type (ontology/get-concept-by-uri
+             (:entity-type (ontology-lib/get-concept-by-uri
                             ctx learning/learning-ontology-id
                             (ontology-logic/learning-target-uri :tree-class assigned-tree-id))))
       :agent-authored)))
@@ -197,7 +198,7 @@
   "Every tree-class target of the learning ontology as `{:uri :label :broader :provenance}`,
    sorted by :uri — the content of `tree-before.edn` / `tree-after.edn`."
   [ctx]
-  (->> (ontology/get-concepts ctx {:ontology-id learning/learning-ontology-id})
+  (->> (ontology-lib/get-concepts ctx {:ontology-id learning/learning-ontology-id})
        (filter #(str/starts-with? (str (:uri %)) (ontology-logic/learning-target-uri :tree-class "")))
        (map #(select-keys % [:uri :label :broader :provenance]))
        (sort-by :uri)

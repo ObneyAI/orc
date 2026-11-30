@@ -318,7 +318,7 @@ Each service exposes helper functions that wrap `rmp/project`:
 ```clojure
 (sheet/get-nodes-for-sheet ctx sheet-id)
 (sheet/get-traces-for-sheet ctx sheet-id)
-(ontology/get-concepts ctx)
+(ontology/get-description ctx :node-type :llm)
 ```
 
 ### Direct Event Store Access (Rare)

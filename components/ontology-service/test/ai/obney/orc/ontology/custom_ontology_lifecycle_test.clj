@@ -1,6 +1,6 @@
 (ns ai.obney.orc.ontology.custom-ontology-lifecycle-test
   (:require [clojure.test :refer [deftest is testing]]
-            [ai.obney.orc.ontology.interface :as ontology]
+            [ai.obney.ontology.interface :as ontology]
             [ai.obney.orc.ontology.test-helpers :as h]
             [ai.obney.grain.event-store-v3.interface :as es]))
 
@@ -151,7 +151,7 @@
                             :target-uri "urn:same:concept"
                             :predicate "behavior:composes-into"}))))))
 
-(deftest same-tenant-uri-collision-is-unambiguous-only-when-scoped
+(deftest same-tenant-uri-collision-is-resolved-by-ontology-id
   (h/with-test-context [ctx]
     (let [one (:ontology-id (ontology/create-ontology!
                              ctx {:name "One" :scope :custom}))
@@ -163,7 +163,6 @@
       (ontology/create-concept! ctx two
                                 {:uri "urn:collision" :label "Two"
                                  :description "Two" :scope :custom})
-      (is (nil? (ontology/get-concept-by-uri ctx "urn:collision")))
       (is (= "One" (:label (ontology/get-concept-by-uri ctx one "urn:collision"))))
       (is (= "Two" (:label (ontology/get-concept-by-uri ctx two "urn:collision")))))))
 

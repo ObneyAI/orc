@@ -90,49 +90,6 @@
 ;; Serialization Tests
 ;; =============================================================================
 
-(deftest test-concepts-to-turtle
-  (testing "Generates valid SKOS Turtle"
-    (let [concepts {"test:Concept1" {:uri "test:Concept1"
-                                     :id (random-uuid)
-                                     :label "Test Concept"
-                                     :description "A test concept"
-                                     :scope :custom
-                                     :broader #{}
-                                     :narrower #{}
-                                     :related #{}
-                                     :indicators []
-                                     :created-at "2024-01-01"}}
-          result (logic/serialization-concepts->turtle concepts)]
-      (is (str/includes? result "@prefix skos:"))
-      (is (str/includes? result "@prefix owl:"))
-      (is (str/includes? result "skos:Concept"))
-      (is (str/includes? result "Test Concept"))))
-
-  (testing "Includes broader relationships"
-    (let [concepts {"test:Child" {:uri "test:Child"
-                                  :id (random-uuid)
-                                  :label "Child Concept"
-                                  :description "A child concept"
-                                  :scope :custom
-                                  :broader #{"test:Parent"}
-                                  :narrower #{}
-                                  :related #{}
-                                  :indicators []
-                                  :created-at "2024-01-01"}}
-          result (logic/serialization-concepts->turtle concepts)]
-      (is (str/includes? result "skos:broader")))))
-
-(deftest test-turtle-validation
-  (testing "Validates balanced quotes"
-    (let [valid-ttl "@prefix ex: <http://example.org/> .\nex:Test a ex:Concept ."
-          invalid-ttl "@prefix ex: <http://example.org/> .\nex:Test a ex:Concept ; rdfs:label \"unbalanced ."]
-      (is (:valid? (logic/validate-turtle valid-ttl)))
-      (is (not (:valid? (logic/validate-turtle invalid-ttl)))))))
-
-;; =============================================================================
-;; Interface Integration Tests
-;; =============================================================================
-
 (deftest test-interface-static-access
   (testing "Interface provides access to static concepts"
     (let [all-concepts (ontology/get-static-concepts)
@@ -268,23 +225,3 @@
       (is (map? result))
       (is (contains? result :failures))
       (is (contains? result :primary-failure-uri)))))
-
-
-(deftest full-export-integration-test
-  (testing "full-export exports the standalone graph data"
-    (h/with-test-context [ctx]
-      (let [oid (g/ontology! ctx "Export")]
-        (g/concept! ctx oid "failure:TestHallucination" "Test Hallucination"
-                    {:scope :failure :indicators ["hallucinated" "made up"]})
-        (let [ttl (logic/full-export ctx)]
-          (is (string? ttl))
-          (is (str/includes? ttl "skos:Concept"))
-          (is (str/includes? ttl "Test Hallucination"))))))
-  (testing "scope filter excludes concepts with other scopes"
-    (h/with-test-context [ctx]
-      (let [oid (g/ontology! ctx "Scoped export")]
-        (g/concept! ctx oid "failure:ScopedFailure" "Scoped Failure" {:scope :failure})
-        (g/concept! ctx oid "success:ScopedSuccess" "Scoped Success" {:scope :success})
-        (let [ttl (logic/full-export ctx {:scope :failure})]
-          (is (str/includes? ttl "Scoped Failure"))
-          (is (not (str/includes? ttl "Scoped Success"))))))))

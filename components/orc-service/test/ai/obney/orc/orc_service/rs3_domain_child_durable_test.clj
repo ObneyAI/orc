@@ -14,7 +14,7 @@
    the retrieval gate never filters. Seam 3 (RS-3 issue): mirrors cc6_cv1_
    claim_capture_test / el3_wedge_skip_uncertain_test / cc23_classification_
    observability_test's exact sync test-context pattern, plus the ontology
-   projectors (read via `ontology/get-narrower-concepts` etc. — pull-based,
+   projectors (read via `logic/get-narrower-concepts` etc. — pull-based,
    no processor thread required — see RS-P2's probe)."
   (:require [clojure.test :refer [deftest testing is]]
             [clojure.string :as str]

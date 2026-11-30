@@ -32,17 +32,19 @@ The library owns graphs, search and indexes. ORC reaches it only through `ai.obn
 ;; => "failure:Grounding"
 ```
 
-`:scope` is `:failure`, `:success` or `:problem`. `classify-evaluation` and `classify-trace-evaluations` map evaluation results to failure URIs. `export-turtle`, `concepts->turtle` and `validate-turtle` serialize concepts as SKOS Turtle.
+`:scope` is `:failure`, `:success` or `:problem`. `classify-evaluation` and `classify-trace-evaluations` map evaluation results to failure URIs.
 
 ### Custom concept graphs
 
 ```clojure
+(require '[ai.obney.ontology.interface :as lib])
+
 (def ontology-id
   (:ontology-id
-   (ontology/create-ontology! ctx {:name "Application concepts" :scope :custom})))
+   (lib/create-ontology! ctx {:name "Application concepts" :scope :custom})))
 
 (def concept
-  (ontology/create-concept!
+  (lib/create-concept!
    ctx ontology-id
    {:uri "urn:app:concept"
     :label "Application concept"
@@ -50,15 +52,15 @@ The library owns graphs, search and indexes. ORC reaches it only through `ai.obn
     :scope :custom
     :provenance {:kind :human-authored}}))
 
-(ontology/update-concept!
+(lib/update-concept!
  ctx ontology-id (:concept-id concept)
  {:description "An updated description with the same identity"})
 
-(ontology/get-ontology ctx ontology-id)
-(ontology/get-concept-by-uri ctx ontology-id "urn:app:concept")
+(lib/get-ontology ctx ontology-id)
+(lib/get-concept-by-uri ctx ontology-id "urn:app:concept")
 ```
 
-These re-export the library's functions. The interface also provides `list-ontologies`, `ontology-exists?`, `create-relationship!`, `get-concepts`, `get-narrower-concepts`, `get-broader-concepts` and `concept-statistics`. To search a graph, call the library's `ai.obney.ontology.interface/search`. See [ONTOLOGY.md](../../docs/ONTOLOGY.md#searching-a-graph-from-a-code-node).
+These are the library's public functions; ORC's interface does not wrap them. The library also provides `list-ontologies`, `ontology-exists?`, `create-relationship!` and `get-concepts`. To search a graph, call `ai.obney.ontology.interface/search`. See [ONTOLOGY.md](../../docs/ONTOLOGY.md#searching-a-graph-from-a-code-node).
 
 ### The learning ontology
 

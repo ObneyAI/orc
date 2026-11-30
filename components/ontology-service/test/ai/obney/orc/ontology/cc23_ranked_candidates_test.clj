@@ -207,7 +207,7 @@
           candidates [(tree-class-candidate parent-id 0.8 0.7)]]
       (with-redefs [ontology/search-descriptions (fn [_ _] candidates)
                     queries/get-consolidation-total* (fn [_ _ _] 0)
-                    ontology/get-narrower-concepts
+                    logic/get-narrower-concepts
                     (fn [_ uri]
                       (if (= uri (str "tree-class:" parent-id))
                         #{(str "tree-class:" child-id)}

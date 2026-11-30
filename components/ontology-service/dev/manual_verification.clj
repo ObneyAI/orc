@@ -6,7 +6,7 @@
      2. Load this file: (load-file \"components/ontology-service/dev/manual_verification.clj\")
      3. Run the check: (manual-verification/quick-check!)")
 
-(require '[ai.obney.orc.ontology.interface :as ontology])
+(require '[ai.obney.ontology.interface :as ontology])
 (require '[ai.obney.grain.event-store-v3.interface :as es])
 
 (defn test-ontology-id-scoping!

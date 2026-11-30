@@ -884,100 +884,6 @@
       (second (str/split uri #":" 2))
       uri)))
 
-(defn- uri->prefix
-  "Extract prefix from a URI like 'failure:Hallucination' -> 'failure'"
-  [uri]
-  (when uri
-    (if (str/includes? uri ":")
-      (first (str/split uri #":" 2))
-      nil)))
-
-(defn- escape-turtle-string
-  "Escape special characters in Turtle string literals."
-  [s]
-  (when s
-    (-> s
-        (str/replace "\\" "\\\\")
-        (str/replace "\"" "\\\"")
-        (str/replace "\n" "\\n")
-        (str/replace "\r" "\\r")
-        (str/replace "\t" "\\t"))))
-
-(defn- concept->turtle
-  "Serialize a single concept to Turtle triples.
-   Returns a string of Turtle statements."
-  [{:keys [uri label description scope broader narrower related indicators]}]
-  (let [prefix (or (uri->prefix uri) "ex")
-        local-name (uri->local-name uri)]
-    (str
-     prefix ":" local-name " a skos:Concept ;\n"
-     "  skos:prefLabel \"" (escape-turtle-string label) "\"@en ;\n"
-     (when (seq description)
-       (str "  skos:definition \"" (escape-turtle-string description) "\"@en ;\n"))
-     (when scope
-       (str "  skos:scopeNote \"" (name scope) "\"@en ;\n"))
-     (when (seq broader)
-       (str "  skos:broader "
-            (str/join " , " (map #(let [p (or (uri->prefix %) "ex")
-                                        n (uri->local-name %)]
-                                   (str p ":" n))
-                                 broader))
-            " ;\n"))
-     (when (seq narrower)
-       (str "  skos:narrower "
-            (str/join " , " (map #(let [p (or (uri->prefix %) "ex")
-                                        n (uri->local-name %)]
-                                   (str p ":" n))
-                                 narrower))
-            " ;\n"))
-     (when (seq related)
-       (str "  skos:related "
-            (str/join " , " (map #(let [p (or (uri->prefix %) "ex")
-                                        n (uri->local-name %)]
-                                   (str p ":" n))
-                                 related))
-            " ;\n"))
-     (when (seq indicators)
-       (str/join ""
-                 (map #(str "  skos:hiddenLabel \"" (escape-turtle-string %) "\"@en ;\n")
-                      indicators)))
-     "  .\n")))
-
-(defn serialization-concepts->turtle
-  "Serialize a collection of concepts to SKOS Turtle format.
-
-   Arguments:
-   - concepts: Map of URI -> concept-map (from concepts read model)
-   - opts: Options map with:
-     - :base-uri - Base URI for the ontology
-     - :include-scheme? - Whether to include ConceptScheme (default true)"
-  [concepts & [{:keys [base-uri include-scheme?]
-                :or {base-uri "http://obney.ai/workshop/ontology/"
-                     include-scheme? true}}]]
-  (let [concept-list (if (map? concepts) (vals concepts) concepts)
-        prefixes-str (format-prefixes (all-prefixes))
-        scheme-str (when include-scheme?
-                     (str "\n# Concept Scheme\n"
-                          "<" base-uri "scheme> a skos:ConceptScheme ;\n"
-                          "  skos:prefLabel \"ObneyAI Workshop Ontology\"@en ;\n"
-                          "  dcterms:description \"Three-layer ontology: Failure, Success, Problem Domain\"@en ;\n"
-                          "  .\n"))
-        concepts-str (str "\n# Concepts\n"
-                          (str/join "\n" (map concept->turtle concept-list)))]
-    (str prefixes-str "\n" (or scheme-str "") concepts-str)))
-
-;; --- Interface ---
-
-(defn interface-concepts->turtle
-  "Serialize concepts to SKOS Turtle format.
-   Arguments:
-   - concepts: Map of URI -> concept-map
-   - opts: {:base-uri \"...\" :include-scheme? true/false}"
-  [concepts & [opts]]
-  (serialization-concepts->turtle concepts opts))
-
-;; --- Static ontology ---
-
 (def static-ontology-dimension->failure-uri
   "Maps evaluation dimension names to root failure concept URIs."
   {"Grounding" "failure:Grounding"
@@ -2463,31 +2369,6 @@ whose grounding cannot be established must not become a durable claim.")
     descriptions))
 
 ;; --- Serialization ---
-
-(defn validate-turtle
-  "Basic validation of generated Turtle syntax.
-   Returns {:valid? true/false :errors [...]}."
-  [turtle-str]
-  (let [errors (atom [])]
-    (let [quote-count (count (filter #(= \" %) turtle-str))]
-      (when (odd? quote-count)
-        (swap! errors conj "Unbalanced quotes")))
-    (let [without-uris (-> turtle-str
-                           (str/replace #"<[^>]+>" "")
-                           (str/replace #"\"(?:\\\\.|[^\"\\\\])*\"" ""))
-          used-prefixes (->> (re-seq #"(\w+):" without-uris)
-                             (map second)
-                             (remove #{"http" "https" "urn" "mailto" "file"})
-                             set)
-          declared-prefixes (->> (re-seq #"@prefix\s+(\w+):" turtle-str)
-                                 (map second)
-                                 set)]
-      (when-not (every? declared-prefixes used-prefixes)
-        (swap! errors conj "Potentially undeclared prefix")))
-    {:valid? (empty? @errors)
-     :errors @errors}))
-
-;; --- Harvest ---
 
 (def default-harvest-config
   "Conservative defaults. Only a class with real recurring volume (>= 10),
@@ -8363,10 +8244,8 @@ per input candidate."))
 
 (defn get-concepts [ctx & [opts]] (ontology-lib/get-concepts ctx (or opts {})))
 
-(defn get-concept-by-uri
-  ([ctx uri] (let [matches (filter #(= uri (:uri %)) (checked-graph-result (ontology-lib/get-concepts ctx)))]
-               (when (= 1 (count matches)) (first matches))))
-  ([ctx oid uri] (ontology-lib/get-concept-by-uri ctx oid uri)))
+(defn get-concept-by-uri [ctx oid uri]
+  (ontology-lib/get-concept-by-uri ctx oid uri))
 
 (defn get-concept-map
   "ORC vocabulary view over the standalone tenant graph. Qualified identities
@@ -8386,30 +8265,6 @@ per input candidate."))
                                            (:uri source))) concepts)))])
                   concepts))))
 
-(defn full-export
-  "Export the complete ontology concept graph to Turtle.
-
-   Arguments:
-   - ctx: Context map with :event-store, :tenant-id, :cache
-   - opts: Options map with:
-     - :scope - Filter concepts by scope (:failure, :success, :problem)
-     - :base-uri - Base URI for the ontology"
-  [ctx & [{:keys [scope base-uri]
-           :or {base-uri "http://obney.ai/workshop/ontology/"}}]]
-  (let [concept-graph (get-concept-map ctx)
-        filtered-concepts (if scope
-                            (into {} (filter (fn [[_ c]] (= scope (:scope c))) concept-graph))
-                            concept-graph)]
-    (serialization-concepts->turtle filtered-concepts {:base-uri base-uri})))
-
-(defn export-turtle
-  "Full ontology export to Turtle format.
-   Options:
-   - :scope - Filter concepts (:failure, :success, :problem)
-   - :base-uri - Base URI for the ontology"
-  [ctx & [opts]]
-  (full-export ctx opts))
-
 (defn get-narrower-concepts
   "Get all concepts that are narrower than the given URI.
 
@@ -8427,28 +8282,6 @@ per input candidate."))
                         (learning-parent-family-concepts ctx parent-id))]
       (into #{} (map #(str tree-class-uri-prefix %)) (concat instances families)))
     (get-in (get-concept-map ctx) [uri :narrower] #{})))
-
-(defn get-broader-concepts
-  "Get all concepts that are broader than the given URI."
-  [ctx uri]
-  (get-in (get-concept-map ctx) [uri :broader] #{}))
-
-(defn concept-statistics
-  "Get statistics about the concept graph."
-  [ctx]
-  (let [concept-graph (get-concept-map ctx)
-        by-scope (group-by :scope (vals concept-graph))]
-    {:total-concepts (count concept-graph)
-     :by-scope (into {} (map (fn [[k v]] [k (count v)]) by-scope))
-     :with-indicators (count (filter #(seq (:indicators %)) (vals concept-graph)))}))
-
-(defn interface-get-concepts
-  "Get concepts from the event-sourced concept graph.
-   Options:
-   - :scope - Filter by scope
-   - :broader-uri - Filter by parent concept"
-  [ctx & [opts]]
-  (get-concepts ctx opts))
 
 (defn existing-domain-families
   "CV-A item 1 (`DomainChildIdentityIsStable`, `DomainChildrenAreAlwaysConsidered`):

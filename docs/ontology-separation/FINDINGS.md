@@ -1157,3 +1157,19 @@ Merged after slice 28's round 2: the lib suite passes (356 tests) and the ledger
 - **Fix,** following the precedent set for `orc-colbert`: `workspace.edn` gives `orc-ontology` an empty test include. ontology-service's tests run once, in the aggregate project, where every one of them passed; no coverage is lost.
 - **Second run** (`orc-ontology` and `orc-service`): 269 namespaces, 0 failures, poly exit 0.
 - **Result.** The all-bricks suite is green. The input-identity contract failure noted on the port does not occur.
+
+## ORC slices 36c and 36d (dead add-on mechanisms; no library re-exports)
+- **36c:**
+  - The add-on package overlap rule is gone from `lint_package_disjointness.bb`. The add-on component rule stays, and still derives the six add-on components.
+  - The integrations brick no longer loads a declared `integration-capabilities` map. Its only test, the fixture test of that map, is gone.
+- **36d:** ORC's ontology interface no longer re-exports the library's graph functions (14 names). Their unused logic backers are gone: broader concepts, statistics, the concept-map export path, the unscoped `get-concept-by-uri`.
+  - Every caller uses `ai.obney.ontology.interface` directly: dev scripts, benches, two test namespaces, and the living docs.
+  - **One deliberate keep:** the classifier's walk-down reaches `get-narrower-concepts` through the `:ontology` capability of that name, which now points at the logic function, unchanged. The five tests that replaced it with `with-redefs` replace the logic function instead.
+  - **Behaviour that left with the re-exports:**
+    - an unscoped URI lookup that returned nil when two graphs shared the URI (the library requires the graph)
+    - ORC's own Turtle export
+    - The tests now assert the ambiguity through `get-concepts`, and the export through the library's `export-snapshot`.
+- **Also removed, by me:**
+  - ORC's concept-to-Turtle serializer and `validate-turtle`, which only tests and docs reached once ORC's export was gone
+  - their two tests, and the docs' mentions
+- **Pre-existing, not caused here:** `development/src/rs_p1_coverage_probe.clj` fails to load. Its expected "old contract" text stopped matching the reranker instruction at commit `b881031a6`, from the main merge. My earlier load checks never covered `development/src`. It is a stale development probe.

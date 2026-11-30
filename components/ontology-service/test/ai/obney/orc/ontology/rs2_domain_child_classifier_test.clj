@@ -330,7 +330,7 @@
           expected-id (expected-domain-child-id class-id "ultra-marathon-plan")]
       (with-redefs [ontology/search-descriptions (fn [_ _] [candidate])
                     queries/get-consolidation-total* (fn [_ _ _] 0)
-                    ontology/get-narrower-concepts
+                    logic/get-narrower-concepts
                     (fn [_ _] (reset! walk-down-lookup-called? true) #{})]
         (let [r (ontology/classify-task {:domain-children-fn (fn [_ _] children)}
                                         {:task-signature "x" :threshold 0.7
@@ -377,7 +377,7 @@
                       :domain-reasoning "irrelevant — a walk-down :mint is not a :match")]
       (with-redefs [ontology/search-descriptions (fn [_ _] [candidate])
                     queries/get-consolidation-total* (fn [_ _ _] 0)
-                    ontology/get-narrower-concepts
+                    logic/get-narrower-concepts
                     (fn [_ uri]
                       (cond
                         (= uri (str "tree-class:" parent-id)) #{(str "tree-class:" child1-id)}

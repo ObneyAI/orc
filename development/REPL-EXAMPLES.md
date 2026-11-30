@@ -392,10 +392,10 @@ individual forms in the indicated namespace at that revision.
 (require '[ai.obney.orc.ontology.interface :as ontology]
          '[ai.obney.ontology.interface :as lib])
 
-;; A custom graph, created through the component's interface.
-(def graph-id (:ontology-id (ontology/create-ontology! ctx {:name "Biology"})))
+;; A custom graph, created through the library's public interface.
+(def graph-id (:ontology-id (lib/create-ontology! ctx {:name "Biology"})))
 
-(ontology/create-concept! ctx graph-id
+(lib/create-concept! ctx graph-id
   {:uri "urn:biology:plant" :label "Plant" :description "A photosynthetic organism."})
 
 ;; Search it with the library's public search.

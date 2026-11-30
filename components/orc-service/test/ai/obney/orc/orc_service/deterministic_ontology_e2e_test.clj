@@ -165,7 +165,7 @@
 (deftest det-e2e-084-ontology-isolation
   (testing "the same concept URI remains independently queryable in two ontologies"
     (h/with-async-test-context [ctx]
-      (let [create! (fn [label] (:ontology-id (ontology/create-ontology! ctx {:name label :scope :custom})))
+      (let [create! (fn [label] (:ontology-id (ontology-lib/create-ontology! ctx {:name label :scope :custom})))
             ontology-a (create! "Isolation A")
             ontology-b (create! "Isolation B")
             uri "concept:SharedName"
@@ -188,44 +188,44 @@
                    :source-uri uri :target-uri parent-uri
                    :predicate "skos:broader"})
         (is (h/settle-until! #(= "belongs to B"
-                                  (:description (ontology/get-concept-by-uri
+                                  (:description (ontology-lib/get-concept-by-uri
                                                   ctx ontology-b uri)))))
-        (is (nil? (ontology/get-concept-by-uri ctx uri))
-            "an unscoped lookup must not guess when a URI is ambiguous")
-        (is (= 4 (count (ontology/get-concepts ctx))))
+        (is (= 2 (count (filter #(= uri (:uri %)) (ontology-lib/get-concepts ctx))))
+            "the URI is ambiguous without an ontology id")
+        (is (= 4 (count (ontology-lib/get-concepts ctx))))
         (is (= [{:ontology-id ontology-a :description "belongs to A"}]
                (mapv #(select-keys % [:ontology-id :description])
                      (filter #(= uri (:uri %))
-                             (ontology/get-concepts ctx {:ontology-id ontology-a})))))
+                             (ontology-lib/get-concepts ctx {:ontology-id ontology-a})))))
         (is (= [{:ontology-id ontology-b :description "belongs to B"}]
                (mapv #(select-keys % [:ontology-id :description])
                      (filter #(= uri (:uri %))
-                             (ontology/get-concepts ctx {:ontology-id ontology-b})))))
+                             (ontology-lib/get-concepts ctx {:ontology-id ontology-b})))))
         (is (h/settle-until!
-             #(contains? (:broader (ontology/get-concept-by-uri ctx ontology-a uri))
+             #(contains? (:broader (ontology-lib/get-concept-by-uri ctx ontology-a uri))
                          parent-uri)))
-        (is (not (contains? (:broader (ontology/get-concept-by-uri ctx ontology-b uri))
+        (is (not (contains? (:broader (ontology-lib/get-concept-by-uri ctx ontology-b uri))
                             parent-uri))
             "a relationship in ontology A must not mutate ontology B")))))
 
 (deftest det-e2e-085-string-uuid-normalization
   (testing "string and UUID ontology identifiers select one canonical identity"
     (h/with-async-test-context [ctx]
-      (let [canonical (:ontology-id (ontology/create-ontology! ctx {:name "Canonical identity" :scope :custom}))
+      (let [canonical (:ontology-id (ontology-lib/create-ontology! ctx {:name "Canonical identity" :scope :custom}))
             string-id (str canonical)]
         (is (uuid? canonical))
         (command! ctx :ontology/create-concept
                   {:ontology-id canonical :uri "concept:Canonical"
                    :label "canonical" :description "one identity" :scope :problem})
-        (is (h/settle-until! #(some? (ontology/get-concept-by-uri
-                                      ctx "concept:Canonical"))))
-        (is (= (ontology/get-concepts ctx {:ontology-id canonical})
-               (ontology/get-concepts ctx {:ontology-id string-id})))))))
+        (is (h/settle-until! #(some? (ontology-lib/get-concept-by-uri
+                                      ctx canonical "concept:Canonical"))))
+        (is (= (ontology-lib/get-concepts ctx {:ontology-id canonical})
+               (ontology-lib/get-concepts ctx {:ontology-id string-id})))))))
 
 (deftest det-e2e-086-concept-graph-export
   (testing "a seeded and extended graph exports stable valid Turtle relationships"
     (h/with-async-test-context [ctx]
-      (let [ontology-id (:ontology-id (ontology/create-ontology! ctx {:name "Export graph" :scope :custom}))]
+      (let [ontology-id (:ontology-id (ontology-lib/create-ontology! ctx {:name "Export graph" :scope :custom}))]
         (is (uuid? ontology-id))
         (command! ctx :ontology/create-concept
                   {:ontology-id ontology-id :uri "problem:Parent"
@@ -234,17 +234,14 @@
                   {:ontology-id ontology-id :uri "problem:Child"
                    :label "Child" :description "leaf" :scope :problem
                    :broader ["problem:Parent"]})
-        (is (h/settle-until! #(= 2 (count (ontology/get-concepts
+        (is (h/settle-until! #(= 2 (count (ontology-lib/get-concepts
                                            ctx {:ontology-id ontology-id})))))
-        (let [first-export (ontology/export-turtle
-                            ctx {:ontology-id ontology-id})
-              second-export (ontology/export-turtle
-                             ctx {:ontology-id ontology-id})]
+        (let [first-export (:ttl-output (ontology-lib/export-snapshot ctx ontology-id))
+              second-export (:ttl-output (ontology-lib/export-snapshot ctx ontology-id))]
           (is (= first-export second-export))
-          (is (ontology/validate-turtle first-export))
           (is (str/includes? first-export "problem:Parent"))
           (is (str/includes? first-export "problem:Child"))
-          (is (str/includes? first-export "skos:broader")))))))
+          (is (str/includes? first-export "<http://www.w3.org/2004/02/skos/core#broader>")))))))
 
 (deftest det-e2e-087-behavioral-subtree-minting
   (testing "minting uses stable identity while retaining provenance audit events"

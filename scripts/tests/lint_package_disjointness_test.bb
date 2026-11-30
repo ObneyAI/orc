@@ -10,27 +10,23 @@
   (fs/create-dirs (fs/path root dir))
   (spit (str (fs/path root dir "deps.edn")) (pr-str {:deps deps})))
 
-(def ^:private add-on "orc-addon")
-
 (defn- workspace
-  "A workspace whose add-on package `orc-addon` depends on `addon-service`, which
-   depends on whatever `addon-deps` names; `orc-service` depends on integrations."
+  "A workspace whose aggregate project links `addon-service` (an add-on component)
+   with whatever `addon-deps` names; `orc-service` depends on integrations."
   [root addon-deps]
   (write-deps! root "components/integrations" {})
   (write-deps! root "components/addon-service" addon-deps)
   (write-deps! root "components/orc-service" {'orc/integrations {:local/root "../integrations"}})
-  (write-deps! root "projects/orc-addon" {'orc/addon-service {:local/root "../../components/addon-service"}})
   (write-deps! root "projects/orc" {'orc/addon-service {:local/root "../../components/addon-service"}
                                     'orc/ontology-service {:local/root "../../components/ontology-service"}
                                     'orc/orc-service {:local/root "../../components/orc-service"}})
   (write-deps! root "projects/orc-service" {'orc/orc-service {:local/root "../../components/orc-service"}}))
 
 (defn- with-workspace
-  "Run f on a fixture workspace whose `orc-addon` project is declared an add-on package."
+  "Run f on a fixture workspace whose `addon-service` component only `projects/orc` links."
   [addon-deps f]
   (let [root (fs/create-temp-dir {:prefix "aa-package-lint-"})]
-    (try (with-redefs [lint/add-on-packages #{add-on}]
-           (workspace root addon-deps) (f root))
+    (try (workspace root addon-deps) (f root)
          (finally (fs/delete-tree root)))))
 
 (defn- main-output
@@ -50,32 +46,28 @@
          (lint/add-on-components "."))
       "the real workspace derives exactly today's six add-on components"))
 
-(deftest no-package-of-the-real-workspace-is-an-add-on
-  (is (= #{} lint/add-on-packages)
-      "orc-colbert was the last add-on package; ColBERT is now a companion of the ontology library"))
+(deftest add-on-depending-on-a-shared-brick-fails
+  (with-workspace {'orc/integrations {:local/root "../integrations"}}
+    (fn [root]
+      (is (= [{:component "addon-service" :links ["components/integrations"]}]
+             (lint/link-violations (str root))))
+      (let [{:keys [exit out]} (main-output (str root))]
+        (is (= 1 exit))
+        (is (str/includes? out "components/addon-service: error: :deps links components/integrations"))
+        (is (str/includes? out "No known ancestor relationship"))))))
 
 (deftest disjoint-add-on-passes
   (with-workspace {}
     (fn [root]
-      (is (empty? (lint/overlap-violations (str root))))
+      (is (empty? (lint/link-violations (str root))))
       (is (= 0 (lint/-main (str root)))))))
-
-(deftest add-on-depending-on-a-shared-brick-fails
-  (with-workspace {'orc/integrations {:local/root "../integrations"}}
-    (fn [root]
-      (is (= [{:add-on add-on :package "orc-service" :shared ["components/integrations"]}]
-             (lint/overlap-violations (str root))))
-      (let [{:keys [exit out]} (main-output (str root))]
-        (is (= 1 exit))
-        (is (str/includes? out "projects/orc-addon: error: shares components/integrations with projects/orc-service"))
-        (is (str/includes? out "No known ancestor relationship"))))))
 
 (deftest aliases-are-not-part-of-a-package
   (with-workspace {}
     (fn [root]
       (spit (str (fs/path root "components/addon-service/deps.edn"))
             (pr-str {:deps {} :aliases {:test {:extra-deps {'orc/integrations {:local/root "../integrations"}}}}}))
-      (is (empty? (lint/overlap-violations (str root)))))))
+      (is (empty? (lint/link-violations (str root)))))))
 
 (deftest add-on-component-with-an-engine-link-in-deps-fails
   (with-workspace {}
@@ -99,7 +91,7 @@
 (deftest invalid-input-fails-closed
   (let [root (fs/create-temp-dir {:prefix "aa-package-lint-"})]
     (try
-      (is (thrown? Exception (lint/overlap-violations (str root))))
+      (is (thrown? Exception (lint/link-violations (str root))))
       (is (= 1 (lint/-main (str root))))
       (is (= 1 (lint/-main (str root) (str root))))
       (finally (fs/delete-tree root)))))

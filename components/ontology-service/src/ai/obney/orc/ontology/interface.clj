@@ -13,8 +13,7 @@
    - Node-type pattern learning aggregation
    - Evaluation classification to failure URIs
    - TTL/SKOS/OWL serialization for graph database export"
-  (:require [ai.obney.ontology.interface :as ontology-lib]
-            [ai.obney.ontology.grain :as ontology-grain]
+  (:require [ai.obney.ontology.grain :as ontology-grain]
             [ai.obney.orc.integrations.interface :as integrations]
             [ai.obney.orc.ontology.core.commands :as commands]
             [ai.obney.orc.ontology.core.learning-ontology :as learning-ontology]
@@ -79,54 +78,6 @@
    E.g., 'Grounding' -> 'failure:Grounding'"
   [dimension-name]
   (logic/get-failure-concept-for-dimension dimension-name))
-
-(defn get-ontology [ctx ontology-id]
-  (ontology-lib/get-ontology ctx ontology-id))
-
-(defn list-ontologies
-  ([ctx] (ontology-lib/list-ontologies ctx))
-  ([ctx _opts] (ontology-lib/list-ontologies ctx)))
-
-(defn ontology-exists? [ctx ontology-id]
-  (ontology-lib/ontology-exists? ctx ontology-id))
-
-(def create-ontology! ontology-lib/create-ontology!)
-
-(def create-concept! ontology-lib/create-concept!)
-
-(def update-concept! ontology-lib/update-concept!)
-
-(def create-relationship! ontology-lib/create-relationship!)
-
-(defn get-concepts
-  "Get concepts from the event-sourced concept graph.
-   Options:
-   - :scope - Filter by scope
-   - :broader-uri - Filter by parent concept"
-  {:arglists '([ctx & [opts]])}
-  [ctx & options]
-  (apply logic/interface-get-concepts ctx options))
-
-(defn get-concept-by-uri
-  "Get a concept from the event-sourced graph. Prefer the scoped
-   (ctx ontology-id uri) form; (ctx uri) returns nil when ambiguous."
-  ([ctx uri] (logic/get-concept-by-uri ctx uri))
-  ([ctx ontology-id uri] (logic/get-concept-by-uri ctx ontology-id uri)))
-
-(defn get-narrower-concepts
-  "Get all concepts narrower than (children of) the given URI."
-  [ctx uri]
-  (logic/get-narrower-concepts ctx uri))
-
-(defn get-broader-concepts
-  "Get all concepts broader than (parents of) the given URI."
-  [ctx uri]
-  (logic/get-broader-concepts ctx uri))
-
-(defn concept-statistics
-  "Get statistics about the concept graph."
-  [ctx]
-  (logic/concept-statistics ctx))
 
 (defn get-description
   "Return the CURRENT Living Description body for the given target.
@@ -594,29 +545,6 @@
    for the full docstring."
   logic/classify-behaviors)
 
-(defn concepts->turtle
-  "Serialize concepts to SKOS Turtle format.
-   Arguments:
-   - concepts: Map of URI -> concept-map
-   - opts: {:base-uri \"...\" :include-scheme? true/false}"
-  {:arglists '([concepts & [opts]])}
-  [concepts & options]
-  (apply logic/interface-concepts->turtle concepts options))
-
-(defn export-turtle
-  "Full ontology export to Turtle format.
-   Options:
-   - :scope - Filter concepts (:failure, :success, :problem)
-   - :base-uri - Base URI for the ontology"
-  {:arglists '([ctx & [opts]])}
-  [ctx & options]
-  (apply logic/export-turtle ctx options))
-
-(defn validate-turtle
-  "Basic validation of generated Turtle syntax."
-  [turtle-str]
-  (logic/validate-turtle turtle-str))
-
 (defn classify-evaluation
   "Classify evaluation results into failure ontology URIs.
 
@@ -711,7 +639,7 @@
   :get-behavior-mint-by-logical-action #'get-behavior-mint-by-logical-action
   :get-claim-set-version #'get-claim-set-version
   :get-description #'get-description
-  :get-narrower-concepts #'get-narrower-concepts
+  :get-narrower-concepts #'logic/get-narrower-concepts
   :learning-writes #'learning-writes
   :merge-guards #'merge-guards
   :rerank-fallback-sources #'logic/rerank-fallback-sources

@@ -72,7 +72,7 @@ ORC's `components/ontology-service/deps.edn` depends on the library and on `embe
 ;; => ["Plant"]
 ```
 
-`ctx` carries `:event-store` and `:tenant-id`. ORC's own interface re-exports `create-ontology!`, `create-concept!`, `update-concept!`, `create-relationship!`, `get-ontology`, `list-ontologies` and `ontology-exists?`.
+`ctx` carries `:event-store` and `:tenant-id`.
 
 ### Fuse your own ranked lists
 
@@ -312,7 +312,7 @@ ORC ships three static layers that map to the evaluation judges:
 ;;     :primary-failure-uri "failure:Grounding" :overall-score 0.5}
 ```
 
-`export-turtle` and `concepts->turtle` serialize concepts as SKOS Turtle, and `validate-turtle` checks the result.
+To export a graph as RDF, call the library's `export-snapshot`; its `:ttl-output` holds the graph's triples, one full-IRI statement per line.
 
 `seed-baseline-corpus!` writes ORC's baseline description seeds for node types, structural tree classes and behavioral subtrees. A host calls it on first start so classification has something to retrieve. `baseline-seeds` returns the catalog as data.
 

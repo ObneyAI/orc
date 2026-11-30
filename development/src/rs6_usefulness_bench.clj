@@ -19,6 +19,7 @@
             [runner]
             [ai.obney.grain.event-store-v3.interface :as es]
             [ai.obney.orc.ontology.interface :as ontology]
+            [ai.obney.ontology.interface :as ontology-lib]
             [ai.obney.orc.ontology.test-support.c2d-ood-stress-test :as ood]
             [clojure.java.io :as io]
             [clojure.pprint :as pp]
@@ -58,7 +59,7 @@
        :representative-uses (:representative-uses body)
        :claim-count (count claims)
        :claim-kinds (frequencies (map :kind claims))
-       :concept-label (:label (ontology/get-concept-by-uri ctx learning/learning-ontology-id
+       :concept-label (:label (ontology-lib/get-concept-by-uri ctx learning/learning-ontology-id
                                             (ontology-logic/learning-target-uri :tree-class child-id)))})))
 
 (defn- tree-node-count [tree]
