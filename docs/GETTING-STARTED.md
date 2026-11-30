@@ -480,23 +480,6 @@ A judge with `:purposes #{:monitoring :learning}` also emits the legacy `:judge/
 
 Performance per node version (`evaluation/get-node-performance`) is collected for every judge. See [EVALUATION-COMPONENT.md](EVALUATION-COMPONENT.md).
 
-### Evaluating a trace off-line
-
-The retained synchronous judge function runs a judge directly on a trace map. It records nothing and is not an assessment. This is useful for debugging, building evaluation datasets, or trying a judge with `with-mock-llm`:
-
-```clojure
-;; docs-example: synchronous-functions
-(defn mock-grounding-check []
-  (judges/with-mock-llm
-    (evaluation/evaluate-single
-     :grounding
-     {:inputs {:context "FAQ: The gym is open Monday to Friday, 6am to 10pm."}
-      :response "The gym is open Monday to Friday."
-      :instruction "Answer from the FAQ only."})))
-```
-
-It returns `{:grounding-result {:score :level :reasoning :feedback ...}}`; the model picks the band (`:level`) and ORC derives the score.
-
 ### Where the details live
 
 Rubrics and bands, custom judges, evidence, purposes and performance alerts are in [EVALUATION-COMPONENT.md](EVALUATION-COMPONENT.md); the design is in [JUDGE-ARCHITECTURE.md](JUDGE-ARCHITECTURE.md).
@@ -855,8 +838,8 @@ input map for one execution — just the blackboard inputs your tree reads:
     :contract-v3 "Contractor is an independent contractor, not an employee.
                   Client owns all work product as work-made-for-hire."}])
 
-;; make-judge-metric takes a single weight map. Returns a metric fn that scores
-;; each output with the named judges (run in parallel). Judges grade against a
+;; make-judge-metric takes a single weight map. It names a metric that grades
+;; each output by running the named built-in judge workflows. Judges grade against a
 ;; STABLE grading task — NOT the candidate's own instruction — so a deliberately
 ;; bad instruction that the model faithfully obeys still scores low. That's what
 ;; lets GEPA climb away from a weak seed instruction.

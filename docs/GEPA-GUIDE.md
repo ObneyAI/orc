@@ -84,7 +84,7 @@ With a **judge** metric you don't need a gold answer per example — the judges 
      :block?    true}))      ;; block? true = wait and return the result (REPL-friendly)
 ```
 
-`make-judge-metric` takes a **single weight map** — the keys are judge dimensions, the values are their relative weights (normalized internally). Each candidate's reply is scored by those weighted judges, and the judges' weakest-first feedback is threaded back to the proposer so the next instruction attacks the real weaknesses (see [How judge feedback drives mutation](#how-judge-feedback-drives-mutation)).
+`make-judge-metric` takes a **single weight map** — the keys are judge dimensions, the values are their relative weights (normalized internally). Each candidate's reply is graded by running those built-in judge workflows (grounding, instruction following, reasoning, completeness) as steps of the example's evaluation, weighting their scores into one score. The judges' weakest-first feedback is threaded back to the proposer so the next instruction attacks the real weaknesses (see [How judge feedback drives mutation](#how-judge-feedback-drives-mutation)).
 
 Equivalent shortcut — pass `:judges` instead of `:metric-fn` and `optimize!` builds the judge metric for you:
 
@@ -252,7 +252,7 @@ GEPA is a prompt optimization framework that:
 The shipped implementation is **native Clojure**. All algorithm logic (Pareto selection, reflective mutation, subsample-first evaluation) runs in the JVM, event-sourced through Grain:
 - `gepa/optimize!` emits a `:gepa/optimization-started` event and returns a result channel
 - Grain todo-processors drive the optimization state machine forward on each event
-- `make-judge-metric` runs the tier-1 evaluation judges as the real scoring function
+- `make-judge-metric` grades with the built-in judge workflows as the real scoring function
 - Judge feedback threads into the reflective dataset so the proposer LLM sees *why* candidates scored low
 
 ---
@@ -261,42 +261,18 @@ The shipped implementation is **native Clojure**. All algorithm logic (Pareto se
 
 The core GEPA claim is that mutation quality improves when the proposer sees *why* a candidate scored low — not just the number. This is the chain, verified from source:
 
-**Step 1 — `make-judge-metric` produces `ScoreWithFeedback`** (`metrics.clj:205-234`)
+**Step 1 — the judge metric grades with the judge workflows and produces `{:score :feedback}`**
 
-```clojure
-(defn make-judge-metric
-  "Create a real GEPA metric backed by the orc tier-1 evaluation judges.
-   ...
-   The returned fn has signature (fn [input output] -> {:score :feedback}):
-   - runs each weighted judge dimension IN PARALLEL (futures — sequential judge
-     calls timed out GEPA budgets), then
-   - returns the weight-normalized [0,1] :score AND a weakest-first :feedback
-     string aggregating every dimension's :feedback/:reasoning.
+For each evaluated example, every configured judge runs as its own workflow (a child run in the example's evaluation trace) on the example's inputs and the target's outputs, graded against a stable task. Each judge writes a reasoning, its evidence lists, a band and feedback. The score of a judge is derived from its band. A judge that does not produce a valid band and written feedback fails the evaluation: no score is invented. The metric then weights the judges' scores into one `:score` and joins their feedback into one `:feedback`.
 
-   GEPA's execute-workflow path accepts either a bare number or this
-   {:score :feedback} map (see todo-processors/score+feedback-of), and threads
-   the :feedback into the reflective dataset."  ; metrics.clj:206-223
-  [judges]
-  (let [{:keys [weights task]} (normalize-judge-config judges)]
-    (fn judge-metric
-      [input output]
-      (let [trace-data (->trace-data input output task)
-            futs (mapv (fn [[dim weight]]
-                         [dim (future (run-judge-dimension dim weight trace-data))])
-                       weights)
-            dimension-results (mapv (fn [[_dim fut]] @fut) futs)]
-        {:score (weighted-combine dimension-results)         ; metrics.clj:233
-         :feedback (format-judge-feedback dimension-results)}))))  ; metrics.clj:234
-```
-
-Dimensions are sorted weakest-first by `format-judge-feedback` (`metrics.clj:97-111`) so the proposer attacks the biggest problems first. Example feedback string:
+Dimensions are sorted weakest-first by `format-judge-feedback` so the proposer attacks the biggest problems first. Example feedback string:
 
 ```
 grounding (0.25): Claims not supported by input. [reasoning: The response asserts X but...]
 completeness (0.50): Key sections missing. [reasoning: ...]
 ```
 
-**Step 2 — `score+feedback-of` normalizes the metric result** (`todo_processors.clj:48-59`)
+**Step 2 — `score+feedback-of` normalizes the metric result**
 
 Both judge metrics (`{:score :feedback}` maps) and structural metrics (bare numbers from `make-exact-match-metric` / `make-contains-metric`) are unified into one shape. Judge feedback is carried; structural metrics yield `nil` feedback:
 
@@ -332,9 +308,9 @@ The formatted reflective dataset is injected into the proposer prompt. The propo
 **Full chain:**
 
 ```
-make-judge-metric (metrics.clj:205-234)
+the judge workflows
   → {:score N :feedback "weakest-first diagnosis"}
-    score+feedback-of (todo_processors.clj:48-59)
+    score+feedback-of
       → {:score N :feedback "..."}   (normalized, nil for structural)
         make-reflective-example (reflection.clj:28-43)
           → {"Inputs" ... "Generated Outputs" ... "Feedback" "..."}
@@ -374,10 +350,10 @@ See also [`JUDGE-ARCHITECTURE.md`](JUDGE-ARCHITECTURE.md) — "How GEPA consumes
            ▼                                         ▼
 ┌────────────────────────────┐          ┌────────────────────────────────────┐
 │  make-judge-metric          │          │  proposer.clj                       │
-│  (metrics.clj:205-234)      │          │                                      │
+│  (logic.clj)                │          │                                      │
 │                             │          │  Builds reflective dataset:           │
-│  Runs tier-1 judges         │          │  (Inputs / Generated Outputs /        │
-│  IN PARALLEL (futures):     │          │   Feedback triplets)                  │
+│  Runs the judge workflows   │          │  (Inputs / Generated Outputs /        │
+│  on each evaluated example: │          │   Feedback triplets)                  │
 │   grounding                 │          │                                      │
 │   instruction-following     │          │  Calls reflection-lm                 │
 │   reasoning                 │          │  (default: claude-sonnet-4)          │
@@ -392,7 +368,7 @@ See also [`JUDGE-ARCHITECTURE.md`](JUDGE-ARCHITECTURE.md) — "How GEPA consumes
 
 ORC Sheet execution + Evaluation Judges
   sheet/execute:        runs behavior tree with candidate instruction → outputs
-  evaluation tier-1:   grades outputs with adversarial score + feedback per dimension
+  judge workflows:     grade outputs with an adversarial score + feedback per dimension
 ```
 
 > **Note:** The diagram above describes the shipped **native Clojure** implementation. All algorithm logic (Pareto selection, reflective mutation, subsample-first evaluation) runs in the JVM, event-sourced through Grain.
@@ -451,7 +427,7 @@ Main entry point. Takes the Grain `context` and an options map.
 The `:instructions` map is keyed by `:llm` node `:name` — pull the winning string with `(get-in result [:best-candidate :instructions "draft-reply"])`.
 
 #### `make-judge-metric`
-Builds a metric backed by the tier-1 evaluation judges. Takes a **single weight map** (NOT a context/sheet-id/judge-list signature):
+Names a metric that grades with the built-in judge workflows. Takes a **single weight map** (NOT a sheet-id/judge-list signature). The optimization supplies the context the judge workflows run in. With a context first, `(gepa/make-judge-metric context weights)` returns a function of `[input output]` that runs the judge workflows directly:
 
 ```clojure
 (gepa/make-judge-metric {:grounding 0.5 :completeness 0.5})
@@ -603,7 +579,7 @@ The shipped implementation is **native Clojure**. All optimization logic runs in
 | File | Role |
 |------|------|
 | `components/gepa-service/core/todo_processors.clj` | Optimization state machine (Pareto, mutation loop) |
-| `components/gepa-service/core/metrics.clj` | `make-judge-metric` — judge-backed scoring with parallel futures |
+| `components/gepa-service/core/logic.clj` | `make-judge-metric` — scoring with the built-in judge workflows |
 | `components/gepa-service/core/proposer.clj` | Reflective mutation — the single proposer LLM call per generation |
 | `components/gepa-service/core/reflection.clj` | `ReflectiveExample` triplet formatting |
 
@@ -618,7 +594,7 @@ calls.
 
 **File:** `components/evaluation-service/src/ai/obney/orc/evaluation/core/logic.clj`
 
-GEPA's judge metric calls the built-in judge **functions** directly. It does not request, read or write assessments, so a judge's purposes and rubric declaration do not apply to it, and nothing GEPA scores is recorded as an assessment. Four judges evaluate LLM outputs:
+GEPA's judge metric runs the four built-in judge **workflows**, the same behaviours ORC attaches to nodes, each as a step of the example's evaluation. It does not request, read or write assessments, so a judge's purposes and rubric declaration do not apply to it, and nothing GEPA scores is recorded as an assessment. The judges run on the runtime's configured model provider. Four judges evaluate LLM outputs:
 
 | Judge | Default weight in `make-judge-metric` | Evaluates |
 |-------|--------|-----------|
@@ -627,14 +603,14 @@ GEPA's judge metric calls the built-in judge **functions** directly. It does not
 | `:reasoning` | 0.20 | Is reasoning clear and logical? |
 | `:completeness` | 0.25 | Are all aspects of the task addressed? |
 
-The defaults apply when `:judges` is a bare set or `true`; a weight map you pass is normalized instead. Each judge function returns its result under a key such as `:grounding-result`:
+The defaults apply when `:judges` is a bare set or `true`; a weight map you pass is normalized instead. A judge's workflow writes its result under these keys:
 ```clojure
-{:score 0.75          ;; [0,1], derived deterministically from :level (NOT self-reported)
- :level 4             ;; the discrete 1–5 band the judge chose
+{:band 4              ;; the band the judge chose from the rubric's five bands
  :reasoning "..."     ;; the analysis, written BEFORE the band
  :feedback "..."      ;; Actionable improvement suggestions
  ;; + dimension-specific evidence lists, e.g. :grounded-claims / :ungrounded-claims}
 ```
+The judge's score is `(band - 1) / 4`, derived deterministically from the band and never self-reported.
 
 ---
 
@@ -847,7 +823,7 @@ Each judge is an LLM-as-judge that evaluates trace data:
 
 ### Judge Rubrics (decoupled criteria × stance × discrete Scale)
 
-The rubrics of the judge functions GEPA calls are defined in `evaluation/core/logic.clj` and resolved via `get-tier1-rubric`. (Judges attached to workflow nodes declare their own rubric instead; see [`EVALUATION-COMPONENT.md`](EVALUATION-COMPONENT.md#rubrics-and-bands).) Each rubric keeps three concerns **decoupled**:
+The rubrics of the built-in judges GEPA runs are defined in `evaluation/core/logic.clj` and resolved via `get-tier1-rubric`. (Judges attached to workflow nodes declare their own rubric instead; see [`EVALUATION-COMPONENT.md`](EVALUATION-COMPONENT.md#rubrics-and-bands).) Each rubric keeps three concerns **decoupled**:
 - **criteria** — *what* to evaluate;
 - **stance** — *how to behave* (an adversarial reviewer persona);
 - **scale** — *how to score* (a first-class discrete **1–5 `Scale`** with explicit per-level bands, mapped deterministically to `[0,1]`; 1→0.0 … 5→1.0).
@@ -863,28 +839,15 @@ The judge **reasons before it scores** (field order forces `:reasoning` + eviden
 1: Ungrounded / fabricated — contradicts the source or nearly all claims are inventions.
 ```
 
-> The old single-string soft-0–1 `*_RUBRIC` defs survive in `logic.clj` for legacy retrospective paths only. Full detail: [`EVALUATION-COMPONENT.md`](EVALUATION-COMPONENT.md#retained-synchronous-functions).
+> The old single-string soft-0–1 `*_RUBRIC` defs survive in `logic.clj` for legacy paths only. Full detail: [`EVALUATION-COMPONENT.md`](EVALUATION-COMPONENT.md).
 
 ### Using Judges Directly
 
-`evaluate-single` runs one judge function on a trace map (`:inputs`, `:response` or `:outputs`, `:instruction`) and records nothing. The block below runs here with the mock model:
-
-```clojure
-;; docs-example: synchronous-functions
-(defn mock-grounding-check []
-  (judges/with-mock-llm
-    (evaluation/evaluate-single
-     :grounding
-     {:inputs {:context "FAQ: The gym is open Monday to Friday, 6am to 10pm."}
-      :response "The gym is open Monday to Friday."
-      :instruction "Answer from the FAQ only."})))
-```
-
-It returns `{:grounding-result {:score :level :reasoning :feedback ...}}`. Running all judges with aggregation is the event-driven path: attach judges to the workflow's nodes and read `evaluation/get-assessments` and the `:judge/composite-score-computed` events. The synchronous all-judges call was removed.
+A built-in judge is an ordinary workflow. To grade a trace by hand, attach the judge to a node and read `evaluation/get-assessments` and the `:judge/composite-score-computed` events, or call `evaluation/run-judge` with the evidence (`:inputs`, `:outputs`, `:instruction`); it returns the judge's outcome and records nothing.
 
 ### Judge Weights
 
-`make-judge-metric` takes a weight map and normalizes it. The defaults for a bare `:judges` set are in the table under [Evaluation Judges](#3-evaluation-judges) above.
+`make-judge-metric` takes a weight map and normalizes it. The defaults for a bare `:judges` set are in the table under [Evaluation Judges](#3-evaluation-judges) above. The weights, the grading task and the judge names are the metric's identity: they are recorded when the optimization starts.
 
 ---
 
@@ -985,17 +948,17 @@ You can extract training data from past executions:
 For targeted improvement, find examples that scored poorly:
 
 ```clojure
-;; Run evaluation on traces to identify weak spots
+;; Run one judge on traces to identify weak spots
 (require '[ai.obney.orc.evaluation.interface :as eval])
 
 (def evaluated-traces
   (for [trace traces]
     ;; traces here come from eval/get-llm-traces (above), which carries real
     ;; :inputs / :outputs / :instruction — the trace event itself has only shape.
-    (let [trace-data {:inputs (:inputs trace)
-                      :outputs (:outputs trace)
-                      :instruction (:instruction trace)}
-          result (eval/evaluate-single :grounding trace-data)] ; per-judge; the all-judges aggregate was retired
+    (let [evidence {:inputs (:inputs trace)
+                    :outputs (:outputs trace)
+                    :instruction (:instruction trace)}
+          result (eval/run-judge ctx {:type :grounding} evidence)]
       (assoc trace :eval-score (:score result)
                    :eval-feedback (:feedback result)))))
 
@@ -1071,8 +1034,7 @@ Use `with-async-test-context` for tests that need full event flow:
   (:require [clojure.test :refer [deftest testing is]]
             [ai.obney.orc.orc-service.test-helpers :as h]
             [ai.obney.orc.orc-service.interface :as sheet]
-            [ai.obney.orc.evaluation.interface :as eval]
-            [ai.obney.orc.evaluation.core.judges :as judges]))
+            [ai.obney.orc.evaluation.interface :as eval]))
 
 (deftest my-gepa-test
   (h/with-async-test-context [ctx]
@@ -1093,9 +1055,9 @@ Create deterministic executors for testing without real LLM calls:
     {:answer (str "Instruction: " instruction " | Question: " question)}))
 ```
 
-### Mock Judges
+### Scripted Judges
 
-`judges/with-mock-llm` (which binds `*use-mock-llm*`) avoids real LLM calls from the judge functions GEPA's metric uses, as in the example under [Using Judges Directly](#using-judges-directly). It does not affect assessments of judges attached to workflow nodes; run those judges' workflows against a scripted provider.
+The judge workflows of GEPA's judge metric call the runtime's model provider, so a test registers a scripted provider whose reply function answers the judge's grading step (a `:band`, `:reasoning`, `:feedback` and the judge's evidence lists) as well as the target step. See [Scripted provider](ORC-SERVICE-GUIDE.md#scripted-provider). The scripted judges run the same workflows, with no network.
 
 ### GEPA-Compatible Workflow Test Pattern
 
@@ -1200,10 +1162,10 @@ This can happen if:
 
 ### Debug Mode
 
-To see exactly what a judge metric scores (and the feedback it would feed the proposer), call the metric function directly. `make-judge-metric` returns `(fn [input output] -> {:score :feedback})`:
+To see exactly what a judge metric scores (and the feedback it would feed the proposer), call the metric function directly. `(make-judge-metric context weights)` returns `(fn [input output] -> {:score :feedback})`:
 
 ```clojure
-(def judge-metric (gepa/make-judge-metric {:grounding 0.5 :instruction-following 0.5}))
+(def judge-metric (gepa/make-judge-metric context {:grounding 0.5 :instruction-following 0.5}))
 
 (let [result (judge-metric {"question" "What is 2+2?"}      ;; input
                            {"answer" "4"})]                  ;; output

@@ -18,7 +18,6 @@
             [ai.obney.grain.command-processor-v2.interface :as cp]
             [ai.obney.grain.event-store-v3.interface :as es]
             [ai.obney.grain.time.interface :as time]
-            [ai.obney.orc.evaluation.core.judges :as judges]
             [ai.obney.orc.evaluation.interface :as evaluation]
             [ai.obney.orc.llm.interface :as llm]
             [ai.obney.orc.ontology.interface]
@@ -493,22 +492,6 @@
                              "Every claim must trace to a field of the ticket.")))))))
 
 
-;; --- docs-example-begin synchronous-functions ---
-(defn mock-grounding-check []
-  (judges/with-mock-llm
-    (evaluation/evaluate-single
-     :grounding
-     {:inputs {:context "FAQ: The gym is open Monday to Friday, 6am to 10pm."}
-      :response "The gym is open Monday to Friday."
-      :instruction "Answer from the FAQ only."})))
-;; --- docs-example-end ---
-
-(deftest the-retained-synchronous-judge-runs-with-the-mock
-  (let [result (mock-grounding-check)]
-    (is (map? result) (pr-str result))
-    (is (number? (get-in result [:grounding-result :score])) (pr-str result))))
-
-
 ;; --- docs-example-begin feedback-utilities ---
 (defn feedback-examples []
   {:single (evaluation/->score-with-feedback 0.75 "Good but missing one key entity")
@@ -523,23 +506,6 @@
     (is (= "Good but missing one key entity" (:feedback single)))
     (is (< (Math/abs (- 0.74 (:score combined))) 1e-9) "0.6 * 0.9 + 0.4 * 0.5")
     (is (= 2 (count (:dimensions combined))))))
-
-
-;; --- docs-example-begin evaluation-workflows ---
-(defn build-evaluation-workflows [ctx]
-  {:grounding (sheet/build-workflow! ctx (evaluation/grounding-judge-sheet))
-   :suite (sheet/build-workflow! ctx (evaluation/evaluation-suite))
-   :batch (sheet/build-workflow! ctx (evaluation/batch-evaluation-suite))
-   :selective (sheet/build-workflow!
-               ctx (evaluation/selective-judge-suite [:grounding :reasoning]))})
-;; --- docs-example-end ---
-
-(deftest the-evaluation-workflows-build
-  (h/with-async-test-context [ctx]
-    (let [built (build-evaluation-workflows ctx)]
-      (is (= #{:grounding :suite :batch :selective} (set (keys built))))
-      (is (every? uuid? (vals built)))
-      (is (= 4 (count (set (vals built)))) "four distinct workflows"))))
 
 
 ;; --- docs-example-begin trace-extraction ---

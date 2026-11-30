@@ -472,12 +472,12 @@ Judges are defined at the workflow level (paralleling `sheet/blackboard`) and st
                 ▼                         ▼
 ┌──────────────────────┐  ┌──────────────────────────────────┐
 │  Retrospective       │  │  Inline (per-event runtime)       │
-│  Batch evaluation    │  │  Added 2026-06 via Gap-1.         │
-│  via                 │  │  When Living Description flag is  │
-│  evaluation-suite    │  │  on, :evaluation/on-node-         │
-│  on historical       │  │  execution-completed processor    │
-│  traces.             │  │  fires attached judges (default + │
-│                      │  │  custom :type) in parallel via    │
+│  Queries over        │  │  Added 2026-06 via Gap-1.         │
+│  assessments         │  │  When Living Description flag is  │
+│  (get-assessments,   │  │  on, :evaluation/on-node-         │
+│  performance         │  │  execution-completed processor    │
+│  queries) on         │  │  fires attached judges (default + │
+│  historical runs.    │  │  custom :type) in parallel via    │
 │                      │  │  futures.                         │
 └──────────────────────┘  └──────────────────────────────────┘
 ```

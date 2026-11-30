@@ -1393,29 +1393,6 @@
      :host-outputs (evaluation/host-value output)
      :original-task {}}))
 
-(defn- judge-dimension-of [node suffix]
-  (let [node-name (:name node)]
-    (keyword (subs node-name 0 (- (count node-name) (count suffix))))))
-
-(defn tree-judge-rubric
-  "Code step: write the default rubric of the judge this step belongs to."
-  [{:keys [node]}]
-  {:rubric (evaluation/rubric-value
-             (evaluation/default-rubric (judge-dimension-of node "-rubric")))})
-
-(defn tree-judge-score
-  "Code step: derive a judge's score from the band it chose. A judge that wrote
-   no valid band, or no feedback, fails the step; no score is invented."
-  [{:keys [inputs node]}]
-  (let [dim (judge-dimension-of node "-score")
-        outcome (evaluation/rubric-outcome dim (evaluation/default-rubric dim) inputs)]
-    (if (= :scored (:status outcome))
-      {(logic/judge-result-key dim) {:score (double (:score outcome))
-                                     :feedback (str (:feedback outcome))
-                                     :reasoning (str (:reasoning inputs))}}
-      (throw (ex-info (str "The " (name dim) " judge produced no grade: " (:message outcome))
-                      {:reason (:reason outcome) :dimension dim})))))
-
 (defn tree-judge-grade
   "Code step: weight the judges' scores into one score and join their feedback
    from the weakest score to the strongest."

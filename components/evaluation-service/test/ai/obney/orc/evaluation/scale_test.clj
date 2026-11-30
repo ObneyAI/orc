@@ -95,31 +95,3 @@
           "No JSON object literal in the rendered band text"))))
 
 
-(deftest gate-throws-on-empty-or-missing-level
-  (testing "no-run-through gate: empty/nil judge output → throw (never a silent 0)"
-    (let [s (eval-logic/discrete-scale
-              {:min 1 :max 5
-               :bands {1 "a" 2 "b" 3 "c" 4 "d" 5 "e"}})]
-      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"(?i)empty|no.?run.?through|missing"
-            (eval-logic/gate-banded-output s nil))
-          "nil output throws")
-      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"(?i)empty|no.?run.?through|missing"
-            (eval-logic/gate-banded-output s {}))
-          "empty map throws")
-      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"(?i)level|score"
-            (eval-logic/gate-banded-output s {:reasoning "I forgot the level"}))
-          "output missing :level throws"))))
-
-(deftest gate-passes-through-valid-banded-output
-  (testing "A valid banded output (level + reasoning) passes the gate and yields the mapped unit score"
-    (let [s (eval-logic/discrete-scale
-              {:min 1 :max 5
-               :bands {1 "a" 2 "b" 3 "c" 4 "d" 5 "e"}})
-          out {:level 4
-               :reasoning "Adversarial review: most claims grounded, one weak inference."
-               :feedback "Tighten claim X."}
-          gated (eval-logic/gate-banded-output s out)]
-      (is (= 4 (:level gated)))
-      (is (= 0.75 (:score gated)) "Mapped via level->unit-score")
-      (is (string? (:reasoning gated)))
-      (is (string? (:feedback gated))))))

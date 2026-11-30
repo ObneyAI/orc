@@ -353,6 +353,8 @@ Provide the new instructions within ``` blocks.")
            (let [dimension-results (mapv (fn [[_dim fut]] @fut) futs)]
              {:score (weighted-combine dimension-results)
               :feedback (format-judge-feedback dimension-results)})
+           (catch java.util.concurrent.ExecutionException e
+             (throw (or (ex-cause e) e)))
            (finally
              (doseq [[_dim fut] futs]
                (when-not (realized? fut) (future-cancel fut)))))))
@@ -3504,7 +3506,9 @@ Provide the new instructions within ``` blocks.")
 
 (defn- step-fn [step-name]
   (str "ai.obney.orc.gepa.core."
-       (if (contains? #{"mark-proposed" "mark-skipped"} step-name) "logic/" "todo-processors/tree-")
+       (if (contains? #{"mark-proposed" "mark-skipped" "judge-rubric" "judge-score"} step-name)
+         "logic/"
+         "todo-processors/tree-")
        step-name))
 
 (defn- short-hash [value]
@@ -3532,6 +3536,29 @@ Provide the new instructions within ``` blocks.")
   [contract]
   (vec (filter (set judge-evidence-keys)
                (concat (:input-keys contract) (:output-keys contract)))))
+
+(defn- judge-dimension-of [node suffix]
+  (let [node-name (:name node)]
+    (keyword (subs node-name 0 (- (count node-name) (count suffix))))))
+
+(defn judge-rubric
+  "Code step: write the default rubric of the judge this step belongs to."
+  [{:keys [node]}]
+  {:rubric (evaluation/rubric-value
+             (evaluation/default-rubric (judge-dimension-of node "-rubric")))})
+
+(defn judge-score
+  "Code step: derive a judge's score from the band it chose. A judge that wrote
+   no valid band, or no feedback, fails the step; no score is invented."
+  [{:keys [inputs node]}]
+  (let [dim (judge-dimension-of node "-score")
+        outcome (evaluation/rubric-outcome dim (evaluation/default-rubric dim) inputs)]
+    (if (= :scored (:status outcome))
+      {(judge-result-key dim) {:score (double (:score outcome))
+                               :feedback (str (:feedback outcome))
+                               :reasoning (str (:reasoning inputs))}}
+      (throw (ex-info (str "The " (name dim) " judge produced no grade: " (:message outcome))
+                      {:reason (:reason outcome) :dimension dim})))))
 
 (defn judge-adapter-workflow
   "The workflow that grades one example with one built-in judge: write the

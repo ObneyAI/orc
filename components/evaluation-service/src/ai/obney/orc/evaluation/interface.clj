@@ -18,8 +18,8 @@
      (which must require feedback) also feeds Living Descriptions and harvest.
    - **Performance**: per node version, always collected (`get-node-performance`,
      `get-low-performing`, `get-performance-trend`, `get-assessment-report`).
-   - **ScoreWithFeedback / MetricDimension**: value types used by the retained
-     synchronous judge functions and by GEPA's judge metric.
+   - **ScoreWithFeedback / MetricDimension**: value types for a grading function
+     that returns a score and feedback.
 
    See docs/EVALUATION-COMPONENT.md for the reference and runnable examples."
   (:require [ai.obney.orc.evaluation.core.commands]
@@ -27,8 +27,7 @@
             [ai.obney.orc.evaluation.core.queries :as queries]
             [ai.obney.orc.evaluation.core.read-models]
             [ai.obney.orc.evaluation.core.todo-processors :as todo-processors]
-            [ai.obney.orc.evaluation.interface.schemas]
-            [ai.obney.orc.integrations.interface :as integrations]))
+            [ai.obney.orc.evaluation.interface.schemas]))
 
 (def ->score-with-feedback
   "Create a ScoreWithFeedback with validation.
@@ -59,51 +58,9 @@
   "Common feedback templates for evaluation patterns."
   logic/FEEDBACK_TEMPLATES)
 
-(defn current-judge-config
-  "Return the resolved provider/model used by retained synchronous judges.
-   Consumers may persist this configuration to preserve judging across restart."
-  []
-  (logic/current-judge-config))
-
-(defn call-with-judge-config
-  "Invoke f with the supplied provider/model. Other judge bindings, including
-   mock mode, remain unchanged; futures created by f inherit these bindings."
-  [config f]
-  (logic/call-with-judge-config config f))
-
-(def get-judge
-  "Get a retained synchronous judge function by key (not an assessment).
-   Available keys: :grounding, :instruction-following, :reasoning, :completeness, :aggregate"
-  logic/get-judge)
-
-(def grounding-judge
-  "Judge executor for evaluating source grounding/hallucination."
-  logic/grounding-judge)
-
-(def instruction-following-judge
-  "Judge executor for evaluating instruction following."
-  logic/instruction-following-judge)
-
-(def reasoning-judge
-  "Judge executor for evaluating reasoning quality."
-  logic/reasoning-judge)
-
-(def completeness-judge
-  "Judge executor for evaluating response completeness."
-  logic/completeness-judge)
-
-(def aggregate-dimensions
-  "Executor for aggregating multiple dimension results."
-  logic/aggregate-dimensions)
-
-(def evaluate-single
-  "Evaluate a trace with a single judge.
-   See logic/evaluate-single for full documentation."
-  logic/evaluate-single)
-
 (def get-rubric
-  "Get a legacy single-string rubric by key (retained for legacy paths; judges
-   attached to nodes declare their own rubric).
+  "Get a legacy single-string rubric by key. Judges attached to nodes declare
+   their own rubric.
    Available keys: :grounding, :instruction-following, :reasoning, :completeness"
   logic/get-rubric)
 
@@ -180,43 +137,6 @@
    See queries/get-node-stats for full documentation."
   queries/get-node-stats)
 
-(def format-trace-for-evaluation
-  "Format a trace for input to evaluation judges.
-   See logic/format-trace-for-evaluation for full documentation."
-  logic/format-trace-for-evaluation)
-
-(def evaluation-suite
-  "Complete evaluation suite workflow definition.
-   Runs all judges in parallel and aggregates results.
-   Use with sheet/build-workflow! and sheet/execute."
-  logic/evaluation-suite)
-
-(def batch-evaluation-suite
-  "Batch evaluation suite for processing multiple traces.
-   Uses map-each for parallel trace processing."
-  logic/batch-evaluation-suite)
-
-(def selective-judge-suite
-  "Create an evaluation suite with only specified judges.
-   Args: judge-keys - vector of :grounding, :instruction-following, :reasoning, :completeness"
-  logic/selective-judge-suite)
-
-(def grounding-judge-sheet
-  "Single grounding/hallucination judge sheet."
-  logic/grounding-judge-sheet)
-
-(def instruction-judge-sheet
-  "Single instruction following judge sheet."
-  logic/instruction-judge-sheet)
-
-(def reasoning-judge-sheet
-  "Single reasoning quality judge sheet."
-  logic/reasoning-judge-sheet)
-
-(def completeness-judge-sheet
-  "Single completeness judge sheet."
-  logic/completeness-judge-sheet)
-
 (def judge-types
   "The built-in judge types: :grounding, :instruction-following, :reasoning, :completeness."
   logic/builtin-types)
@@ -249,12 +169,3 @@
   "Run one judge against evidence `{:inputs :outputs :instruction}` and return its
    outcome (never throws). `judge-config` is `{:type :grounding}` and similar."
   todo-processors/run-judge)
-
-(integrations/register-code-functions!
-  :evaluation
-  {'ai.obney.orc.evaluation.core.judges/grounding-judge #'logic/grounding-judge
-    'ai.obney.orc.evaluation.core.judges/instruction-following-judge #'logic/instruction-following-judge
-    'ai.obney.orc.evaluation.core.judges/reasoning-judge #'logic/reasoning-judge
-    'ai.obney.orc.evaluation.core.judges/completeness-judge #'logic/completeness-judge
-    'ai.obney.orc.evaluation.core.judges/aggregate-dimensions #'logic/aggregate-dimensions
-    'ai.obney.orc.evaluation.core.judges/evaluate-trace #'logic/evaluate-trace})

@@ -59,8 +59,6 @@
   {'ai.obney.orc.gepa.core.todo-processors/tree-unpack #'todo/tree-unpack
    'ai.obney.orc.gepa.core.todo-processors/tree-grade #'todo/tree-grade
    'ai.obney.orc.gepa.core.todo-processors/tree-judge-evidence #'todo/tree-judge-evidence
-   'ai.obney.orc.gepa.core.todo-processors/tree-judge-rubric #'todo/tree-judge-rubric
-   'ai.obney.orc.gepa.core.todo-processors/tree-judge-score #'todo/tree-judge-score
    'ai.obney.orc.gepa.core.todo-processors/tree-judge-grade #'todo/tree-judge-grade
    'ai.obney.orc.gepa.core.todo-processors/tree-record-seed #'todo/tree-record-seed
    'ai.obney.orc.gepa.core.todo-processors/tree-account #'todo/tree-account
@@ -72,6 +70,8 @@
    'ai.obney.orc.gepa.core.todo-processors/tree-record-valset #'todo/tree-record-valset
    'ai.obney.orc.gepa.core.todo-processors/tree-settle-attempt #'todo/tree-settle-attempt
    'ai.obney.orc.gepa.core.todo-processors/tree-settle-skip #'todo/tree-settle-skip
+   'ai.obney.orc.gepa.core.logic/judge-rubric #'logic/judge-rubric
+   'ai.obney.orc.gepa.core.logic/judge-score #'logic/judge-score
    'ai.obney.orc.gepa.core.logic/mark-proposed #'logic/mark-proposed
    'ai.obney.orc.gepa.core.logic/mark-skipped #'logic/mark-skipped})
 

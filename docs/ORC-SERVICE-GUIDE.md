@@ -888,7 +888,7 @@ Create deterministic executors for testing:
 
 ### Judges Without a Model in Tests
 
-Assessments run the judge as a workflow, so test them by running the judge's workflow against a scripted provider (see [Scripted provider](#scripted-provider)), or by using a deterministic custom judge workflow (see [Building a custom judge](#building-a-custom-judge)). `judges/*use-mock-llm*` and `judges/with-mock-llm` only affect the retained synchronous functions such as `evaluate-single`; they have no effect on assessments. `components/evaluation-service/test/ai/obney/orc/evaluation/docs_examples_test.clj` shows both approaches running.
+Assessments run the judge as a workflow, so test them by running the judge's workflow against a scripted provider (see [Scripted provider](#scripted-provider)), or by using a deterministic custom judge workflow (see [Building a custom judge](#building-a-custom-judge)). GEPA's `:judges` metric runs the same judge workflows, so a scripted provider answers them too. `components/evaluation-service/test/ai/obney/orc/evaluation/docs_examples_test.clj` shows both approaches running.
 
 ### Scripted provider
 
