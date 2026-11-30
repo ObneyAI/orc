@@ -92,3 +92,45 @@
     (is (= :success (:status result)) (pr-str (select-keys result [:status :error])))
     (is (= ["a" "b"] (get-in result [:outputs :tags])))
     (is (= {"x" 1 "y" 2} (get-in result [:outputs :scores])))))
+
+(deftest strict-replies-round-trip-typed-literal-dictionary-keys
+  (sheet/register-provider! :strict-typed-keys
+                            {:provider :scripted
+                             :replies [{:metrics {:same 11 "same" 21}}]})
+  (let [workflow (sheet/workflow "strict-typed-keys"
+                   (sheet/blackboard {:question :string
+                                      :metrics [:map-of [:enum :same "same"] :int]})
+                   (sheet/llm "metrics" :instruction "Metrics." :reads [:question]
+                              :writes [:metrics] :options {:max-retries 0}))
+        result (run :strict-typed-keys workflow {:question "q"})]
+    (is (= :success (:status result)) (pr-str (select-keys result [:status :error])))
+    (is (= {:same 11 "same" 21} (get-in result [:outputs :metrics])))))
+
+(deftest strict-replies-round-trip-alias-encoded-keys
+  (sheet/register-provider! :strict-aliases
+                            {:provider :scripted
+                             :replies [{:identity {:same "label" "same" 0}}]})
+  (let [workflow (sheet/workflow "strict-aliases"
+                   (sheet/blackboard {:question :string
+                                      :identity [:map {:closed true}
+                                                 [:same :string]
+                                                 ["same" :int]]})
+                   (sheet/llm "identity" :instruction "Identity." :reads [:question]
+                              :writes [:identity] :options {:max-retries 0}))
+        result (run :strict-aliases workflow {:question "q"})]
+    (is (= :success (:status result)) (pr-str (select-keys result [:status :error])))
+    (is (= {:same "label" "same" 0} (get-in result [:outputs :identity])))))
+
+(deftest strict-replies-round-trip-a-union-and-an-optional-nullable-field
+  (sheet/register-provider! :strict-union
+                            {:provider :scripted
+                             :replies [{:value "text" :note nil}]})
+  (let [workflow (sheet/workflow "strict-union"
+                   (sheet/blackboard {:question :string
+                                      :value [:or :string :int]
+                                      :note [:maybe :string]})
+                   (sheet/llm "union" :instruction "Union." :reads [:question]
+                              :writes [:value :note] :options {:max-retries 0}))
+        result (run :strict-union workflow {:question "q"})]
+    (is (= :success (:status result)) (pr-str (select-keys result [:status :error])))
+    (is (= "text" (get-in result [:outputs :value])))))
