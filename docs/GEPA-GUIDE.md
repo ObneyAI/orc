@@ -1095,7 +1095,7 @@ Create deterministic executors for testing without real LLM calls:
 
 ### Mock Judges
 
-`judges/with-mock-llm` (which binds `*use-mock-llm*`) avoids real LLM calls from the judge functions GEPA's metric uses, as in the example under [Using Judges Directly](#using-judges-directly). It does not affect assessments of judges attached to workflow nodes; stub `llm/predict` for those.
+`judges/with-mock-llm` (which binds `*use-mock-llm*`) avoids real LLM calls from the judge functions GEPA's metric uses, as in the example under [Using Judges Directly](#using-judges-directly). It does not affect assessments of judges attached to workflow nodes; run those judges' workflows against a scripted provider.
 
 ### GEPA-Compatible Workflow Test Pattern
 

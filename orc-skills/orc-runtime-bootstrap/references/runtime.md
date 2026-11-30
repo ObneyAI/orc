@@ -141,12 +141,12 @@ Inject code-node capabilities into the processor/poller context. Adding arbitrar
 Choose a disposable `projection-dir` for in-memory experiments and a stable one for durable use. Key the stable directory by ORC release (for example `<cache-root>/<orc-sha>/`): ORC's read-model versions are fixed at 1, so the projection cache key cannot tell Grain that a reducer changed, and a cache that survives an ORC upgrade would keep serving state computed by the previous reducer. Each upgrade then starts a fresh cache rebuilt from the event store, and the previous directory stays for rollback; see [ADR 0009](../../../docs/adr/0009-projection-caches-are-invalidated-at-the-deployment-boundary.md). The event store remains authoritative if LMDB must rebuild. Register the provider before executing a model node; use a credential supplied by the application, never one hardcoded into a sheet or skill:
 
 ```clojure
-(require '[litellm.router :as router])
-(router/register! :my-provider
-                  {:provider :openrouter
-                   :model "google/gemini-2.5-flash"
-                   :config {:api-base "https://openrouter.ai/api/v1"
-                            :api-key (System/getenv "OPENROUTER_API_KEY")}})
+(require '[ai.obney.orc.orc-service.interface :as orc])
+(orc/register-provider! :my-provider
+                        {:provider :openrouter
+                         :model "google/gemini-2.5-flash"
+                         :config {:api-base "https://openrouter.ai/api/v1"
+                                  :api-key (System/getenv "OPENROUTER_API_KEY")}})
 ```
 
 With no `:output-mode` on the registration or the node, requests through an OpenRouter provider use strict structured output (`response_format` JSON schema) when the declared contract compiles, and marker mode otherwise. Add `:output-mode :marker` to the registration (or to a node's `:options`) to force labelled-section replies, for example for a model whose endpoints do not support strict replies. A request that streams fields uses the same mode as any other request; strict replies stream as JSON text. A strict request the provider refuses fails with a transport failure whose message states the provider's own reason and names that override as the remedy.
