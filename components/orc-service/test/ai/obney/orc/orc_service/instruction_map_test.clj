@@ -199,11 +199,9 @@
             (is (empty? (events-of-type ctx :sheet/node-execution-started))
                 "no node executes")))))))
 
-(deftest an-instruction-that-is-not-text-or-is-blank-refuses-the-run
+(deftest an-instruction-that-is-not-text-refuses-the-run
   (doseq [[label bad-map expected]
           [["a number" {"one" 42} "one"]
-           ["a blank string" {"one" "   "} "one"]
-           ["an empty string" {"one" ""} "one"]
            ["a nil" {"one" nil} "one"]
            ["a non-string name" {:one "text"} ":one"]]]
     (testing label
@@ -218,6 +216,23 @@
             (is (str/includes? (str (:error result)) expected) (pr-str (:error result)))
             (is (empty? (sheet/scripted-provider-requests provider)))
             (is (empty? (events-of-type ctx :sheet/tree-tick-started)))))))))
+
+(deftest an-empty-or-whitespace-instruction-runs-the-node-with-that-text
+  (doseq [[label text] [["an empty string" ""] ["a whitespace string" "   "]]]
+    (testing label
+      (let [provider (keyword (str "im-blank-" (random-uuid)))]
+        (register! provider [{:first "a"} {:second "b"}])
+        (h/with-async-test-context [ctx {:context {:llm-provider provider}}]
+          (let [sheet-id (sheet/build-workflow! ctx (two-step-workflow (str "im-blank-" (random-uuid))))
+                result (sheet/execute ctx sheet-id {:question "q"} :timeout-ms 5000
+                                      :instructions {"one" text})
+                requests (request-texts provider)]
+            (is (= :success (:status result)) (pr-str result))
+            (is (= 2 (count requests)))
+            (is (not (str/includes? (first requests) "AUTHORED-ONE")))
+            (is (str/includes? (second requests) "AUTHORED-TWO"))
+            (is (= {:text text :source :run-map}
+                   (:instruction (trace-detail ctx sheet-id result "one"))))))))))
 
 ;; =============================================================================
 ;; InstructionMapIsRecorded
