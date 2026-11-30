@@ -101,15 +101,18 @@
                       result (sheet/execute ctx sheet-id {:current-instruction instruction
                                                           :examples-with-feedback rendered}
                                             :tick-id (random-uuid) :timeout-ms 20000 :max-ticks 1)
-                      text (request-text (nth (sheet/scripted-provider-requests provider) before))]]
+                      text (first (filter #(and (proposal-request? %)
+                                                (str/includes? % (str "current-instruction: " instruction)))
+                                          (map request-text (drop before (sheet/scripted-provider-requests provider)))))]]
           (is (= examples rendered) (str label ": the rendered examples equal the library's block"))
           (is (= :success (:status result)) label)
-          (is (str/starts-with? text task) (str label ": the instruction is the template's task text"))
-          (is (str/includes? text (str "`current-instruction` (str): " current-framing))
+          (is (some? text) (str label ": the step made a proposal request"))
+          (is (str/starts-with? (str text) task) (str label ": the instruction is the template's task text"))
+          (is (str/includes? (str text) (str "`current-instruction` (str): " current-framing))
               (str label ": the current instruction is described by the template's framing sentence"))
-          (is (str/includes? text (str "`examples-with-feedback` (str): " examples-framing))
+          (is (str/includes? (str text) (str "`examples-with-feedback` (str): " examples-framing))
               (str label ": the examples are described by the template's framing sentence"))
-          (is (str/includes? text (str "current-instruction: " instruction "\n\nexamples-with-feedback: " examples))
+          (is (str/includes? (str text) (str "current-instruction: " instruction "\n\nexamples-with-feedback: " examples))
               (str label ": the request carries the library's instruction and examples block")))))))
 
 (deftest the-default-template-splits-into-the-task-text-and-its-two-inputs
