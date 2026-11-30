@@ -63,7 +63,7 @@
                               :options {:max-retries 0}))
         result (run :scripted-violation workflow {:question "q"})]
     (is (= :failure (:status result)) (pr-str (select-keys result [:status :outputs])))
-    (is (str/includes? (:error result) "should be an integer") (:error result))))
+    (is (str/includes? (:error result) "Strict response violates the output contract") (:error result))))
 
 (deftest a-contract-violation-is-repaired-by-the-next-reply
   (register! :scripted-repair [{:count "not a number"} {:count 7}])

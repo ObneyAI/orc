@@ -31,6 +31,9 @@
   [config-name]
   (scripted/requests (router/get-config config-name)))
 
+(defn- openrouter-kind? [provider]
+  (= :openrouter (scripted/provider-kind (router/get-config provider))))
+
 (defn quick-setup! []
   (router/quick-setup!))
 
@@ -981,7 +984,7 @@
                     "response_format" "response-format" "tools" "tool_choice" "tool-choice"
                     "stream" "provider"}
         provider-options (:provider raw)]
-    (when-not (= :openrouter (:provider (router/get-config provider)))
+    (when-not (openrouter-kind? provider)
       (throw (structured-failure "Strict JSON output is implemented for the OpenRouter adapter only"
                                  :schema-validation-failed {:provider (provider-name provider)})))
     (when (or (some #(contains? options %) [:tools :tool-choice :response-format])
@@ -1000,7 +1003,7 @@
                     "response_format" "response-format" "tools" "tool_choice" "tool-choice"
                     "stream" "provider"}
         provider-options (:provider raw)]
-    (when-not (= :openrouter (:provider (router/get-config provider)))
+    (when-not (openrouter-kind? provider)
       (throw (structured-failure "Paired function output is implemented for the OpenRouter adapter only"
                                  :schema-validation-failed {:provider (provider-name provider)})))
     (when (or (some #(contains? options %) [:tools :tool-choice :response-format])
@@ -1406,7 +1409,7 @@
    compiled directly and its rejection is reported."
   [provider spec options]
   (try
-    (when (= :openrouter (:provider (router/get-config provider)))
+    (when (openrouter-kind? provider)
       (compile-strict-output provider spec options))
     (catch Exception _ nil)))
 
