@@ -2,8 +2,6 @@
   (:require [ai.obney.grain.event-store-v3.interface :as es]
             [ai.obney.grain.time.interface :as time]
             [ai.obney.orc.evaluation.core.feedback :as feedback]
-            [ai.obney.orc.evaluation.core.judges :as judges]
-            [ai.obney.orc.llm.interface :as llm]
             [ai.obney.orc.orc-service.interface :as orc]
             [cheshire.core :as json]
             [clj-uuid :as uuid]
@@ -101,32 +99,6 @@
   (->> (levels scale)
        (map (fn [lvl] (str "- " lvl ": " (get bands lvl))))
        (str/join "\n")))
-
-(defn gate-banded-output
-  "The 'no run-through' gate (structured-output rule, obney-ops craft).
-
-   Takes the judge's structured output map (expected to carry at least a
-   numeric `:level`, plus `:reasoning` / `:feedback`) and either:
-     - throws ExceptionInfo when the output is nil/empty or missing a usable
-       `:level` (a silent empty structured output is the documented
-       failure mode of a prompt that grew past a permissive schema), or
-     - returns the output enriched with a deterministic `:score` in [0,1]
-       mapped from the level via `level->unit-score`.
-
-   This guarantees a judge never silently scores 0 on an empty model
-   response — it errors loudly so a structured-output regression is caught."
-  [scale output]
-  (when (or (nil? output) (and (map? output) (empty? output)))
-    (throw (ex-info "gate-banded-output: empty judge output — no-run-through gate tripped (suspect a structured-output regression)"
-                    {:output output})))
-  (let [raw-level (:level output)
-        level (coerce-level raw-level)]
-    (when (nil? level)
-      (throw (ex-info "gate-banded-output: judge output missing a usable :level/score — no-run-through gate tripped"
-                      {:output output})))
-    (assoc output
-           :level level
-           :score (level->unit-score scale level))))
 
 ;; --- Feedback ---
 
@@ -817,74 +789,6 @@ Fill each of these fields with a value:
 
 ;; --- Judges ---
 
-(def judges-GroundingResultSchema
-  "Malli schema for grounding judge output. PA-3: :score is now derived from
-   the discrete :level via the Scale (1-5 → [0,1]); :level and :reasoning are
-   the richer tier-1 fields (reason-before-score)."
-  [:map
-   [:score :double]
-   [:level {:optional true} [:enum 1 2 3 4 5]]
-   [:reasoning {:optional true} :string]
-   [:grounded-claims [:vector :string]]
-   [:ungrounded-claims [:vector :string]]
-   [:feedback :string]])
-
-(def InstructionFollowingResultSchema
-  "Malli schema for instruction following judge output. PA-4: :score is now
-   derived from the discrete :level via the Scale (1-5 -> [0,1]); :level and
-   :reasoning are the richer tier-1 fields (reason-before-score)."
-  [:map
-   [:score :double]
-   [:level {:optional true} [:enum 1 2 3 4 5]]
-   [:reasoning {:optional true} :string]
-   [:requirements-met [:vector :string]]
-   [:requirements-missed [:vector :string]]
-   [:feedback :string]])
-
-(def judges-ReasoningResultSchema
-  "Malli schema for reasoning quality judge output. PA-4: tier-1 shape (see
-   InstructionFollowingResultSchema)."
-  [:map
-   [:score :double]
-   [:level {:optional true} [:enum 1 2 3 4 5]]
-   [:reasoning {:optional true} :string]
-   [:reasoning-strengths [:vector :string]]
-   [:reasoning-weaknesses [:vector :string]]
-   [:feedback :string]])
-
-(def judges-CompletenessResultSchema
-  "Malli schema for completeness judge output. PA-4: tier-1 shape (see
-   InstructionFollowingResultSchema)."
-  [:map
-   [:score :double]
-   [:level {:optional true} [:enum 1 2 3 4 5]]
-   [:reasoning {:optional true} :string]
-   [:aspects-covered [:vector :string]]
-   [:aspects-missing [:vector :string]]
-   [:feedback :string]])
-
-(defn render-rubric-prompt
-  "Render a rubric prompt with trace data.
-
-   Args:
-     rubric: A rubric map with :prompt template
-     trace-data: Map with :inputs, :outputs (or :response), :instruction
-
-   Returns:
-     Rendered prompt string"
-  [rubric trace-data]
-  (let [inputs-json (json/generate-string (or (:inputs trace-data) {}) {:pretty true})
-        response (cond
-                   (:response trace-data) (:response trace-data)
-                   (string? (:outputs trace-data)) (:outputs trace-data)
-                   (:outputs trace-data) (json/generate-string (:outputs trace-data) {:pretty true})
-                   :else "{}")
-        instruction (or (:instruction trace-data) "No instruction provided")]
-    (-> (:prompt rubric)
-        (str/replace "{inputs}" inputs-json)
-        (str/replace "{response}" (str response))
-        (str/replace "{instruction}" instruction))))
-
 (defn grounding-output-fields
   "PA-3 tier-1 grounding output fields, ordered to FORCE reason-before-score:
    the model fills :reasoning and the claim lists BEFORE it commits to a
@@ -915,32 +819,6 @@ Fill each of these fields with a value:
     :spec :string
     :description "Specific, actionable feedback the producer can act on to improve grounding."}])
 
-(defn build-grounding-instruction
-  "Compose the grounding judge's instruction from the DECOUPLED pieces:
-   stance (how to behave) + criteria (what to evaluate) + the Scale's bands
-   (how to score). Kept short and field-name-oriented per the structured-
-   output rule: it tells the model WHAT to do and names the output fields,
-   but contains NO JSON example and NO 'return only JSON' directive — the
-   output shape is the typed blackboard's job, not the prompt's.
-
-   The actual source + response + producer-instruction are passed as typed
-   INPUT fields (see build-grounding-module), not interpolated here, so the
-   instruction stays a stable, decoupled template."
-  [{:keys [criteria stance scale]}]
-  (str stance "\n\n"
-       "WHAT TO EVALUATE:\n" criteria "\n\n"
-       "You are given three inputs: `source` (the context the producer had), "
-       "`response` (the producer's declared output fields, one value per "
-       "field, as a JSON object — the field set is fixed by the workflow's "
-       "typed blackboard, not chosen by the producer; judge the values, not "
-       "the object shape), and `producer_instruction` (the task the producer "
-       "was given). Compare the response against the source ONLY.\n\n"
-       "SCORING BANDS (choose exactly one level for the `level` field):\n"
-       (render-bands scale) "\n\n"
-       "Fill `reasoning` first (adversarial analysis grounded in the source), "
-       "then `grounded-claims` and `ungrounded-claims`, then choose `level`, "
-       "then write `feedback`."))
-
 (defn coerce-source-string
   "Render the producer's inputs/source into a single string for the judge's
    typed `source` input field. Maps/collections are pretty-printed so the
@@ -950,26 +828,6 @@ Fill each of these fields with a value:
     (nil? v) ""
     (string? v) v
     :else (json/generate-string v {:pretty true})))
-
-(defn- build-grounding-module
-  "ORC LLM module for the tier-1 grounding judge. Typed INPUT fields carry the
-   trace data; typed OUTPUT fields carry the verdict. No json-in-prompt, no
-   permissive output schema."
-  [instruction]
-  {:inputs [{:name :source
-             :spec :string
-             :description "The source context the producer was given (ground truth to check against)."}
-            {:name :response
-             :spec :string
-             :description (str "The producer's declared output fields, one value per "
-                               "field, as a JSON object. The field set is fixed by the "
-                               "workflow's typed blackboard, not chosen by the producer. "
-                               "Judge the values, not the object shape.")}
-            {:name :producer_instruction
-             :spec :string
-             :description "The instruction the producer was given (for context only; do not grade against it)."}]
-   :outputs (grounding-output-fields)
-   :instructions instruction})
 
 (defn instruction-following-output-fields []
   [{:name :reasoning
@@ -1034,64 +892,6 @@ Fill each of these fields with a value:
     :spec :string
     :description "Specific, actionable feedback the producer can act on to improve completeness."}])
 
-(defn build-tier1-instruction
-  "Compose a tier-1 judge's instruction from the DECOUPLED pieces:
-   stance (how to behave) + criteria (what to evaluate) + the Scale's bands
-   (how to score). Generic over the instruction-following / reasoning /
-   completeness dimensions (grounding keeps its own build-grounding-instruction
-   because it grades against the source ONLY, not the producer instruction).
-
-   Kept short and field-name-oriented per the structured-output rule: it tells
-   the model WHAT to do and names the output fields, but contains NO JSON
-   example and NO 'return only JSON' directive — the output shape is the typed
-   blackboard's job, not the prompt's. The trace data is passed as typed INPUT
-   fields (see build-tier1-module), not interpolated here."
-  ([rubric]
-   (build-tier1-instruction rubric false))
-  ([{:keys [criteria stance scale]} iteration-evidence?]
-   (str stance "\n\n"
-        "WHAT TO EVALUATE:\n" criteria "\n\n"
-        "You are given three inputs: `instruction` (the task the producer was "
-        "given), `response` (the producer's declared output fields, one value "
-        "per field, as a JSON object — the field set is fixed by the "
-        "workflow's typed blackboard, not chosen by the producer; judge the "
-        "values, not the object shape), and `inputs` (the context/material "
-        "the producer had). Evaluate the response against the instruction "
-        "(and the inputs where relevant)."
-        (when iteration-evidence?
-          (str " You are also given `iteration_evidence`, a bounded durable "
-               "record of the research attempts. Use it to explain why the "
-               "outcome occurred."))
-        "\n\n"
-        "SCORING BANDS (choose exactly one level for the `level` field):\n"
-        (render-bands scale) "\n\n"
-        "Fill `reasoning` first (adversarial analysis), then the evidence "
-        "lists, then choose `level`, then write `feedback`.")))
-
-(defn- build-tier1-module
-  "ORC LLM module for a tier-1 (instruction/reasoning/completeness) judge. Typed
-   INPUT fields carry the trace data; typed OUTPUT fields carry the verdict. No
-   json-in-prompt, no permissive output schema."
-  [instruction output-fields iteration-evidence?]
-  {:inputs (cond-> [{:name :instruction
-                     :spec :string
-                     :description "The instruction the producer was given (the task to evaluate compliance/coverage against)."}
-                    {:name :response
-                     :spec :string
-                     :description (str "The producer's declared output fields, one value per "
-                                       "field, as a JSON object. The field set is fixed by the "
-                                       "workflow's typed blackboard, not chosen by the producer. "
-                                       "Judge the values, not the object shape.")}
-                    {:name :inputs
-                     :spec :string
-                     :description "The context/material the producer had (for relevance checks)."}]
-             iteration-evidence?
-             (conj {:name :iteration_evidence
-                    :spec :string
-                    :description "Bounded durable evidence for the research attempts that produced the outcome."}))
-   :outputs output-fields
-   :instructions instruction})
-
 (defn compose-task
   "RR-33: compose the task string a judge is told, in priority order: the
    node's own instruction when non-blank; else the judge's declared
@@ -1099,8 +899,7 @@ Fill each of these fields with a value:
    declared write keys (never blank when writes are known — a code node's
    task is never the empty string just because the DSL's `code` takes no
    instruction); else the existing 'No instruction provided' sentinel,
-   reached only when nothing at all is known about the task. Same rule for
-   both call-grounding-judge-llm and call-tier1-judge-llm."
+   reached only when nothing at all is known about the task."
   [trace-data criteria]
   (let [instruction (:instruction trace-data)
         write-keys (:write-keys trace-data)]
@@ -1118,669 +917,15 @@ Fill each of these fields with a value:
       :else
       "No instruction provided")))
 
-(defn call-grounding-judge-llm
-  "PA-3 tier-1 grounding LLM call. Sends the trace data as typed INPUT fields
-   (source / response / producer_instruction) and the decoupled instruction.
-   Returns the raw parsed output map (with :reasoning, :grounded-claims,
-   :ungrounded-claims, :level, :feedback) — gating + level→score mapping is
-   the caller's job (grounding-judge), so the no-run-through gate sees the
-   raw model output.
-
-   RR-31: `:criteria`, when a non-blank string, OVERRIDES the rubric's
-   built-in criteria before the instruction is composed — the workflow's
-   declared \"what to evaluate\" for this judge. Absent :criteria leaves the
-   rubric untouched: the instruction is byte-identical to today's."
-  [trace-data & {:keys [provider model criteria] :or {provider judges/*judge-provider*
-                                                       model judges/*judge-model*}}]
-  (let [rubric (cond-> (get-tier1-rubric :grounding)
-                 (and (string? criteria) (not (str/blank? criteria)))
-                 (assoc :criteria criteria))
-        instruction (build-grounding-instruction rubric)
-        module (build-grounding-module instruction)
-        response (cond
-                   (:response trace-data) (:response trace-data)
-                   (string? (:outputs trace-data)) (:outputs trace-data)
-                   (:outputs trace-data) (json/generate-string (:outputs trace-data) {:pretty true})
-                   :else "")
-        inputs {:source (coerce-source-string (:inputs trace-data))
-                :response (str response)
-                :producer_instruction (compose-task trace-data criteria)}
-        result (llm/predict provider module inputs
-                               {:with-metadata? true
-                                :validate? false
-                                :model model})]
-    (assoc (or (:outputs result) result)
-           :model-provenance {:provider provider
-                              :model (or (:model result) model)
-                              :usage (:usage result)})))
-
-(defn call-tier1-judge-llm
-  "PA-4 tier-1 LLM call for the instruction-following / reasoning / completeness
-   judges. Mirrors call-grounding-judge-llm: sends the trace data as typed
-   INPUT fields (instruction / response / inputs) and the decoupled instruction
-   composed from the rubric-key's criteria + stance + Scale bands. Returns the
-   raw parsed output map (with :reasoning, the dimension's evidence lists,
-   :level, :feedback) — gating + level->score mapping is the caller's job, so
-   the no-run-through gate sees the raw model output.
-
-   `output-fields` is the dimension's reason-before-score field vector.
-
-   RR-31: `:criteria`, when a non-blank string, OVERRIDES the rubric's
-   built-in criteria before the instruction is composed — the workflow's
-   declared \"what to evaluate\" for this judge. Absent :criteria leaves the
-   rubric untouched: the instruction is byte-identical to today's."
-  [rubric-key output-fields trace-data & {:keys [provider model criteria]
-                                          :or {provider judges/*judge-provider*
-                                               model judges/*judge-model*}}]
-  (let [rubric (cond-> (get-tier1-rubric rubric-key)
-                 (and (string? criteria) (not (str/blank? criteria)))
-                 (assoc :criteria criteria))
-        iteration-evidence (not-empty (:researcher-iterations trace-data))
-        instruction (build-tier1-instruction rubric (boolean iteration-evidence))
-        module (build-tier1-module instruction output-fields
-                                   (boolean iteration-evidence))
-        response (cond
-                   (:response trace-data) (:response trace-data)
-                   (string? (:outputs trace-data)) (:outputs trace-data)
-                   (:outputs trace-data) (json/generate-string (:outputs trace-data) {:pretty true})
-                   :else "")
-        inputs (cond->
-                {:instruction (compose-task trace-data criteria)
-                 :response (str response)
-                 :inputs (coerce-source-string (:inputs trace-data))}
-                 iteration-evidence
-                 (assoc :iteration_evidence
-                        (coerce-source-string iteration-evidence)))
-        result (llm/predict provider module inputs
-                               {:with-metadata? true
-                                :validate? false
-                                :model model})]
-    (assoc (or (:outputs result) result)
-           :model-provenance {:provider provider
-                              :model (or (:model result) model)
-                              :usage (:usage result)})))
-
-(defn- mock-grounding-result []
-  "Mock for the tier-1 grounding shape: a discrete :level + :reasoning, NOT a
-   self-reported :score. The judge fn maps :level → :score via the Scale, so
-   the mock deliberately omits :score to exercise that path."
-  {:level 4
-   :reasoning "Mock adversarial review: claims appear traceable to the source; minor extrapolation."
-   :grounded-claims ["Mock: Response uses information from provided context"]
-   :ungrounded-claims []
-   :feedback "Mock evaluation. In production, this analyzes actual grounding against the source."})
-
-(defn- mock-instruction-following-result []
-  {:level 4
-   :reasoning "Mock compliance audit: main task and required components satisfied; one minor imprecision."
-   :requirements-met ["Mock: main task addressed"]
-   :requirements-missed []
-   :feedback "Mock evaluation. In production, this audits compliance with each instruction directive."})
-
-(defn- mock-reasoning-result []
-  {:level 4
-   :reasoning "Mock logical analysis: chain is sound with one minor unstated-but-obvious assumption."
-   :reasoning-strengths ["Mock: clear logical structure"]
-   :reasoning-weaknesses []
-   :feedback "Mock evaluation. In production, this attacks the weakest link in the inference chain."})
-
-(defn- mock-completeness-result []
-  {:level 4
-   :reasoning "Mock coverage audit: every required aspect addressed; one non-essential elaboration omitted."
-   :aspects-covered ["Mock: main aspects addressed"]
-   :aspects-missing []
-   :feedback "Mock evaluation. In production, this audits coverage of every required aspect."})
-
-(defn grounding-judge
-  "PA-3 tier-1 grounding judge: adversarial, source-grounded, reason-before-
-   score, on a decoupled discrete 1-5 Scale mapped deterministically to
-   [0,1]. A judge is one capability with two deployment modes (event-
-   subscribed and in-pipeline gate); this fn is the shared internal scoring.
-
-   This is a code executor function for use in sheet/code nodes.
-
-   Input keys:
-     trace-data: Map with :inputs, :outputs/:response, :instruction
-
-   Output keys:
-     grounding-result: Map carrying the BACK-COMPATIBLE shape
-       {:score (double 0-1) :grounded-claims :ungrounded-claims :feedback}
-       PLUS the richer tier-1 fields {:level :reasoning}. :score is derived
-       from the discrete :level via the Scale, never self-reported.
-
-   The no-run-through gate (scale/gate-banded-output) THROWS on empty/garbage
-   model output — a judge never silently scores 0 on a structured-output
-   regression."
-  [{:keys [inputs] :as _executor-context}]
-  (let [trace-data (:trace-data inputs)
-        criteria (:criteria inputs)
-        the-scale (:scale (get-tier1-rubric :grounding))
-        raw (if judges/*use-mock-llm*
-              (mock-grounding-result)
-              (call-grounding-judge-llm trace-data :criteria criteria))
-        gated (gate-banded-output the-scale raw)]
-    {:grounding-result
-     {:score (:score gated)
-      :level (:level gated)
-      :grounded-claims (vec (:grounded-claims gated))
-      :ungrounded-claims (vec (:ungrounded-claims gated))
-      :reasoning (or (:reasoning gated) "")
-      :feedback (or (:feedback gated) "")
-      :model-provenance (:model-provenance raw)}}))
-
-(defn instruction-following-judge
-  "PA-4 tier-1 instruction-following judge: adversarial compliance auditor,
-   reason-before-score, on a decoupled discrete 1-5 Scale mapped
-   deterministically to [0,1]. Mirrors grounding-judge exactly.
-
-   Input keys:
-     trace-data: Map with :inputs, :outputs/:response, :instruction
-
-   Output keys:
-     instruction-result: BACK-COMPATIBLE shape
-       {:score (double 0-1) :requirements-met :requirements-missed :feedback}
-       PLUS the richer tier-1 fields {:level :reasoning}. :score is derived
-       from the discrete :level via the Scale, never self-reported.
-
-   The no-run-through gate (scale/gate-banded-output) THROWS on empty/garbage
-   model output."
-  [{:keys [inputs] :as _executor-context}]
-  (let [trace-data (:trace-data inputs)
-        criteria (:criteria inputs)
-        the-scale (:scale (get-tier1-rubric :instruction-following))
-        raw (if judges/*use-mock-llm*
-              (mock-instruction-following-result)
-              (call-tier1-judge-llm :instruction-following
-                                    (instruction-following-output-fields)
-                                    trace-data
-                                    :criteria criteria))
-        gated (gate-banded-output the-scale raw)]
-    {:instruction-result
-     {:score (:score gated)
-      :level (:level gated)
-      :requirements-met (vec (:requirements-met gated))
-      :requirements-missed (vec (:requirements-missed gated))
-      :reasoning (or (:reasoning gated) "")
-      :feedback (or (:feedback gated) "")
-      :model-provenance (:model-provenance raw)}}))
-
-(defn reasoning-judge
-  "PA-4 tier-1 reasoning-quality judge: adversarial logician, reason-before-
-   score, on a decoupled discrete 1-5 Scale mapped deterministically to [0,1].
-   Mirrors grounding-judge exactly.
-
-   Input keys:
-     trace-data: Map with :inputs, :outputs/:response, :instruction
-
-   Output keys:
-     reasoning-result: BACK-COMPATIBLE shape {:score :reasoning-strengths
-       :reasoning-weaknesses :feedback} PLUS {:level :reasoning}."
-  [{:keys [inputs] :as _executor-context}]
-  (let [trace-data (:trace-data inputs)
-        criteria (:criteria inputs)
-        the-scale (:scale (get-tier1-rubric :reasoning))
-        raw (if judges/*use-mock-llm*
-              (mock-reasoning-result)
-              (call-tier1-judge-llm :reasoning
-                                    (reasoning-output-fields)
-                                    trace-data
-                                    :criteria criteria))
-        gated (gate-banded-output the-scale raw)]
-    {:reasoning-result
-     {:score (:score gated)
-      :level (:level gated)
-      :reasoning-strengths (vec (:reasoning-strengths gated))
-      :reasoning-weaknesses (vec (:reasoning-weaknesses gated))
-      :reasoning (or (:reasoning gated) "")
-      :feedback (or (:feedback gated) "")
-      :model-provenance (:model-provenance raw)}}))
-
-(defn completeness-judge
-  "PA-4 tier-1 completeness judge: adversarial coverage auditor, reason-before-
-   score, on a decoupled discrete 1-5 Scale mapped deterministically to [0,1].
-   Mirrors grounding-judge exactly.
-
-   Input keys:
-     trace-data: Map with :inputs, :outputs/:response, :instruction
-
-   Output keys:
-     completeness-result: BACK-COMPATIBLE shape {:score :aspects-covered
-       :aspects-missing :feedback} PLUS {:level :reasoning}."
-  [{:keys [inputs] :as _executor-context}]
-  (let [trace-data (:trace-data inputs)
-        criteria (:criteria inputs)
-        the-scale (:scale (get-tier1-rubric :completeness))
-        raw (if judges/*use-mock-llm*
-              (mock-completeness-result)
-              (call-tier1-judge-llm :completeness
-                                    (completeness-output-fields)
-                                    trace-data
-                                    :criteria criteria))
-        gated (gate-banded-output the-scale raw)]
-    {:completeness-result
-     {:score (:score gated)
-      :level (:level gated)
-      :aspects-covered (vec (:aspects-covered gated))
-      :aspects-missing (vec (:aspects-missing gated))
-      :reasoning (or (:reasoning gated) "")
-      :feedback (or (:feedback gated) "")
-      :model-provenance (:model-provenance raw)}}))
-
 (def default-judge-dimension-names
   "The one vocabulary for the four default LLM judges' dimension names. Each
    is the judge's tier-1 rubric name, and each is a name the ontology
    classifier maps to a failure concept (its dictionary is case-sensitive).
-   Used by the synchronous aggregate below and by the live runtime's
-   per-judge dimension projection, so the two paths cannot drift apart."
+   Used by the judge runtime's per-judge dimension projection."
   {:grounding             (:name GROUNDING_TIER1)
    :instruction-following (:name INSTRUCTION_FOLLOWING_TIER1)
    :reasoning             (:name REASONING_TIER1)
    :completeness          (:name COMPLETENESS_TIER1)})
-
-(defn aggregate-dimensions
-  "Aggregate multiple dimension results into a single score.
-
-   Input keys:
-     grounding-result: Result from grounding judge
-     instruction-result: Result from instruction following judge
-     reasoning-result: Result from reasoning judge
-     completeness-result: Result from completeness judge
-
-   Output keys:
-     aggregate-score: Float between 0.0 and 1.0
-     feedback-summary: Combined feedback string
-     dimensions: Vector of dimension details"
-  [{:keys [inputs] :as _executor-context}]
-  (let [
-        candidates [[:grounding :grounding-result 0.35]
-                    [:instruction-following :instruction-result 0.25]
-                    [:reasoning :reasoning-result 0.20]
-                    [:completeness :completeness-result 0.20]]
-        dimensions (vec
-                    (for [[judge-key result-key weight] candidates
-                          :let [result (get inputs result-key)]
-                          :when (some? result)]
-                      (do
-                        (when-not (number? (:score result))
-                          (throw (ex-info "aggregate-dimensions: a judge result without a numeric :score cannot be aggregated"
-                                          {:judge judge-key :result result})))
-                        (->metric-dimension
-                         (default-judge-dimension-names judge-key) weight
-                         (:score result)
-                         (or (:feedback result) "")))))
-        _ (when (empty? dimensions)
-            (throw (ex-info "aggregate-dimensions: no judge result was supplied; nothing to aggregate"
-                            {:supplied-keys (vec (keys inputs))})))
-        result (combine-dimension-scores dimensions)]
-
-    {:aggregate-score (:score result)
-     :feedback-summary (aggregate-feedback-summary result)
-     :dimensions (mapv #(select-keys % [:name :weight :score :feedback])
-                       dimensions)}))
-
-(defn evaluate-trace
-  "Evaluate ONE trace on all four dimensions and aggregate: the per-item body
-   of the batch evaluation suite, as a single primitive code leaf with explicit
-   writes (a parallel map-each collects each iteration's own writes, so a
-   composite whose writes the collection depended on could be misattributed).
-
-   Input keys:
-     trace-data: Map with :inputs, :response, :instruction
-
-   Output keys:
-     current-aggregate: the aggregate result of this trace's four judges"
-  [{:keys [inputs] :as _executor-context}]
-  (let [ctx {:inputs {:trace-data (:trace-data inputs)}}
-        run (fn [judge-fn result-key] (future (get (judge-fn ctx) result-key)))
-        grounding (run grounding-judge :grounding-result)
-        instruction (run instruction-following-judge :instruction-result)
-        reasoning (run reasoning-judge :reasoning-result)
-        completeness (run completeness-judge :completeness-result)]
-    {:current-aggregate
-     (aggregate-dimensions
-      {:inputs {:grounding-result @grounding
-                :instruction-result @instruction
-                :reasoning-result @reasoning
-                :completeness-result @completeness}})}))
-
-(defn evaluate-single
-  "Evaluate a trace with a single judge.
-
-   Convenience wrapper that formats inputs correctly.
-
-   Args:
-     judge-key: One of :grounding, :instruction-following, :reasoning, :completeness
-     trace-data: Map with :inputs, :outputs/:response, :instruction
-
-   Returns:
-     The judge result map"
-  [judge-key trace-data]
-  (let [judge-fn (case judge-key
-                   :grounding grounding-judge
-                   :instruction-following instruction-following-judge
-                   :reasoning reasoning-judge
-                   :completeness completeness-judge)]
-    (judge-fn {:inputs {:trace-data trace-data}})))
-
-(def judge-registry
-  "Registry of available judge executors."
-  {:grounding #'grounding-judge
-   :instruction-following #'instruction-following-judge
-   :reasoning #'reasoning-judge
-   :completeness #'completeness-judge
-   :aggregate #'aggregate-dimensions})
-
-(defn get-judge
-  "Get a judge executor by key."
-  [key]
-  (get judge-registry key))
-
-;; --- Sheets ---
-
-(def ^:private trace-input-value-schema
-  [:schema
-   {:registry
-    {:ai.obney.orc.evaluation.core.sheets/trace-input
-     [:or :nil :string :int :double :boolean :keyword
-      [:vector [:ref :ai.obney.orc.evaluation.core.sheets/trace-input]]
-      [:map-of [:or :keyword :string] [:ref :ai.obney.orc.evaluation.core.sheets/trace-input]]]}}
-   [:ref :ai.obney.orc.evaluation.core.sheets/trace-input]])
-
-(def TraceDataSchema
-  "Schema for input trace data"
-  [:map
-   [:inputs [:map-of :string trace-input-value-schema]]
-   [:response :string]
-   [:instruction :string]])
-
-(def JudgeResultSchema
-  "Schema for a single judge result"
-  [:map
-   [:score :double]
-   [:feedback :string]])
-
-(def sheets-GroundingResultSchema
-  "Schema for grounding judge result"
-  [:map
-   [:score :double]
-   [:grounded-claims [:vector :string]]
-   [:ungrounded-claims [:vector :string]]
-   [:feedback :string]])
-
-(def InstructionResultSchema
-  "Schema for instruction following judge result"
-  [:map
-   [:score :double]
-   [:requirements-met [:vector :string]]
-   [:requirements-missed [:vector :string]]
-   [:feedback :string]])
-
-(def sheets-ReasoningResultSchema
-  "Schema for reasoning quality judge result"
-  [:map
-   [:score :double]
-   [:reasoning-strengths [:vector :string]]
-   [:reasoning-weaknesses [:vector :string]]
-   [:feedback :string]])
-
-(def sheets-CompletenessResultSchema
-  "Schema for completeness judge result"
-  [:map
-   [:score :double]
-   [:aspects-covered [:vector :string]]
-   [:aspects-missing [:vector :string]]
-   [:feedback :string]])
-
-(def DimensionSchema
-  "Schema for a scored dimension"
-  [:map
-   [:name :string]
-   [:weight :double]
-   [:score :double]
-   [:feedback :string]])
-
-(def AggregateResultSchema
-  "Schema for aggregated evaluation result"
-  [:map
-   [:aggregate-score :double]
-   [:feedback-summary :string]
-   [:dimensions [:vector DimensionSchema]]])
-
-(defn grounding-judge-sheet
-  "Sheet that evaluates source grounding / hallucination detection.
-
-   Input: trace-data (TraceDataSchema)
-   Output: grounding-result (GroundingResultSchema)"
-  []
-  (orc/workflow "evaluation-grounding-judge"
-    (orc/blackboard
-     {:trace-data TraceDataSchema
-      :grounding-result sheets-GroundingResultSchema})
-
-    (orc/code "evaluate-grounding"
-      :fn "ai.obney.orc.evaluation.core.judges/grounding-judge"
-      :reads [:trace-data]
-      :writes [:grounding-result])))
-
-(defn instruction-judge-sheet
-  "Sheet that evaluates instruction following.
-
-   Input: trace-data (TraceDataSchema)
-   Output: instruction-result (InstructionResultSchema)"
-  []
-  (orc/workflow "evaluation-instruction-judge"
-    (orc/blackboard
-     {:trace-data TraceDataSchema
-      :instruction-result InstructionResultSchema})
-
-    (orc/code "evaluate-instruction"
-      :fn "ai.obney.orc.evaluation.core.judges/instruction-following-judge"
-      :reads [:trace-data]
-      :writes [:instruction-result])))
-
-(defn reasoning-judge-sheet
-  "Sheet that evaluates reasoning quality.
-
-   Input: trace-data (TraceDataSchema)
-   Output: reasoning-result (ReasoningResultSchema)"
-  []
-  (orc/workflow "evaluation-reasoning-judge"
-    (orc/blackboard
-     {:trace-data TraceDataSchema
-      :reasoning-result sheets-ReasoningResultSchema})
-
-    (orc/code "evaluate-reasoning"
-      :fn "ai.obney.orc.evaluation.core.judges/reasoning-judge"
-      :reads [:trace-data]
-      :writes [:reasoning-result])))
-
-(defn completeness-judge-sheet
-  "Sheet that evaluates response completeness.
-
-   Input: trace-data (TraceDataSchema)
-   Output: completeness-result (CompletenessResultSchema)"
-  []
-  (orc/workflow "evaluation-completeness-judge"
-    (orc/blackboard
-     {:trace-data TraceDataSchema
-      :completeness-result sheets-CompletenessResultSchema})
-
-    (orc/code "evaluate-completeness"
-      :fn "ai.obney.orc.evaluation.core.judges/completeness-judge"
-      :reads [:trace-data]
-      :writes [:completeness-result])))
-
-(defn evaluation-suite
-  "Complete evaluation suite that runs all judges in parallel and aggregates.
-
-   This is the main evaluation workflow. It takes trace data, runs all four
-   dimension judges in parallel for efficiency, then aggregates into a single
-   score with combined feedback.
-
-   Input:
-     trace-data: Map with :inputs, :response, :instruction
-
-   Output:
-     aggregate-result: Map with :aggregate-score, :feedback-summary, :dimensions
-
-   Example:
-     (def suite-id (sheet/build-workflow! ctx (evaluation-suite)))
-     (sheet/execute ctx suite-id
-       {:trace-data {:inputs {:question \"What is 2+2?\"}
-                     :response \"4\"
-                     :instruction \"Answer math questions\"}})"
-  []
-  (orc/workflow "evaluation-suite"
-    (orc/blackboard
-     {:trace-data TraceDataSchema
-      :grounding-result sheets-GroundingResultSchema
-      :instruction-result InstructionResultSchema
-      :reasoning-result sheets-ReasoningResultSchema
-      :completeness-result sheets-CompletenessResultSchema
-      :aggregate-result AggregateResultSchema})
-
-    (orc/sequence "main"
-      (orc/parallel "run-judges"
-        (orc/code "grounding-judge"
-          :fn "ai.obney.orc.evaluation.core.judges/grounding-judge"
-          :reads [:trace-data]
-          :writes [:grounding-result])
-
-        (orc/code "instruction-judge"
-          :fn "ai.obney.orc.evaluation.core.judges/instruction-following-judge"
-          :reads [:trace-data]
-          :writes [:instruction-result])
-
-        (orc/code "reasoning-judge"
-          :fn "ai.obney.orc.evaluation.core.judges/reasoning-judge"
-          :reads [:trace-data]
-          :writes [:reasoning-result])
-
-        (orc/code "completeness-judge"
-          :fn "ai.obney.orc.evaluation.core.judges/completeness-judge"
-          :reads [:trace-data]
-          :writes [:completeness-result]))
-
-      (orc/code "aggregate"
-        :fn "ai.obney.orc.evaluation.core.judges/aggregate-dimensions"
-        :reads [:grounding-result :instruction-result
-                :reasoning-result :completeness-result]
-        :writes [:aggregate-result]))))
-
-(defn batch-evaluation-suite
-  "Evaluation suite for processing multiple traces.
-
-   Uses map-each to iterate over a list of traces and evaluate each one. The
-   current trace is the `:trace-data` key the judges read; the per-item body is
-   ONE code leaf with explicit writes, so a parallel iteration collects its own
-   result and never another's.
-
-   Input:
-     traces: Vector of trace-data maps
-
-   Output:
-     results: Vector, one entry per trace in input order: the trace itself
-              with `:current-aggregate`, the aggregate result of its four judges
-
-   Example:
-     (def batch-id (sheet/build-workflow! ctx (batch-evaluation-suite)))
-     (sheet/execute ctx batch-id
-       {:traces [{:inputs {...} :response \"...\" :instruction \"...\"}
-                 {:inputs {...} :response \"...\" :instruction \"...\"}]})"
-  []
-  (orc/workflow "evaluation-batch-suite"
-    (orc/blackboard
-     {:traces [:vector TraceDataSchema]
-      :trace-data TraceDataSchema
-      :current-aggregate AggregateResultSchema
-      :results [:vector [:map [:current-aggregate AggregateResultSchema]]]})
-
-    (orc/map-each "evaluate-all"
-      :from :traces
-      :as :trace-data
-      :into :results
-      :parallel 3
-
-      (orc/code "evaluate-trace"
-        :fn "ai.obney.orc.evaluation.core.judges/evaluate-trace"
-        :reads [:trace-data]
-        :writes [:current-aggregate]))))
-
-(defn selective-judge-suite
-  "Evaluation suite that only runs specified judges.
-
-   This is useful when you only need specific dimensions evaluated.
-
-   Args:
-     judge-keys: Vector of judge keys to include
-                 Options: :grounding, :instruction-following, :reasoning, :completeness
-
-   Example:
-     ;; Only grounding and reasoning
-     (def suite-id
-       (sheet/build-workflow! ctx
-         (selective-judge-suite [:grounding :reasoning])))"
-  [judge-keys]
-  (let [include-grounding? (some #{:grounding} judge-keys)
-        include-instruction? (some #{:instruction-following} judge-keys)
-        include-reasoning? (some #{:reasoning} judge-keys)
-        include-completeness? (some #{:completeness} judge-keys)
-
-        judge-nodes (cond-> []
-                      include-grounding?
-                      (conj (orc/code "grounding-judge"
-                              :fn "ai.obney.orc.evaluation.core.judges/grounding-judge"
-                              :reads [:trace-data]
-                              :writes [:grounding-result]))
-
-                      include-instruction?
-                      (conj (orc/code "instruction-judge"
-                              :fn "ai.obney.orc.evaluation.core.judges/instruction-following-judge"
-                              :reads [:trace-data]
-                              :writes [:instruction-result]))
-
-                      include-reasoning?
-                      (conj (orc/code "reasoning-judge"
-                              :fn "ai.obney.orc.evaluation.core.judges/reasoning-judge"
-                              :reads [:trace-data]
-                              :writes [:reasoning-result]))
-
-                      include-completeness?
-                      (conj (orc/code "completeness-judge"
-                              :fn "ai.obney.orc.evaluation.core.judges/completeness-judge"
-                              :reads [:trace-data]
-                              :writes [:completeness-result])))
-
-        bb-schema (cond-> {:trace-data TraceDataSchema
-                           :aggregate-result AggregateResultSchema}
-                    include-grounding?
-                    (assoc :grounding-result sheets-GroundingResultSchema)
-
-                    include-instruction?
-                    (assoc :instruction-result InstructionResultSchema)
-
-                    include-reasoning?
-                    (assoc :reasoning-result sheets-ReasoningResultSchema)
-
-                    include-completeness?
-                    (assoc :completeness-result sheets-CompletenessResultSchema))
-
-        agg-reads (cond-> []
-                    include-grounding? (conj :grounding-result)
-                    include-instruction? (conj :instruction-result)
-                    include-reasoning? (conj :reasoning-result)
-                    include-completeness? (conj :completeness-result))]
-
-    (orc/workflow (str "evaluation-selective-" (clojure.string/join "-" (map name judge-keys)))
-      (orc/blackboard bb-schema)
-
-      (orc/sequence "main"
-        (apply orc/parallel "run-judges" judge-nodes)
-
-        (orc/code "aggregate"
-          :fn "ai.obney.orc.evaluation.core.judges/aggregate-dimensions"
-          :reads agg-reads
-          :writes [:aggregate-result])))))
 
 ;; --- Judge behaviours ---
 
@@ -1791,8 +936,7 @@ Fill each of these fields with a value:
 (defn default-rubric
   "The default rubric of a built-in judge type, as the data a judge declaration
    carries: {:criterion :stance :bands {level description} :feedback :required}.
-   Built from the same criteria/stance/scale constants the legacy judge
-   functions compose their prompts from."
+   Built from the tier-1 criteria, stance and scale constants."
   [judge-type]
   (let [{:keys [criteria stance scale]} (get-tier1-rubric judge-type)]
     {:criterion criteria
@@ -2185,7 +1329,7 @@ Fill each of these fields with a value:
   "RR-30: project a built-in judge's own evidence lists (on its outputs) into
    its one named DimensionScore, carrying the judge's own score and a weight
    of 1.0, named with the judge's rubric name from
-   `judges/default-judge-dimension-names` (the ontology classifier's dictionary
+   `default-judge-dimension-names` (the ontology classifier's dictionary
    is case-sensitive). Pure: no new model call."
   [judge-type inner score]
   (let [dimension (fn [cited-label cited omitted-label omitted]
@@ -2298,6 +1442,18 @@ Fill each of these fields with a value:
   [ctx judge-type form opts]
   (locking build-lock
     (orc/build-workflow! ctx (behaviour judge-type form opts))))
+
+(defn build-judge-workflow!
+  "Build (idempotently, by content) the built-in judge of `judge-type` with its
+   default rubric and the runtime's configured model, and return its sheet id
+   with its declared blackboard (key -> schema) so a host workflow can run it as
+   a delegate step. `model` (nil: the judge resolves like any node) is the judge's
+   declared model."
+  [ctx judge-type model]
+  (let [form (grading-form (default-rubric judge-type))
+        sheet-id (build-behaviour! ctx judge-type form {:model model})]
+    {:sheet-id sheet-id
+     :blackboard (into {} (map (juxt :key :schema)) (orc/get-blackboard-for-sheet ctx sheet-id))}))
 
 (defn execution-family
   "The complete execution family beneath the assessed node: every node execution
@@ -2659,32 +1815,6 @@ Fill each of these fields with a value:
     node-name (filter #(and (:node-name %)
                             (.contains (str (:node-name %)) node-name)))
     executor (filter #(= executor (:executor %)))))
-
-(defn format-trace-for-evaluation
-  "Format a trace for input to evaluation judges.
-
-   Transforms extracted trace data into the format expected by judges:
-   - Converts inputs/outputs to strings if needed
-   - Extracts response text from common output patterns
-   - Ensures instruction is present
-
-   Args:
-     trace: A trace map from get-llm-traces
-
-   Returns:
-     Map with:
-       :inputs - JSON string or map of inputs
-       :response - The LLM response text
-       :instruction - The instruction/prompt used"
-  [{:keys [inputs outputs instruction]}]
-  (let [
-        response (or (:response outputs)
-                     (:answer outputs)
-                     (:output outputs)
-                     outputs)]
-    {:inputs inputs
-     :response response
-     :instruction (or instruction "No instruction provided")}))
 
 ;; --- Commands ---
 
@@ -3430,17 +2560,3 @@ Fill each of these fields with a value:
     (when idx (subvec (vec series) 0 (inc idx)))))
 
 ;; --- Interface ---
-
-(defn current-judge-config
-  "Return the resolved provider/model used by retained synchronous judges.
-   Consumers may persist this configuration to preserve judging across restart."
-  []
-  {:provider judges/*judge-provider* :model judges/*judge-model*})
-
-(defn call-with-judge-config
-  "Invoke f with the supplied provider/model. Other judge bindings, including
-   mock mode, remain unchanged; futures created by f inherit these bindings."
-  [config f]
-  (binding [judges/*judge-provider* (or (:provider config) judges/*judge-provider*)
-            judges/*judge-model* (or (:model config) judges/*judge-model*)]
-    (f)))

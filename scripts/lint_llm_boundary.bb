@@ -13,7 +13,7 @@
             [clojure.string :as str]))
 
 (def allowlist
-  #{"evaluation-service" "gepa-service"})
+  #{"gepa-service"})
 
 (def owners
   #{"llm" "orc-service"})

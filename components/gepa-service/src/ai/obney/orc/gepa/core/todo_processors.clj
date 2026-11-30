@@ -32,10 +32,12 @@
             [ai.obney.grain.event-store-v3.interface :as event-store]
             [ai.obney.grain.time.interface :as time]
             [ai.obney.grain.todo-processor-v2.interface :refer [defprocessor]]
+            [ai.obney.orc.evaluation.interface :as evaluation]
             [ai.obney.orc.gepa.core.commands :as commands]
             [ai.obney.orc.gepa.core.logic :as logic]
             [ai.obney.orc.gepa.core.read-models :as rm]
             [ai.obney.orc.orc-service.interface :as sheet]
+            [clojure.string :as str]
             [com.brunobonacci.mulog :as u])
   (:import [java.util.concurrent Executors ThreadFactory TimeUnit]))
 
@@ -1378,6 +1380,31 @@
                            (when-let [message (get-in outcome [:error :message])]
                              (str ": " message)))
                       {:outcome outcome})))))
+
+(defn tree-judge-evidence
+  "Code step: lay out what the built-in judges grade: the stable grading task
+   and the target's outputs."
+  [{:keys [inputs node] :as ctx}]
+  (let [task (get-in (tree-state-of ctx) [:metric-descriptor :configuration :task])
+        output (select-keys inputs (logic/grading-output-keys (:reads node)))]
+    {:host-instruction task
+     :host-outputs (evaluation/host-value output)
+     :original-task {}}))
+
+(defn tree-judge-grade
+  "Code step: weight the judges' scores into one score and join their feedback
+   from the weakest score to the strongest."
+  [{:keys [inputs node tick-id] :as ctx}]
+  (let [weights (get-in (tree-state-of ctx) [:metric-descriptor :configuration :weights])
+        results (mapv (fn [[dim weight]]
+                        (assoc (get inputs (logic/judge-result-key dim)) :dim dim :weight weight))
+                      (sort-by key weights))
+        output (select-keys inputs (logic/grading-output-keys
+                                     (remove #(str/starts-with? (name %) "gepa-judge-") (:reads node))))]
+    {:gepa-grade {:score (logic/weighted-combine results)
+                  :feedback (logic/format-judge-feedback results)
+                  :run-id tick-id
+                  :output output}}))
 
 (defn tree-record-seed
   "Code step: create the seed candidate and record its scores on the validation set."

@@ -12,6 +12,7 @@
   (:require [ai.obney.grain.command-processor-v2.interface :as command-processor :refer [defcommand]]
             [ai.obney.grain.event-store-v3.interface :as event-store :refer [->event]]
             [ai.obney.grain.time.interface :as time]
+            [ai.obney.orc.evaluation.interface :as evaluation]
             [ai.obney.orc.gepa.core.logic :as logic]
             [ai.obney.orc.gepa.core.read-models :as rm]
             [ai.obney.orc.gepa.interface.schemas]
@@ -149,21 +150,44 @@
          :error message
          :duration-ms (- (System/currentTimeMillis) start-time)}))))
 
+(defn- judge-grading
+  "Build the built-in judge workflows a :judges metric grades with, and the
+   adapter workflow that runs each one on an evaluated example."
+  [context contract {:keys [weights model]}]
+  (when-let [collisions (seq (logic/judge-key-collisions contract))]
+    (throw (ex-info (str "The target workflow uses the keys " (pr-str (vec collisions))
+                         ", which the judges read as evidence")
+                    {:keys (vec collisions)})))
+  (let [judges (into {} (map (fn [dim] [dim (evaluation/build-judge-workflow! context dim model)]))
+                     (keys weights))
+        adapters (into {}
+                       (map (fn [[dim {:keys [sheet-id blackboard]}]]
+                              [dim (sheet/build-workflow!
+                                     context (logic/judge-adapter-workflow
+                                               {:dim dim :judge-sheet-id sheet-id
+                                                :blackboard blackboard}))]))
+                       judges)]
+    {:weights weights
+     :adapters adapters
+     :evidence-schemas (logic/judge-evidence-schemas (:blackboard (val (first judges))))}))
+
 (defn- optimize-tree!
   "Run an optimization as workflows: refuse a workflow with nothing to
    optimize, record the start, build the evaluation, round and optimization
    workflows for the target, and run the optimization workflow."
-  [context {:keys [sheet-id trainset valset config block? timeout-ms]
+  [context {:keys [sheet-id trainset valset config block? timeout-ms judges metric-fn]
             :or {block? false timeout-ms 300000}
             :as opts}]
-  (let [start-time (System/currentTimeMillis)
+  (let [judges-error (when (and judges (not metric-fn)) (logic/judges-config-error judges))
+        start-time (System/currentTimeMillis)
         nodes (sheet/get-nodes-for-sheet context sheet-id)
         components (logic/model-components nodes)
         trainset (mapv logic/normalize-example trainset)
         valset (mapv logic/normalize-example valset)
         contract (logic/target-contract nodes (sheet/get-blackboard-for-sheet context sheet-id)
                                         (concat trainset valset))
-        refusal (or (logic/tree-refusal components trainset valset contract)
+        refusal (or judges-error
+                    (logic/tree-refusal components trainset valset contract)
                     (logic/invalid-reflection-template (:reflection-prompt-template config)))]
     (if refusal
       {::anom/category ::anom/incorrect ::anom/message refusal}
@@ -172,9 +196,12 @@
             merged (logic/merge-config tree-config)
             metric-descriptor (logic/prepare! context optimization-id opts)
             built (try
-                    (let [evaluate-id (sheet/build-workflow!
+                    (let [judges (when (= :judges (:kind metric-descriptor))
+                                   (judge-grading context contract (:configuration metric-descriptor)))
+                          evaluate-id (sheet/build-workflow!
                                         context (logic/evaluate-example-workflow
-                                                  {:target-sheet-id sheet-id :contract contract}))
+                                                  {:target-sheet-id sheet-id :contract contract
+                                                   :judges judges}))
                           round-id (sheet/build-workflow!
                                      context (logic/round-workflow
                                                {:evaluate-sheet-id evaluate-id :contract contract
@@ -275,11 +302,17 @@
     (optimize-tree! context opts)
   (let [optimization-id (random-uuid)
         start-time (System/currentTimeMillis)
-        metric-descriptor (logic/prepare! context optimization-id opts)
+        judges (when judges
+                 (let [examples (map logic/normalize-example (concat trainset valset))
+                       contract (logic/target-contract (sheet/get-nodes-for-sheet context sheet-id)
+                                                       (sheet/get-blackboard-for-sheet context sheet-id)
+                                                       examples)]
+                   (assoc (logic/normalize-judge-config judges) :input-keys (:input-keys contract))))
+        metric-descriptor (logic/prepare! context optimization-id (assoc opts :judges judges))
 
         effective-metric-fn (cond
                               metric-fn metric-fn
-                              judges (logic/make-judge-metric judges)
+                              judges (logic/make-judge-metric context judges)
                               :else nil)
 
         ctx-with-metric (if effective-metric-fn

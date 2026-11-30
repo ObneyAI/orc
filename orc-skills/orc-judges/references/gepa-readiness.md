@@ -158,8 +158,8 @@ metric-runtime functions, and `core/todo_processors.clj`, which holds task execu
   feedback is also failed (`:invalid-metric-result`). When the parent's minibatch
   evaluation ends with such a status, the round stays pending for ledger recovery
   and `resume!` (`core/todo_processors.clj`). The unmanaged arities throw with
-  `:gepa/evaluation-status :failed`. A built-in judge dimension that throws
-  raises instead of returning a score (`run-judge-dimension`, `core/logic.clj`).
+  `:gepa/evaluation-status :failed`. A built-in judge workflow that fails, or
+  writes no valid band or no feedback, fails the evaluation instead of returning a score.
 - **Default artifact selection.** The convenience judge metric's `extract-response`
   (`core/logic.clj`) uses a string output as is, and otherwise takes the first present of the keys `answer`,
   `assistant-response`, `response`, `output` and `result` (a non-string value under one of these keys is taken as is); otherwise the first
@@ -167,7 +167,8 @@ metric-runtime functions, and `core/todo_processors.clj`, which holds task execu
   with no string value is printed whole. A string rationale under a noninput key
   is therefore chosen over a structured output under another key. Unsuitable for
   ambiguous multi-output evidence; an explicit metric owns artifact selection and
-  evidence assembly.
+  evidence assembly. The tree runtime hands the built-in judges the target's declared output
+  fields instead.
 - **Not established.** Model grading quality and optimization improvement are task
   specific; these checks cover adapter mechanics only.
 

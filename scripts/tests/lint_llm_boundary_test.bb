@@ -26,7 +26,8 @@
     (fs/create-dirs (fs/path root "components" brick "src")))
   (write-source! root "components/llm" "ai/obney/orc/llm/core.clj" requiring)
   (write-source! root "components/orc-service" "ai/obney/orc/orc_service/interface.clj" requiring)
-  (write-source! root "components/evaluation-service" "ai/obney/orc/evaluation/core.clj" requiring)
+  (write-source! root "components/gepa-service" "ai/obney/orc/gepa/core.clj" requiring)
+  (write-source! root "components/evaluation-service" "ai/obney/orc/evaluation/core.clj" comment-only)
   (write-source! root "components/ontology-service" "ai/obney/orc/ontology/core.clj" comment-only)
   (write-source! root "bases/orc-dev" "ai/obney/orc/dev/core.clj" docstring-only))
 
@@ -34,8 +35,15 @@
   (let [root (fs/create-temp-dir {:prefix "llm-boundary-lint-"})]
     (try (workspace root) (f root) (finally (fs/delete-tree root)))))
 
-(deftest the-allowlist-is-exactly-the-three-remaining-callers
-  (is (= #{"evaluation-service" "gepa-service"} lint/allowlist)))
+(deftest the-allowlist-is-exactly-the-one-remaining-caller
+  (is (= #{"gepa-service"} lint/allowlist)))
+
+(deftest the-evaluation-service-may-not-require-the-backend
+  (with-workspace
+    (fn [root]
+      (write-source! root "components/evaluation-service" "ai/obney/orc/evaluation/core.clj" requiring)
+      (is (= ["components/evaluation-service/src/ai/obney/orc/evaluation/core.clj"]
+             (mapv :file (lint/violations (str root))))))))
 
 (deftest llm-orc-service-and-allowlisted-components-may-require-the-backend
   (with-workspace
