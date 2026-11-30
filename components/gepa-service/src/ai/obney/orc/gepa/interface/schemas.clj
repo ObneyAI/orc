@@ -397,6 +397,13 @@
     [:metric-calls :int]
     [:scored-at :gepa/timestamp]]
 
+   :gepa/metric-attempt-started
+   [:map
+    [:optimization-id :uuid]
+    [:run-id :uuid]
+    [:attempt :int]
+    [:started-at :gepa/timestamp]]
+
    :gepa/round-settled
    [:map
     [:optimization-id :uuid]
@@ -485,6 +492,12 @@
 
    :gepa/complete-tree-optimization
    [:map [:optimization-id :uuid]]
+
+   :gepa/start-metric-attempt
+   [:map
+    [:optimization-id :uuid]
+    [:run-id :uuid]
+    [:attempt :int]]
 
    :gepa/create-candidate
    [:map
