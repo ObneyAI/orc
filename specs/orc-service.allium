@@ -736,11 +736,14 @@ contract ProviderSetup {
         -- a model step would use, without invoking the provider.
 
     @invariant ScriptedProviderAnswersFromItsScript
-        -- A provider registered with scripted replies answers each model step
-        -- with its next reply, in order, without a network call, and keeps the
-        -- request it received for inspection. Each reply is checked against the
-        -- step's reply contract exactly as a provider reply is. A step that asks
-        -- after the script is used up fails as a provider failure.
+        -- A provider registered with a script answers each model step without a
+        -- network call and keeps the request it received for inspection. The
+        -- script is an ordered sequence of replies, answered in order, or a
+        -- function of the request that returns the reply. Each reply is checked
+        -- against the step's reply contract exactly as a provider reply is. A
+        -- step that asks after the sequence is used up, or whose reply function
+        -- fails or returns something other than a reply, fails as a provider
+        -- failure.
 }
 
 contract RunInstructionMap {
