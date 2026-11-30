@@ -11,10 +11,10 @@ Use `projects/orc-service` for workflow execution. The other packages add judges
 | 1 | LLM judges for grounding, reasoning, completeness and instruction-following | `evaluation-service` | Judges run with the engine and a configured model provider. Explicitly attached judges also work when ontology is absent. |
 | 2 | Forward traces to Langfuse | `langfuse` | None. The engine owns bounded queuing, retries, acknowledgements and shutdown. The adapter uses clj-http and data.json. |
 | 3 | GEPA Pareto-frontier instruction optimization | `gepa-service`, `evaluation-service` | Uses the LLM adapter and judges. No DJL. |
-| 4 | Dense embeddings and semantic concept search | `ontology-service` | DJL PyTorch and Hugging Face tokenizers. |
-| 5 | ColBERT late-interaction retrieval and reranking | `colbert-service` | DJL OnnxRuntime and Hugging Face tokenizers run the `answerai-colbert-small-v1` checkpoint on the JVM. |
+| 4 | Dense embeddings for the library's vector indexes and the classifier's `:embedding` penalty backend | `ontology-service` with the library's `embed-djl` companion | DJL PyTorch and Hugging Face tokenizers. |
+| 5 | ColBERT late-interaction retrieval and reranking | The ontology library's `colbert` companion, added by the host. No ORC brick. | DJL OnnxRuntime and Hugging Face tokenizers run the `answerai-colbert-small-v1` checkpoint on the JVM. [ColBERT integration](COLBERT-INTEGRATION.md) |
 | 6 | Graph contributions, revision snapshots and source extraction from CSV, JSON, SQL, text or N-Triples | `ontology-service` uses the standalone `ai.obney/ontology` library | The graph library validates, persists and exports contributions without DJL. ORC supplies extraction workflows and model adapters. |
-| 7 | Self-improving loop, including execution classification, pattern evolution and behavior minting | `orc-service`, `evaluation-service`, `ontology-service` and `colbert-service` for the full retrieval stack | Ontology and ColBERT supply the model-backed retrieval signals. [Self-improving loop](SELF-IMPROVING-LOOP.md) |
+| 7 | Self-improving loop, including execution classification, pattern evolution and behavior minting | `orc-service`, `evaluation-service` and `ontology-service`, with the library's `colbert` companion for the late-interaction signal | The ontology library's embedding and ColBERT signals supply the model-backed retrieval. [Self-improving loop](SELF-IMPROVING-LOOP.md) |
 | 8 | Generate behavior trees from MCP tool schemas | `mcp-sheet-builder` | Uses the engine and LLM adapter. No DJL. |
 
 ## Pull in only what you need
@@ -24,8 +24,7 @@ Use `projects/orc-service` for workflow execution. The other packages add judges
 | `projects/orc-service` | Engine, LLM adapter, Langfuse adapter, the file-store protocol and integration registry |
 | `projects/orc-evaluation` | Engine and judges |
 | `projects/orc-gepa` | Engine, judges and GEPA optimization |
-| `projects/orc-ontology` | Engine, standalone graph library, embeddings and evolutionary builder |
-| `projects/orc-colbert` | ColBERT and the integration registry. This package runs independently and can add a third retrieval signal to ontology. |
+| `projects/orc-ontology` | Engine, the standalone graph library with its `embed-djl` companion, the learning ontology and the evolutionary builder. The host adds the library's `colbert` companion for the late-interaction signal. |
 | `projects/orc-mcp-sheet-builder` | Engine and MCP sheet generation |
 | `projects/orc` | All of the standalone packages above, including local and S3 file-store backends |
 
@@ -48,23 +47,22 @@ The table lists the direct, runtime ORC dependencies of the package bricks. The 
 | `orc-service` | `file-store`, `integrations`, `langfuse`, `llm` |
 | `evaluation-service` | `integrations`, `llm`, `orc-service` |
 | `gepa-service` | `evaluation-service`, `integrations`, `llm`, `orc-service` |
-| `ontology-service` | `integrations`, `orc-service`. The brick also pins the external graph library `ai.obney/ontology`. [Dependency declaration](../components/ontology-service/deps.edn) |
-| `colbert-service` | `integrations` |
+| `ontology-service` | `integrations`, `orc-service`. The brick also depends on the external graph library `ai.obney/ontology` and its `embed-djl` companion. [Dependency declaration](../components/ontology-service/deps.edn) |
 | `mcp-sheet-builder` | `llm`, `orc-service` |
 
 ### Optional integrations
 
-The integration registry loads a known provider interface on first use if it is on the classpath. That interface publishes named Vars. For example, the engine can obtain ontology classification and description operations, while ontology can obtain ColBERT indexing, search, batch search, reranking and normalization operations. The registry also lets providers bind historical qualified function names to implementations so persisted sheets can replay across internal code moves. [Integration registry](../components/integrations/src/ai/obney/orc/integrations/interface.clj)
+The integration registry loads a known provider interface on first use if it is on the classpath. That interface publishes named Vars. For example, the engine can obtain ontology classification and description operations, while ontology reaches graphs, search and indexes through the library's public API. The registry also lets providers bind historical qualified function names to implementations so persisted sheets can replay across internal code moves. [Integration registry](../components/integrations/src/ai/obney/orc/integrations/interface.clj)
 
-Evaluation owns the learning-judges switch that gates its default judges: the `:evaluation/learning-judges-enabled` read model, set by `:evaluation/set-learning-judges-enabled` (the legacy `:ontology/set-living-description-enabled` command is a temporary alias, and legacy `:ontology/living-description-enabled-set` events still replay). Evaluation no longer reads any ontology read model, so applications using only explicitly attached judges can install the standalone evaluation package. [Evaluation processors](../components/evaluation-service/src/ai/obney/orc/evaluation/core/todo_processors.clj)
+Evaluation owns the learning-judges switch that gates its default judges: the `:evaluation/learning-judges-enabled` read model, set by `:evaluation/set-learning-judges-enabled` (the legacy `:ontology/set-living-description-enabled` command is still accepted, and legacy `:ontology/living-description-enabled-set` events still replay). Evaluation reads no ontology read model, so applications using only explicitly attached judges can install the standalone evaluation package. [Evaluation processors](../components/evaluation-service/src/ai/obney/orc/evaluation/core/todo_processors.clj)
 
-Both retrieval encoders run on the JVM. Ontology uses DJL PyTorch for dense embeddings. ColBERT uses DJL OnnxRuntime for token-level MaxSim scoring. The first use of ColBERT resolves the model from its local cache or downloads it. Set `-Dcolbert.model.path` to use a pre-provisioned checkpoint. [ColBERT public interface](../components/colbert-service/src/ai/obney/orc/colbert/interface.clj)
+Both retrieval encoders run on the JVM. The `embed-djl` companion uses DJL PyTorch for dense embeddings. The `colbert` companion uses DJL OnnxRuntime for token-level MaxSim scoring. The first use of ColBERT resolves the model from its local cache or downloads it. Set `-Dcolbert.model.path` in `orc-dev` to use a pre-provisioned checkpoint. [ColBERT integration](COLBERT-INTEGRATION.md)
 
 ## Implementation notes
 
-### Ontology scope in hybrid retrieval
+### Ontology scope in search
 
-Pass `:ontology-id` or `:ontology-ids` to `hybrid-search` or `hybrid-search-batch` to restrict traversal, embeddings and index hits to the selected stored graphs. Results retain their ontology and concept identities when different graphs use the same URI. [Searching a stored graph](ONTOLOGY.md#searching-a-stored-graph)
+The library's `search` runs within one ontology: its positional `ontology-id`. Indexes are isolated by store, tenant, ontology and model, so one graph's hits never mix with another's. [ONTOLOGY.md](ONTOLOGY.md)
 
 ### Judge rubrics are data
 

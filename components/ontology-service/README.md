@@ -1,83 +1,45 @@
 # Ontology Component
 
-Three-layer semantic knowledge system combining **static foundation** with **dynamic discovery** and **self-learning** for continuous improvement of AI workflows.
+ORC's use of the ontology library (`ai.obney/ontology`). The component holds ORC's **learning system**, which runs on the library's public API:
+
+- one **learning ontology** per tenant, with description targets, **description claims** and the **Living Description**
+- classification into tree classes and domain families
+- consolidation and harvest
+- description search over a library index
+- the static failure, success and problem ontologies
+
+The library owns graphs, search and indexes. ORC reaches it only through `ai.obney.ontology.interface`.
 
 ## Quick Links
 
-- [Full Documentation](../../docs/ONTOLOGY.md) - Complete API reference and architecture
-- [MCP Server Guide](../../docs/ONTOLOGY-MCP.md) - External tool access (13 tools)
-- [Self-Improving Loop](../../docs/SELF-IMPROVING-LOOP.md) - End-to-end improvement cycle
-- [DSL Reference - Context Injection](../../docs/DSL-REFERENCE.md#ontology-context-injection)
-
-## Overview
-
-### Static Foundation
-
-Predefined concepts that map to evaluation judges:
-- **Failure Ontology** - 22 concepts (Hallucination, Grounding, InstructionFollowing, etc.)
-- **Success Ontology** - 18 patterns (ValidationLoop, ExplicitSchema, ChainOfThought)
-- **Problem Ontology** - 21 problem types (Classification, Summarization, DataExtraction)
-
-### Discovery & Extension
-
-The ontology grows over time through:
-- **Failure subtype discovery** - New patterns proposed when evaluations reveal uncategorized failures
-- **Tree profile learning** - Track which trees excel at which problems
-- **Node pattern learning** - Learn what structures work for different node types
-
-### Self-Learning Mode
-
-Enable trees to learn from their own execution history:
-- **Domain-agnostic context** - Record conditions and actions for any domain (drones, legal, sales, etc.)
-- **Rich context recording** - Capture state conditions, actions taken, and expected outcomes
-- **Rule extraction** - Extract explicit condition-action rules from successful episodes
-- **Actionable context** - Format learned patterns for direct LLM prompt injection
+- [Full guide](../../docs/ONTOLOGY.md): the library, the host context, the learning ontology
+- [Living Descriptions](../../docs/LIVING-DESCRIPTIONS.md): how descriptions evolve
+- [Self-Improving Loop](../../docs/SELF-IMPROVING-LOOP.md): the end-to-end improvement cycle
+- [ColBERT integration](../../docs/COLBERT-INTEGRATION.md): the late-interaction indexes
 
 ## Public API
 
-See `src/ai/obney/orc/ontology/interface.clj` for the complete public API.
+`src/ai/obney/orc/ontology/interface.clj` is the public interface. The groups below are the ones callers use.
 
-### Static Concept Access
+### Static concepts
 
 ```clojure
 (require '[ai.obney.orc.ontology.interface :as ontology])
 
-;; Get concepts by scope
-(ontology/get-static-concepts {:scope :failure})  ;; 22 failure concepts
-(ontology/get-static-concepts {:scope :success})  ;; 18 success patterns
-(ontology/get-static-concepts {:scope :problem})  ;; 21 problem types
-
-;; Look up specific concept
+(ontology/get-static-concepts {:scope :failure})
 (ontology/get-static-concept-by-uri "failure:Hallucination")
-;; => {:uri "failure:Hallucination" :label "Hallucination" :indicators [...]}
-
-;; Map evaluation dimension to failure URI
 (ontology/get-failure-concept-for-dimension "Grounding")
 ;; => "failure:Grounding"
 ```
 
-### Context Building
+`:scope` is `:failure`, `:success` or `:problem`. `classify-evaluation` and `classify-trace-evaluations` map evaluation results to failure URIs. `export-turtle`, `concepts->turtle` and `validate-turtle` serialize concepts as SKOS Turtle.
+
+### Custom concept graphs
 
 ```clojure
-;; Build context for LLM prompts
-(ontology/build-ontology-context event-store
-  {:problem-type "problem:Classification"
-   :include #{:hierarchy :patterns :failures}
-   :max-items 5})
-
-;; Format context as markdown
-(ontology/format-context-for-llm context)
-```
-
-### Supported custom concept graph lifecycle
-
-```clojure
-(require '[ai.obney.orc.ontology.interface :as ontology])
-
 (def ontology-id
   (:ontology-id
-   (ontology/create-ontology!
-    ctx {:name "Application concepts" :scope :custom})))
+   (ontology/create-ontology! ctx {:name "Application concepts" :scope :custom})))
 
 (def concept
   (ontology/create-concept!
@@ -96,164 +58,59 @@ See `src/ai/obney/orc/ontology/interface.clj` for the complete public API.
 (ontology/get-concept-by-uri ctx ontology-id "urn:app:concept")
 ```
 
-The public interface also provides `list-ontologies`, `ontology-exists?`, and
-`create-relationship!`. Mutations validate tenant-visible lifecycle state, URI and edge
-uniqueness, broader endpoints/cycles, and supported predicates. Reuse a persisted
-`:command/id` to reconcile a retry without appending a duplicate. See
-[ONTOLOGY.md — Ontology Lifecycle](../../docs/ONTOLOGY.md#ontology-lifecycle) for the
-complete contract.
+These re-export the library's functions. The interface also provides `list-ontologies`, `ontology-exists?`, `create-relationship!`, `get-concepts`, `get-narrower-concepts`, `get-broader-concepts` and `concept-statistics`. To search a graph, call the library's `ai.obney.ontology.interface/search`. See [ONTOLOGY.md](../../docs/ONTOLOGY.md#searching-a-graph-from-a-code-node).
 
-### Evolutionary sources and tenant-scoped queries
+### The learning ontology
 
 ```clojure
-(require '[ai.obney.orc.ontology.interface.evolutionary :as evolutionary])
-
-(def built
-  (evolutionary/build-from-sources ctx
-    {:sources [{:content csv-text :type "csv"}]
-     :config {:base-uri "https://example.test/ontology/"}}))
-
-(evolutionary/get-concepts ctx (:ontology-id built))
-(evolutionary/get-build-history ctx (:ontology-id built))
-(evolutionary/get-statistics ctx (:ontology-id built))
+(ontology/learning-ontology! ctx)           ; => {:ontology-id uuid}
+(ontology/get-description ctx :node-type :llm)
+(ontology/get-description-history ctx :node-type :llm)
+(ontology/get-claims ctx :node-type :llm)
+(ontology/get-enforcing-claims ctx :node-type :llm)
+(ontology/get-retired-claims ctx :node-type :llm)
+(ontology/cut-over! ctx)                    ; => {:batches n}
 ```
 
-These public reads preserve `:tenant-id` from `ctx`, even when tenants use
-colliding ontology/source/URI identifiers. Model-derived extraction and Living
-Description events retain model/usage provenance when available.
+`learning-target-uri`, `learning-target-class`, `claim-property` and the class and property vars name the learning ontology's schema. `learning-writes` and `merge-guards` let a host commit several learning decisions in one append. `learning-replay!` writes an ordered learning event log into the learning ontology.
 
-`evolutionary/evolve` can grow an ontology created through `create-ontology!`, including
-an initially empty one. CSV, JSON, SQL, and text use their source-aware extractors;
-`:type "rdf"` accepts deterministic N-Triples. Existing manually authored concepts win
-exact URI resolution and extracted concepts retain source provenance.
-
-### Self-Learning
+### Description search and classification
 
 ```clojure
-(require '[ai.obney.grain.command-processor-v2.interface :as cp]
-         '[ai.obney.grain.time.interface :as time])
-
-(defn run-command! [ctx command-name payload]
-  (cp/process-command
-   (assoc ctx :command (merge {:command/id (random-uuid)
-                               :command/timestamp (time/now)
-                               :command/name command-name}
-                              payload))))
-
-;; Record success with rich domain-agnostic context
-(run-command! ctx :ontology/record-tree-strength
-  {:tree-id tree-uuid
-   :pattern-uri "success:PrecisionHover"
-   :confidence 0.92
-   :evidence-trace-ids [trace-id]
-   :domain-type "drone-control"
-   :context-conditions {:battery-level 0.25
-                        :wind-speed 18.5
-                        :altitude 150}
-   :action-taken {:type "hover"
-                  :target "reduce-altitude"
-                  :reason "Low battery in windy conditions"}
-   :expected-outcome "stable-hover"})
-
-;; Get tree's own accumulated patterns
-(ontology/find-self-patterns event-store tree-id)
-
-;; Build actionable context for LLM injection
-(ontology/build-actionable-context event-store tree-id
-  {:domain-description "Drone flight control"
-   :max-patterns 5})
-
-;; Extract condition-action rules from episodes
-(ontology/extract-rules ctx tree-id
-  {:domain-type "drone-control"
-   :domain-description "Autonomous drone operations"
-   :min-episodes 5})
-
-;; Query extracted rules
-(ontology/get-tree-rules event-store tree-id)
-(ontology/find-rules-by-problem event-store "precision-landing")
+(ontology/search-descriptions ctx {:query "extract entities from a long contract"
+                                   :granularity #{:tree-fingerprint :tree-class}
+                                   :k 5})
 ```
 
-### Discovery & Learning
+`classify-task` and `classify-behaviors` classify a task against the learning ontology. `existing-domain-families` lists a tenant's domain families. `seed-baseline-corpus!` writes the baseline description seeds.
 
-```clojure
-;; Propose a new failure subtype
-(run-command! ctx :ontology/propose-failure-subtype
-  {:parent-uri "failure:Hallucination"
-   :proposed-uri "failure:Hallucination.NumericHallucination"
-   :label "Numeric Hallucination"
-   :description "Invented numbers or statistics"
-   :evidence-count 5})
+### Consolidation
 
-;; Record a tree's weakness
-(run-command! ctx :ontology/record-tree-weakness
-  {:tree-id tree-uuid
-   :failure-uri "failure:Hallucination"
-   :severity :high
-   :trigger-phrase "invented statistics"})
+`get-consolidation-threshold`, `get-consolidation-delta`, `get-consolidation-budget`, `get-evidence-token-budget`, `get-consolidation-outcome`, `get-unanswered-consolidation-requests`, `get-reflection-evidence-exclusions`, `get-claim-delta-refusals` and `get-excluded-evidence` read the consolidation loop's settings and records.
 
-;; Classify evaluation results (with auto-recording)
-(run-command! ctx :ontology/classify-evaluation
-  {:trace-id trace-uuid
-   :evaluation-result eval-result
-   :auto-record? true})
-```
+### Index definitions
 
-## Usage in ORC Workflows
+`description-index-id` with `description-index-definition`, and `family-index-id` with `family-index-definition`, are the two late-interaction indexes a host defines under `:ontology/indexes`. `description-model-settings` and `domain-penalty-model-settings` are the settings of the ColBERT models behind them.
 
-Add the `:context` parameter to LLM nodes for automatic ontology injection:
+## Event and command names
 
-```clojure
-(sheet/llm "classify"
-  :model "google/gemini-2.5-flash"
-  :instruction "Classify the input..."
-  :reads [:input]
-  :writes [:classification]
-  :context {:problem-type "problem:Classification"
-            :include-patterns true
-            :include-failures true})
-```
-
-The context is retrieved at execution time and prepended to the LLM prompt, providing:
-- Success patterns relevant to the problem type
-- Failure modes to avoid
-- Few-shot examples from similar successful trees
-
-## MCP Server
-
-Start the MCP server for external tool access:
-
-```bash
-clj -M:dev:ontology-server
-# Server on http://localhost:8765
-```
-
-13 tools available across 3 categories:
-- **Knowledge tools** (6): search-concepts, get-concept, get-hierarchy, get-context, list-concepts, hybrid-search
-- **Memory tools** (3): get-tree-profile, get-node-patterns, find-trees-for-problem
-- **Execution tools** (4): sheets/list-available, get-description, execute, find-for-problem
-
-See [ONTOLOGY-MCP.md](../../docs/ONTOLOGY-MCP.md) for full tool documentation.
+ORC's events and commands use `:living-description/*`, `:classification/*`, `:harvest/*` and `:evaluation/*`. History under the legacy `:ontology/*` names stays readable. `name-aliases` returns the table.
 
 ## Component Structure
 
 ```
-ontology/
+ontology-service/
 ├── src/ai/obney/orc/ontology/
-│   ├── interface.clj          # Public API
-│   ├── interface/schemas.clj  # Malli schemas (events, commands, queries)
+│   ├── interface.clj            # Public API
+│   ├── interface/schemas.clj    # Malli schemas (events, commands, queries)
 │   └── core/
-│       ├── commands.clj       # Command handlers (record, classify, discover)
-│       ├── queries.clj        # Query handlers
-│       ├── read_models.clj    # Event projections (concepts, tree-profiles, learned-rules)
-│       ├── static_ontology.clj # Predefined concepts (failure/success/problem)
-│       ├── classifier.clj     # Evaluation → failure URI mapping
-│       ├── graph.clj          # BFS spreading activation, RRF fusion
-│       ├── retrieval.clj      # Hybrid search, context building, self-learning
-│       ├── rule_extraction.clj # Rule extraction workflow (self-learning)
-│       ├── embedding.clj      # DJL vector operations
-│       └── serialization.clj  # TTL/SKOS/OWL export
-└── test/                      # Unit tests
+│       ├── commands.clj         # Command handlers
+│       ├── queries.clj          # Query handlers, description search, classification
+│       ├── read_models.clj      # Event projections
+│       ├── learning_ontology.clj # The learning ontology's schema
+│       ├── logic.clj            # Pure logic: classification, consolidation, domain penalty
+│       └── todo_processors.clj  # Consolidation, enrichment, harvest, index catch-up
+└── test/                        # Tests
 ```
 
 ## Tests

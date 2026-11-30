@@ -991,3 +991,39 @@ Merged after slice 28's round 2: the lib suite passes (356 tests) and the ledger
   - the touched tests: 34 tests, 0 failures
   - lint and poly check
 - **Process.** I implemented this one myself, because it was four mechanical deletions with zero references.
+
+## Library slice 11b (bounded paths and subgraphs), merged
+1. **What it adds.**
+   - `paths`: simple routes, shortest first, then in step order.
+   - `subgraph`: concepts near the seeds, nearest first, with an honest `:truncated?`, plus the stored relationships among them that a followed property shows.
+   - Both take exactly the steps `neighbours` and `expand` take, across permitted links too: a probe showed `expand`, `paths` and `subgraph` all reach a concept beyond another graph's own relationships, and a test now pins that agreement.
+2. **Inspection.**
+   - **Library:** 445 tests, 0 failures; lint 0 findings; ledger 220 obligations.
+   - **Mutants:** 10 of 10 killed, after one test was added.
+     - The survivor was "step order reversed within a length": no test had two routes of one length.
+     - `routes-of-one-length-come-in-step-order` adds a hub, giving a second two-step route.
+   - **Bounds probe** (a 25-node complete graph):
+     - Toward an unreachable concept, `follow` is called 1, 26 and 603 times at depths 1–3. That growth matches the branching bound and never goes beyond the depth.
+     - `:max-paths 10` stops after 11 calls.
+     - All 530 routes of length 3 or less come out.
+     - `subgraph` stops after one level once its cap is exceeded.
+   - **Cleanup:** I removed an unused private `step-order` the agent left.
+3. **Process.** The agent wrote the code in one pass and said so.
+4. **Pre-existing, for slice 19.** `neighbours` returns `[]` for a missing concept, although its docstring says it returns `incorrect`. Changing it could affect ORC callers that rely on `[]`, so slice 19 decides with an ORC check.
+
+## ORC slice 37 (living docs and skills), merged
+1. **What changed.**
+   - The ontology, learning, ColBERT, packaging and getting-started docs describe the separated design, and the skills point at existing roots.
+   - `ONTOLOGY.md` went from 2,451 lines to about 330. Every deleted section described a removed path.
+   - I rewrote `ONTOLOGY-EXTRACTION.md` myself as the boundary page; it was in neither lane.
+2. **My brief stated two things that were not true. Both lanes caught them.**
+   - **"ORC's classifier asks for a Partial search."** It does not: description search uses one signal, late interaction, so a partial search has nothing to keep. I corrected the preservation ledger and logged the classifier's behaviour on a failed signal for the end-of-arc grill (DECISIONS).
+   - **"An authored `:context` is dropped."** Slice 35 removed every reader, so it has no effect and no longer switches auto-classify off. I corrected `RLM-GUIDE.md`'s sentence.
+3. **Inspection.**
+   - **Examples checked against the source:** return shapes, index definitions, search result records, `directory-index-store`'s argument.
+   - **One example was wrong:** it closed the embedder it handed to the context. Fixed.
+   - **Removals checked:** the cold-start description generation and the 0.2 confidence floor that `LIVING-DESCRIPTIONS.md` dropped exist nowhere in the source.
+   - **Checklist items beyond the brief:** Lane B deleted 082 (tree profiles and learned rules) and 117 (the retired service's atomic rebuild). Both features are gone.
+   - **Tests that read the docs:** 19 tests, 0 failures (RR-25 documentation truth, RR-29, RR-32 and the OOD stress test); the service-components lint test passes.
+   - **Full gate, identical counts:** focus 120 tests, wide, port, goldens, the learning runner, main's changed namespaces, load, lint, poly check, pre-commit 30 of 30, spec 0 errors.
+4. **Left as history:** ADR bodies, PRDs, issues, the build timeline, `docs/archived/` and `docs/FUTURE-VISION.md`.

@@ -17,7 +17,7 @@ Workflows are behavior trees written as plain Clojure data. Nodes declare what t
 - [ORC Principles](ORC-PRINCIPLES.md): how to compose well, including the node palette, `:delegate`, and events-first.
 - [RLM Guide](RLM-GUIDE.md): `repl-researcher`, where a model designs and runs its own subtree.
 - [MCP Sheet Builder](MCP-SHEET-BUILDER-GUIDE.md): generating workflows from MCP tool schemas.
-- [Pattern Recording](PATTERN-RECORDING.md): recording and reusing patterns by hand.
+- [Pattern Recording](PATTERN-RECORDING.md): how ORC records and reuses patterns.
 
 <br clear="right">
 
@@ -64,9 +64,8 @@ GEPA tunes one node's instruction against that node's own judged history. Living
 
 - [GEPA Guide](GEPA-GUIDE.md): reflective prompt optimization with a Pareto frontier.
 - [Living Descriptions](LIVING-DESCRIPTIONS.md): how nodes and trees come to describe themselves.
-- [Ontology](ONTOLOGY.md): the concept graph as memory.
-- [Ontology MCP](ONTOLOGY-MCP.md): the concept graph over MCP.
-- [ColBERT Integration](COLBERT-INTEGRATION.md): the pure-JVM retrieval signal.
+- [Ontology](ONTOLOGY.md): the ontology library, the host context, and the learning ontology.
+- [ColBERT Integration](COLBERT-INTEGRATION.md): the library's late-interaction companion.
 
 <br clear="right">
 

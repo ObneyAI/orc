@@ -1,5 +1,7 @@
 # Pure-JVM ColBERT signal — delete the Python bridge
 
+**Status:** Superseded by the ontology library's ColBERT companion (`companions/colbert` in the `ai.obney/ontology` library). The body below is history.
+
 **Amended by the ontology separation.** The pure-JVM implementation and checkpoint choice below still stand. Its home and contract change:
 - **Home.** ColBERT moves out of ORC into the ontology library as an optional companion package, next to the embedding companion. It implements the library's index and reranker plug-in points.
 - **ORC side.** ORC's `colbert-service` brick, its `projects/orc-colbert` package and its registry provider are removed.

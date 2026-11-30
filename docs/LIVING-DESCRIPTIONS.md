@@ -11,7 +11,7 @@ This guide is layered: stakeholders read [Part 1](#part-1--the-30-second-story-f
 
 ## Part 1 — The 30-second story (for stakeholders)
 
-ORC is a laboratory for building AI workflows: they run as **behavior trees** — structured plans of LLM calls, code transforms, parallel branches, and so on — and every execution is recorded and judged. When the same workflow runs many times, the **Living Descriptions** system automatically captures what each tree and node is good at, when it tends to fail, and what to prefer or avoid — building up self-knowledge from real execution evidence, not hand-written docs. A human-authored seed corpus starts the system on day one; as workflows run, descriptions evolve: successes gain confidence and failures get actionable, principle-shaped lessons. When a developer builds a new workflow, the system surfaces relevant prior patterns as design inspiration. The result: ORC gets smarter over time without needing developers to babysit it — see [Part 2](#part-2--the-developer-mental-model) for how.
+ORC is a laboratory for building AI workflows: they run as **behavior trees** — structured plans of LLM calls, code transforms, parallel branches, and so on — and every execution is recorded and judged. When the same workflow runs many times, the **Living Descriptions** system automatically captures what each tree and node is good at, when it tends to fail, and what to prefer or avoid — building up self-knowledge from real execution evidence, not hand-written docs. A human-authored seed corpus starts the system on day one; as workflows run, descriptions evolve: claims earn support from successes, and failures add actionable, principle-shaped lessons. When a developer builds a new workflow, the system surfaces relevant prior patterns as design inspiration. The result: ORC gets smarter over time without needing developers to babysit it — see [Part 2](#part-2--the-developer-mental-model) for how.
 
 ### Watch it work: two trees nobody had built before
 
@@ -107,34 +107,36 @@ Every entity — a node type (`:llm`, `:map-each`, etc.), a specific node in a s
  :consolidated-from-event-count 53}
 ```
 
-Every strength and weakness is **principle-shaped**: a concrete trait, a context guard (when does it apply?), and actionable advice (a recommended pattern or alternative). Confidence weights the entry — high-confidence entries are surfaced to the model when designing new trees; low-confidence entries are tracked but hidden until evidence accumulates.
+Every strength and weakness is **principle-shaped**: a concrete trait, a context guard (when does it apply?), and actionable advice (a recommended pattern or alternative). Each entry is a **description claim** in the tenant's learning ontology, and its confidence is derived from the support it has earned. Only validated claims act on retrieval; the others are tracked and shown to the model but never mute a behavior.
 
-> **`:avoid-when` is now enforced, not just stored.** A weakness's `:avoid-when` guard used to be recorded for the model to read; it is now an active signal in classification, closing a loop that previously left judge-grounded evidence the decision layer never consulted (ADRs 0015 / 0016). The loop closes in three steps: the consolidator **learns** `:avoid-when` from judge evidence (this doc) → the classification reranker **reads** each candidate's `:avoid-when` → a deterministic contrastive domain penalty **enforces** it after the rerank, down-weighting a candidate whose avoid-condition the task matches more than its use-case. So a guard a description accrues here directly biases which pattern future tasks retrieve. See [SELF-IMPROVING-LOOP.md § How novelty is handled](SELF-IMPROVING-LOOP.md#2-how-novelty-is-handled--detect-and-defer--the-emergence-loop) and [EVALUATION-COMPONENT.md](EVALUATION-COMPONENT.md).
+> **`:avoid-when` is enforced, not just stored.** A weakness's `:avoid-when` guard is an active signal in classification (ADRs 0015 / 0016). The loop has three steps: the consolidator **learns** `:avoid-when` from judge evidence (this doc) → the classification reranker **reads** each candidate's `:avoid-when` → a deterministic contrastive domain penalty **enforces** it after the rerank, down-weighting a candidate whose avoid-condition the task matches more than its use-case. So a guard a description accrues here directly biases which pattern future tasks retrieve. See [SELF-IMPROVING-LOOP.md § How novelty is handled](SELF-IMPROVING-LOOP.md#2-how-novelty-is-handled--detect-and-defer--the-emergence-loop) and [EVALUATION-COMPONENT.md](EVALUATION-COMPONENT.md).
 
-### Three granularities
+### Five granularities
+
+Each is a kind of **description target** in the learning ontology.
 
 | Granularity | What it groups | Example use |
 |---|---|---|
 | **node-type** | All instances of `:llm` (or `:map-each`, etc.) across all workflows | *"In general, what do `:map-each` nodes tend to do well?"* |
 | **node-instance** | One specific node in one specific workflow | *"The 'validator' LLM in my report-generation workflow has been reliable in the last 50 runs."* — [see in action (GETTING-STARTED.md Phase 2)](GETTING-STARTED.md#phase-2--llm-judges) |
 | **tree-fingerprint** | Trees with the same structural shape (regardless of content) | *"Chunked-extraction trees with a final synthesizer step work well for medium-large docs."* |
+| **tree-class** | Trees assigned to one class by classification, including domain families | *"Contract-analysis trees that fan out per clause."* |
+| **behavioral-subtree** | A reusable behavior that composes into tree classes | *"Per-dimension parallel analysis."* |
 
 ### How descriptions evolve
 
-Descriptions update through three signals:
+Descriptions update through two sources:
 
-1. **Hand-authored seeds** — at the start, an initial catalog of ~18 descriptions captures known patterns (the 6 basic node types + the 5 benchmark task classes + 7 generic tree shapes). These are reviewed for quality and ground every claim in real benchmark evidence.
-2. **Cold-start LLM baseline** — when a brand-new entity appears (a new node instance, an unfamiliar tree shape), the system asks an LLM to write a low-confidence initial description based on the entity's structural shape. Marked at confidence 0.1 so it's invisible to retrieval until real evidence reinforces it.
-3. **Rolling consolidation** — as the system observes execution events (successes, failures, and judge scores from the per-event evaluator runtime — see "Judge integration" below), a periodic reflection step updates the description. Stable patterns climb in confidence; anomalies appear as low-confidence-but-actionable entries; outdated entries decay and eventually auto-archive.
+1. **Hand-authored seeds.** `seed-baseline-corpus!` writes an initial catalog of descriptions: node types, structural tree classes and behavioral subtrees. They ground each claim in benchmark evidence.
+2. **Rolling consolidation.** As the system observes execution events (successes, failures, and judge scores from the per-event evaluator runtime; see "Judge integration" below), a reflection step proposes **claim deltas**: add a claim, support one, contradict one. The Living Description is reassembled from the claim set.
 
 ### What protects descriptions from over-reacting to recent runs
 
-Four safeguards keep descriptions stable over time:
-
-1. **Decoupled threshold and window.** Consolidation triggers when ~10 new events accumulate, but each consolidation reads the last 500 events — so a single bad burst doesn't reshape the description.
-2. **Aggregate + delta in the prompt.** The reflection LLM sees all-time aggregate metrics alongside the recent window's slice — and is told explicitly: "update only when recent evidence is consistent AND substantial."
-3. **Per-entry confidence with demotion-not-deletion.** New consistent evidence climbs an entry's confidence; contradicting evidence reduces it proportionally. Confidence below 0.2 hides the entry from retrieval but keeps it in the description; below 0.05, the entry archives to history.
-4. **Anomalies are principle-shaped, not flags.** When recent metrics deviate from historical, the new entry is a low-confidence-but-actionable principle (concrete avoid-when + concrete recommended-alternative). Never "investigate" or "observed" placeholders.
+1. **Threshold and window.** Consolidation triggers when about 10 new events accumulate for a target (`get-consolidation-threshold`). Each consolidation reads a bounded window of the newest evidence, sized by a token budget (`get-evidence-token-budget`). A window the budget cuts is recorded, so the exclusion is auditable.
+2. **Aggregate and delta in the prompt.** The reflection sees all-time aggregate metrics alongside the recent window, and is told to propose a change only when recent evidence is consistent and substantial.
+3. **Support, not assertion.** A claim's confidence is derived from the support it has earned. Contradicting evidence lowers it. A claim retires only when its support is exhausted, and `get-retired-claims` keeps the record.
+4. **An evidence guard.** A delta whose evidence cannot be trusted is refused and recorded (`get-excluded-evidence`). A consolidation that read a stale claim set loses instead of overwriting (`get-claim-delta-refusals`).
+5. **Principle-shaped anomalies.** When recent metrics deviate from history, the new entry is an actionable principle (a concrete avoid-when and a concrete recommended alternative), never a placeholder such as "investigate".
 
 ### How developers use this
 
@@ -150,7 +152,7 @@ For developers who want explicit control:
 
 - Read the current description for any tree-class, behavioral subtree, node-instance, or node-type via `ontology/get-description`.
 - Inspect a description's history (`ontology/get-description-history`) to see how the body evolved across consolidation cycles.
-- Tune the consolidation threshold per granularity via `:ontology/set-consolidation-threshold` (default 10 events accumulated per target before a reflection cycle fires).
+- Tune the consolidation threshold per granularity via `:living-description/set-consolidation-threshold` (default 10 events accumulated per target before a reflection cycle fires).
 - See [`SELF-IMPROVING-LOOP.md`](SELF-IMPROVING-LOOP.md) for the end-to-end consumer guide with example workflows.
 
 ## Part 3 — Implementer's view (architecture + status)
@@ -158,33 +160,34 @@ For developers who want explicit control:
 ### Architecture
 
 ```
-EVENT STREAM (existing) — :sheet/node-execution-completed,
-  :sheet/rlm-tree-execution-completed, :judge/score-emitted (when judges land)
+EVENT STREAM — :sheet/node-execution-completed,
+  :sheet/rlm-tree-execution-completed, :judge/score-emitted
         ↓
-ROLLING AGGREGATOR (extends existing rolling-metrics)
-  per-node-instance | per-node-type (cross-sheet) | per-tree-fingerprint
+ROLLING AGGREGATOR
+  per-node-instance | per-node-type (cross-sheet) | per-tree-fingerprint | per-tree-class
         ↓
-CONSOLIDATION TRIGGER (new Grain processor)
-  threshold (default 10) OR on-demand
+CONSOLIDATION TRIGGER (Grain todo processor)
+  threshold (default 10) OR on-demand (:living-description/request-consolidation)
         ↓
-CONSOLIDATOR (new todo processor)
-  Pulls window=500 recent events + accumulated metrics + structural context.
+CONSOLIDATOR (Grain todo processor)
+  Pulls a budgeted window of recent events + accumulated metrics + structural context.
   Runs a single LLM reflection with structured Malli output.
-  Emits the appropriate :ontology/*-description-updated event.
+  Records :living-description/claim-deltas-recorded.
         ↓
-ONTOLOGY DESCRIPTION READ MODEL
-  Projects events into "current description" + "history" per (granularity, target-id).
+LEARNING ONTOLOGY (ontology library graph, one per tenant)
+  Description targets, description claims and their relationships, written in the
+  same append as the decision event. The Living Description is derived from the claims.
         ↓
-COLBERT RE-INDEX (C-2b)
-  Async; re-indexes the :summary into ColBERT on every *-description-updated.
+DESCRIPTION INDEX (ontology library, late-interaction)
+  Derived from each target's Living Description :summary. Caught up on read.
         ↓
 SEMANTIC RETRIEVAL
-  Model queries via natural language → ColBERT search → RRF rank-fusion across granularities.
+  Model queries via natural language → ColBERT signal over the description index → rerank.
 ```
 
-### Judge integration (added 2026-06)
+### Judge integration
 
-The consolidator's reflection input was extended to include judge scores alongside raw execution events. Verified live on `legal-issue-detection` multi-cycle:
+The consolidator's reflection input includes judge scores alongside raw execution events:
 
 - **Per-event evaluator runtime** (`components/evaluation-service/src/ai/obney/orc/evaluation/core/todo_processors.clj`) subscribes to `:sheet/node-execution-completed` and requests one durable assessment per attached judge, default or custom. Attaching a judge enables it. The Living Description flag gates only the defaults: when it is on, repl-researcher nodes without an explicit `:judges` get 5 default judges auto-attached: heuristic-structural + grounding + reasoning + completeness + instruction-following.
 - **Auditable model evidence** — LLM-authored description updates and rejections
@@ -207,15 +210,14 @@ The following capabilities are part of the shipped self-improving loop:
 | Capability | What it provides |
 |---|---|
 | **Hand-authored seed corpus** | Initial body for tree-classes (structural patterns) and behavioral subtrees (accomplishment patterns), shipped with confidence-weighted strengths and weaknesses. |
-| **Cold-start description generation** | When a brand-new entity is observed, the system produces a low-confidence initial description so it's tracked from event 1 — invisible to retrieval until evidence accumulates. |
-| **Rolling consolidation** | A periodic reflection step reads recent execution events alongside accumulated metrics and emits an updated description. Anti-recency safeguards prevent single-bad-burst overcorrection. |
+| **Rolling consolidation** | A periodic reflection step reads recent execution events alongside accumulated metrics and records claim deltas. Anti-recency safeguards prevent single-bad-burst overcorrection. |
 | **Per-event judges** | Default judges (heuristic-structural, grounding, reasoning, completeness, instruction-following) attach to repl-researcher nodes when the opt-in flag is on. Scores feed the consolidator alongside raw success/failure signal. |
 | **Custom judges** | Consumers plug in their own per-task quality criteria as `:type :custom` judges referencing a sheet-id of their own evaluation workflow. |
 | **Composite scoring** | When a subject has two or more learning judges, one weighted composite of those that scored is emitted alongside the per-judge scores, with its coverage. Default is even-weight; consumers can set explicit weights that normalize to 1.0. |
 | **Behavioral mint affordance** | The recursive RLM sandbox primitive `(mint-behavior! ...)` lets the model contribute a new pattern when none of the existing corpus entries fits at meaningful confidence. The minted behavior persists in the corpus and is retrievable for future tasks. |
 | **Classifier API + R-Inject prepend** | `:auto-classify? true` on a repl-researcher's `:rlm` config classifies the task against the corpus and prepends the top-fitting pattern's body to the model's instruction. |
 | **Recursive RLM with drill-down** | The model can design a tree, run it, inspect via `(tree-detail)` / `(tree-failures)` / `(node-output ...)`, and emit focused recovery trees when leaves fail — without rebuilding the whole pipeline. |
-| **Description-history audit trail** | Every body update is an append-only event; `ontology/get-description-history` returns the chronological sequence of every version with timestamps. |
+| **Description-history audit trail** | Every body update is append-only; `ontology/get-description-history` returns the chronological sequence of every version with timestamps. |
 
 ### Where this fits in the broader ORC architecture
 

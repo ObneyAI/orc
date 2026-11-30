@@ -11,9 +11,8 @@
         org.xerial/sqlite-jdbc {:mvn/version "3.47.0.0"}}
  :aliases {:test {:extra-paths ["test"]
                   ;; The engine bricks ontology calls at run time: the
-                  ;; integrations registry and the orc-service interface (it
-                  ;; runs discovery/builder sheets and the consolidator
-                  ;; through it).
+                  ;; integrations registry and the orc-service interface (the
+                  ;; consolidator runs through it).
                   ;;
                   ;; TEST-ONLY: the consolidator test exercises the evaluation
                   ;; judges the self-improving loop uses, so the *test*

@@ -1,37 +1,54 @@
-# Ontology extraction
+# The ontology boundary
 
-ORC uses the public interface and pure algorithms in `ai.obney.ontology`. The
-component pins the standalone library to a Git commit. [Dependency declaration](../components/ontology-service/deps.edn)
+ORC uses the ontology library (`ai.obney/ontology`) through its public namespaces only:
+`ai.obney.ontology.interface`, `ai.obney.ontology.grain` (prepared batches),
+`ai.obney.ontology.embedder`, `ai.obney.ontology.late-interaction` and
+`ai.obney.ontology.index-store`, plus the companions `ai.obney.ontology.embed-djl` and
+`ai.obney.ontology.colbert`. No ORC namespace requires a library namespace under
+`ai.obney.ontology.core`; `scripts/lint_no_private_ontology_requires.bb` checks this on
+every commit. [Dependency declaration](../components/ontology-service/deps.edn)
 
-The library owns ontology and concept identity, typed predicates, source versions,
-contributions, resolution, atomic graph validation, revision snapshots and RDF.
-ORC owns source loading and model extraction, embedding/index adapters,
-classification, behavior composition, claims, evidence, Living Descriptions,
-consolidation, harvesting and prompt injection. ORC declares its application
-predicates as data and interprets composition in its own read view. Label and alias matches require the same entity type across sources.
+## Who owns what
 
-ORC uses stable request keys to recover the library-generated IDs for its managed
-tree-class and behavioral-subtree ontologies. Static vocabulary initialization
-and domain-child birth use `ai.obney.ontology.grain/prepare-vocabulary`.
-Grain commits the graph events, ORC birth record, and any researcher checkpoint
-under their combined compare-and-append guards. A failed birth leaves no
-partially visible child. Public point queries, hierarchy traversal and vector
-search read the same stored concepts. ORC's semantic and hybrid search results
-carry the stored ontology and concept IDs. Specifying a graph restricts traversal,
-embedding results, and index hits to that graph.
+The library owns graphs and everything that reads or indexes them:
+- ontology and concept identity, relationships and their metadata, and the schema (classes, predicates and their rules)
+- prepared batches with combinable guards, imports, resolution and conflict reports
+- revisions, snapshots and RDF
+- traversal, search and its signals, and reciprocal rank fusion
+- derived indexes and their catch-up, and the `Embedder`, late-interaction model and `Reranker` protocols
 
-Older ORC graph events and source registries use a different format.
-Rebuild old extracted graphs from sources, or explicitly transform them into
-current contributions. Queries for evolutionary sources and mappings now require
-an ontology ID. Each accepted source contribution is atomic and durable; a
-multi-source workflow may have committed earlier contributions when a later
-source fails. Retry deduplication uses committed source versions.
+ORC owns the learning system that runs on top:
+- the learning ontology's schema, its description targets and description claims, and the Living Description derived from them
+- classification, domain families and behavior composition
+- evidence, consolidation, harvest and prompt injection
+- the domain penalty
+- the index definitions and the host context it builds (see [ONTOLOGY.md](ONTOLOGY.md#how-orc-reaches-it-the-host-context))
 
-Run the standalone suite with `clojure -M:test` from a checkout of the pinned
-ontology revision. The ORC
-contribution integration test exercises a real Grain store and substitutes only
-the model extractor. The claims, hierarchy, and behavior composition regression
-tests exercise the application side of the boundary.
+## How a learning decision commits
 
-After changing the Git pin, refresh the graph specification from the resolved
+Every learning decision writes ORC's decision event and the learning ontology's graph
+changes in one append. ORC prepares the graph changes as a library batch, merges the
+batch's guard with its own guard (such as the claim-set version), and commits both under
+the merged guard. A refused append leaves nothing partly visible.
+
+## History an earlier ORC recorded
+
+- **Learning history** recorded before the learning ontology existed is replayed into it
+  by `cut-over!`, once per tenant, before the first decision that reads it. The two
+  graphs an earlier ORC managed for tree classes and behavioral subtrees stay in the
+  store, unused. [Cutover](ontology-separation/CUTOVER.md)
+- **Concept events that carried vectors** read without them: a concept carries no
+  vector, and vectors are rebuilt as index data from the concepts' text.
+- **Legacy `:ontology/*` event and command names** of ORC's learning system stay
+  readable and accepted. [Event and command names](ONTOLOGY.md#event-and-command-names)
+
+## Tests
+
+Run the library's suite with `clojure -M:test` from a checkout of the pinned library
+revision. On ORC's side, the replay-parity goldens compare the learning ontology's
+descriptions and claim sets with the earlier read model field for field, and the
+cutover, claim, classification and harvest suites exercise the application side of the
+boundary against a real Grain store.
+
+After changing the library pin, refresh the graph specification from the resolved
 dependency before running Allium. [Spec verification](../specs/COVERAGE.md#ontology-extraction-ownership-18-september-2026)

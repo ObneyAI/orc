@@ -174,7 +174,7 @@ and what does *not*:**
   *separately* by a system-level boolean opt-in,
   `get-learning-judges-enabled?` in the evaluation component (set via the
   `:evaluation/set-learning-judges-enabled` command; default `false`; the
-  legacy `:ontology/set-living-description-enabled` name is a temporary alias).
+  legacy `:ontology/set-living-description-enabled` name is still accepted).
   Reading (`:auto-classify?`) and writing (Living Descriptions) are
   independent: you can prepend from the corpus without evolving it, or
   evolve it without a researcher reading from it. The full loop needs
@@ -332,8 +332,8 @@ evidence-grounded loop** (ADR 0015):
 - If your workflow runs tasks that align with the shipped seed corpus,
   expect the loop to feel useful from day one.
 - If your workflow runs tasks far outside the shipped corpus, expect
-  to author your own corpus seeds via `:ontology/record-tree-description`
-  (and possibly `:ontology/mint-behavioral-subtree` if your work needs
+  to author your own corpus seeds via `:living-description/record-tree-description`
+  (and possibly `:classification/mint-behavioral-subtree` if your work needs
   new behavioral categories). The mint affordance is real and works;
   it just rarely fires from the agent side today without curator
   involvement.
@@ -663,7 +663,7 @@ for its sheet, tick and node:
 
 Read this to confirm which pattern was rendered (each candidate at the
 body version the render read), and the classified event on the same tick
-(`:ontology/task-classified`: outcome, `:assigned-via`, the domain verdict,
+(`:classification/task-classified`: outcome, `:assigned-via`, the domain verdict,
 label and any domain-axis deferral) for why. The full rendered block is
 recorded as `:rendered-block` only when `:injection-capture-rendered-block?
 true` is set on the context.
@@ -782,7 +782,8 @@ injection flow rather than the current corpus-driven prepend loop.
     ┌──────────────────────────────────────────────────────────────────┐    │
     │ 7. LIVING DESCRIPTION CONSOLIDATION                              │    │
     │  rolling aggregator (threshold: ~10 events) fires consolidator   │    │
-    │  LLM → :ontology/*-description-updated → ColBERT async re-index │────┘
+    │  LLM → :living-description/*-description-updated; the index      │────┘
+    │  catches up on read                                              │
     │  Pattern body version increments; next matching task sees a      │
     │  richer prepend with updated strengths, weaknesses, and DSL      │
     └──────────────────────────────────────────────────────────────────┘
@@ -902,13 +903,15 @@ missing or empty.
 1. Is `:auto-classify? true` set on the `:repl-researcher`'s `:rlm` config?
 2. Has `seed-baseline-corpus!` been called? Without seeds, the classifier
    has nothing to retrieve against.
-3. Has the ColBERT index been built? Call `bootstrap-reindex!` after
-   seeding. Without a built index, `search-descriptions` returns `[]` and
-   the prepend is silently skipped — the researcher still runs, just
-   without a corpus prepend.
+3. Does the host's context define the description index
+   (`description-index-id` in `:ontology/indexes`)? Without it,
+   `search-descriptions` returns `[]` and the prepend is skipped — the
+   researcher still runs, just without a corpus prepend. The index catches
+   up to the learning ontology on each search, so seeding needs no separate
+   index build.
 4. Read the injection record for the tick
    (`rm/get-injection-record ctx sheet-id tick-id node-id`) and the
-   `:ontology/task-classified` event on the same tick. Together they record
+   `:classification/task-classified` event on the same tick. Together they record
    which pattern was rendered, the classification outcome and provenance,
    the domain verdict, and the reranker's reasoning verbatim.
 
@@ -918,9 +921,6 @@ missing or empty.
 ;; Verify the corpus has been seeded and a known pattern is readable
 (ontology/get-description ctx :tree-class some-known-pattern-id)
 ;; Should return a non-nil body; nil means corpus is empty or unseeded.
-
-;; Trigger index rebuild if the index is stale or missing
-(ontology/bootstrap-reindex! ctx)
 ```
 
 #### Pattern body not evolving after runs
@@ -1015,7 +1015,7 @@ shapes side-by-side in the same codebase.
   that feeds the consolidator
 - [`GETTING-STARTED.md`](GETTING-STARTED.md) — Phase 4 (GEPA prompt
   optimization) and Phase 6 (self-improving loop setup with seed corpus
-  and ColBERT index bootstrapping)
+  and the description index)
 - [`GEPA-GUIDE.md`](GEPA-GUIDE.md) — the *other* improvement actuator:
   optimizing static `:llm` instruction strings via Pareto selection and
   reflective mutation (orthogonal to `:auto-classify?`; see

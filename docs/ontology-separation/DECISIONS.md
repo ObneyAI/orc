@@ -652,3 +652,24 @@ Two adversarial reviews of the consolidated plan, checked against the code, refi
   - Vectors now come from a host's index. If defining an index for search also turned on semantic matching, a search configuration would silently change how imports resolve.
   - So the explicit act is now the threshold. A policy without one matches labels only. A threshold with no vector index, or with several and none named by the policy's `:index`, is rejected.
 - **For the end-of-arc grill.** In a prepared batch, a concept an earlier operation of the same batch creates is not yet in the index, which reads the recorded graph. So it is not a semantic candidate for a later import in that batch, though it is a label candidate. Should the library embed the batch's own pending concepts for the comparison?
+
+## Planning library slice 11b: bounded paths and subgraphs
+- **Both reuse the other traversals' steps:** the same views, property filters with refinements, and directions.
+  - So a filter naming only part-of, walking `:both` from the whole, takes the whole's own view of that relationship (has-part), and the filter then drops it, exactly as `neighbours` does.
+- **`paths`:** simple paths, shortest first, then a deterministic order. Bounded by `:max-depth` (default 3) and `:max-paths` (default 10).
+  - `:to` may name a concept in another graph as `{:ontology-id :uri}`, since a permitted link can reach one.
+  - The start and the end must differ.
+- **`subgraph`:** concepts within `:max-depth` (default 1) of the seeds, nearest first. Cut at `:max-concepts` (default 100), and it says so with `:truncated?`.
+  - **Its relationships:** every stored relationship among the kept concepts that a followed property shows, either directly or through an inverse or symmetric view. Each is returned once, as stored.
+- **For the end-of-arc grill:** are these defaults right for the builder and for code-node graph context, and does either need a weight or a score?
+
+## Found in slice 37: the classifier's partial search does not apply
+- **What was recorded.** The signal-failure decision gives, as its example, "ORC's classifier chooses partial results and records the degraded signal".
+- **What was built.** Slice 31 put description search on one signal, late interaction over the description index, so a partial search has no other signal to keep. Today:
+  - a missing index finds nothing, and classification takes its cold path, as before
+  - a failing signal makes `classify-task` throw, and the node is not classified
+- **Why this is a grill question.** Preserving the old behaviour exactly is impossible: the graph and embedding signals it narrowed to no longer exist for descriptions.
+- **For the end-of-arc grill:** when its only signal fails, should the classifier:
+  - throw, as now
+  - defer as uncertain, recording the failed signal on the classified event
+  - take a partial search, which finds nothing and would then mint a fresh class while the model is broken

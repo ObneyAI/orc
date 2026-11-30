@@ -258,7 +258,6 @@ All options accepted by the `repl-researcher` node and the `:rlm` config map.
 | `:max-iterations` | int | 5 | Max Phase-1 iterations. Recursive non-error responses with no executable code consume an iteration and become evidence for the next turn. If the model does not call `(final! ...)` within this many recursive iterations, the run returns `{:status :failure :error "Max iterations reached without final!"}`. |
 | `:timeout-ms` | int | 900000 (15 min) | Hard wall-clock budget for Phase 2. Precedence: node's `:timeout-ms` > parent tick's `:timeout-ms` > hardcoded 15-minute default. When Phase 2 budget is exhausted mid-flight the child tick is cancelled. |
 | `:rlm` | map or `true` | `false` | Enables RLM mode. `true` is equivalent to `{}`. See "`:rlm` config map" below. |
-| `:context` | map | `nil` | Ontology context injection. When set, the framework queries the ontology for patterns tied to the configured `:tree-id` and prepends a formatted summary to the model's instruction at run time. See [Ontology context injection](#ontology-context-injection-context) below. |
 
 ### `:rlm` config map options
 
@@ -436,7 +435,7 @@ This is a common "apples-to-apples" cost pattern: a high-capability main LM for 
 `:auto-classify? true` on the `:rlm` config opts the node into automatic classification against the corpus of structural patterns (tree-classes) and behavioral patterns (behavioral subtrees). Before Phase 1 starts:
 
 1. The framework builds a task signature from the node's `:instruction` (and parent-tree context when composed).
-2. The signature is reranked against ColBERT-indexed pattern descriptions across both granularities.
+2. The signature is searched against the Living Descriptions through the library's ColBERT signal, across both granularities, and the candidates are reranked.
 3. The top-fitting structural pattern's full body — capabilities + observed strengths with worked-example DSL snippets + observed weaknesses with recommended fixes + representative-uses + a prose summary — gets prepended to the model's instruction.
 4. The top-N behavioral candidates (default top-3) follow, with reranker reasoning, the same body shape, and a fresh-mint marker when none scored above the confidence floor.
 
@@ -629,9 +628,9 @@ schema. Whenever the ontology mint command is registered, Phase 1 receives that
 exact schema as the authoritative `:mint-behavior-contract`; this does not depend
 on corpus auto-classification being enabled. A rejected body surfaces its schema
 error in iteration history so recursive mode can correct it. The mint dispatches
-`:ontology/mint-behavioral-subtree` and returns the minted UUID as a string. The behavior is immediately
-queryable by future `classify-behaviors` calls — the QP-3 force-rebuild
-processor re-indexes ColBERT on the new content so the next task that
+`:classification/mint-behavioral-subtree` and returns the minted UUID as a string. The behavior is immediately
+queryable by future `classify-behaviors` calls — the description index
+catches up to the new content on the next search, so the next task that
 matches the behavioral shape surfaces it at high confidence (typically
 1.00 for direct shape matches), even when the future task is in a
 different domain (e.g., game-balance → ML hyperparameter tuning).
@@ -660,99 +659,27 @@ domain child it names the parent entry that was rendered, on a consolidated chil
 block is not stored by default; set `:injection-capture-rendered-block? true` on the context (or bind
 `*capture-rendered-block?*`) to have `:rendered-block` recorded as well. The classification itself — outcome,
 provenance (`:assigned-via`), the domain verdict, label and any domain-axis deferral — is on the
-`:ontology/task-classified` event for the same tick.
+`:classification/task-classified` event for the same tick.
 
-## Ontology context injection (`:context`) — manual / legacy mode
+## A `:context` written on a node
 
-`:auto-classify?` is the typical opt-in. The `:context` map below is
-the manual alternative for consumers who want explicit control over
-which patterns get retrieved (e.g., they're managing their own
-per-task-class UUIDs and have hand-curated pattern records via
-`:ontology/record-tree-strength` / `record-tree-weakness`).
+Pattern retrieval is automatic. Nothing reads a user-written `:context` map on a node, or any of its keys (`:tree-id`, `:self-learning?`, `:include-patterns`, `:include-failures`), so it has no effect. It does not switch auto-classification off: `:auto-classify?` decides what the model sees. The classifier's output is kept under the internal runtime key `:orc.runtime/classification`, which the build and import paths strip, so an author cannot set it.
 
-When set, the framework looks up patterns recorded under the configured `:tree-id` and prepends a formatted "Relevant Knowledge" section to the researcher's instruction at execute time — so the model sees previously-recorded successful patterns (and patterns to avoid) when it starts designing its tree.
+To steer what the model retrieves, shape what the system learns:
 
-The same `:context` parameter exists on `orc/llm` leaf nodes; the wiring is symmetrical, the consuming pipeline is the same.
+- Judges and their feedback become description claims. See [LIVING-DESCRIPTIONS.md](LIVING-DESCRIPTIONS.md).
+- The classifier reads the learning ontology. See [ONTOLOGY.md](ONTOLOGY.md#classification-and-domain-families).
+- A model can contribute a behavior with `(mint-behavior! ...)`. See [Behavioral mints](#behavioral-mints--contributing-new-patterns-to-the-corpus).
 
-### Config shape
+The thresholds are on the `:rlm` config:
 
 ```clojure
-(orc/repl-researcher "researcher"
-  :model "google/gemini-2.5-flash"
-  :instruction "..."
-  :reads  [:document]
-  :writes [:summary :key-dates :entities]
-  :rlm    true
-  :context {:tree-id          <UUID — the key under which patterns are stored>
-            :self-learning?   true
-            :include-patterns true     ;; surface success patterns
-            :include-failures true     ;; surface failure patterns
-            :problem-type     "problem:Extraction"})   ;; optional problem-class URI
+{:rlm {:auto-classify? true
+       :auto-classify-threshold 0.7              ; structural match floor (default 0.7)
+       :auto-classify-behavioral-threshold 0.6}} ; behavioral match floor (default 0.6)
 ```
 
-| Field | Type | Purpose |
-|---|---|---|
-| `:tree-id` | UUID | The retrieval key. Patterns recorded with this same `:tree-id` (via `ontology/record-tree-strength` / `ontology/record-tree-weakness`) are loaded for injection. Use a *stable* UUID per task class so unrelated runs share the same pattern store. |
-| `:self-learning?` | bool | Enables the retrieval path. Without it set to `true`, no ontology lookup happens. |
-| `:include-patterns` | bool | When `true`, recorded `:strengths` (success patterns) appear under "Learned Rules from Success Patterns". |
-| `:include-failures` | bool | When `true`, recorded `:weaknesses` (failure patterns) appear under "Patterns to Avoid". |
-| `:problem-type` | string | Optional URI naming the problem class (e.g. `"problem:Classification"`, `"problem:Extraction"`). Used by the ontology's hybrid retrieval to widen matches via the problem-domain graph. |
-
-### Recording patterns
-
-Patterns are written via the standard ontology commands. A strength (success pattern) command:
-
-```clojure
-(require '[ai.obney.grain.command-processor-v2.interface :as cp])
-
-(cp/process-command
-  (assoc ctx :command
-    {:command/name :ontology/record-tree-strength
-     :tree-id <same-uuid-the-node-uses>
-     :pattern-uri "success:BoundedMapEachOnChunkedExtraction"
-     :confidence 1.0
-     :evidence-trace-ids [<tick-id>]
-     :avg-score 0.95
-     :domain-type "rlm-tree-design"
-     :context-conditions {:task-class :chunked-extraction
-                          :input-shape :large-document
-                          :symptom :rate-limit-risk-on-unbounded-parallelism}
-     :action-taken {:type "BoundedMapEach"
-                    :target "[:map-each {:from :chunks :as :chunk :into :results :max-concurrency 3} [:llm {...}]]"
-                    :reason "Sub-LLM rate limits exhaust on unbounded concurrency"}
-     :expected-outcome "Successful per-chunk extraction without rate-limit failures"}))
-```
-
-A weakness uses `:ontology/record-tree-weakness` with `:failure-uri`, `:severity`, `:triggers`, `:failure-context`, `:attempted-action`. See [PATTERN-RECORDING.md](PATTERN-RECORDING.md) for the full command schemas.
-
-The structured fields map directly to the rendered output: `:context-conditions` becomes the "when" guard, `:action-taken.target` becomes the recommended pattern snippet (rendered as a Clojure code block), `:action-taken.reason` becomes the "Why" line, and `:expected-outcome` becomes the "Expected outcome" line.
-
-### What the model sees
-
-For a `:tree-id` with one recorded strength, the model's instruction is prepended with a "Relevant Knowledge" block:
-
-```
-## Relevant Knowledge
-
-### Learned Rules from Success Patterns
-- **BoundedMapEach** — when task-class=:chunked-extraction, input-shape=:large-document, symptom=:rate-limit-risk-on-unbounded-parallelism (95% confidence, 1 episode)
-  - Action:
-    ```clojure
-    [:map-each {:from :chunks :as :chunk :into :results :max-concurrency 3} [:llm {...}]]
-    ```
-  - Why: Sub-LLM rate limits exhaust on unbounded concurrency
-  - Expected outcome: Successful per-chunk extraction without rate-limit failures
-```
-
-The model receives this *before* it begins designing its tree, so its first `emit-tree!` response can take the recorded patterns into account. When multiple patterns are recorded, all are rendered (deduplicated and ordered by confidence) up to the `:max-items` default of 5.
-
-When the configured `:tree-id` has no recorded patterns (or `:self-learning?` is not set, or `:context` is absent entirely), no "Relevant Knowledge" section is injected — the researcher behaves identically to a node without `:context`.
-
-### When to use it
-
-- **Stable task classes** — pick a UUID per task class (e.g. document extraction, contract comparison) and tag all relevant principles with that UUID.
-- **High-confidence patterns only** — the same channel surfaces every recorded principle. If you want curated patterns instead of everything ever recorded, write a custom retrieval layer; the default loads all `:strengths`/`:weaknesses` for the configured `:tree-id`.
-- **Failures matter as much as successes** — `:include-failures true` is on by default in the examples for a reason. A "Patterns to Avoid" entry can be a stronger steering signal than a strength.
+When the classifier's rerank falls back (an `:uncertain` outcome), ORC records a `:classification/task-classification-deferred` event and assigns nothing.
 
 ## Recursive mode (`:rlm {:recursive? true}`)
 
@@ -1137,9 +1064,9 @@ When `:recursive? true` is set, the sandbox also exposes the drill-down primitiv
 
 The DSL the model writes inside `(emit-tree! [...])` supports `:sequence`, `:parallel`, `:fallback`, `:map-each`, `:llm`, `:code`, `:chunk-document`, `:aggregate`, `:condition`, and `:final`. See [Phase 2 tree DSL node types](#phase-2-tree-dsl-node-types) above for the full shape of each.
 
-### Ontology context
+### Pattern injection
 
-Opt in via `:context` on the node. The framework loads patterns recorded under the configured `:tree-id` and prepends a "Relevant Knowledge" block to the instruction. See [Ontology context injection](#ontology-context-injection-context) above for config, recording, and rendered output.
+Opt in with `:auto-classify? true` on the `:rlm` config. The classifier reads the learning ontology and the node's instruction gains a block of matched patterns. See [Pattern injection via R-Inject](#pattern-injection-via-r-inject-auto-classify) above.
 
 ## Judges on repl-researcher nodes (RLM-specific defaults + Living Description loop)
 
