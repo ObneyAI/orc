@@ -468,6 +468,24 @@ Provide the new instructions within ``` blocks.")
   (java.util.UUID/nameUUIDFromBytes
     (.getBytes (pr-str (vec parts)) java.nio.charset.StandardCharsets/UTF_8)))
 
+(defn root-tick-id
+  "The identity of a tree run's root execution, derived from the run so that
+   starting it again, or looking for it after a restart, finds the same one."
+  [optimization-id]
+  (stable-call-id :gepa/tree-root optimization-id))
+
+(defn unusable-metric
+  "The failure of a step whose metric produced no grade."
+  [outcome]
+  (ex-info (str "The metric produced no grade: "
+                (name (or (:reason outcome) (:status outcome)))
+                (when-let [message (get-in outcome [:error :message])]
+                  (str ": " message))
+                (when-let [metric-id (:metric-id outcome)]
+                  (str " (" metric-id (when-let [revision (:revision outcome)]
+                                         (str " revision " revision)) ")")))
+           {:outcome outcome}))
+
 (defn resolve-metric
   "Resolve the original metric; returned functions retain the two-argument API."
   [context descriptor]

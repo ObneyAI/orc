@@ -34,7 +34,7 @@
 (defn- question-of [text]
   (some-> (re-find #"question: (\d+)" text) second parse-long))
 
-(defn- new-world []
+(defn new-world []
   {:target-calls (atom 0)
    :child-calls (atom 0)
    :proposals (atom 0)
@@ -45,14 +45,14 @@
    :gate (promise)
    :metric-script (atom (fn [_question _nth] nil))})
 
-(defn- park! [world event]
+(defn park! [world event]
   (when-let [pred @(:park-when world)]
     (when (and (not (realized? (:crashed world))) (pred event))
       (deliver (:crashed world) event)
       @(:gate world)
       (throw (ex-info "released after the crash" {})))))
 
-(defn- world-reply [world]
+(defn world-reply [world]
   (fn [request]
     (let [text (request-text request)]
       (if (proposal-request? text)
@@ -67,7 +67,7 @@
           (park! world {:kind :target :n call :times times :child-n of-times :question n})
           {:answer (str (* times n))})))))
 
-(defn- metric-for [world]
+(defn metric-for [world]
   (fn [input output]
     (let [question (get input "question")
           nth-call (get (swap! (:metric-calls world) update question (fnil inc 0)) question)]
@@ -82,22 +82,22 @@
         {:score (if (= expected (str actual)) 1.0 0.0)
          :feedback (str "expected " expected " but the assistant said " actual)}))))
 
-(defn- row [n]
+(defn row [n]
   {"question" (str n) "answer" (str (* 3 n))})
 
-(defn- target-workflow [workflow-name]
+(defn target-workflow [workflow-name]
   (sheet/workflow workflow-name
     (sheet/blackboard {:question :string :answer :string})
     (sheet/llm "answer" :instruction "Answer the question. TIMES-1"
                :reads [:question] :writes [:answer])))
 
-(def ^:private trainset (mapv row [1 2 3]))
-(def ^:private valset (mapv row [4 5 6 7]))
+(def trainset (mapv row [1 2 3]))
+(def valset (mapv row [4 5 6 7]))
 
-(def ^:private base-config
+(def base-config
   {:max-metric-calls 15 :reflection-minibatch-size 3 :parallel 1 :seed 0})
 
-(defn- later-clock [] #(.plusSeconds (java.time.Instant/now) 3600))
+(defn later-clock [] #(.plusSeconds (java.time.Instant/now) 3600))
 
 (defn- start-context [world]
   (let [provider (keyword (str "gepa-recovery-" (random-uuid)))]
@@ -107,8 +107,17 @@
                  :orc/instance-id (random-uuid)
                  :orc/execution-lease-ms 400}})))
 
+(defn- forget-process-work!
+  "A thread cannot be killed in-process, so the parked work is forgotten the way
+   a dead process's would be: it is no longer live or leased by this process."
+  []
+  (doseq [var-name ["live-work" "queued"]]
+    (when-let [registry (find-var (symbol "ai.obney.orc.orc-service.core.logic" var-name))]
+      (reset! @registry {}))))
+
 (defn- crash! [ctx]
   (h/stop-test-processors! ctx)
+  (forget-process-work!)
   (dissoc ctx :processors))
 
 (defn- restart [base]
@@ -123,16 +132,16 @@
           :inherit-from-previous false}
          extra))
 
-(defn- await-status [ctx optimization-id statuses timeout-ms]
+(defn await-status [ctx optimization-id statuses timeout-ms]
   (h/settle-until!
     #(contains? statuses (:status (:query/result (gepa/get-progress ctx optimization-id))))
     :timeout-ms timeout-ms)
   (:status (:query/result (gepa/get-progress ctx optimization-id))))
 
-(defn- opt-events [ctx optimization-id]
+(defn opt-events [ctx optimization-id]
   (filterv #(= optimization-id (:optimization-id %)) (h/read-all-events ctx)))
 
-(defn- run-signature
+(defn run-signature
   "What a finished run recorded, without the ids that differ between two runs:
    the candidates by instructions, each round's choices, every score set, each
    round's outcome and the winner."
@@ -143,7 +152,8 @@
                            (:gepa/candidate-created by-type))
         named #(get instructions %)]
     {:candidates (mapv (juxt :instructions (comp count :parent-ids)) (:gepa/candidate-created by-type))
-     :rounds (mapv #(-> (select-keys % [:round-index :component :minibatch :random-state])
+     :rounds (mapv #(-> (select-keys % [:round-index :component :minibatch])
+                        (assoc :random-state (hash (:random-state %)))
                         (assoc :parent (named (:parent-id %))))
                    (:gepa/round-started by-type))
      :scored (mapv #(-> (select-keys % [:scope :round-index :scores :fingerprints :metric-calls])
@@ -153,12 +163,12 @@
                          (assoc :child (named (:child-id %))))
                     (:gepa/round-settled by-type))
      :winner (named (:best-candidate-id (first (:gepa/optimization-completed by-type))))
-     :counts (frequencies (map :event/type events))}))
+     :counts (frequencies (remove #{:gepa/metric-attempt-started} (map :event/type events)))}))
 
-(defn- tick-starts [ctx]
+(defn tick-starts [ctx]
   (count (filter #(= :sheet/tree-tick-started (:event/type %)) (h/read-all-events ctx))))
 
-(defn- reference-run
+(defn reference-run
   "The same run, uninterrupted."
   [extra]
   (let [world (new-world)
@@ -175,7 +185,7 @@
          :tick-starts (tick-starts ctx)})
       (finally (h/stop-async-context ctx)))))
 
-(defn- start-recovery-scan!
+(defn start-recovery-scan!
   "ORC's registered periodic recovery scan against the recovered process."
   [ctx]
   (let [unregister (sheet/register-recovery-scan-context-fn! (constantly ctx))
@@ -218,12 +228,23 @@
             (reset! recovered revived)
             (let [recover (recover! revived optimization-id)]
               (try
-                {:optimization-id optimization-id
-                 :crashed crashed
-                 :before before
-                 :world world
-                 :ctx revived
-                 :status (await-status revived optimization-id #{:completed :failed} 60000)}
+                (let [status (await-status revived optimization-id #{:completed :failed} 60000)]
+                  {:optimization-id optimization-id
+                   :crashed crashed
+                   :before before
+                   :status status
+                   :events (opt-events revived optimization-id)
+                   :state (rm/get-tree-state revived optimization-id)
+                   :signature (when (= :completed status) (run-signature revived optimization-id))
+                   :resume-again (when (= :completed status)
+                                   (gepa/resume! revived optimization-id))
+                   :signature-after-resume (when (= :completed status)
+                                             (run-signature revived optimization-id))
+                   :target-calls @(:target-calls world)
+                   :proposals @(:proposals world)
+                   :metric-calls (reduce + (vals @(:metric-calls world)))
+                   :question-calls @(:metric-calls world)
+                   :tick-starts (tick-starts revived)})
                 (finally (when (fn? recover) (recover))))))))
       (finally
         (deliver (:gate world) ::released)
@@ -234,36 +255,31 @@
 
 (def ^:private crash-points
   [["mid seed evaluation: the second seed example was running"
-    #(and (= :target (:kind %)) (= 2 (:n %)))]
+    #(and (= :target (:kind %)) (= 2 (:n %))) true]
    ["after the seed was recorded, before the first round"
-    #(and (= :step (:kind %)) (= :account (:step %)) (= 1 (:n %)))]
+    #(and (= :step (:kind %)) (= :account (:step %)) (= 1 (:n %))) false]
    ["mid parent minibatch: the second parent example was running"
-    #(and (= :target (:kind %)) (= 6 (:n %)))]
+    #(and (= :target (:kind %)) (= 6 (:n %))) true]
    ["after the proposal step completed, before the child was evaluated"
-    #(and (= :target (:kind %)) (= 3 (:times %)) (= 1 (:child-n %)))]
+    #(and (= :target (:kind %)) (= 3 (:times %)) (= 1 (:child-n %))) true]
    ["mid child evaluation: the second child example was running"
-    #(and (= :target (:kind %)) (= 3 (:times %)) (= 2 (:child-n %)))]
+    #(and (= :target (:kind %)) (= 3 (:times %)) (= 2 (:child-n %))) true]
    ["mid full valset evaluation: the second valset example was running"
-    #(and (= :target (:kind %)) (= 3 (:times %)) (= 5 (:child-n %)))]
+    #(and (= :target (:kind %)) (= 3 (:times %)) (= 5 (:child-n %))) true]
    ["between a settled round and the next round"
-    #(and (= :step (:kind %)) (= :begin (:step %)) (= 2 (:n %)))]])
-
-(defn- model-park? [pred-label]
-  (str/includes? pred-label "running"))
+    #(and (= :step (:kind %)) (= :begin (:step %)) (= 2 (:n %))) false]])
 
 (defn- assert-resumed-like-reference [reference result extra-target]
-  (let [world (:world result)
-        ctx (:ctx result)
-        signature (run-signature ctx (:optimization-id result))]
+  (let [signature (:signature result)]
     (is (= (:signature reference) signature)
         "the resumed run reached the uninterrupted run's final state")
     (is (= (:counts (:signature reference)) (:counts signature))
         "every GEPA fact was recorded once")
-    (is (= (+ (:target-calls reference) extra-target) @(:target-calls world))
+    (is (= (+ (:target-calls reference) extra-target) (:target-calls result))
         "only the interrupted model call ran again")
-    (is (= (:proposals reference) @(:proposals world))
+    (is (= (:proposals reference) (:proposals result))
         "no completed proposal was repeated")
-    (is (= (:tick-starts reference) (tick-starts ctx))
+    (is (= (:tick-starts reference) (:tick-starts result))
         "no replacement run was started for any example")))
 
 (deftest a-non-blocking-start-dispatches-the-root-run-durably-before-it-returns
@@ -310,14 +326,21 @@
     (is (= 17 (:target-calls reference)))
     (is (= 1 (:proposals reference)))
     (is (= 17 (:metric-calls reference)))
-    (doseq [[label pred] crash-points]
+    (doseq [[label pred interrupted-model-call?] crash-points]
       (testing label
         (let [result (crash-run pred scan-recovery)]
           (is (= :completed (:status result)) (pr-str (:crashed result)))
+          (println "RECOVERY-COUNTS"
+                   (pr-str {:point label
+                            :gepa-events-before-crash (count (:before result))
+                            :gepa-events-after (count (:events result))
+                            :target-calls (:target-calls result)
+                            :proposals (:proposals result)
+                            :metric-calls (:metric-calls result)
+                            :reference (select-keys reference [:target-calls :proposals :metric-calls])}))
           (when (= :completed (:status result))
-            (assert-resumed-like-reference reference result (if (model-park? label) 1 0))
-            (is (= (+ (:metric-calls reference) 0)
-                   (reduce + (vals @(:metric-calls (:world result)))))
+            (assert-resumed-like-reference reference result (if interrupted-model-call? 1 0))
+            (is (= (:metric-calls reference) (:metric-calls result))
                 "no completed grading call was repeated")))))))
 
 (deftest gepa-resume-continues-a-tree-run-from-its-recorded-boundary
@@ -331,9 +354,8 @@
     (is (= :resumed (:status @resumed)) (pr-str @resumed))
     (is (= :completed (:status result)))
     (assert-resumed-like-reference reference result 1)
-    (is (= :already-terminal (:status (gepa/resume! (:ctx result) (:optimization-id result)))))
-    (is (= (:counts (:signature reference))
-           (:counts (run-signature (:ctx result) (:optimization-id result))))
+    (is (= :already-terminal (:status (:resume-again result))))
+    (is (= (:signature result) (:signature-after-resume result))
         "resuming a finished run recorded nothing")))
 
 (defn- blocking-run [extra metric-script]
@@ -401,19 +423,16 @@
         result (crash-run mid-metric scan-recovery {:extra {:metric-retry-safe? true}})]
     (is (= :completed (:status result)))
     (assert-resumed-like-reference reference result 0)
-    (is (= (inc (:metric-calls reference)) (reduce + (vals @(:metric-calls (:world result)))))
+    (is (= (inc (:metric-calls reference)) (:metric-calls result))
         "only the interrupted grading call ran again")))
 
 (deftest a-crash-inside-an-unsafe-metric-requires-recovery-attention
-  (let [result (crash-run mid-metric scan-recovery)
-        world (:world result)
-        events (opt-events (:ctx result) (:optimization-id result))
-        summary (rm/get-tree-state (:ctx result) (:optimization-id result))]
+  (let [result (crash-run mid-metric scan-recovery)]
     (is (= :failed (:status result)))
-    (is (= 3 (reduce + (vals @(:metric-calls world))))
+    (is (= 1 (get (:question-calls result) "6"))
         "the metric was not run again on an unknown outcome")
-    (is (str/includes? (str (:error-message summary)) "unknown"))
-    (is (empty? (filter #(= :gepa/candidate-scored (:event/type %)) events)))))
+    (is (str/includes? (str (:error-message (:state result))) "unknown"))
+    (is (empty? (filter #(= :gepa/candidate-scored (:event/type %)) (:events result))))))
 
 (deftest a-custom-metric-lost-in-a-restart-is-reported-never-replaced-by-a-default
   (let [forget (fn [ctx optimization-id]
@@ -422,12 +441,10 @@
                                            (= 1 (:n event))))
                           scan-recovery
                           {:before-restart forget})
-        events (opt-events (:ctx result) (:optimization-id result))
-        summary (rm/get-tree-state (:ctx result) (:optimization-id result))]
+        scored #(count (filter (fn [e] (= :gepa/candidate-scored (:event/type e))) %))]
     (is (= :failed (:status result)))
-    (is (str/includes? (str (:error-message summary)) "metric-registration-missing"))
-    (is (= (count (filter #(= :gepa/candidate-scored (:event/type %)) (:before result)))
-           (count (filter #(= :gepa/candidate-scored (:event/type %)) events)))
+    (is (str/includes? (str (:error-message (:state result))) "metric-registration-missing"))
+    (is (= (scored (:before result)) (scored (:events result)))
         "nothing was scored with a substitute metric")
-    (is (= 4 (reduce + (vals @(:metric-calls (:world result)))))
+    (is (= 4 (:metric-calls result))
         "the original metric ran for the seed only")))

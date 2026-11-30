@@ -93,6 +93,21 @@
   [context optimization-id {:keys [candidate-id] :as candidate}]
   (tree-command! context :gepa/create-candidate optimization-id [candidate-id] candidate))
 
+(defn start-metric-attempt!
+  "Record, before the metric runs, that attempt n of grading the example run
+   `run-id` started, once."
+  [context optimization-id run-id attempt]
+  (tree-command! context :gepa/start-metric-attempt optimization-id [run-id attempt]
+                 {:run-id run-id :attempt attempt}))
+
+(defn metric-attempts
+  "How many attempts at grading the example run `run-id` were started."
+  [context run-id]
+  (count (into [] (event-store/read (:event-store context)
+                    {:tenant-id (:tenant-id context)
+                     :types #{:gepa/metric-attempt-started}
+                     :tags #{[:run run-id]}}))))
+
 (defn complete-tree!
   "Complete the tree run with its best candidate once."
   [context optimization-id]
@@ -117,53 +132,146 @@
                            0.0)))
      :duration-ms (- (System/currentTimeMillis) start-time)}))
 
-(defn- run-tree!
-  [context optimization-id root-sheet-id inputs config timeout-ms start-time]
-  (let [result (try
-                 (sheet/execute context root-sheet-id inputs
-                                :timeout-ms timeout-ms
-                                :max-ticks (+ 2 (:max-metric-calls config)))
-                 (catch Exception e
-                   {:status :failure :error (or (ex-message e) (str (class e)))}))]
-    (if (= :success (:status result))
-      (tree-result context optimization-id start-time)
-      (let [reasons (when (:trace-id result)
-                      (->> (sheet/get-execution-family context (:trace-id result))
-                           (remove #(= :condition (:node-type %)))
-                           (keep #(get-in % [:failure :message]))
-                           distinct))
-            message (str "The optimization workflow ended " (name (or (:status result) :unknown))
-                         (cond
-                           (seq reasons) (str ": " (str/join "; " reasons))
-                           (:error result) (str ": " (:error result))))
-            state (rm/get-tree-state context optimization-id)]
-        (when (= :running (:status state))
-          (process-command!
-            (assoc context :command {:command/id (random-uuid)
-                                     :command/timestamp (time/now)
-                                     :command/name :gepa/fail-optimization
-                                     :optimization-id optimization-id
-                                     :error-message message})))
-        {:optimization-id optimization-id
-         :status (if (= :timeout (:status result)) :timeout :failed)
-         :error message
-         :duration-ms (- (System/currentTimeMillis) start-time)}))))
+(defn- tree-target
+  "What GEPA optimizes in a workflow: its model components and its dataset contract."
+  [context sheet-id trainset valset]
+  (let [nodes (sheet/get-nodes-for-sheet context sheet-id)]
+    {:components (logic/model-components nodes)
+     :contract (logic/target-contract nodes (sheet/get-blackboard-for-sheet context sheet-id)
+                                      (concat trainset valset))}))
+
+(defn- tree-plan
+  "The root workflow of a tree run and the inputs it starts with. The three
+   workflows are built idempotently by content, so planning again after a
+   restart finds the workflows the run started on."
+  [context sheet-id valset merged {:keys [components contract]}]
+  (try
+    (let [evaluate-id (sheet/build-workflow!
+                        context (logic/evaluate-example-workflow
+                                  {:target-sheet-id sheet-id :contract contract}))
+          round-id (sheet/build-workflow!
+                     context (logic/round-workflow
+                               {:evaluate-sheet-id evaluate-id :contract contract
+                                :config merged
+                                :components (mapv (comp str :name) components)}))
+          root-id (sheet/build-workflow!
+                    context (logic/optimization-workflow
+                              {:evaluate-sheet-id evaluate-id :round-sheet-id round-id
+                               :contract contract :config merged}))]
+      {:root-sheet-id root-id
+       :inputs {:gepa-seeded? false
+                :gepa-finished? false
+                :gepa-valset-items (into []
+                                         (map-indexed
+                                           (fn [index example]
+                                             {:scope "val" :index index
+                                              :fingerprint (logic/example-fingerprint example)}))
+                                         valset)
+                :gepa-candidate-instructions (into {} (map (juxt :name :instruction))
+                                                   components)}})
+    (catch Exception e
+      {::anom/category ::anom/incorrect
+       ::anom/message (str "The evaluation workflows could not be built: " (ex-message e))})))
+
+(defn- dispatch-root!
+  "Start the root run as an ordinary durable ORC execution under its derived
+   identity. Dispatching it again starts nothing. Returns an anomaly or nil."
+  [context optimization-id {:keys [root-sheet-id inputs]} config]
+  (let [result (command-processor/process-command
+                 (assoc context :command
+                        {:command/id (random-uuid)
+                         :command/timestamp (time/now)
+                         :command/name :sheet/tick-tree
+                         :sheet-id root-sheet-id
+                         :tick-id (logic/root-tick-id optimization-id)
+                         :correlation-id optimization-id
+                         :inputs (assoc inputs :gepa-optimization-id optimization-id)
+                         :options {:store-trace? true
+                                   :max-ticks (+ 2 (:max-metric-calls config))}}))]
+    (when (::anom/category result) result)))
+
+(defn- record-failure!
+  [context optimization-id message]
+  (process-command!
+    (assoc context :command {:command/id (random-uuid)
+                             :command/timestamp (time/now)
+                             :command/name :gepa/fail-optimization
+                             :optimization-id optimization-id
+                             :error-message message})))
+
+(defn- root-failure-message
+  [context result]
+  (let [reasons (when (:trace-id result)
+                  (->> (sheet/get-execution-family context (:trace-id result))
+                       (remove #(= :condition (:node-type %)))
+                       (keep #(get-in % [:failure :message]))
+                       distinct))]
+    (str "The optimization workflow ended " (name (or (:status result) :unknown))
+         (cond
+           (seq reasons) (str ": " (str/join "; " reasons))
+           (:error result) (str ": " (:error result))))))
+
+(defn fail-unfinished-root!
+  "A root run that ended without completing the optimization: record the
+   optimization failed once, with the reasons its runs recorded. Returns the
+   message, or nil when the run did not end that way."
+  [context optimization-id]
+  (let [state (rm/get-tree-state context optimization-id)
+        result (sheet/get-execution-result context (logic/root-tick-id optimization-id))]
+    (when (and result (not= :success (:status result)) (= :running (:status state)))
+      (let [message (root-failure-message context result)]
+        (record-failure! context optimization-id message)
+        message))))
+
+(defn- settled-tree-result
+  [context optimization-id start-time]
+  (let [state (rm/get-tree-state context optimization-id)]
+    (if (= :failed (:status state))
+      {:optimization-id optimization-id
+       :status :failed
+       :error (:error-message state)
+       :duration-ms (- (System/currentTimeMillis) start-time)}
+      (tree-result context optimization-id start-time))))
+
+(defn- await-tree!
+  "Wait for the root run to settle the optimization, reading GEPA's own state
+   and the root run's durable result."
+  [context optimization-id timeout-ms start-time]
+  (let [deadline (+ (System/currentTimeMillis) timeout-ms)]
+    (loop []
+      (let [state (rm/get-tree-state context optimization-id)]
+        (cond
+          (contains? #{:completed :failed} (:status state))
+          (settled-tree-result context optimization-id start-time)
+
+          (and (sheet/get-execution-result context (logic/root-tick-id optimization-id))
+               (fail-unfinished-root! context optimization-id))
+          (settled-tree-result context optimization-id start-time)
+
+          (> (System/currentTimeMillis) deadline)
+          (let [message (str "The optimization did not finish within " timeout-ms " ms")]
+            (sheet/cancel! context (logic/root-tick-id optimization-id))
+            (record-failure! context optimization-id message)
+            {:optimization-id optimization-id
+             :status :timeout
+             :error message
+             :duration-ms (- (System/currentTimeMillis) start-time)})
+
+          :else (do (Thread/sleep 25) (recur)))))))
 
 (defn- optimize-tree!
   "Run an optimization as workflows: refuse a workflow with nothing to
    optimize, record the start, build the evaluation, round and optimization
-   workflows for the target, and run the optimization workflow."
+   workflows for the target, and start the optimization workflow as a durable
+   ORC execution. Blocking waits for it; non-blocking returns once it started."
   [context {:keys [sheet-id trainset valset config block? timeout-ms]
             :or {block? false timeout-ms 300000}
             :as opts}]
   (let [start-time (System/currentTimeMillis)
-        nodes (sheet/get-nodes-for-sheet context sheet-id)
-        components (logic/model-components nodes)
         trainset (mapv logic/normalize-example trainset)
         valset (mapv logic/normalize-example valset)
-        contract (logic/target-contract nodes (sheet/get-blackboard-for-sheet context sheet-id)
-                                        (concat trainset valset))
-        refusal (or (logic/tree-refusal components trainset valset contract)
+        target (tree-target context sheet-id trainset valset)
+        refusal (or (logic/tree-refusal (:components target) trainset valset (:contract target))
                     (logic/invalid-reflection-template (:reflection-prompt-template config)))]
     (if refusal
       {::anom/category ::anom/incorrect ::anom/message refusal}
@@ -171,25 +279,9 @@
             tree-config (merge {:seed 0 :use-merge false} config {:runtime :tree})
             merged (logic/merge-config tree-config)
             metric-descriptor (logic/prepare! context optimization-id opts)
-            built (try
-                    (let [evaluate-id (sheet/build-workflow!
-                                        context (logic/evaluate-example-workflow
-                                                  {:target-sheet-id sheet-id :contract contract}))
-                          round-id (sheet/build-workflow!
-                                     context (logic/round-workflow
-                                               {:evaluate-sheet-id evaluate-id :contract contract
-                                                :config merged
-                                                :components (mapv (comp str :name) components)}))]
-                      (sheet/build-workflow!
-                        context (logic/optimization-workflow
-                                  {:evaluate-sheet-id evaluate-id :round-sheet-id round-id
-                                   :contract contract :config merged})))
-                    (catch Exception e
-                      {::anom/category ::anom/incorrect
-                       ::anom/message (str "The evaluation workflows could not be built: "
-                                           (ex-message e))}))]
-        (if (::anom/category built)
-          built
+            plan (tree-plan context sheet-id valset merged target)]
+        (if (::anom/category plan)
+          plan
           (let [started (process-command!
                           (assoc context
                                  :command {:command/id (random-uuid)
@@ -204,24 +296,63 @@
                                            :inherit-from-previous false}))]
             (if (::anom/category started)
               started
-              (let [inputs {:gepa-optimization-id optimization-id
-                            :gepa-seeded? false
-                            :gepa-finished? false
-                            :gepa-valset-items (into []
-                                                     (map-indexed
-                                                       (fn [index example]
-                                                         {:scope "val" :index index
-                                                          :fingerprint (logic/example-fingerprint example)}))
-                                                     valset)
-                            :gepa-candidate-instructions (into {} (map (juxt :name :instruction))
-                                                               components)}]
+              (if-let [refused (dispatch-root! context optimization-id plan merged)]
+                (do (record-failure! context optimization-id (::anom/message refused))
+                    refused)
                 (if block?
-                  (run-tree! context optimization-id built inputs merged timeout-ms start-time)
-                  (do (future (run-tree! context optimization-id built inputs merged timeout-ms
-                                         start-time))
-                      {:optimization-id optimization-id
-                       :status :running
-                       :config merged}))))))))))
+                  (await-tree! context optimization-id timeout-ms start-time)
+                  {:optimization-id optimization-id
+                   :status :running
+                   :config merged})))))))))
+
+(defn fail-root-completion!
+  "A tick completed: when it is a tree run's root and it ended without
+   completing the optimization, record the failure. Any other tick is ignored."
+  [context event]
+  (let [tick-id (:tick-id event)
+        start (first (into [] (event-store/read (:event-store context)
+                                {:tenant-id (:tenant-id context)
+                                 :types #{:sheet/tree-tick-started}
+                                 :tags #{[:tick tick-id]}})))
+        optimization-id (:correlation-id start)]
+    (when (and optimization-id (= tick-id (logic/root-tick-id optimization-id)))
+      (fail-unfinished-root! context optimization-id))))
+
+(defn resume-tree!
+  "Resume a tree run from its recorded boundary. The run is an ordinary durable
+   execution, so ORC's recovery resumes its abandoned frontiers; a root that was
+   never dispatched is dispatched, and a root that ended without completing the
+   optimization records the failure. Safe to request repeatedly."
+  [context optimization-id]
+  (let [state (rm/get-tree-state context optimization-id)
+        root (logic/root-tick-id optimization-id)
+        started? (seq (into [] (event-store/read (:event-store context)
+                                 {:tenant-id (:tenant-id context)
+                                  :types #{:sheet/tree-tick-started}
+                                  :tags #{[:tick root]}})))]
+    (cond
+      (contains? #{:completed :failed} (:status state))
+      {:optimization-id optimization-id :status :already-terminal
+       :terminal-event (if (= :completed (:status state))
+                         :gepa/optimization-completed
+                         :gepa/optimization-failed)}
+
+      (not started?)
+      (let [datasets (rm/get-datasets context optimization-id)
+            merged (logic/merge-config (:config state))
+            target (tree-target context (:sheet-id state) (:trainset datasets) (:valset datasets))
+            plan (tree-plan context (:sheet-id state) (:valset datasets) merged target)
+            refused (or (when (::anom/category plan) plan)
+                        (dispatch-root! context optimization-id plan merged))]
+        (if refused
+          (do (record-failure! context optimization-id (::anom/message refused))
+              {:optimization-id optimization-id :status :failed :error (::anom/message refused)})
+          {:optimization-id optimization-id :status :resumed :boundary :root-dispatch}))
+
+      :else
+      (do (sheet/resume-in-progress! context)
+          (fail-unfinished-root! context optimization-id)
+          {:optimization-id optimization-id :status :resumed :boundary :root-run}))))
 
 ;; =============================================================================
 ;; Main Optimization Entry Point
@@ -1658,6 +1789,28 @@
         :predicate-fn (fn [current]
                         (not-any? #(= round-index (:round-index %)) (into [] current)))}
        :command/result {:round-index round-index :outcome outcome}})))
+
+(defcommand :gepa start-metric-attempt
+  "Record that an attempt at grading one example run started, before the
+   metric is invoked, so a crash leaves the attempt counted and its outcome
+   unknown. Recording the same attempt again records nothing."
+  [{{:keys [optimization-id run-id attempt]} :command
+    :keys [event-store tenant-id]}]
+  (if (some #(= attempt (:attempt %))
+            (into [] (event-store/read event-store
+                       {:tenant-id tenant-id
+                        :types #{:gepa/metric-attempt-started}
+                        :tags #{[:run run-id]}})))
+    {:command-result/events []
+     :command/result {:run-id run-id :attempt attempt :reused? true}}
+    {:command-result/events
+     [(->event {:type :gepa/metric-attempt-started
+                :tags #{[:optimization optimization-id] [:run run-id]}
+                :body {:optimization-id optimization-id
+                       :run-id run-id
+                       :attempt attempt
+                       :started-at (time/now)}})]
+     :command/result {:run-id run-id :attempt attempt}}))
 
 (defcommand :gepa complete-tree-optimization
   "Complete a tree run with its best evaluated candidate: the highest mean

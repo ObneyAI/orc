@@ -1047,7 +1047,9 @@
    The result also reports `:reflection-tokens-used`, the tokens recorded by
    the optimization's proposer calls."
   [ctx optimization-id]
-  (assoc (resume-step! ctx optimization-id)
+  (assoc (if (rm/tree-run? ctx optimization-id)
+           (commands/resume-tree! ctx optimization-id)
+           (resume-step! ctx optimization-id))
          :reflection-tokens-used (rm/get-reflection-tokens-used ctx optimization-id)))
 
 (defn- optimization-resumed?
@@ -1362,22 +1364,40 @@
 
 (defn tree-grade
   "Code step: grade the target's outputs on the example with the run's metric.
-   A metric that produces no valid grade fails the step; no score is invented."
+   Every attempt is recorded before the metric runs, so an attempt a crash cut
+   short stays counted with an unknown outcome. A metric declared safe to
+   repeat is attempted again on a failed or unknown outcome within its attempts;
+   any other metric, or a metric that produces no valid grade, fails the step.
+   No score is invented."
   [{:keys [inputs node tick-id] :as ctx}]
-  (let [state (tree-state-of ctx)
+  (let [optimization-id (:gepa-optimization-id inputs)
+        state (tree-state-of ctx)
+        descriptor (:metric-descriptor state)
         row (tree-example-row ctx (:gepa-example inputs))
         output (select-keys inputs (logic/grading-output-keys (:reads node)))
-        outcome (logic/invoke-once! ctx (:metric-descriptor state) row output)]
-    (if (= :completed (:status outcome))
-      {:gepa-grade {:score (:score (:result outcome))
-                    :feedback (:feedback (:result outcome))
-                    :run-id tick-id
-                    :output output}}
-      (throw (ex-info (str "The metric produced no grade: "
-                           (name (or (:reason outcome) (:status outcome)))
-                           (when-let [message (get-in outcome [:error :message])]
-                             (str ": " message)))
-                      {:outcome outcome})))))
+        resolved (logic/resolve-metric ctx descriptor)
+        prior (commands/metric-attempts ctx tick-id)]
+    (when-not (= :ready (:status resolved))
+      (throw (logic/unusable-metric resolved)))
+    (loop [made prior
+           outcome (when (pos? prior) {:status :unknown :reason :interrupted-attempt})]
+      (when (and outcome (not (logic/retry-allowed? descriptor made outcome)))
+        (throw (if (= :interrupted-attempt (:reason outcome))
+                 (ex-info (str "The outcome of the metric's attempt " made
+                               " is unknown after an interruption, and the metric is not"
+                               " declared safe to repeat within its attempts:"
+                               " recovery attention is required")
+                          {:outcome outcome :attempts made})
+                 (logic/unusable-metric outcome))))
+      (let [attempt (inc made)
+            _ (commands/start-metric-attempt! ctx optimization-id tick-id attempt)
+            result (logic/invoke-once! ctx descriptor row output)]
+        (if (= :completed (:status result))
+          {:gepa-grade {:score (:score (:result result))
+                        :feedback (:feedback (:result result))
+                        :run-id tick-id
+                        :output output}}
+          (recur attempt result))))))
 
 (defn tree-record-seed
   "Code step: create the seed candidate and record its scores on the validation set."
@@ -1656,6 +1676,14 @@
   "Handle optimization-failed: deliver failure to waiting callers."
   [context]
   (logic/on-optimization-failed context))
+
+(defprocessor :gepa on-tree-root-completed
+  {:topics #{:sheet/tree-tick-completed}}
+  "A tick completed: when it is a tree run's root and it ended without
+   completing the optimization, record the optimization failed."
+  [context]
+  (commands/fail-root-completion! context (:event context))
+  {})
 
 (defprocessor :gepa on-recovery-scan-triggered
   {:topics #{:gepa/recovery-scan-triggered}}
