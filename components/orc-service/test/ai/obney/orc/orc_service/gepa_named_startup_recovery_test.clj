@@ -14,9 +14,6 @@
             [ai.obney.orc.orc-service.test-helpers :as h])
   (:import [java.nio.file Files]))
 
-(defn answer [{:keys [inputs]}]
-  {:answer (str "answer:" (:question inputs))})
-
 (defn- sheet-context [database tenant-id metric-calls]
   (let [initial (h/create-async-test-context
                   {:event-store-conn {:type :sqlite :database-file database :maximum-pool-size 2}
@@ -52,11 +49,11 @@
            (h/read-all-events ctx)))
 
 (defn- prepare! [ctx]
+  (sheet/register-provider! :gepa-named-startup {:provider :scripted :replies (vec (repeat 200 {:answer "answer:q"}))})
   (let [sheet-id (sheet/build-workflow! ctx
                    (sheet/workflow "gepa-named-startup"
                      (sheet/blackboard {:question :string :expected :string :answer :string})
-                     (sheet/code "answer"
-                       :fn "ai.obney.orc.orc-service.gepa-named-startup-recovery-test/answer"
+                     (sheet/llm "answer" :instruction "Answer the supplied question." :provider :gepa-named-startup
                        :reads [:question] :writes [:answer])))
         input {"question" "q" "expected" "answer:q"}
         optimization-id (random-uuid)

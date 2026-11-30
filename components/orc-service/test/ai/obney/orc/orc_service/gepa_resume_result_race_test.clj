@@ -12,8 +12,6 @@
             [ai.obney.grain.event-store-v3.interface :as es])
   (:import [java.util.concurrent CountDownLatch TimeUnit]))
 
-(defn answer [_] {:answer "fixed"})
-
 (deftest resume-and-subscriber-publish-one-subsample-result
   (let [metric-calls (atom [])
         initial (h/create-async-test-context
@@ -25,11 +23,13 @@
     (try
       (h/stop-test-processors! initial)
       (let [ctx (dissoc initial :processors)
+            _ (sheet/register-provider! :gepa-resume-race {:provider :scripted :replies (vec (repeat 200 {:answer "fixed"}))})
             sheet-id (sheet/build-workflow! ctx
                        (sheet/workflow "resume-result-race"
                          (sheet/blackboard {:question :string :answer :string})
-                         (sheet/code "answer" :fn "ai.obney.orc.orc-service.gepa-resume-result-race-test/answer"
-                                     :reads [:question] :writes [:answer])))
+                         (sheet/llm "answer" :instruction "Answer the supplied question."
+                                    :provider :gepa-resume-race
+                                    :reads [:question] :writes [:answer])))
             start (tu/process-command! ctx {:command/name :gepa/start-optimization
                                       :sheet-id sheet-id :trainset [{"question" "q"}]
                                       :valset [{"question" "q"}]

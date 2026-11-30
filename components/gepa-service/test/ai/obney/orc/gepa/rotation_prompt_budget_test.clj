@@ -34,12 +34,30 @@
   {:output (str "OUT:" (get inputs :input))})
 
 (defn- echo-workflow []
-  (sheet/workflow "gepa-rotation-budget-test"
-    (sheet/blackboard {:input :string :output :string})
-    (sheet/code "echo"
-      :fn "ai.obney.orc.gepa.rotation-prompt-budget-test/echo-fn"
-      :reads [:input]
-      :writes [:output])))
+  (do
+    (sheet/register-provider! :gepa-fixture-scripted
+                              {:provider :scripted
+                               :replies (vec (mapcat identity (repeat 500 [{:ack-default "ok"} {:ack-alpha "ok"} {:ack-beta "ok"} {:ack-gamma "ok"}])))})
+    (sheet/workflow "gepa-rotation-budget-test"
+      (sheet/blackboard {:input :string :ack-default :string :ack-alpha :string
+                         :ack-beta :string :ack-gamma :string :output :string})
+      (sheet/sequence "main"
+        (sheet/llm "default" :instruction "Acknowledge the input."
+                   :provider :gepa-fixture-scripted
+                   :reads [:input] :writes [:ack-default])
+        (sheet/llm "alpha" :instruction "Acknowledge the input."
+                   :provider :gepa-fixture-scripted
+                   :reads [:input] :writes [:ack-alpha])
+        (sheet/llm "beta" :instruction "Acknowledge the input."
+                   :provider :gepa-fixture-scripted
+                   :reads [:input] :writes [:ack-beta])
+        (sheet/llm "gamma" :instruction "Acknowledge the input."
+                   :provider :gepa-fixture-scripted
+                   :reads [:input] :writes [:ack-gamma])
+        (sheet/code "echo"
+          :fn "ai.obney.orc.gepa.rotation-prompt-budget-test/echo-fn"
+          :reads [:input]
+          :writes [:output])))))
 
 (defn- examples [prefix n]
   (mapv (fn [i] {"input" (str prefix "-" i)}) (range n)))

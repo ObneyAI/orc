@@ -139,9 +139,11 @@
                                      :types #{:sheet/tree-tick-started}
                                      :tags #{[:tick (:trace-id task)]}})))
             result (when (and @healthy (not started?))
-                     (commands/command! (assoc ctx :gepa/patched-instructions (:instructions task))
-                       {:command/name :sheet/tick-tree :sheet-id (:sheet-id task)
-                        :tick-id (:trace-id task) :inputs (:input task)}))
+                     (commands/command! ctx
+                       (cond-> {:command/name :sheet/tick-tree :sheet-id (:sheet-id task)
+                                :tick-id (:trace-id task) :inputs (:input task)}
+                         (some? (:instructions task))
+                         (assoc :instructions (:instructions task)))))
             timeout-ms (long (or (:gepa/workflow-timeout-ms ctx) 300000))
             deadline (+ (System/nanoTime) (* timeout-ms 1000000))]
         (if (:cognitect.anomalies/category result)
@@ -297,11 +299,12 @@
         trace-id (random-uuid)
         result (try
                  (assoc (sheet/execute
-                          (logic/patch-workflow-instructions context sheet-id instructions)
+                          context
                           sheet-id
                           input-map
                           :tick-id trace-id
-                          :timeout-ms 300000)
+                          :timeout-ms 300000
+                          :instructions instructions)
                         :trace-id trace-id)
                  (catch Exception e
                    {:status :failure

@@ -362,6 +362,7 @@ flowchart TB
 | `:writes` | Blackboard keys to receive as outputs |
 | `:timeout-ms` | Execution timeout (default: 300000ms) |
 | `:inherit-ontology?` | Share ontology context (default: true) |
+| `:instructions-from` | Parent blackboard key holding an instruction map (model node name to instruction text) handed to the child run as its `:instructions`; it applies to the target workflow only |
 
 > **Map-parsing across the seam (Principle 10).** `:delegate` passes values **verbatim** — values are not type-coerced. Whether a map contract arrives parsed (vs. as a JSON string) depends on the **producing node type**: an `:llm` node produces a JSON string unless you declare a structured `[:map …]` Malli schema on the blackboard key; a `:code` node returns native Clojure, so maps arrive parsed naturally; a `:repl-researcher` node finalizes with real EDN (parsed) when prompted to emit a Clojure map. Declare structural Malli schemas on keys that cross the seam. See [ORC-PRINCIPLES.md § Principle 10](ORC-PRINCIPLES.md).
 
@@ -560,6 +561,19 @@ Prevent runaway workflows in nested iteration scenarios by setting an LLM call l
 - Counter cleared automatically on completion
 - Only AI executor calls count (not code nodes)
 
+### Instruction map (per-run instructions)
+
+`sheet/execute` and `sheet/execute-stream` take an optional `:instructions` map from model node name (text, as authored) to instruction text:
+
+```clojure
+(sheet/execute ctx sheet-id inputs
+               :instructions {"answer" "Answer in one word."})
+```
+
+Each named `llm` step, `llm-decision` and `llm-condition` runs with the mapped instruction in place of its authored one, for that run only. Unnamed nodes keep their authored instruction, and the stored workflow and its versions are unchanged. An entry that names no model step, model decision or model-backed condition of the workflow (including a researcher's name or a name the workflow lacks), or whose instruction is not text or is blank, refuses the run before any node runs, with a message that names the bad entries.
+
+The run's `:sheet/tree-tick-started` event records the map. `:sheet/node-trace-detail` returns `:instruction {:text :source}` for a model node, where `:source` is `:run-map` or `:authored`. A run resumed after a crash applies its recorded map. A delegate hands its child an instruction map with `:instructions-from <blackboard-key>`; the child validates the map against its own workflow, and the map reaches a deeper child only when that child's delegate hands it on.
+
 ### Restart recovery
 
 If a process stops after a leaf start was persisted but before its completion,
@@ -698,6 +712,10 @@ rehydrate that instance's inputs and outputs from the canonical value log. This
 also works when canonical values use file-store references. The node's
 instruction is part of the workflow version/draft snapshot used by the trace;
 use its `:node-id` with that definition when explaining the prompt that ran.
+For a model step, model decision or model-backed condition, `node-trace-detail`
+also returns `:instruction {:text "..." :source :run-map | :authored}`: the
+instruction the node ran with, and whether it came from the run's
+`:instructions` map or from the authored node.
 For failed structured LLM nodes, `:failure-kind` distinguishes transport,
 missing forced-tool-call, tool-argument parsing, schema validation, and empty
 response failures. `:provider-evidence` is intentionally allowlisted: it does

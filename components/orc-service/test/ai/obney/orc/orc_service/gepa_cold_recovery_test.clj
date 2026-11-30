@@ -17,8 +17,17 @@
            [java.nio.charset StandardCharsets]
            [java.nio.file Files]))
 
-(defn answer [{:keys [inputs]}]
-  {:answer (str "answer:" (:question inputs))})
+(defn- request-text [request]
+  (let [content (get-in request [:messages 0 :content])]
+    (if (string? content) content (apply str (keep :text content)))))
+
+(defn- scripted-reply [request]
+  (let [text (request-text request)]
+    (if (re-find #"Answer the supplied question" text)
+      {:answer (str "answer:" (second (re-find #"question: (\S+)" text)))}
+      {:ack "ok"})))
+
+(def ^:private scripted-provider :gepa-cold-scripted)
 
 (defn- stable-id [& parts]
   (UUID/nameUUIDFromBytes (.getBytes (pr-str (vec parts)) StandardCharsets/UTF_8)))
@@ -26,6 +35,7 @@
 (defn- context
   ([database tenant-id recover?] (context database tenant-id recover? nil))
   ([database tenant-id recover? clock-fn]
+  (sheet/register-provider! scripted-provider {:provider :scripted :reply-fn scripted-reply})
   (let [initial (h/create-async-test-context
                  {:event-store-conn {:type :sqlite :database-file database :maximum-pool-size 2}
                   :context {:tenant-id tenant-id
@@ -107,9 +117,9 @@
       (let [sheet-id (sheet/build-workflow! ctx
                        (sheet/workflow "gepa-cold-recovery"
                          (sheet/blackboard {:question :string :expected :string :answer :string})
-                         (sheet/code "answer"
-                           :fn "ai.obney.orc.orc-service.gepa-cold-recovery-test/answer"
-                           :reads [:question] :writes [:answer])))
+                         (sheet/llm "answer" :instruction "Answer the supplied question."
+                                    :provider scripted-provider
+                                    :reads [:question] :writes [:answer])))
             cases (mapv #(prepare-case! ctx sheet-id %)
                         [:before-dispatch :after-tree :before-aggregate])]
         (is (= 2 (count (of-type (facts ctx) :sheet/tree-tick-started))))
@@ -189,9 +199,9 @@
       (let [sheet-id (sheet/build-workflow! ctx
                        (sheet/workflow "gepa-custom-cold-recovery"
                          (sheet/blackboard {:question :string :expected :string :answer :string})
-                         (sheet/code "answer"
-                           :fn "ai.obney.orc.orc-service.gepa-cold-recovery-test/answer"
-                           :reads [:question] :writes [:answer])))
+                         (sheet/llm "answer" :instruction "Answer the supplied question."
+                                    :provider scripted-provider
+                                    :reads [:question] :writes [:answer])))
             fixture (prepare-case! ctx sheet-id :after-tree
                       {:metric-id "test/cold-custom" :metric-revision "2"
                        :metric-retry-safe? true
@@ -276,8 +286,10 @@
         ctx (context database tenant-id false #(Instant/parse "2026-01-01T00:00:00Z"))
         sheet-id (sheet/build-workflow! ctx
                    (sheet/workflow "gepa-running-cold-recovery"
-                     (sheet/blackboard {:question :string :expected :string :retained :string :answer :string})
+                     (sheet/blackboard {:question :string :expected :string :ack :string :retained :string :answer :string})
                      (sheet/sequence "work"
+                       (sheet/llm "ack" :instruction "Acknowledge the question." :provider scripted-provider
+                                  :reads [:question] :writes [:ack])
                        (sheet/code "retain" :fn "ai.obney.orc.orc-service.gepa-cold-recovery-test/retain-input"
                          :reads [:question] :writes [:retained])
                        (sheet/code "finish" :fn "ai.obney.orc.orc-service.gepa-cold-recovery-test/finish-retained"
@@ -287,7 +299,7 @@
         _ (tu/process-command! ctx {:command/name :gepa/start-optimization :optimization-id opt
                                    :sheet-id sheet-id :trainset [input] :valset [input]
                                    :metric-descriptor descriptor :config {:max-metric-calls 3}})
-        instructions {"retain" "Retain input" "finish" "Finish retained input"}
+        instructions {"ack" "Acknowledge the question."}
         candidate (get-in (tu/process-command! ctx {:command/name :gepa/create-candidate
                                                     :optimization-id opt :instructions instructions
                                                     :parent-ids [] :mutation-reason "running crash fixture"})
@@ -308,8 +320,9 @@
     (is (= :owned (:status (commands/claim! ctx owner))))
     (is (= :dispatched (:status (commands/dispatch! ctx (assoc owner :attempt-kind :evaluation)))))
     (is (nil? (:cognitect.anomalies/category
-                (tu/process-command! (assoc ctx :gepa/patched-instructions instructions)
-                  {:command/name :sheet/tick-tree :sheet-id sheet-id :tick-id trace-id :inputs input}))))
+                (tu/process-command! ctx
+                  {:command/name :sheet/tick-tree :sheet-id sheet-id :tick-id trace-id :inputs input
+                   :instructions instructions}))))
     (is (= {:retained "retained:running"} (deref running-entered 10000 ::timeout))
         "The second real code function entered, rather than merely being queued")
     (let [nodes (into {} (map (juxt :name :id)) (sheet/get-nodes-for-sheet ctx sheet-id))
@@ -334,7 +347,7 @@
                  :second-start-id (:event/id (first second-starts))
                  :fixture {:optimization-id opt :candidate-id candidate :call-id call-id
                            :trace-id trace-id :input input :instructions instructions :stage :running
-                           :expected-output {:question "running" :expected "retained:running:finished"
+                           :expected-output {:question "running" :expected "retained:running:finished" :ack "ok"
                                              :retained "retained:running" :answer "retained:running:finished"}}})))
     nil))
 

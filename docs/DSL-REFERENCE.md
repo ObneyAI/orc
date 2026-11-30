@@ -89,6 +89,20 @@ The ORC DSL offers several advantages over imperative code:
                            :llm-call-budget 50))
 ```
 
+#### Running with an instruction map
+
+`sheet/execute` takes an optional `:instructions` map from model node name (text, as authored in the DSL) to instruction text. Each named `llm` step, `llm-decision` and `llm-condition` runs with the mapped instruction in place of its authored one, for that run only. Nodes the map does not name keep their authored instruction. The stored workflow and its published versions do not change, so a later run without a map uses the authored text.
+
+```clojure
+(sheet/execute ctx sheet-id {:question "What is 6 x 7?"}
+               :instructions {"answer" "Answer in one word."
+                              "check"  "Is the answer a number?"})
+```
+
+An entry that names no model step, model decision or model-backed condition of the workflow (a `code` step, a `repl-researcher`, or a name the workflow does not have), or whose instruction is not text or is blank, refuses the run before any node executes. The error message names every bad entry. A researcher's instruction is not part of the map.
+
+The run's `:sheet/tree-tick-started` event records the map. `:sheet/node-trace-detail` reports `:instruction {:text "..." :source :run-map}` for a node that ran with a mapped instruction and `:source :authored` for one that ran with its authored instruction. A run resumed after a crash (`sheet/resume-in-progress!`) applies the map recorded on its start event. `sheet/execute-stream` takes the same option.
+
 ---
 
 ## Core Concepts
@@ -628,12 +642,23 @@ Execute another workflow (sheet) with isolated blackboard. Useful for composing 
   :inherit-ontology? true)                ;; Share learned patterns
 ```
 
+To run the child with its own instructions, a delegate can hand it an instruction map held in a parent blackboard value:
+
+```clojure
+(sheet/delegate "enrich-with-tuned-prompts"
+  :target-sheet-id enrichment-sheet-id
+  :reads [:lead-data]
+  :writes [:enriched-data]
+  :instructions-from :child-instructions)  ;; key holding {"node name" "instruction text"}
+```
+
 **Parameters:**
 - `:target-sheet-id` - UUID of the workflow to execute (required)
 - `:reads` - Blackboard keys to pass as inputs to target workflow
 - `:writes` - Blackboard keys to receive back from target workflow outputs
 - `:timeout-ms` - Execution timeout in milliseconds (default: 300000)
 - `:inherit-ontology?` - Whether child inherits ontology context (default: true)
+- `:instructions-from` - A declared parent blackboard key holding an instruction map (model node name to instruction text). When the delegate runs, it reads that value and hands it to the child run as the child's `:instructions`; the child run validates it against the child workflow, and an entry that names no model node of the child fails the delegate with a message naming the entry. A map applies only to the workflow of the run that receives it: it reaches a deeper child only when that child's own delegate hands it on with `:instructions-from`. A key that holds no value, or a value that is not a map, fails the delegate. `:instructions-from` is exported, rendered and imported like the other delegate options.
 
 **Behavior:**
 - Creates isolated blackboard for target workflow (no shared state)

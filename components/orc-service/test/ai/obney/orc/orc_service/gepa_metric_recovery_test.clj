@@ -11,8 +11,6 @@
   (:import [java.time Instant]
            [java.util.concurrent TimeoutException]))
 
-(defn answer [_] {:answer "fixed"})
-
 (deftest unknown-metric-outcomes-preserve-original-output-and-obey-admission
   (doseq [{:keys [safe? budget attempts always-unknown? expected-calls complete?] :as scenario}
           [{:safe? true :budget 3 :attempts 3 :expected-calls 2 :complete? true}
@@ -38,12 +36,13 @@
                               (keys @tp/processor-registry*))
                 running (assoc ctx :processors (h/start-test-processors ctx without))
                 _ (reset! owned running)
+                _ (sheet/register-provider! :gepa-metric-recovery {:provider :scripted :replies (vec (repeat 200 {:answer "fixed"}))})
                 sheet-id (sheet/build-workflow! running
                            (sheet/workflow "gepa-metric-recovery"
                              (sheet/blackboard {:question :string :answer :string})
-                             (sheet/code "answer"
-                               :fn "ai.obney.orc.orc-service.gepa-metric-recovery-test/answer"
-                               :reads [:question] :writes [:answer])))
+                             (sheet/llm "answer" :instruction "Answer the supplied question."
+                                        :provider :gepa-metric-recovery
+                                        :reads [:question] :writes [:answer])))
                 opt (:optimization-id
                       (gepa/optimize! running
                         {:sheet-id sheet-id :trainset [{"question" "q"}] :valset [{"question" "q"}]

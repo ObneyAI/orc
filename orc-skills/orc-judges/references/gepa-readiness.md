@@ -72,7 +72,9 @@ Trace one deliberately distinct example through input → produced output → ju
 evidence → grade/feedback → persisted record → reflection input. Repeat with
 reordered examples and different training/selection lengths. Index equality across
 two datasets does not establish example identity. Verify the optimized instruction
-actually reaches its target provider. For native decisions, verify instruction
+actually reaches its target provider: a candidate runs through the `:instructions`
+option of `orc/execute`, and each model node's trace records the instruction it
+ran with. For native decisions, verify instruction
 overrides and native question context through
 [decision models](../../orc-decision-models/SKILL.md) and
 [model/SIO setup](../../orc-model-sio/SKILL.md).

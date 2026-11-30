@@ -23,12 +23,19 @@
   {:output (str "ECHO:" (get inputs :input "default"))})
 
 (defn make-echo-workflow []
-  (sheet/workflow "gepa-output-path-test"
-    (sheet/blackboard {:input :string :output :string})
-    (sheet/code "echo"
-      :fn "ai.obney.orc.gepa.output-path-test/echo-fn"
-      :reads [:input]
-      :writes [:output])))
+  (do
+    (sheet/register-provider! :gepa-fixture-scripted
+                              {:provider :scripted :replies (vec (repeat 500 {:ack "ok"}))})
+    (sheet/workflow "gepa-output-path-test"
+      (sheet/blackboard {:input :string :ack :string :output :string})
+      (sheet/sequence "main"
+        (sheet/llm "fixture-model" :instruction "Acknowledge the input."
+                   :provider :gepa-fixture-scripted
+                   :reads [:input] :writes [:ack])
+        (sheet/code "echo"
+          :fn "ai.obney.orc.gepa.output-path-test/echo-fn"
+          :reads [:input]
+          :writes [:output])))))
 
 (defn fake-judge-metric [_input _output]
   {:score 0.0
