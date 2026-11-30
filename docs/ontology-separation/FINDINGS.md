@@ -927,3 +927,17 @@ Merged after slice 28's round 2: the lib suite passes (356 tests) and the ledger
 5. **Process.**
    - The agent wrote the lint before running its test red, and proved the API tests red afterwards by stashing the source. It said both.
    - I left the repointed development probe out of the slice commit, and committed it after the merge.
+
+## Library slice 15b (a concept carries no vector), merged
+
+1. **What changed.**
+   - Concepts carry no `:embedding` or `:embedding-model`. A request naming either is rejected by name, and legacy history is stripped on apply (projection generation 4).
+   - The search's embedding signal reads only a vector index.
+   - Import resolution matches by meaning through a vector index: the policy's `:index`, or the only one. A threshold with no index is rejected.
+2. **Inspection.**
+   - **Library:** 434 tests, 0 failures; lint 0 findings; the ledger passes (218 obligations); the `embed-djl` companion passes (15 tests).
+   - **ORC built against 15b:** the full gate is identical to slice 23's (goldens 246, wide, port, the learning runner, main's changed namespaces, load, lint, poly check, pre-commit 30 of 30).
+   - **Mutants:** 3 of 4 killed (a vector kept on apply, no catch-up, the first of several indexes taken). The survivor, a missing index allowed through, is equivalent: the index lookup then rejects the import naming the index.
+   - **The agent's own mutants:** it found the entity-type check doubled, in the candidate filter and in the resolver, so dropping either alone survives.
+3. **Not yet run:** `scripts/verify-tests.sh`, which regenerates the tracked `evidence/` files. It belongs to the library's PR-readiness slice (19).
+4. **Process.** The agent applied the changes in two groups rather than one test at a time, and said so.

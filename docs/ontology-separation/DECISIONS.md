@@ -645,3 +645,10 @@ Two adversarial reviews of the consolidated plan, checked against the code, refi
   - classify-task's `rrf-fuse` copies the library's RRF, but orders exact ties by hash order where the library's `fuse` orders them by URI.
   - The domain penalty's embedding fallback computes cosine without the library's scaling and clamping, and embeds with ORC's own DJL code where the library has the `embed-djl` companion.
   - Swapping either can change rankings in ties or scores in their last bits, and the goldens cover the penalty's embedding scorer. So they move in 23b, against the goldens, not in a deletion slice. 23b also gives the penalty a host-supplied embedder, as 31b did for its ColBERT model.
+
+## Found while building library slice 15b: resolution by meaning through a vector index
+- **Semantic matching runs only when the policy asks for it, with a similarity threshold.**
+  - Before, `{:match-labels? true}` alone matched by meaning at 0.85, but only when the caller supplied vectors on its concepts. That was the caller's explicit act.
+  - Vectors now come from a host's index. If defining an index for search also turned on semantic matching, a search configuration would silently change how imports resolve.
+  - So the explicit act is now the threshold. A policy without one matches labels only. A threshold with no vector index, or with several and none named by the policy's `:index`, is rejected.
+- **For the end-of-arc grill.** In a prepared batch, a concept an earlier operation of the same batch creates is not yet in the index, which reads the recorded graph. So it is not a semantic candidate for a later import in that batch, though it is a label candidate. Should the library embed the batch's own pending concepts for the comparison?
