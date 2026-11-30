@@ -13,7 +13,7 @@ Use `projects/orc-service` for workflow execution. The other packages add judges
 | 3 | GEPA Pareto-frontier instruction optimization | `gepa-service`, `evaluation-service` | Uses the LLM adapter and judges. No DJL. |
 | 4 | Dense embeddings and semantic concept search | `ontology-service` | DJL PyTorch and Hugging Face tokenizers. |
 | 5 | ColBERT late-interaction retrieval and reranking | `colbert-service` | DJL OnnxRuntime and Hugging Face tokenizers run the `answerai-colbert-small-v1` checkpoint on the JVM. |
-| 6 | Event-sourced concept graph, manual graph lifecycle and evolutionary ingestion from CSV, JSON, SQL, text or N-Triples | `ontology-service` | The ontology package includes DJL. Manual graph operations and deterministic N-Triples ingestion can run without loading an embedding model. |
+| 6 | Graph contributions, revision snapshots and source extraction from CSV, JSON, SQL, text or N-Triples | `ontology-service` uses the standalone `ai.obney/ontology` library | The graph library validates, persists and exports contributions without DJL. ORC supplies extraction workflows and model adapters. |
 | 7 | Self-improving loop, including execution classification, pattern evolution and behavior minting | `orc-service`, `evaluation-service`, `ontology-service` and `colbert-service` for the full retrieval stack | Ontology and ColBERT supply the model-backed retrieval signals. [Self-improving loop](SELF-IMPROVING-LOOP.md) |
 | 8 | Generate behavior trees from MCP tool schemas | `mcp-sheet-builder` | Uses the engine and LLM adapter. No DJL. |
 
@@ -24,7 +24,7 @@ Use `projects/orc-service` for workflow execution. The other packages add judges
 | `projects/orc-service` | Engine, LLM adapter, Langfuse adapter, the file-store protocol and integration registry |
 | `projects/orc-evaluation` | Engine and judges |
 | `projects/orc-gepa` | Engine, judges and GEPA optimization |
-| `projects/orc-ontology` | Engine, concept graph, embeddings and evolutionary builder |
+| `projects/orc-ontology` | Engine, standalone graph library, embeddings and evolutionary builder |
 | `projects/orc-colbert` | ColBERT and the integration registry. This package runs independently and can add a third retrieval signal to ontology. |
 | `projects/orc-mcp-sheet-builder` | Engine and MCP sheet generation |
 | `projects/orc` | All of the standalone packages above, including local and S3 file-store backends |
@@ -48,7 +48,7 @@ The table lists the direct, runtime ORC dependencies of the package bricks. The 
 | `orc-service` | `file-store`, `integrations`, `langfuse`, `llm` |
 | `evaluation-service` | `integrations`, `llm`, `orc-service` |
 | `gepa-service` | `evaluation-service`, `integrations`, `llm`, `orc-service` |
-| `ontology-service` | `integrations`, `orc-service` |
+| `ontology-service` | `integrations`, `orc-service`. The brick also pins the external graph library `ai.obney/ontology`. [Dependency declaration](../components/ontology-service/deps.edn) |
 | `colbert-service` | `integrations` |
 | `mcp-sheet-builder` | `llm`, `orc-service` |
 
@@ -64,7 +64,7 @@ Both retrieval encoders run on the JVM. Ontology uses DJL PyTorch for dense embe
 
 ### Ontology scope in hybrid retrieval
 
-The embedding signal receives `:ontology-id` and `:ontology-ids`. The graph signal expands seed URIs over the default static graph, and the ColBERT signal searches the selected index. For retrieval confined to one ontology by ID, use `semantic-search-concepts` or select only the embedding signal and pass the ID. If adding ColBERT, select an index built for the same scope. [Ontology retrieval](ONTOLOGY.md#known-issues)
+Pass `:ontology-id` or `:ontology-ids` to `hybrid-search` or `hybrid-search-batch` to restrict traversal, embeddings and index hits to the selected stored graphs. Results retain their ontology and concept identities when different graphs use the same URI. [Searching a stored graph](ONTOLOGY.md#searching-a-stored-graph)
 
 ### Judge rubrics are data
 

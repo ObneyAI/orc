@@ -6,7 +6,8 @@
    - Failure Ontology: Why things go wrong (Hallucination, InstructionViolation, etc.)
    - Success Ontology: What makes things work (StructuralPatterns, InstructionPatterns)
    - Problem Domain: What types of problems exist (Classification, InformationRetrieval)"
-  (:require [ai.obney.grain.schema-util.interface :refer [defschemas]]))
+  (:require [ai.obney.ontology.interface]
+            [ai.obney.grain.schema-util.interface :refer [defschemas]]))
 
 ;; =============================================================================
 ;; Shared Domain Schemas
@@ -81,7 +82,6 @@
   "Node types that can learn patterns"
   [:enum :llm :repl-researcher :code :map-each :condition :llm-condition])
 
-
 (def principle-entry
   "An entry inside :strengths or :weaknesses on a description body.
 
@@ -143,7 +143,6 @@
   "Identity tuple for a node-instance description target —
    [sheet-id node-id]."
   [:tuple :uuid :uuid])
-
 
 (def description-granularity
   "The granularities a Living Description (and therefore its claim set)
@@ -376,7 +375,6 @@
    [:reason     [:enum :support-exhausted]]
    [:retired-at :string]])
 
-
 (def reranked-result
   "One entry in the C-2b-2 reranker's :reranked-results output vector.
 
@@ -411,7 +409,6 @@
   "Vector of reranked-result entries, descending by :fitness-score
    per the reranker's instruction."
   [:vector reranked-result])
-
 
 (def domain-verdict
   "The RAW {:domain-coverage :domain-label :domain-reasoning} verdict
@@ -454,7 +451,6 @@
    [:reason [:enum :unknown-coverage :children-lookup-failed
              :families-lookup-failed :merge-unresolved :label-taken]]])
 
-
 (def domain-selection
   "CV-A item 2 (`CoveredSeedProtection`): recorded on the classified event
    when a covered, childless tree-class candidate in the ranking wins the
@@ -475,7 +471,6 @@
    [:kind      [:enum :same :new :unknown]]
    [:family    {:optional true} [:maybe [:or :uuid :string]]]
    [:reasoning {:optional true} [:maybe :string]]])
-
 
 (def ranked-candidate
   "CC-23, the spec's DecidedRankingIsRecorded: ONE entry of the PRE-GATE
@@ -517,64 +512,6 @@
 
 (defschemas events
   {
-
-   :ontology/ontology-created
-   [:map
-    [:ontology-id :uuid]
-    [:name :string]
-    [:scope ontology-scope]
-    [:description {:optional true} :string]
-    [:base-uri {:optional true} :string]
-    [:created-at :string]]
-
-   ;; -------------------------------------------------------------------------
-   ;; Concept Events
-   ;; -------------------------------------------------------------------------
-
-   :ontology/concept-created
-   [:map
-    [:ontology-id :uuid]
-    [:concept-id :uuid]
-    [:uri :string]
-    [:label :string]
-    [:description :string]
-    [:scope ontology-scope]
-    [:broader {:optional true} [:vector :string]]
-    [:indicators {:optional true} [:vector :string]]
-    [:provenance {:optional true}
-     [:map
-      [:kind [:enum :human-authored :agent-authored :source-extracted :imported :system-static]]
-      [:source-reference {:optional true} :string]
-      [:created-by {:optional true} :string]
-      [:trace-id {:optional true} :uuid]]]
-    [:created-at :string]]
-
-   :ontology/concept-updated
-   [:map
-    [:update-id :uuid]
-    [:ontology-id :uuid]
-    [:concept-id :uuid]
-    [:changes
-     [:map
-      [:label {:optional true} :string]
-      [:description {:optional true} :string]
-      [:broader {:optional true} [:vector :string]]
-      [:indicators {:optional true} [:vector :string]]]]
-    [:updated-at :string]]
-
-   :ontology/relationship-created
-   [:map
-    [:relationship-id :uuid]
-    [:source-ontology-id {:optional true} :uuid]
-    [:target-ontology-id {:optional true} :uuid]
-    [:source-uri :string]
-    [:target-uri :string]
-    [:predicate :string]
-    [:metadata {:optional true}
-     [:map
-      [:source-reference {:optional true} :string]
-      [:trace-id {:optional true} :uuid]]]
-    [:created-at :string]]
 
    ;; -------------------------------------------------------------------------
    ;; Tree Profile Events
@@ -624,7 +561,6 @@
     [:success-rate :double]
     [:execution-count :int]
     [:updated-at :string]]
-
 
    :ontology/learned-rule-extracted
    [:map
@@ -690,7 +626,6 @@
     [:request-id {:optional true} :uuid]
     [:recorded-at :string]]
 
-
    :ontology/task-classified
    [:map
     [:source-sheet-id   :uuid]
@@ -744,7 +679,6 @@
     [:maximum-shape-ratio number?]
     [:recorded-at :string]]
 
-
    :ontology/task-classification-deferred
    [:map
     [:source-sheet-id   :uuid]
@@ -757,7 +691,6 @@
     [:researcher-ownership-epoch {:optional true} [:and :int [:>= 1]]]
     [:classification-context {:optional true} :map]]
 
-
    :ontology/domain-child-minted
    [:map
     [:parent-tree-id [:or :uuid :string]]
@@ -767,7 +700,6 @@
     [:source-sheet-id {:optional true} :uuid]
     [:source-tick-id  {:optional true} :uuid]
     [:source-node-id  {:optional true} :uuid]]
-
 
    :ontology/behavioral-subtree-minted
    [:map
@@ -790,7 +722,6 @@
     [:minted-event-id :uuid]
     [:forced-at        :string]]
 
-
    :ontology/claim-deltas-recorded
    [:map
     [:granularity          description-granularity]
@@ -804,7 +735,6 @@
                                                      [:usage model-usage]]]]
     [:request-id           {:optional true} :uuid]
     [:recorded-at          :string]]
-
 
    :ontology/promotion-evidence-excluded
    [:map
@@ -832,7 +762,6 @@
     [:request-id        {:optional true} :uuid]
     [:refused-at        :string]]
 
-
    :ontology/description-consolidation-failed
    [:map
     [:granularity        description-granularity]
@@ -842,7 +771,6 @@
     [:attempts           :int]
     [:request-id         {:optional true} :uuid]
     [:failed-at          :string]]
-
 
    :ontology/anti-recency-rejection
    [:map
@@ -871,7 +799,6 @@
     [:clamped-confidence number?]
     [:reason          :keyword]
     [:detected-at     :string]]
-
 
    :ontology/consolidation-requested
    [:map
@@ -925,7 +852,6 @@
     [:request-id {:optional true} :uuid]
     [:excluded-at :string]]
 
-
    :ontology/reindex-config-set
    [:map
     [:reindex-threshold-events :int]
@@ -966,7 +892,6 @@
     [:discovered-at :string]
     [:status [:enum :proposed :approved :rejected]]]
 
-
    :ontology/embedding-model-configured
    [:map
     [:ontology-id :uuid]
@@ -1003,7 +928,6 @@
     [:failure-uri {:optional true} :string]
     [:model-id :string]
     [:embedded-at :string]]
-
 
    :site/registered
    [:map
@@ -1042,51 +966,10 @@
 ;; =============================================================================
 
 (defschemas commands
-  {:ontology/create-ontology
+  {:ontology/record-build-state
    [:map
-    [:name :string]
-    [:scope ontology-scope]
-    [:description {:optional true} :string]
-    [:base-uri {:optional true} :string]]
-
-   :ontology/create-concept
-   [:map
-    [:ontology-id :uuid]
-    [:uri :string]
-    [:label :string]
-    [:description :string]
-    [:scope ontology-scope]
-    [:broader {:optional true} [:vector :string]]
-    [:indicators {:optional true} [:vector :string]]
-    [:provenance {:optional true}
-     [:map
-      [:kind [:enum :human-authored :agent-authored :source-extracted :imported :system-static]]
-      [:source-reference {:optional true} :string]
-      [:created-by {:optional true} :string]
-      [:trace-id {:optional true} :uuid]]]]
-
-   :ontology/update-concept
-   [:map
-    [:ontology-id :uuid]
-    [:concept-id :uuid]
-    [:changes
-     [:map
-      [:label {:optional true} :string]
-      [:description {:optional true} :string]
-      [:broader {:optional true} [:vector :string]]
-      [:indicators {:optional true} [:vector :string]]]]]
-
-   :ontology/create-relationship
-   [:map
-    [:source-ontology-id :uuid]
-    [:target-ontology-id :uuid]
-    [:source-uri :string]
-    [:target-uri :string]
-    [:predicate :string]
-    [:metadata {:optional true}
-     [:map
-      [:source-reference {:optional true} :string]
-      [:trace-id {:optional true} :uuid]]]]
+    [:event-type [:enum :evolutionary/build-started :evolutionary/build-completed :evolutionary/build-failed]]
+    [:details [:map [:ontology-id :uuid] [:build-id :uuid]]]]
 
    :ontology/initialize-static-ontology
    [:map
@@ -1177,7 +1060,6 @@
     [:model-provenance {:optional true} [:maybe :map]]
     [:request-id {:optional true} :uuid]]
 
-
    :ontology/record-claim-deltas
    [:map
     [:granularity          description-granularity]
@@ -1187,7 +1069,6 @@
     [:claim-set-version    :int]
     [:model-provenance     {:optional true} [:maybe :map]]
     [:request-id           {:optional true} :uuid]]
-
 
    :ontology/record-consolidation-failure
    [:map
@@ -1206,8 +1087,6 @@
     [:budget {:optional true} :int]
     [:recent-count {:optional true} :int]
     [:request-id {:optional true} :uuid]]
-
-
 
    :ontology/assign-task-class
    [:map
@@ -1252,7 +1131,6 @@
     [:source-tick-id :uuid]
     [:source-occurrence-event-id :uuid]]
 
-
    :ontology/record-task-classification-deferral
    [:map
     [:source-sheet-id   :uuid]
@@ -1264,7 +1142,6 @@
     [:researcher-ownership-epoch {:optional true} [:and :int [:>= 1]]]
     [:classification-context {:optional true} :map]]
 
-
    :ontology/mint-domain-child
    [:map
     [:parent-tree-id [:or :uuid :string]]
@@ -1274,7 +1151,6 @@
     [:source-tick-id  {:optional true} :uuid]
     [:source-node-id  {:optional true} :uuid]
     [:birth-description {:optional true} [:maybe :string]]]
-
 
    :ontology/mint-behavioral-subtree
    [:map
@@ -1294,7 +1170,6 @@
    :ontology/mark-mint-reindex-forced
    [:map
     [:minted-event-id :uuid]]
-
 
    :ontology/request-consolidation
    [:map
@@ -1358,7 +1233,6 @@
                                                  [:feedback :string]]]]]]
     [:auto-record? {:optional true} :boolean]]
 
-
    :ontology/configure-embedding-model
    [:map
     [:scope [:enum :failure :success :problem :node-type :custom :all]]
@@ -1367,11 +1241,14 @@
 
    :ontology/embed-concept
    [:map
+    [:ontology-id {:optional true} :uuid]
     [:uri :string]
     [:fields {:optional true} [:set [:enum :label :description :indicators :triggers]]]]
 
    :ontology/embed-concepts-batch
    [:map
+    [:ontology-id {:optional true} :uuid]
+    [:ontology-ids {:optional true} [:or [:sequential :uuid] [:set :uuid]]]
     [:scope {:optional true} ontology-scope]
     [:uris {:optional true} [:vector :string]]
     [:fields {:optional true} [:set [:enum :label :description :indicators :triggers]]]]
@@ -1386,7 +1263,6 @@
     [:dimension :string]
     [:feedback :string]
     [:failure-uri {:optional true} :string]]
-
 
    :ontology/build-from-sources
    [:map
@@ -1421,7 +1297,6 @@
    ;; -------------------------------------------------------------------------
    ;; Apartment Search Commands
    ;; -------------------------------------------------------------------------
-
 
    :site/register-site
    [:map
@@ -1460,6 +1335,7 @@
 
    :ontology/get-concepts
    [:map
+    [:ontology-ids {:optional true} [:or [:sequential :uuid] [:set :uuid]]]
     [:ontology-id {:optional true} [:or :uuid :string]]
     [:scope {:optional true} ontology-scope]
     [:broader-uri {:optional true} :string]
@@ -1501,7 +1377,6 @@
     [:problem-type :string]
     [:required-patterns {:optional true} [:set :string]]]
 
-
    :ontology/semantic-search
    [:map
     [:query :string]
@@ -1518,8 +1393,8 @@
 
    :ontology/get-concept-embedding
    [:map
+    [:ontology-id {:optional true} :uuid]
     [:uri :string]]
-
 
    :site/get-site
    [:map
@@ -1587,72 +1462,9 @@
 (defschemas evolutionary-events
   {
 
-   :evolutionary/source-registered
-   [:map
-    [:source-id :uuid]
-    [:source-uri :string]
-    [:source-type source-type]
-    [:content-hash :string]
-    [:file-size :int]
-    [:namespace :string]
-    [:metadata {:optional true} [:map-of :keyword evidence-value]]
-    [:registered-at :string]]
-
-   :evolutionary/source-stats-updated
-   [:map
-    [:source-id :uuid]
-    [:concepts-extracted :int]
-    [:triples-generated :int]
-    [:entities-resolved :int]
-    [:updated-at :string]]
-
    ;; -------------------------------------------------------------------------
    ;; Concept Extraction Events
    ;; -------------------------------------------------------------------------
-
-   :evolutionary/concepts-extracted
-   [:map
-    [:source-id :uuid]
-    [:ontology-id :uuid]
-    [:concepts [:vector [:map
-                         [:uri :string]
-                         [:label :string]
-                         [:definition {:optional true} :string]
-                         [:entity-type :string]
-                         [:alt-labels {:optional true} [:vector :string]]
-                         [:source-id {:optional true} :uuid]
-                         [:confidence {:optional true} :double]]]]
-    [:model-provenance {:optional true} [:maybe :map]]
-    [:extracted-at :string]]
-
-   :evolutionary/relationships-extracted
-   [:map
-    [:source-id :uuid]
-    [:ontology-id :uuid]
-    [:relationships [:vector [:map
-                              [:subject :string]
-                              [:predicate :string]
-                              [:object :string]
-                              [:confidence {:optional true} :double]]]]
-    [:extracted-at :string]]
-
-   :evolutionary/schema-extracted
-   [:map
-    [:source-id :uuid]
-    [:ontology-id :uuid]
-    [:classes [:vector [:map
-                        [:uri :string]
-                        [:label :string]]]]
-    [:object-properties [:vector [:map
-                                  [:uri :string]
-                                  [:domain :string]
-                                  [:range :string]]]]
-    [:datatype-properties [:vector [:map
-                                    [:uri :string]
-                                    [:domain :string]
-                                    [:datatype :string]]]]
-    [:extracted-at :string]]
-
 
    :evolutionary/tbox-extracted
    [:map
@@ -1684,66 +1496,6 @@
                             [:label :string]
                             [:properties {:optional true} [:map-of [:or :keyword :string] evidence-value]]]]]
     [:extracted-at :string]]
-
-   ;; -------------------------------------------------------------------------
-   ;; Entity Resolution Events
-   ;; -------------------------------------------------------------------------
-
-   :evolutionary/entities-resolved
-   [:map
-    [:ontology-id :uuid]
-    [:resolution-mode resolution-mode]
-    [:matches [:vector [:map
-                        [:source1-uri :string]
-                        [:source2-uri :string]
-                        [:similarity-score :double]
-                        [:match-type match-type]]]]
-    [:canonical-map [:map-of :string :string]]
-    [:alignment-triples [:vector [:tuple :string :string :string]]]
-    [:exact-matches :int]
-    [:semantic-matches :int]
-    [:resolved-at :string]]
-
-   :evolutionary/canonical-uri-assigned
-   [:map
-    [:original-uri :string]
-    [:canonical-uri :string]
-    [:reason :string]
-    [:assigned-at :string]]
-
-   ;; -------------------------------------------------------------------------
-   ;; Graph Evolution Events
-   ;; -------------------------------------------------------------------------
-
-   :evolutionary/graph-merged
-   [:map
-    [:ontology-id :uuid]
-    [:source-ids [:vector :uuid]]
-    [:triples-before :int]
-    [:triples-after :int]
-    [:concepts-added :int]
-    [:concepts-merged :int]
-    [:merged-at :string]]
-
-   :evolutionary/schema-extended
-   [:map
-    [:ontology-id :uuid]
-    [:extensions [:vector [:map
-                           [:uri :string]
-                           [:element-type schema-element-type]
-                           [:label :string]
-                           [:source-id :uuid]]]]
-    [:extended-at :string]]
-
-   :evolutionary/ttl-snapshot-created
-   [:map
-    [:ontology-id :uuid]
-    [:snapshot-id :uuid]
-    [:format ttl-format]
-    [:ttl-string :string]
-    [:triple-count :int]
-    [:checksum :string]
-    [:created-at :string]]
 
    ;; -------------------------------------------------------------------------
    ;; Build Orchestration Events
@@ -1797,7 +1549,6 @@
     [:added-document-count {:optional true} :int]
     [:updated-at :string]]
 
-
    :evolutionary/concepts-embedded
    [:map
     [:ontology-id :uuid]
@@ -1821,19 +1572,6 @@
 
 (defschemas evolutionary-commands
   {
-
-   :evolutionary/register-source
-   [:map
-    [:source-uri :string]
-    [:source-type source-type]
-    [:content {:optional true} :string]
-    [:namespace {:optional true} :string]
-    [:metadata {:optional true} [:map-of :keyword evidence-value]]]
-
-   :evolutionary/check-source-processed
-   [:map
-    [:source-uri {:optional true} :string]
-    [:content {:optional true} :string]]
 
    ;; -------------------------------------------------------------------------
    ;; Extraction Pipeline Commands
@@ -1943,48 +1681,7 @@
 ;; =============================================================================
 
 (defschemas evolutionary-queries
-  {:evolutionary/get-source
-   [:map
-    [:source-id :string]]
-
-   :evolutionary/get-source-by-hash
-   [:map
-    [:content-hash :string]]
-
-   :evolutionary/was-processed?
-   [:map
-    [:source-uri {:optional true} :string]
-    [:content {:optional true} :string]]
-
-   :evolutionary/all-sources
-   [:map
-    [:source-type {:optional true} source-type]]
-
-   :evolutionary/get-all-concepts
-   [:map
-    [:ontology-id :uuid]]
-
-   :evolutionary/get-concepts-by-source
-   [:map
-    [:source-id :string]]
-
-   :evolutionary/get-concepts-by-type
-   [:map
-    [:entity-type :string]]
-
-   :evolutionary/get-canonical-uri
-   [:map
-    [:uri :string]]
-
-   :evolutionary/get-all-canonical-mappings
-   [:map
-    [:ontology-id {:optional true} :uuid]]
-
-   :evolutionary/get-evolution-state
-   [:map
-    [:ontology-id :uuid]]
-
-   :evolutionary/get-build-history
+  {:evolutionary/get-build-history
    [:map
     [:ontology-id :uuid]
     [:limit {:optional true} :int]]})
@@ -1996,70 +1693,9 @@
 (defschemas read-models
   {
 
-   :evolutionary/source-registry
-   [:map-of :string
-    [:map
-     [:source-id :string]
-     [:source-uri :string]
-     [:source-type source-type]
-     [:content-hash :string]
-     [:file-size :int]
-     [:namespace :string]
-     [:metadata {:optional true} [:map-of :keyword evidence-value]]
-     [:concepts-extracted {:optional true} :int]
-     [:triples-generated {:optional true} :int]
-     [:entities-resolved {:optional true} :int]
-     [:registered-at :string]]]
-
-   :evolutionary/content-hash-index
-   [:map-of :string :string]
-
-   :evolutionary/concept-graph
-   [:map-of :string
-    [:map
-     [:uri :string]
-     [:label :string]
-     [:definition {:optional true} :string]
-     [:entity-type :string]
-     [:source-id :string]
-     [:alt-labels {:optional true} [:vector :string]]
-     [:relationships [:vector [:map
-                               [:predicate :string]
-                               [:object :string]
-                               [:confidence {:optional true} :double]]]]]]
-
-   :evolutionary/canonical-uri-map
-   [:map-of :string :string]
-
-   :evolutionary/evolution-state
-   [:map
-    [:ontology-id :uuid]
-    [:total-sources :int]
-    [:total-concepts :int]
-    [:total-triples :int]
-    [:schema-extensions [:vector [:map
-                                  [:uri :string]
-                                  [:element-type schema-element-type]
-                                  [:source-id :string]]]]
-    [:last-evolved-at {:optional true} :string]]
-
    ;; -------------------------------------------------------------------------
    ;; Original ORC Optimization Read Models
    ;; -------------------------------------------------------------------------
-
-   :ontology/concepts
-   [:map-of :string
-    [:map
-     [:uri :string]
-     [:id :uuid]
-     [:label :string]
-     [:description :string]
-     [:scope ontology-scope]
-     [:broader [:set :string]]
-     [:narrower [:set :string]]
-     [:related [:set :string]]
-     [:indicators [:vector :string]]
-     [:created-at :string]]]
 
    :ontology/tree-profile
    [:map
@@ -2119,21 +1755,9 @@
                               [:metrics [:map-of :keyword :double]]
                               [:evidence-count :int]]]]]]]
 
-
    :ontology/claim claim
 
-
    :ontology/claim-retirement claim-retirement
-
-
-   :ontology/concept-embeddings
-   [:map-of :string
-    [:map
-     [:uri :string]
-     [:embedding [:vector :double]]
-     [:text-embedded :string]
-     [:model-id :string]
-     [:embedded-at :string]]]
 
    :ontology/embedding-config
    [:map-of ontology-scope
@@ -2141,7 +1765,6 @@
      [:model-id :string]
      [:dimensions :int]
      [:configured-at :string]]]
-
 
    :site/registry
    [:map

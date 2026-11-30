@@ -6,8 +6,9 @@
    - Command execution helpers
    - Test data factories
    - Event assertion helpers"
-  (:require [ai.obney.orc.ontology.core.read-models :as read-models]
-            [ai.obney.orc.ontology.core.queries :as queries]
+  (:require [ai.obney.orc.ontology.core.logic :as logic]
+            [ai.obney.orc.ontology.core.read-models :as read-models]
+            [ai.obney.orc.ontology.core.queries]
             [ai.obney.orc.ontology.core.commands :as commands]
             [ai.obney.grain.event-store-v3.interface :as es]
             [ai.obney.grain.kv-store.interface :as kv]
@@ -201,7 +202,7 @@
 (defn get-concept-count
   "Get the number of concepts in the event store."
   [ctx]
-  (count (rmp/project ctx :ontology/concepts)))
+  (count (logic/get-concept-map ctx)))
 
 (defn get-tree-profile
   "Get a tree profile from the event store."

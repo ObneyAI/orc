@@ -213,80 +213,28 @@
 
 
 (defn test-ontology-id-scoping!
-  "Test ontology-id scoping in projections."
+  "Verify that graph writes are visible through ORC's scoped concept queries."
   []
-  (println "\n=== TEST: Ontology-ID Scoping ===\n")
-
-  (let [ontology-a #uuid "aaaa0000-0000-0000-0000-000000000001"
-        ontology-b #uuid "bbbb0000-0000-0000-0000-000000000002"
-
-        events [{:event/type :ontology/concept-created
-                 :ontology-id ontology-a
-                 :concept-id (random-uuid)
-                 :uri "person:alice"
-                 :label "Alice"
-                 :description "Person from ontology A"
-                 :scope :person
-                 :broader []
-                 :indicators []
-                 :created-at "2026-06-01T00:00:00Z"}
-                {:event/type :ontology/concept-created
-                 :ontology-id ontology-a
-                 :concept-id (random-uuid)
-                 :uri "person:bob"
-                 :label "Bob"
-                 :description "Person from ontology A"
-                 :scope :person
-                 :broader []
-                 :indicators []
-                 :created-at "2026-06-01T00:00:00Z"}
-                {:event/type :ontology/concept-created
-                 :ontology-id ontology-b
-                 :concept-id (random-uuid)
-                 :uri "org:acme"
-                 :label "Acme Corp"
-                 :description "Org from ontology B"
-                 :scope :organization
-                 :broader []
-                 :indicators []
-                 :created-at "2026-06-01T00:00:00Z"}]
-
-        state (logic/concepts {} events)]
-
-    (println "1. Created 3 concepts across 2 ontologies")
-    (println "   Ontology A: Alice, Bob (persons)")
-    (println "   Ontology B: Acme Corp (organization)")
-
-    (println "\n2. Testing ontology-id stored in projection:")
-    (println "   Alice's ontology-id:" (:ontology-id (get state "person:alice")))
-    (println "   Acme's ontology-id:" (:ontology-id (get state "org:acme")))
-    (assert (= ontology-a (:ontology-id (get state "person:alice"))))
-    (assert (= ontology-b (:ontology-id (get state "org:acme"))))
-    (println "   ✓ Ontology IDs correctly stored")
-
-    (println "\n3. Testing filtering logic:")
-    (let [filter-fn (fn [{:keys [ontology-id ontology-ids scope]}]
-                      (let [ont-id-set (cond
-                                         ontology-ids (set ontology-ids)
-                                         ontology-id #{ontology-id}
-                                         :else nil)]
-                        (cond->> (vals state)
-                          scope (filter #(= scope (:scope %)))
-                          ont-id-set (filter #(contains? ont-id-set (:ontology-id %))))))]
-
-      (println "   Filter by ontology-a:" (count (filter-fn {:ontology-id ontology-a})) "concepts")
-      (println "   Filter by ontology-b:" (count (filter-fn {:ontology-id ontology-b})) "concepts")
-      (println "   Filter by both:" (count (filter-fn {:ontology-ids [ontology-a ontology-b]})) "concepts")
-      (println "   No filter:" (count (filter-fn {})) "concepts")
-
-      (assert (= 2 (count (filter-fn {:ontology-id ontology-a}))))
-      (assert (= 1 (count (filter-fn {:ontology-id ontology-b}))))
-      (assert (= 3 (count (filter-fn {:ontology-ids [ontology-a ontology-b]}))))
-      (assert (= 3 (count (filter-fn {}))))
-      (println "   ✓ All filtering assertions passed"))
-
-    (println "\n✅ Ontology-ID Scoping: PASSED")))
-
+  (let [store (es/start {:conn {:type :in-memory} :event-pubsub nil :logger nil})
+        ctx {:event-store store :tenant-id (random-uuid)}]
+    (try
+      (let [a (:ontology-id (ontology/create-ontology! ctx {:name "People"}))
+            b (:ontology-id (ontology/create-ontology! ctx {:name "Organizations"}))]
+        (assert (and (uuid? a) (uuid? b) (not= a b)))
+        (doseq [[id uri label scope] [[a "person:alice" "Alice" :person]
+                                      [a "person:bob" "Bob" :person]
+                                      [b "org:acme" "Acme Corp" :organization]]]
+          (let [result (ontology/create-concept! ctx id {:uri uri :label label :scope scope
+                                                        :description label})]
+            (assert (nil? (:cognitect.anomalies/category result)) (pr-str result))))
+        (assert (= a (:ontology-id (ontology/get-concept-by-uri ctx a "person:alice"))))
+        (assert (= b (:ontology-id (ontology/get-concept-by-uri ctx b "org:acme"))))
+        (assert (= #{"Alice" "Bob"} (set (map :label (ontology/get-concepts ctx {:ontology-id a})))))
+        (assert (= ["Acme Corp"] (mapv :label (ontology/get-concepts ctx {:ontology-id b}))))
+        (assert (= 3 (count (ontology/get-concepts ctx {:ontology-ids [a b]}))))
+        (assert (= 3 (count (ontology/get-concepts ctx))))
+        (println "Ontology-ID scoping passed."))
+      (finally (es/stop store)))))
 
 (defn test-evolutionary-builder-json!
   "Test that evolutionary builder supports JSON - REQUIRES LLM.

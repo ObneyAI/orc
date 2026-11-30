@@ -11,10 +11,11 @@
    - The public fn exists and emits exactly the expected number of seeds
    - Every seed body is queryable via `get-description` post-load (round-trip)
    - Idempotency: re-running re-emits cleanly without crashing"
-  (:require [ai.obney.orc.ontology.core.todo-processors :as processors]
-            [ai.obney.orc.ontology.core.read-models :as read-models]
-            [ai.obney.orc.ontology.core.queries :as queries]
-            [ai.obney.orc.ontology.core.commands :as commands]
+  (:require [ai.obney.orc.ontology.core.logic :as logic]
+            [ai.obney.orc.ontology.core.todo-processors]
+            [ai.obney.orc.ontology.core.read-models]
+            [ai.obney.orc.ontology.core.queries]
+            [ai.obney.orc.ontology.core.commands]
 
             [clojure.test :refer [deftest testing is]]
             [ai.obney.orc.ontology.interface.schemas]
@@ -150,7 +151,7 @@
    runner's drive-projectors!), so the skos:broader edges are deterministically
    present without depending on async pubsub timing in the test."
   [ctx]
-  (let [r05a #'processors/on-behavioral-subtree-description-updated-project-concept]
+  (let [r05a #'logic/on-behavioral-subtree-description-updated-project-concept]
     (doseq [e (into [] (es/read (:event-store ctx)
                                 {:tenant-id (:tenant-id ctx)
                                  :types #{:ontology/tree-description-updated}}))]

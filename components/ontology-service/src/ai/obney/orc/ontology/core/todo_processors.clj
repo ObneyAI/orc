@@ -420,157 +420,6 @@
       {:forced? true
        :document-count (count descriptions)})))
 
-(defn- ensure-system-ontology!
-  [context ontology-id name scope base-uri]
-  (when-not (read-models/ontology-exists? context ontology-id)
-    (cp/process-command
-     (assoc context :command
-            {:command/name :ontology/create-ontology
-             :command/id ontology-id
-             :command/timestamp (time/now)
-             :name name
-             :scope scope
-             :description (str "ORC managed " name)
-             :base-uri base-uri}))))
-
-(defn- ensure-tree-class-concept!
-  "If a concept with the given target-id's URI doesn't exist in the
-   concepts read-model, dispatch :ontology/create-concept to bring it
-   into existence. Returns the URI."
-  [context target-id]
-  (let [uri (logic/todo-processors-tree-class-uri target-id)
-        concepts (rmp/project context :ontology/concepts)]
-    (when-not (contains? concepts uri)
-      (ensure-system-ontology! context logic/todo-processors-tree-class-ontology-id
-                               "Tree class ontology" :tree-class "tree-class:")
-      (cp/process-command
-        (assoc context :command
-               {:command/name :ontology/create-concept
-                :command/id (random-uuid)
-                :command/timestamp (time/now)
-                :ontology-id logic/todo-processors-tree-class-ontology-id
-                :uri uri
-                :label (str target-id)
-                :description (str "Tree-class concept for " target-id)
-                :scope :tree-class
-                :broader []
-                :indicators []
-                :provenance {:kind :system-static}})))
-    uri))
-
-(defn on-tree-description-updated-project-concept
-  "C-2d-1: when a :ontology/tree-description-updated event with a
-   :parent-tree-id lands, project the parent/child relationship into
-   the :ontology/concepts graph as a skos:broader link. Lazy-init both
-   concepts. Idempotent — re-running on the same event sees the
-   existing :broader link and skips the redundant emit.
-
-   Note: :parent-tree-id lives in the event's :body (alongside
-   :capabilities/:strengths/:summary/etc.), not at the top level —
-   matches the description-body shape stored in :ontology/descriptions."
-  [{:keys [event] :as context}]
-  (let [body (:body event)
-        parent-tree-id (:parent-tree-id body)]
-    (when (and parent-tree-id
-               (= :tree-fingerprint (:target-type event)))
-      (let [target-uri (ensure-tree-class-concept! context (:target-id event))
-            parent-uri (ensure-tree-class-concept! context parent-tree-id)
-            concepts (rmp/project context :ontology/concepts)
-            already-linked? (contains? (get-in concepts [target-uri :broader])
-                                       parent-uri)]
-        (when-not already-linked?
-          (cp/process-command
-            (assoc context :command
-                   {:command/name :ontology/create-relationship
-                    :command/id (random-uuid)
-                    :command/timestamp (time/now)
-                    :source-ontology-id logic/todo-processors-tree-class-ontology-id
-                    :target-ontology-id logic/todo-processors-tree-class-ontology-id
-                    :source-uri target-uri
-                    :target-uri parent-uri
-                    :predicate "skos:broader"})))))))
-
-(defn- ensure-behavioral-subtree-concept!
-  "If a behavioral-subtree concept with the given target-id's URI
-   doesn't exist in the concepts read-model, dispatch
-   :ontology/create-concept to bring it into existence. Returns the URI."
-  [context target-id]
-  (let [uri (logic/todo-processors-behavioral-subtree-uri target-id)
-        concepts (rmp/project context :ontology/concepts)]
-    (when-not (contains? concepts uri)
-      (ensure-system-ontology! context logic/behavioral-subtree-ontology-id
-                               "Behavioral subtree ontology" :behavioral-subtree
-                               "behavioral-subtree:")
-      (cp/process-command
-        (assoc context :command
-               {:command/name :ontology/create-concept
-                :command/id (random-uuid)
-                :command/timestamp (time/now)
-                :ontology-id logic/behavioral-subtree-ontology-id
-                :uri uri
-                :label (str target-id)
-                :description (str "Behavioral subtree concept for " target-id)
-                :scope :behavioral-subtree
-                :broader []
-                :indicators []
-                :provenance {:kind :system-static}})))
-    uri))
-
-(defn on-behavioral-subtree-description-updated-project-concept
-  "R05a: when a :ontology/tree-description-updated event with
-   :scope :behavioral-subtree lands, project:
-   1. The behavioral-subtree concept itself (lazy-create at the
-      behavioral-subtree:<target-id> URI).
-   2. SKOS broader link to :parent-behavior when present.
-   3. behavior:composes-into edges to each entry in :composes-into.
-
-   Idempotent — re-running on the same event observes the existing
-   concept/edges and skips redundant emits. Doesn't fire on
-   :scope :tree-class events (those belong to C-2d-1's processor)."
-  [{:keys [event] :as context}]
-  (let [body (:body event)]
-    (when (and (= :tree-fingerprint (:target-type event))
-               (= :behavioral-subtree (:scope body)))
-      (let [target-uri (ensure-behavioral-subtree-concept! context (:target-id event))
-            parent-behavior (:parent-behavior body)
-            composes-into (:composes-into body)]
-
-        (when parent-behavior
-          (let [parent-uri (ensure-behavioral-subtree-concept! context parent-behavior)
-                concepts (rmp/project context :ontology/concepts)
-                already-linked? (contains? (get-in concepts [target-uri :broader])
-                                           parent-uri)]
-            (when-not already-linked?
-              (cp/process-command
-                (assoc context :command
-                       {:command/name :ontology/create-relationship
-                        :command/id (random-uuid)
-                        :command/timestamp (time/now)
-                        :source-ontology-id logic/behavioral-subtree-ontology-id
-                        :target-ontology-id logic/behavioral-subtree-ontology-id
-                        :source-uri target-uri
-                        :target-uri parent-uri
-                        :predicate "skos:broader"})))))
-
-        (doseq [shell-id composes-into]
-          (let [shell-uri (logic/todo-processors-tree-class-uri shell-id)
-                _ (ensure-tree-class-concept! context shell-id)
-                concepts (rmp/project context :ontology/concepts)
-                already-linked? (contains?
-                                  (get-in concepts [target-uri :composes-into])
-                                  shell-uri)]
-            (when-not already-linked?
-              (cp/process-command
-                (assoc context :command
-                       {:command/name :ontology/create-relationship
-                        :command/id (random-uuid)
-                        :command/timestamp (time/now)
-                        :source-ontology-id logic/behavioral-subtree-ontology-id
-                        :target-ontology-id logic/todo-processors-tree-class-ontology-id
-                        :source-uri target-uri
-                        :target-uri shell-uri
-                        :predicate "behavior:composes-into"})))))))))
-
 ;; --- Harvest ---
 
 (defn- mint-harvested! [ctx class-id body parent-behavior]
@@ -627,7 +476,7 @@
          (when (:candidate? report)
            (let [desc (read-models/get-description ctx :tree-class class-id)
                  parent (queries/nearest-abstract-behavior ctx class-id)
-                 body (queries/harvest-body ctx desc occurrences class-id)]
+                 body (logic/harvest-body ctx desc occurrences class-id)]
              (cond
                (nil? body)
                (u/log :ai.obney.orc.ontology.core.harvest/harvest-skipped-no-description :class-id class-id)
@@ -1089,54 +938,6 @@
 
     :else body))
 
-(defn dispatch-observed-composes-into-edges!
-  "R05d: for each behavioral-subtree id the consolidator inferred for
-   this tree-fingerprint, dispatch :ontology/create-relationship with
-   predicate \"behavior:composes-into\" when the edge is not already
-   present in the concept graph. Sticky once added (the read-model's
-   :composes-into set is conj-only); the no-op skip makes repeat calls
-   safe.
-
-   No-op when `behavior-ids` is nil or empty.
-
-   Public for test access; the consolidator calls this after the
-   description-updated event lands."
-  [context shell-id behavior-ids]
-  (when (seq behavior-ids)
-    (let [behavioral-ontology-id (java.util.UUID/nameUUIDFromBytes
-                                  (.getBytes "behavioral-subtree-ontology" "UTF-8"))
-          tree-class-ontology-id (java.util.UUID/nameUUIDFromBytes
-                                  (.getBytes "tree-class-ontology" "UTF-8"))
-          shell-uri (str "tree-class:" shell-id)
-          concepts (rmp/project context :ontology/concepts)]
-      (when-not (read-models/ontology-exists? context behavioral-ontology-id)
-        (commands/create-ontology! context
-                                   {:command/id behavioral-ontology-id
-                                    :name "Behavioral subtree ontology"
-                                    :scope :behavioral-subtree
-                                    :base-uri "behavioral-subtree:"}))
-      (when-not (read-models/ontology-exists? context tree-class-ontology-id)
-        (commands/create-ontology! context
-                                   {:command/id tree-class-ontology-id
-                                    :name "Tree class ontology"
-                                    :scope :tree-class
-                                    :base-uri "tree-class:"}))
-      (doseq [behavior-id behavior-ids]
-        (let [behavior-uri (str "behavioral-subtree:" behavior-id)
-              already-linked? (contains? (get-in concepts [behavior-uri :composes-into])
-                                          shell-uri)]
-          (when-not already-linked?
-            (cp/process-command
-              (assoc context :command
-                     {:command/name :ontology/create-relationship
-                      :command/id (random-uuid)
-                      :command/timestamp (time/now)
-                      :source-ontology-id behavioral-ontology-id
-                      :target-ontology-id tree-class-ontology-id
-                      :source-uri behavior-uri
-                      :target-uri shell-uri
-                      :predicate "behavior:composes-into"}))))))))
-
 (defn maybe-hydrate-parent-tree-id
   "Return `body` possibly with :parent-tree-id assoc'ed per the C-2d-2
    rules. Pure-effects-aside: when first-time inference runs, it calls
@@ -1443,7 +1244,7 @@
                                                               model-provenance
                                                               (:consolidation-request-id context))))
         (when (= :tree-fingerprint target-type)
-          (dispatch-observed-composes-into-edges!
+          (logic/dispatch-observed-composes-into-edges!
             context target-id (:behavioral-subtree-ids body)))))))
 
 (defn consolidate!
@@ -1660,19 +1461,19 @@
 (tp/defprocessor :ontology on-tree-description-updated-project-concept
   {:topics #{:ontology/tree-description-updated}}
   "C-2d-1: project :parent-tree-id from tree-description-updated events
-   into the :ontology/concepts graph as a skos:broader relationship,
+   into the standalone concept graph as a skos:broader relationship,
    creating concepts on-demand for both endpoints."
   [context]
-  (on-tree-description-updated-project-concept context))
+  (logic/on-tree-description-updated-project-concept context))
 
 (tp/defprocessor :ontology on-behavioral-subtree-description-updated-project-concept
   {:topics #{:ontology/tree-description-updated}}
   "R05a: project :scope :behavioral-subtree tree-description-updated
-   events into the :ontology/concepts graph as behavioral-subtree
+   events into the standalone concept graph as behavioral-subtree
    concepts + skos:broader (parent-behavior) + behavior:composes-into
    (each entry in :composes-into) edges."
   [context]
-  (on-behavioral-subtree-description-updated-project-concept context))
+  (logic/on-behavioral-subtree-description-updated-project-concept context))
 
 ;; --- Harvest ---
 

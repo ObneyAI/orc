@@ -11,10 +11,9 @@
 
    Walk-down classifier behavior + consolidator parent-inference live
    in C-2d-2; live verify in C-2d-3."
-  (:require [ai.obney.orc.ontology.core.todo-processors :as processors]
-            [ai.obney.orc.ontology.core.read-models :as read-models]
-            [ai.obney.orc.ontology.core.queries :as queries]
-            [ai.obney.orc.ontology.core.commands :as commands]
+  (:require [ai.obney.orc.ontology.core.logic :as logic]
+            [ai.obney.orc.ontology.core.todo-processors]
+            [ai.obney.orc.ontology.core.read-models]
             [clojure.test :refer [deftest testing is]]
             [malli.core :as m]
             [ai.obney.orc.ontology.interface :as ontology]
@@ -87,7 +86,7 @@
   "Drive the wedge by reading all :ontology/tree-description-updated
    events in the store and invoking the processor handler on each."
   [ctx]
-  (let [handler #'processors/on-tree-description-updated-project-concept]
+  (let [handler #'logic/on-tree-description-updated-project-concept]
     (doseq [e (into [] (es/read (:event-store ctx)
                                 {:tenant-id (:tenant-id ctx)
                                  :types #{:ontology/tree-description-updated}}))]
@@ -212,7 +211,7 @@
         (Thread/sleep 100)
         (run-tree-class-processor! ctx)
         (Thread/sleep 100)
-        (let [concepts (rmp/project ctx :ontology/concepts)
+        (let [concepts (logic/get-concept-map ctx)
               target-uri (str "tree-class:" target-id)
               parent-uri (str "tree-class:" parent-id)
               target-concept (get concepts target-uri)
@@ -290,7 +289,7 @@
         (Thread/sleep 500)
         (run-tree-class-processor! ctx)
         (Thread/sleep 200)
-        (let [concepts (rmp/project ctx :ontology/concepts)
+        (let [concepts (logic/get-concept-map ctx)
               tree-class-concepts (filter #(= :tree-class (:scope %)) (vals concepts))
               concepts-with-broader (filter #(seq (:broader %)) tree-class-concepts)
               top-level (filter #(empty? (:broader %)) tree-class-concepts)

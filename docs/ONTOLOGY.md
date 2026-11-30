@@ -84,7 +84,7 @@ grounds its answer. Nothing about the rest of your tree changes.
 ;; full access to the event store via ctx.
 (defn fetch-memory
   [{:keys [inputs ctx]}]
-  (let [{:keys [results]} (ontology/hybrid-search (:event-store ctx)
+  (let [{:keys [results]} (ontology/hybrid-search ctx
                             {:query-text  (:question inputs)
                              :ontology-id (:memory-id inputs)   ;; scope to ONE memory
                              :limit 5})
@@ -131,22 +131,19 @@ queries to keep them isolated — for example:
 - a **domain taxonomy** (your product categories, your risk codes).
 
 ```clojure
-(ontology/hybrid-search (:event-store ctx)
+(ontology/hybrid-search ctx
   {:query-text "refund policy for enterprise plans"
    :ontology-id document-corpus-id      ;; search ONLY the docs
    :limit 5})
 
 ;; Or union across several memories at once:
-(ontology/hybrid-search (:event-store ctx)
+(ontology/hybrid-search ctx
   {:query-text "what does this user usually ask about?"
    :ontology-ids [user-memory-id document-corpus-id]
    :limit 5})
 ```
 
-> **Known limitation:** the pure graph-BFS path (`expand-concept-neighborhood`) is **not**
-> scoped by `ontology-id` on `main` (the embedding and ColBERT signals are). Use the embedding
-> signal for isolated results today. See [Known issues](#known-issues) for the full detail and
-> the in-progress fix.
+Supply `:seed-uris` for graph traversal and `:query-text` for embedding or indexed retrieval. The selected ontology IDs scope the stored concepts for all enabled signals. [Searching a stored graph](#searching-a-stored-graph)
 
 ### Step 5 — The failure/success/problem taxonomy is just ONE application
 
@@ -202,7 +199,7 @@ Given CSV, JSON, SQL, or plain text, the builder uses ORC behavior trees to LLM-
 ;; => {:ontology-id #uuid "..." :total-concepts 42 :total-triples 180 ...}
 ```
 
-**`ontology-id` isolation**: each call returns a fresh `:ontology-id` UUID. All events for that graph are tagged with that UUID. Multiple graphs coexist in one event store — pass `:ontology-id` to scoped queries to isolate results. See [Known issues](#known-issues) below for the current BFS scoping limitation.
+**`ontology-id` isolation**: each call returns a fresh `:ontology-id` UUID. All events for that graph are tagged with that UUID. Multiple graphs coexist in one event store — pass `:ontology-id` to scoped queries to isolate results. The same scope applies to traversal, embeddings and ColBERT hits. [Searching a stored graph](#searching-a-stored-graph)
 
 **Tenant isolation is an outer boundary.** Every evolutionary public query reads
 with `:tenant-id` from `ctx`; equal ontology, source, or URI identifiers in a
@@ -217,9 +214,7 @@ aggregate statistics:
 ;;     :latest-build {...}}
 ```
 
-Keep `:tenant-id` on every production context. Omitting it requests the event
-store's unscoped/default behavior and should be reserved for explicitly
-single-tenant deployments and administrative tooling.
+Supply `:tenant-id` on every graph and evolutionary context, including in single-tenant deployments.
 
 Model-derived source extractions and Living Description versions retain model
 provenance (trace identity, resolved model or models, call evidence, and usage
@@ -247,57 +242,13 @@ The ontology component enables:
 
 ## Architecture
 
-```
-                    ┌─────────────────────────────────────────┐
-                    │         ONTOLOGY COMPONENT              │
-                    ├─────────────────────────────────────────┤
-    Commands ──────►│  commands.clj                           │
-                    │    - :ontology/initialize-static-ontology│
-                    │    - :ontology/create-ontology          │
-                    │    - :ontology/create-concept           │
-                    │    - :ontology/update-concept           │
-                    │    - :ontology/create-relationship      │
-                    │    - :ontology/record-tree-strength      │
-                    │    - :ontology/record-tree-weakness      │
-                    │    - :ontology/record-problem-mapping    │
-                    │    - :ontology/classify-evaluation       │
-                    │    - :ontology/embed-concept (Phase 4)   │
-                    │    - :ontology/embed-concepts-batch      │
-                    ├─────────────────────────────────────────┤
-                    │  Events → Event Store                   │
-                    │    - :ontology/concept-created          │
-                    │    - :ontology/tree-strength-recorded   │
-                    │    - :ontology/tree-weakness-recorded   │
-                    │    - :ontology/node-pattern-learned     │
-                    │    - :ontology/concept-embedded (Phase 4)│
-                    │    - :ontology/tree-profile-embedded    │
-                    ├─────────────────────────────────────────┤
-                    │  Read Models (Projections)              │
-                    │    - ontologies* → lifecycle state      │
-                    │    - concepts* → URI→Concept graph      │
-                    │    - tree-profiles* → Strengths/Weak    │
-                    │    - node-experiences* → Patterns       │
-                    │    - concept-embeddings* → Vectors      │
-                    ├─────────────────────────────────────────┤
-    Queries ◄──────│  queries.clj + retrieval.clj            │
-                    │    - :ontology/get-concepts             │
-                    │    - :ontology/get-tree-profile         │
-                    │    - :ontology/find-similar-trees       │
-                    │    - :ontology/export-ttl               │
-                    │    - :ontology/hybrid-search (Phase 4)  │
-                    │    - :ontology/semantic-search          │
-                    └─────────────────────────────────────────┘
-                               │
-                               ▼
-                    ┌─────────────────────────────────────────┐
-                    │         embedding.clj (Phase 4)         │
-                    │    - DJL model loading (HuggingFace)    │
-                    │    - embed-text → 384-dim vectors       │
-                    │    - cosine-similarity                  │
-                    │    - detect-embeddable-fields           │
-                    │    - search-concepts-by-embedding       │
-                    └─────────────────────────────────────────┘
-```
+| Owner | Durable operations | Observable state |
+|---|---|---|
+| Standalone `ai.obney/ontology` library | Validate graph mutations and source contributions, apply predicate and revision policy, resolve canonical concept identity and export RDF | Tenant-scoped ontologies, concepts, relationships, source versions, canonical mappings and revision snapshots |
+| ORC `ontology-service` | Coordinate source extraction, initialize vocabulary, classify executions, consolidate evidence, record claims and harvest reusable behaviors | Build history, learned descriptions, classification and tree behavior views |
+| ORC retrieval adapters | Embed text, search a selected graph, combine graph/embedding signals with optional ColBERT results | Ranked results retaining stored concept and ontology identities |
+
+Each accepted source becomes a committed contribution. An interrupted multi-source build can retain earlier contributions, and retries use committed source versions. Existing deployments rebuilding ORC projections also need to handle the separate graph format change. [Graph format and migration](ONTOLOGY-EXTRACTION.md)
 
 ## Quick Start
 
@@ -457,9 +408,7 @@ The ontology component enables:
 | `update-concept!` | Update explicit descriptive fields without changing URI identity |
 | `create-relationship!` | Add a validated edge between existing tenant-visible endpoints |
 
-These wrappers return generated IDs and `:events`, and pass Grain anomalies through
-unchanged. Supply and retry the same `:command/id` when the calling process needs
-crash-safe reconciliation.
+These operations return durable identities and the graph revision on success, or a categorized anomaly on failure. Reuse the same `:request-id` and payload to recover the original result after an interrupted call. [Retry and recovery](#retry-and-recovery-semantics)
 
 ### Serialization
 
@@ -495,18 +444,7 @@ crash-safe reconciliation.
 
 ### Concept Events
 
-```clojure
-:ontology/concept-created
-[:map
- [:ontology-id :uuid]
- [:concept-id :uuid]
- [:uri :string]                    ;; "failure:Hallucination"
- [:label :string]
- [:description :string]
- [:scope [:enum :failure :success :problem :node-type :custom]]
- [:broader {:optional true} [:vector :string]]
- [:indicators {:optional true} [:vector :string]]]
-```
+The standalone graph library owns `:ontology/concept-created` and projects its tenant-scoped graph state. Consumers can query by ontology ID and URI or export a revision snapshot. [Graph format and ownership](ONTOLOGY-EXTRACTION.md)
 
 ### Tree Profile Events
 
@@ -848,7 +786,7 @@ Search multiple ontology scopes simultaneously using parallel branches:
   (let [evaluation (:evaluation inputs)
         feedback (get-in evaluation [:dimensions 0 :feedback])
         ;; Semantic search for similar failures
-        matches (ontology/semantic-search-concepts event-store feedback
+        matches (ontology/semantic-search-concepts ctx feedback
                   :scope :failure :limit 5)]
     {:failure-matches matches}))
 
@@ -1319,9 +1257,7 @@ Which rule applies? What action should be taken?"
 
 ORC supports an empty, event-sourced custom ontology independently of its built-in
 failure/success/problem graph. Use `ai.obney.orc.ontology.interface`; its public
-functions construct Grain command metadata, preserve anomalies, and return generated
-identities plus emitted effects. Loading internal command namespaces is not part of the
-consumer contract. Every call is tenant-scoped through `ctx`.
+functions return generated identities and revisions or a categorized anomaly. Every call is tenant-scoped through `ctx`.
 
 ```clojure
 (require '[ai.obney.orc.ontology.interface :as ontology])
@@ -1334,7 +1270,7 @@ consumer contract. Every call is tenant-scoped through `ctx`.
         :base-uri "urn:example:principal:"}))
 
 (def ontology-id (:ontology-id created))
-;; created => {:ontology-id #uuid "..." :events [...]}
+;; created => {:ontology-id #uuid "..." :revision 1}
 
 (ontology/get-ontology ctx ontology-id)
 ;; => {:ontology-id #uuid "..." :name "Principal concept graph"
@@ -1374,17 +1310,16 @@ tenant-scoped `ontology-id`; equal metadata in another tenant remains isolated.
 
 (ontology/update-concept!
  ctx ontology-id (:concept-id child)
- {:description "A preference for concise, decision-oriented status updates"
-  :indicators ["brief" "summary" "decision"]})
+ {:changes {:description "A preference for concise, decision-oriented status updates"
+            :indicators ["brief" "summary" "decision"]}})
 
 (ontology/get-concept-by-uri ctx ontology-id "urn:example:concise-updates")
 ```
 
-`concept-id` identifies the creation event; `(ontology-id, uri)` is the scoped graph
-identity. URI is immutable through `update-concept!`; only `:label`, `:description`,
-`:broader`, and `:indicators` can change. Creation rejects nonexistent ontologies,
-blank required text, duplicate same-ontology URIs, and missing broader URIs. Updates
-reject missing identities, empty/no-op changes, missing broader concepts, and cycles.
+`concept-id` is the generated concept UUID. The ontology ID and URI also
+identify the concept. Updates accept label, description, scope, alternate labels,
+entity type, parents, indicators, attributes, provenance and embedding fields.
+The library validates parent existence and rejects hierarchy cycles.
 The same URI may exist in another ontology. An ambiguous unscoped lookup returns `nil`;
 prefer the three-argument `get-concept-by-uri` form above.
 
@@ -1405,34 +1340,30 @@ outside ORC and should reference concepts by ID and URI.
       :metadata {:source-reference "source:conversation:456"
                  :trace-id trace-id}})
 ;; => {:relationship-id #uuid "..." :source-uri ... :target-uri ...
-;;     :predicate "skos:related" :events [...]}
+;;     :predicate "skos:related" :revision ...}
 ```
 
-Both endpoints must exist in the caller's tenant. Supported predicates are
-`skos:broader`, `skos:narrower`, `skos:related`, and `behavior:composes-into`.
-Self-links and duplicate edges are rejected. SKOS links remain within one ontology;
-`behavior:composes-into` is the explicit cross-ontology composition seam. Metadata is
-limited to `:source-reference` and `:trace-id`.
+Both endpoints must exist in the caller's tenant. The source ontology's predicate
+policy governs cross-ontology edges. ORC registers `behavior:composes-into` for
+its managed graphs. Callers can attach application metadata to a relationship.
 
 ### Retry and Recovery Semantics
 
-The wrappers generate a Grain `:command/id` unless the caller supplies one. Persist a
-command ID with an outgoing mutation and reuse it for retries:
+Persist a UUID request key with an outgoing mutation and reuse it on retries.
 
 ```clojure
 (ontology/create-concept!
  ctx ontology-id
- {:command/id durable-command-id
+ {:request-id durable-request-id
   :uri "urn:example:retry-safe"
   :label "Retry-safe concept"
-  :description "Created at most once for this command identity"
+  :description "Created at most once for this request"
   :scope :custom})
 ```
 
-Retrying ontology, concept, update, or relationship creation with the same command ID
-returns the durable identity without appending the mutation again. Projections rebuild
-the same state after restart. A semantic duplicate under a different command ID remains
-a conflict. Concept updates currently have no public optimistic-version precondition.
+Replaying the same payload and request key returns the original result.
+Reusing the key for a different payload returns a conflict. Supply
+`:expected-revision` on an update to reject a stale graph revision.
 
 ### Evolving a Manually Created Ontology
 
@@ -1606,7 +1537,7 @@ Semantic similarity search using embeddings:
 
 ```clojure
 ;; Requires embeddings to be generated first
-(ontology/semantic-search-concepts event-store
+(ontology/semantic-search-concepts ctx
   "the model made up facts that weren't in the source"
   :scope :failure
   :limit 10
@@ -1630,7 +1561,7 @@ Semantic similarity search using embeddings:
 Combines graph structure + semantic similarity via Reciprocal Rank Fusion:
 
 ```clojure
-(ontology/hybrid-search event-store
+(ontology/hybrid-search ctx
   {:seed-uris ["failure:Grounding"]     ;; Starting points for graph BFS
    :query-text "made up facts"          ;; Text for embedding search
    :scope :failure
@@ -2285,7 +2216,7 @@ Search concepts using embedding similarity:
 
 ```clojure
 ;; Search failure concepts by semantic similarity
-(ontology/semantic-search-concepts event-store
+(ontology/semantic-search-concepts ctx
   "model made up facts that weren't true"
   :scope :failure
   :limit 5
@@ -2315,7 +2246,7 @@ Search concepts using embedding similarity:
 Combine graph-based BFS with embedding similarity using RRF fusion:
 
 ```clojure
-(ontology/hybrid-search event-store
+(ontology/hybrid-search ctx
   {:seed-uris ["failure:Grounding"]           ;; Starting points for graph BFS
    :query-text "model hallucinated facts"     ;; Text for embedding search
    :scope :failure
@@ -2475,18 +2406,21 @@ Build ontology context using hybrid search:
 3. **Active Learning** - Suggest which evaluations to label next
 4. **Cross-Ontology Retrieval** - Search across failure/success/problem simultaneously
 
+## Searching a stored graph
+
+Pass `:ontology-id` or `:ontology-ids` to `hybrid-search` or
+`hybrid-search-batch`. Traversal follows the stored parent, child and related
+links within each selected graph. Results carry the ontology ID and URI, so
+concepts with a shared URI keep their own labels and ranks.
+
+```clojure
+(ontology/hybrid-search ctx {:ontology-id ontology-id
+                            :seed-uris ["urn:example:communication"]
+                            :signals #{:graph}
+                            :limit 5})
+```
+
 ## Known issues
-
-### Ontology scope in hybrid retrieval
-
-`hybrid-search` applies `:ontology-id` and `:ontology-ids` to the embedding signal.
-Its graph signal expands seed URIs against the default static graph. Its ColBERT
-signal reads the selected index. To restrict results by ontology ID, use
-`semantic-search-concepts` directly or pass `:signals #{:embedding}` and
-`:ontology-id` to `hybrid-search`. When enabling ColBERT, choose an index
-built for that ontology. [Ontology public interface](../components/ontology-service/src/ai/obney/orc/ontology/interface.clj)
-
----
 
 ### `tree-fingerprint` is structural — instruction variants collapse
 
@@ -2514,5 +2448,4 @@ occurrence). See [SELF-IMPROVING-LOOP.md § How novelty is handled](SELF-IMPROVI
 
 ### Coming soon
 
-- **BFS scoping fix (S02)**: implemented in `feature/ontology-architecture` — merges to `main` when that branch lands.
 - **Subbehavior-specialist evolutionary builder**: hierarchical seed authoring tooling for specialist sub-tree ontologies (designed; not yet built).

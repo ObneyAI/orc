@@ -1,6 +1,8 @@
 (ns ai.obney.orc.ontology.core.queries
   "Ontology queries and the services that read projected state."
-  (:require [ai.obney.grain.command-processor-v2.interface :as cp]
+  (:require [ai.obney.ontology.interface :as ontology-lib]
+            [ai.obney.ontology.core.graph :as graph]
+            [ai.obney.grain.command-processor-v2.interface :as cp]
             [ai.obney.grain.event-store-v3.interface :as es]
             [ai.obney.grain.query-processor.interface]
             [ai.obney.grain.read-model-processor-v2.interface :as rmp]
@@ -64,14 +66,6 @@
        :ownership-epoch ownership-epoch
        :first-attempt? (and (= 0 attempt-ordinal) (= 1 ownership-epoch))})))
 
-(defn interface-get-concepts
-  "Get concepts from the event-sourced concept graph.
-   Options:
-   - :scope - Filter by scope
-   - :broader-uri - Filter by parent concept"
-  [ctx & [opts]]
-  (read-models/get-concepts ctx opts))
-
 (defn- resolve-evidence-source
   "Return `{:body :granularity :target-id}` for the candidate's Living
    Description, fetched from the RIGHT read-model scope. Tries the candidate's
@@ -121,69 +115,6 @@
                 (distinct))
           (read-models/get-enforcing-claims ctx granularity target-id))))
 
-(defn existing-domain-families
-  "CV-A item 1 (`DomainChildIdentityIsStable`, `DomainChildrenAreAlwaysConsidered`):
-   every tree-class concept minted as a domain family, TENANT-WIDE across
-   every parent — provenance :agent-authored, a non-blank :label that is
-   not the concept's own bare id (the generic placeholder an ordinary,
-   non-domain tree-class concept carries as its label). Most-recently-
-   minted first, bounded by `family-label-list-bound`.
-
-   Returns [{:target-id :domain-label :parent-id} ...] — :parent-id is the
-   family's own birth shape (its first skos:broader edge), nil when the
-   concept carries none.
-
-   A genuine read failure PROPAGATES — never caught here. The classifier's
-   `:domain-families-fn` seam (and the reranker's label-list builder) decide
-   how a failure is handled; a lookup that cannot be resolved must defer,
-   never silently read as \"no families\" (DomainCoverageIsJudgedNotInferred)."
-  [ctx]
-  (let [concepts (read-models/get-concepts ctx {:scope :tree-class})]
-    (->> concepts
-         (keep (fn [c]
-                 (let [label (:label c)
-                       uri (:uri c)
-                       bare (if (and (string? uri) (str/starts-with? uri "tree-class:"))
-                              (subs uri (count "tree-class:"))
-                              uri)]
-                   (when (and (string? label)
-                              (not (str/blank? label))
-                              (not= label bare))
-                     (let [broader-uri (first (:broader c))]
-                       {:target-id (logic/tree-class-uri->target-id uri)
-                        :domain-label label
-                        :parent-id (when broader-uri (logic/tree-class-uri->target-id broader-uri))
-                        :ai.obney.orc.ontology.interface/created-at (:created-at c)})))))
-         (sort-by :ai.obney.orc.ontology.interface/created-at #(compare %2 %1))
-         (take logic/family-label-list-bound)
-         (mapv #(dissoc % :ai.obney.orc.ontology.interface/created-at)))))
-
-(defn- existing-domain-child-labels
-  "R-Inject specialisation (weed 1.1, DomainChildIdentityIsStable): the labels
-   of a tree-class candidate's existing domain children — its narrower
-   concepts whose :label is a judged domain label (non-blank and not the
-   concept's own identifier; every other tree-class concept carries its
-   identifier as its label). Shown to the reranker so a repeat of a known
-   domain REUSES the label instead of coining a variant that would mint a
-   sibling. Best-effort: a failed read yields nil (the reranker simply is not
-   shown children; RS-2's own lookup still defers on failure)."
-  [ctx target-id]
-  (try
-    (let [parent-uri (str "tree-class:" target-id)
-          child-uris (or (read-models/get-narrower-concepts ctx parent-uri) #{})]
-      (->> child-uris
-           (keep (fn [uri]
-                   (let [label (:label (read-models/get-concept-by-uri ctx uri))
-                         bare (subs uri (min (count uri) (count "tree-class:")))]
-                     (when (and (string? label)
-                                (not (str/blank? label))
-                                (not= label bare))
-                       label))))
-           sort
-           vec
-           not-empty))
-    (catch Exception _ nil)))
-
 (defn- enrich-candidate-evidence
   "Add :avoid-when (top-level body guards + per-weakness guards) and compact
    :strengths/:weaknesses from the candidate's body to the candidate map.
@@ -207,7 +138,7 @@
         enforcing (when source
                     (enforcing-avoid-strings ctx (:granularity source) (:target-id source)))
         existing-children (when (= "tree-class" (logic/granularity-name granularity))
-                            (existing-domain-child-labels ctx target-id))]
+                            (logic/existing-domain-child-labels ctx target-id))]
     (cond-> c
       (seq existing-children) (assoc :existing-domain-children existing-children)
       (some? enforcing) (assoc :ai.obney.orc.ontology.core.domain-penalty/enforcing-avoid-when enforcing)
@@ -289,7 +220,7 @@
         enriched (mapv #(dissoc % :ai.obney.orc.ontology.interface/parent-behavior) annotated)
         prompt-candidates (logic/shape-candidate-richness annotated)
         existing-domain-labels (try
-                                  (->> (existing-domain-families ctx)
+                                  (->> (logic/existing-domain-families ctx)
                                        (mapv :domain-label)
                                        distinct
                                        vec)
@@ -460,7 +391,7 @@
            :or {include-profiles? true
                 include-experiences? true
                 base-uri "http://obney.ai/workshop/ontology/"}}]]
-  (let [concept-graph (rmp/project ctx :ontology/concepts)
+  (let [concept-graph (logic/get-concept-map ctx)
         filtered-concepts (if scope
                             (into {} (filter (fn [[_ c]] (= scope (:scope c))) concept-graph))
                             concept-graph)
@@ -492,95 +423,6 @@
    - :base-uri - Base URI for the ontology"
   [ctx & [opts]]
   (full-export ctx opts))
-
-(defn get-all-concept-embeddings
-  "Get all concept embeddings, optionally filtered by scope."
-  [ctx & [opts]]
-  (read-models/get-all-concept-embeddings ctx opts))
-
-;; --- Retrieval ---
-
-(defn retrieval-semantic-search-concepts
-  "Search concepts using embedding similarity.
-
-   Generates an embedding for the query text and finds similar concepts
-   based on cosine similarity with stored concept embeddings.
-
-   Args:
-     event-store: Grain event store (required)
-     query-text: Natural language search query
-     opts:
-       :scope - Filter to specific ontology scope (:failure, :success, :problem)
-       :ontology-id - Filter by single ontology-id
-       :ontology-ids - Filter by multiple ontology-ids (returns union)
-       :limit - Maximum results (default 10)
-       :min-similarity - Minimum cosine similarity threshold (default 0.5)
-       :model-id - Embedding model to use (default: all-MiniLM-L6-v2)
-
-   Returns:
-     Vector of {:uri :similarity :label :description} sorted by similarity
-
-   Requires concept embeddings to be generated first via ontology/embed-concepts-batch."
-  [ctx query-text & {:keys [scope ontology-id ontology-ids limit min-similarity model-id]
-                      :or {limit 10 min-similarity 0.5}}]
-  (when (and ctx query-text)
-    (let [
-          query-embedding (logic/embedding-embed-text query-text
-                                                 (when model-id {:model-id model-id}))
-
-          filter-opts (cond-> {}
-                        scope (assoc :scope scope)
-                        ontology-id (assoc :ontology-id ontology-id)
-                        ontology-ids (assoc :ontology-ids ontology-ids))
-          concept-embeddings (read-models/get-all-concept-embeddings ctx
-                                                             (when (seq filter-opts) filter-opts))]
-
-      (when (and query-embedding (seq concept-embeddings))
-        (->> (logic/search-concepts-by-embedding
-               query-embedding
-               concept-embeddings
-               :limit limit
-               :min-similarity min-similarity)
-
-             (map (fn [{:keys [uri similarity]}]
-                    (let [concept (logic/static-ontology-get-concept-by-uri uri)]
-                      {:uri uri
-                       :similarity similarity
-                       :label (:label concept)
-                       :description (:description concept)
-                       :scope (:scope concept)})))
-
-             vec)))))
-
-;; --- Interface ---
-
-(defn interface-semantic-search-concepts
-  "Search concepts using embedding similarity.
-
-   Generates an embedding for the query text and finds similar concepts
-   based on cosine similarity with stored concept embeddings.
-
-   Args:
-     event-store: Grain event store (required)
-     query-text: Natural language search query
-     opts:
-       :scope - Filter to specific ontology scope (:failure, :success, :problem)
-       :limit - Maximum results (default 10)
-       :min-similarity - Minimum cosine similarity threshold (default 0.5)
-       :model-id - Embedding model to use (default: all-MiniLM-L6-v2)
-
-   Returns:
-     Vector of {:uri :similarity :label :description} sorted by similarity
-
-   Requires concept embeddings to be generated first via ontology/embed-concepts-batch."
-  [event-store query-text & {:keys [scope limit min-similarity model-id]
-                              :or {limit 10 min-similarity 0.5}
-                              :as opts}]
-  (retrieval-semantic-search-concepts event-store query-text
-                                       :scope scope
-                                       :limit limit
-                                       :min-similarity min-similarity
-                                       :model-id model-id))
 
 ;; --- Retrieval ---
 
@@ -642,196 +484,8 @@
                                             :limit limit
                                             :min-similarity min-similarity))
 
-;; --- Retrieval ---
-
-(defn hybrid-search
-  "Hybrid search combining graph-based BFS, embedding similarity, and ColBERT via RRF.
-
-   This is the primary search function that leverages up to three signals:
-   1. Graph structure - BFS spreading activation from seed concepts
-   2. Semantic similarity - Embedding-based similarity to query text
-   3. ColBERT late-interaction - Token-level retrieval (when index provided)
-
-   RRF (Reciprocal Rank Fusion) merges all ranked lists to produce
-   results that capture structural relationships, semantic meaning,
-   AND token-level precision.
-
-   Args:
-     event-store: Grain event store (also passed as ctx for ColBERT)
-     opts:
-       :seed-uris - Collection of starting concept URIs for graph expansion
-       :query-text - Natural language query for embedding/ColBERT search
-       :scope - Filter to specific ontology scope
-       :ontology-id - Filter by single ontology-id
-       :ontology-ids - Filter by multiple ontology-ids (returns union)
-       :limit - Maximum results (default 10)
-       :min-similarity - Minimum embedding similarity (default 0.3)
-       :max-depth - BFS expansion depth (default 2)
-       :decay - BFS decay factor (default 0.6)
-       :colbert-index-id - UUID of ColBERT index (required for ColBERT signal)
-       :weights - {:graph N :embedding N :colbert N} weights for RRF
-                  (default {:graph 1.0 :embedding 1.0 :colbert 1.0})
-       :signals - Set of enabled signals #{:graph :embedding :colbert}
-                  (default: all signals enabled)
-
-   Returns:
-     {:results [{:uri :score :graph-rank :embedding-rank :colbert-rank :label :description}]
-      :graph-results [...]
-      :embedding-results [...]
-      :colbert-results [...]
-      :method \"rrf\"
-      :batches-used [:graph :embedding :colbert]}"
-  [ctx {:keys [seed-uris query-text scope ontology-id ontology-ids limit min-similarity max-depth decay
-                       colbert-index-id weights signals]
-                :or {limit 10 min-similarity 0.3 max-depth 2 decay 0.6
-                     weights {:graph 1.0 :embedding 1.0 :colbert 1.0}
-                     signals #{:graph :embedding :colbert}}}]
-  (let [
-        graph-enabled? (contains? signals :graph)
-        embedding-enabled? (contains? signals :embedding)
-        colbert-enabled? (contains? signals :colbert)
-
-        graph-results (when (and graph-enabled? (seq seed-uris))
-                        (->> (logic/retrieval-expand-concept-neighborhood seed-uris
-                                                          :max-depth max-depth
-                                                          :decay decay)
-                             (take (* 2 limit))))
-
-        embedding-results (when (and embedding-enabled? query-text)
-                            (retrieval-semantic-search-concepts ctx query-text
-                                                       :scope scope
-                                                       :ontology-id ontology-id
-                                                       :ontology-ids ontology-ids
-                                                       :limit (* 2 limit)
-                                                       :min-similarity min-similarity))
-
-        colbert-results (when (and colbert-enabled? query-text colbert-index-id)
-                          (logic/colbert-search-concepts ctx query-text
-                                                    :colbert-index-id colbert-index-id
-                                                    :limit (* 2 limit)
-                                                    :weight (:colbert weights 1.0)))]
-
-    (logic/fuse-and-enrich {:graph-results graph-results
-                      :embedding-results embedding-results
-                      :colbert-results colbert-results
-                      :weights weights
-                      :limit limit
-                      :signals signals})))
-
-(defn retrieval-hybrid-search-failures
-  "Search failure concepts using hybrid graph + embedding + ColBERT search.
-
-   Specialized search for finding relevant failure types.
-
-   Args:
-     event-store: Grain event store
-     query-text: Description of the failure to find
-     opts:
-       :seed-failure-uri - Optional seed failure URI for graph expansion
-       :colbert-index-id - Optional ColBERT index for enhanced retrieval
-       :signals - Set of enabled signals #{:graph :embedding :colbert} (default: all)
-       :limit - Maximum results (default 5)
-
-   Returns:
-     Vector of failure concepts with scores"
-  [ctx query-text & {:keys [seed-failure-uri colbert-index-id signals limit]
-                              :or {limit 5
-                                   signals #{:graph :embedding :colbert}}}]
-  (let [seed-uris (if seed-failure-uri
-                    [seed-failure-uri]
-                    ["failure:Root"])
-
-        {:keys [results]} (hybrid-search ctx
-                                          {:seed-uris seed-uris
-                                           :query-text query-text
-                                           :scope :failure
-                                           :colbert-index-id colbert-index-id
-                                           :signals signals
-                                           :limit limit
-                                           :min-similarity 0.3})]
-    (filterv #(= :failure (:scope %)) results)))
-
-;; --- Interface ---
-
-(defn interface-hybrid-search-failures
-  "Search failure concepts using hybrid graph + embedding search.
-
-   Specialized search for finding relevant failure types.
-
-   Args:
-     event-store: Grain event store
-     query-text: Description of the failure to find
-     opts:
-       :seed-failure-uri - Optional seed failure URI for graph expansion
-       :limit - Maximum results (default 5)
-
-   Returns:
-     Vector of failure concepts with scores"
-  [event-store query-text & {:keys [seed-failure-uri limit]
-                              :or {limit 5}}]
-  (retrieval-hybrid-search-failures event-store query-text
-                                     :seed-failure-uri seed-failure-uri
-                                     :limit limit))
-
-;; --- Retrieval ---
-
-(defn retrieval-hybrid-search-patterns
-  "Search success patterns using hybrid graph + embedding + ColBERT search.
-
-   Specialized search for finding relevant success patterns.
-
-   Args:
-     event-store: Grain event store
-     query-text: Description of the pattern to find
-     opts:
-       :seed-pattern-uri - Optional seed pattern URI for graph expansion
-       :colbert-index-id - Optional ColBERT index for enhanced retrieval
-       :signals - Set of enabled signals #{:graph :embedding :colbert} (default: all)
-       :limit - Maximum results (default 5)
-
-   Returns:
-     Vector of success pattern concepts with scores"
-  [ctx query-text & {:keys [seed-pattern-uri colbert-index-id signals limit]
-                              :or {limit 5
-                                   signals #{:graph :embedding :colbert}}}]
-  (let [seed-uris (if seed-pattern-uri
-                    [seed-pattern-uri]
-                    ["success:Root"])
-
-        {:keys [results]} (hybrid-search ctx
-                                          {:seed-uris seed-uris
-                                           :query-text query-text
-                                           :scope :success
-                                           :colbert-index-id colbert-index-id
-                                           :signals signals
-                                           :limit limit
-                                           :min-similarity 0.3})]
-    (filterv #(= :success (:scope %)) results)))
-
-;; --- Interface ---
-
-(defn interface-hybrid-search-patterns
-  "Search success patterns using hybrid graph + embedding search.
-
-   Specialized search for finding relevant success patterns.
-
-   Args:
-     event-store: Grain event store
-     query-text: Description of the pattern to find
-     opts:
-       :seed-pattern-uri - Optional seed pattern URI for graph expansion
-       :limit - Maximum results (default 5)
-
-   Returns:
-     Vector of success pattern concepts with scores"
-  [event-store query-text & {:keys [seed-pattern-uri limit]
-                              :or {limit 5}}]
-  (retrieval-hybrid-search-patterns event-store query-text
-                                     :seed-pattern-uri seed-pattern-uri
-                                     :limit limit))
-
 (defn preload-ontology-cache!
-  "Preload ontology read models into L1 cache for fast first queries.
+  "Read the standalone graph and preload cached ORC read models.
 
    Call this at application startup to avoid cold-start latency.
    Grain's rmp/project provides L1/L2 caching, but the first call
@@ -848,10 +502,10 @@
    - :elapsed-ms - time taken to preload"
   [ctx]
   (let [start (System/currentTimeMillis)]
-    (rmp/project ctx :ontology/concepts)
+    (logic/get-concept-map ctx)
     (rmp/project ctx :ontology/tree-profiles)
     (rmp/project ctx :ontology/node-experiences)
-    (rmp/project ctx :ontology/concept-embeddings)
+    (logic/read-models-get-all-concept-embeddings ctx)
     (rmp/project ctx :ontology/tree-profile-embeddings)
     (rmp/project ctx :ontology/ontology-colbert-indexes)
 
@@ -1349,7 +1003,7 @@
   "Get an ontology lifecycle record by stable identity."
   {:authorized? logic/queries-tenant-scoped?}
   [{{:keys [ontology-id]} :query :as ctx}]
-  (if-let [ontology (read-models/get-ontology ctx ontology-id)]
+  (if-let [ontology (ontology-lib/get-ontology ctx ontology-id)]
     {:query/result ontology}
     {:cognitect.anomalies/category :cognitect.anomalies/not-found
      :cognitect.anomalies/message (str "Ontology not found: " ontology-id)}))
@@ -1358,35 +1012,35 @@
   "List ontology lifecycle records visible to the caller's tenant."
   {:authorized? logic/queries-tenant-scoped?}
   [{:keys [] :as ctx}]
-  {:query/result (read-models/list-ontologies ctx)})
+  {:query/result (ontology-lib/list-ontologies ctx)})
 
 (ai.obney.grain.query-processor.interface/defquery :ontology get-concepts
   "Get concepts from the ontology, optionally filtered by scope or broader URI."
   {:authorized? logic/queries-tenant-scoped?}
-  [{{:keys [scope broader-uri include-narrower?]} :query
-    :keys [event-store] :as ctx}]
-  (let [concepts (read-models/get-concepts ctx {:scope scope :broader-uri broader-uri})
-        result (if include-narrower?
-                 (mapv (fn [c]
-                         (assoc c :narrower-concepts
-                                (read-models/get-narrower-concepts ctx (:uri c))))
-                       concepts)
-                 concepts)]
-    {:query/result result}))
+  [{query :query :as ctx}]
+  (let [concepts (logic/get-concepts ctx (select-keys query [:ontology-id :ontology-ids :scope :broader-uri]))]
+    (if (:cognitect.anomalies/category concepts) concepts
+      {:query/result (if (:include-narrower? query)
+                       (mapv #(assoc % :narrower-concepts (:narrower %)) concepts)
+                       concepts)})))
 
 (ai.obney.grain.query-processor.interface/defquery :ontology get-concept
-  "Get a single concept by URI."
+  "Get a stored concept by URI. Unqualified requests also consult the built-in vocabulary."
   {:authorized? logic/queries-tenant-scoped?}
-  [{{:keys [ontology-id uri]} :query
-    :keys [event-store] :as ctx}]
-  (if-let [concept (if ontology-id
-                     (read-models/get-concept-by-uri ctx ontology-id uri)
-                     (read-models/get-concept-by-uri ctx uri))]
-    {:query/result concept}
-    (if-let [static-concept (logic/static-ontology-get-concept-by-uri uri)]
-      {:query/result static-concept}
-      {:cognitect.anomalies/category :cognitect.anomalies/not-found
-       :cognitect.anomalies/message (str "Concept not found: " uri)})))
+  [{{:keys [ontology-id uri]} :query :as ctx}]
+  (let [concept (if ontology-id
+                  (logic/get-concept-by-uri ctx ontology-id uri)
+                  (let [stored (logic/get-concepts ctx)]
+                    (if (:cognitect.anomalies/category stored) stored
+                      (let [matches (take 2 (filter #(= uri (:uri %)) stored))]
+                        (case (count matches)
+                          0 (logic/static-ontology-get-concept-by-uri uri)
+                          1 (first matches)
+                          nil)))))]
+    (cond
+      (:cognitect.anomalies/category concept) concept
+      concept {:query/result concept}
+      :else {:cognitect.anomalies/category :cognitect.anomalies/not-found :cognitect.anomalies/message (str "Concept not found: " uri)})))
 
 (ai.obney.grain.query-processor.interface/defquery :ontology get-static-concepts
   "Get concepts from the static ontology definitions."
@@ -1401,7 +1055,7 @@
   {:authorized? logic/queries-tenant-scoped?}
   [{{:keys []} :query
     :keys [event-store] :as ctx}]
-  {:query/result (read-models/concept-statistics ctx)})
+  {:query/result (logic/concept-statistics ctx)})
 
 (ai.obney.grain.query-processor.interface/defquery :ontology get-tree-profile
   "Get the profile for a specific tree, including strengths, weaknesses, and capabilities."
@@ -1602,32 +1256,6 @@
                     :patterns-to-avoid failure-patterns
                     :llm-learnings llm-learnings}}))
 
-;; --- Retrieval ---
-
-(defn build-concept-graph
-  "Build a concept graph from event store or static ontology.
-
-   Args:
-     ctx: Context with :event-store and :tenant-id (optional, uses static if nil)
-
-   Returns:
-     Graph map with :nodes and :edges suitable for graph algorithms"
-  [{:keys [event-store] :as ctx}]
-  (let [
-        concepts (if event-store
-                   (rmp/project ctx :ontology/concepts)
-                   (reduce (fn [acc concept]
-                             (assoc acc (:uri concept)
-                                    {:uri (:uri concept)
-                                     :label (:label concept)
-                                     :scope (:scope concept)
-                                     :broader (set (or (:broader concept) []))
-                                     :narrower #{}
-                                     :related #{}}))
-                           {}
-                           (logic/get-all-static-concepts)))]
-    (logic/concepts->graph concepts)))
-
 (defn find-similar-trees
   "Find trees similar to a given problem type and/or pattern requirements.
 
@@ -1654,7 +1282,7 @@
         graph (logic/build-static-concept-graph)
 
         related-problems (when problem-type
-                           (->> (logic/graph-bfs-spreading-activation
+                           (->> (graph/bfs-spreading-activation
                                  graph [problem-type]
                                  {:max-depth 2 :decay 0.5})
                                 (map :uri)
@@ -1663,7 +1291,7 @@
         expanded-patterns (when (seq required-patterns)
                             (->> required-patterns
                                  (mapcat #(map :uri
-                                               (logic/graph-bfs-spreading-activation
+                                               (graph/bfs-spreading-activation
                                                 graph [%] {:max-depth 1 :decay 0.8})))
                                  (set)))]
 
@@ -2020,59 +1648,6 @@
      :success-patterns pattern-batch
      :merged-scores merged}))
 
-(defn hybrid-search-batch
-  "Batched hybrid-search over MANY query-texts. The ColBERT signal is computed in ONE
-   batched pass (index loaded ONCE, one bridge round-trip); embedding + graph stay
-   per-query (in-JVM, no subprocess). Returns a vector of per-query result-maps, each
-   shaped EXACTLY like hybrid-search's output, aligned to `:query-texts`.
-
-   Use this instead of mapping hybrid-search per query over a whole transcript: it
-   collapses N ColBERT round-trips (and N index loads) into one, with no per-search
-   reload, while keeping the embedding+ColBERT RRF fusion substance-identical to the
-   single-query path.
-
-   Args:
-     ctx - Context map containing :event-store
-     opts - same as hybrid-search, except:
-       :query-texts - Vector of natural-language queries (instead of :query-text)
-       :seed-uris   - shared graph seeds applied to every query (usually nil)"
-  [ctx {:keys [query-texts seed-uris scope ontology-id ontology-ids limit min-similarity
-               max-depth decay colbert-index-id weights signals]
-        :or {limit 10 min-similarity 0.3 max-depth 2 decay 0.6
-             weights {:graph 1.0 :embedding 1.0 :colbert 1.0}
-             signals #{:graph :embedding :colbert}}}]
-  (let [graph-enabled? (contains? signals :graph)
-        embedding-enabled? (contains? signals :embedding)
-        colbert-enabled? (contains? signals :colbert)
-        query-texts (vec query-texts)
-        colbert-batches (when (and colbert-enabled? (seq query-texts) colbert-index-id)
-                          (logic/colbert-search-concepts-batch ctx query-texts
-                                                         :colbert-index-id colbert-index-id
-                                                         :limit (* 2 limit)
-                                                         :weight (:colbert weights 1.0)))]
-    (mapv (fn [i query-text]
-            (let [graph-results (when (and graph-enabled? (seq seed-uris))
-                                  (->> (logic/retrieval-expand-concept-neighborhood seed-uris
-                                                                    :max-depth max-depth
-                                                                    :decay decay)
-                                       (take (* 2 limit))))
-                  embedding-results (when (and embedding-enabled? query-text)
-                                      (retrieval-semantic-search-concepts ctx query-text
-                                                                 :scope scope
-                                                                 :ontology-id ontology-id
-                                                                 :ontology-ids ontology-ids
-                                                                 :limit (* 2 limit)
-                                                                 :min-similarity min-similarity))
-                  colbert-results (when colbert-batches (nth colbert-batches i nil))]
-              (logic/fuse-and-enrich {:graph-results graph-results
-                                :embedding-results embedding-results
-                                :colbert-results colbert-results
-                                :weights weights
-                                :limit limit
-                                :signals signals})))
-          (range)
-          query-texts)))
-
 (defn build-ontology-context-with-embeddings
   "Build comprehensive ontology context using hybrid search.
 
@@ -2097,7 +1672,7 @@
                 :as opts}]
   (let [
         has-embeddings? (and (contains? signals :embedding)
-                             (seq (read-models/get-all-concept-embeddings ctx)))
+                             (seq (logic/read-models-get-all-concept-embeddings ctx)))
 
         has-colbert? (and (contains? signals :colbert)
                           colbert-index-id
@@ -2106,20 +1681,20 @@
         base-context (build-ontology-context ctx opts)
 
         enhanced-patterns (when (and (or has-embeddings? has-colbert?) problem-description)
-                            (retrieval-hybrid-search-patterns ctx problem-description
+                            (logic/retrieval-hybrid-search-patterns ctx problem-description
                                                      :colbert-index-id colbert-index-id
                                                      :signals signals
                                                      :limit 5))
 
         enhanced-failures (when (and (or has-embeddings? has-colbert?) problem-description)
-                            (retrieval-hybrid-search-failures ctx
+                            (logic/retrieval-hybrid-search-failures ctx
                                                      (str "failures when " problem-description)
                                                      :colbert-index-id colbert-index-id
                                                      :signals signals
                                                      :limit 5))
 
         hybrid-related (when (and (or has-embeddings? has-colbert?) problem-type problem-description)
-                         (:results (hybrid-search ctx
+                         (:results (logic/hybrid-search ctx
                                                    {:seed-uris [problem-type]
                                                     :query-text problem-description
                                                     :colbert-index-id colbert-index-id
@@ -2377,7 +1952,7 @@
    rather than creating an orphan."
   [ctx class-id]
   (when-let [behavior-id (latest-classified-behavior-id ctx class-id)]
-    (let [concepts (rmp/project ctx :ontology/concepts)]
+    (let [concepts (logic/get-concept-map ctx)]
       (loop [uri (logic/harvest-behavioral-subtree-uri behavior-id)
              id  behavior-id
              seen #{}]
@@ -2412,53 +1987,6 @@
                             {:types #{:ontology/behavioral-subtree-minted}
                              :tenant-id (:tenant-id ctx)
                              :tags #{(logic/harvested-tree-class-tag class-id)}})))))
-
-(defn- domain-label-for
-  "RS-5 (gap B): the domain label lives on the class's tree-class CONCEPT —
-   RS-3's `mint-domain-child` stamps the judged domain label directly onto
-   the child's concept at birth (RS-P2: the command path, never a
-   description body write — CC-6) — never in the assembled description
-   `harvest-body` transplants. Returns nil (no ctx/class-id, no concept, a
-   blank label, or the generic placeholder `ensure-tree-class-concept!`
-   lazy-creates for an ordinary non-domain tree-class, whose :label equals
-   its own id) so an ordinary tree-class's harvest stays byte-shaped."
-  [ctx class-id]
-  (when (and ctx class-id)
-    (let [concept (read-models/get-concept-by-uri ctx (str "tree-class:" class-id))
-          label (:label concept)]
-      (when (and (string? label)
-                 (not (str/blank? label))
-                 (not= label (str class-id)))
-        label))))
-
-(defn harvest-body
-  "Assemble the harvested behavior's body by REUSING the consolidator's
-   already-synthesized tree-class description (no second synthesis LLM):
-   transplant :capabilities/:strengths/:weaknesses/:representative-uses/
-   :avoid-when/:summary, add the worked DSL as :recommended-pattern, and
-   stamp :version + :consolidated-from-event-count so anti-recency engages.
-   Returns nil when the class has no consolidated description yet.
-
-   RS-5 (gap B): the 4-arg arity additionally stamps :domain-label when the
-   class is a domain child (`domain-label-for`) — the label lives on the
-   CONCEPT, so the description alone can't carry it forward. The 2-arg
-   arity (desc + occurrences, the propagated RR-20 contract) is UNCHANGED —
-   every existing caller's body stays byte-identical."
-  ([desc occurrences] (harvest-body nil desc occurrences nil))
-  ([ctx desc occurrences class-id]
-   (when desc
-     (cond-> {:capabilities         (vec (:capabilities desc))
-              :strengths            (vec (:strengths desc))
-              :weaknesses           (vec (:weaknesses desc))
-              :representative-uses  (vec (:representative-uses desc))
-              :avoid-when           (vec (:avoid-when desc))
-              :summary              (or (:summary desc) "")
-              :version              1
-              :consolidated-from-event-count occurrences}
-       (logic/best-recommended-pattern desc)
-       (assoc :recommended-pattern (logic/best-recommended-pattern desc))
-       (domain-label-for ctx class-id)
-       (assoc :domain-label (domain-label-for ctx class-id))))))
 
 ;; --- Rule extraction ---
 
@@ -2786,326 +2314,24 @@
       top-1 candidates threshold signature)
      threshold)))
 
-(defn classify-behaviors
-  "R05b: pure behavioral classification. Given a task signature +
-   threshold (+ optional :structural-context + :top-n), returns the
-   top-N behavioral-subtree examples from the R05a Layer-2 corpus.
-
-   The corpus is FEW-SHOT EXAMPLE MATERIAL for the recursive RLM
-   researcher, NOT a routing taxonomy. classify-behaviors returns
-   top-N candidates with reasoning + recommended-pattern snippets;
-   the model reasons over them and decides reuse/adapt/mint.
-
-   Args:
-     ctx  — context with :event-store / :tenant-id / etc. (passed
-            through to search-descriptions)
-     opts — {:task-signature :threshold :structural-context :top-n}
-       :task-signature      — required string. Caller-built static-config
-                              text (same shape classify-task receives).
-       :threshold           — required double in [0.0, 1.0]. Candidates
-                              below this drop out of the result.
-       :structural-context  — optional UUID. The structural tree-class
-                              already assigned to this task (typically
-                              the :assigned-tree-id from a prior
-                              classify-task call). When provided, the
-                              candidate set is narrowed via the
-                              behavior:composes-into graph to behaviors
-                              that compose into this shell. RETRIEVAL
-                              HINT — when the narrowed set is empty
-                              (no Layer-2 behaviors compose into this
-                              shell yet), the result FALLS BACK to the
-                              unfiltered candidate set so the model
-                              still sees relevant examples.
-       :top-n               — optional int. Maximum number of behavioral
-                              candidates to return above threshold.
-                              Defaults to 3.
-
-   Returns:
-     {:behaviors        [{:behavior-id <uuid>
-                          :confidence <0.0-1.0>
-                          :was-fresh-mint? <bool>
-                          :reasoning <string>
-                          :rerank-source <:reranker | :colbert-fallback
-                                          | :timeout-fallback>}
-                         ...]
-      :rerank-fallback? <bool>}
-
-   When NO candidate passes :threshold, :behaviors carries exactly one
-   fresh-mint marker with :was-fresh-mint? true + a fresh UUID +
-   reasoning string. Per R01 (+ RR-1): :rerank-fallback? is derived from
-   top-1's :rerank-source — true for any member of
-   `rerank-fallback-sources` (:colbert-fallback OR :timeout-fallback)."
-  [ctx opts]
-  (when-let [err (m/explain logic/classify-behaviors-opts-schema opts)]
-    (throw (ex-info "Invalid classify-behaviors opts"
-                    {:explain err
-                     :opts opts})))
-  (let [{:keys [task-signature threshold top-n structural-context model]
-         :or {top-n logic/default-classify-behaviors-top-n}} opts
-        candidates (logic/search-descriptions ctx
-                     {:query task-signature
-                      :granularity :behavioral-subtree
-                      :rerank-with-intent logic/behavioral-classifier-intent
-                      :k (* 2 top-n)
-                      :model model})
-        filtered (if structural-context
-                   (let [concepts (rmp/project ctx :ontology/concepts)
-                         shell-uri (str "tree-class:" structural-context)
-                         composer-uris (get-in concepts [shell-uri :composed-by] #{})
-                         composer? (fn [c]
-                                     (contains? composer-uris
-                                                (str "behavioral-subtree:"
-                                                     (-> c :document-metadata :target-id))))
-                         composers (filterv composer? candidates)
-                         non-composers (filterv (complement composer?) candidates)]
-                     (vec (distinct (concat composers non-composers))))
-                   candidates)
-        top-1 (first filtered)
-        query-tokens (->> (str/lower-case task-signature)
-                          (re-seq #"[a-z0-9][a-z0-9-]+")
-                          (filter #(>= (count %) 3))
-                          set)
-        exact-token-candidate
-        (when (>= (count query-tokens) 3)
-          (some (fn [candidate]
-                  (let [content-tokens (->> (or (:content candidate) "")
-                                            str/lower-case
-                                            (re-seq #"[a-z0-9][a-z0-9-]+")
-                                            set)]
-                    (when (set/subset? query-tokens content-tokens)
-                      candidate)))
-                filtered))
-        rerank-fallback? (and (some? top-1)
-                              (logic/rerank-fallback?* top-1))
-        above-threshold (filter #(let [s (or (:fitness-score %) 0.0)]
-                                   (>= s threshold))
-                                filtered)
-        kept (take top-n above-threshold)]
-    (cond
-      (and rerank-fallback? exact-token-candidate)
-      {:behaviors
-       [{:behavior-id (logic/coerce-to-uuid
-                       (-> exact-token-candidate :document-metadata :target-id))
-         :confidence 1.0
-         :was-fresh-mint? false
-         :reasoning "Exact query-token coverage in the canonical behavior summary"
-         :rerank-source :exact-token-fallback}]
-       :outcome :matched
-       :rerank-fallback? true}
-
-      rerank-fallback?
-      {:behaviors
-       (mapv (fn [c]
-               {:behavior-id (logic/coerce-to-uuid
-                               (-> c :document-metadata :target-id))
-                :confidence (or (:fitness-score c) 0.0)
-                :was-fresh-mint? false
-                :reasoning (or (:reasoning c) "")
-                :rerank-source (:rerank-source c)})
-             (take top-n filtered))
-       :outcome :uncertain
-       :rerank-fallback? true}
-
-      (seq kept)
-      {:behaviors
-       (mapv (fn [c]
-               {:behavior-id (logic/coerce-to-uuid
-                               (-> c :document-metadata :target-id))
-                :confidence (or (:fitness-score c) 0.0)
-                :was-fresh-mint? false
-                :reasoning (or (:reasoning c) "")
-                :rerank-source (:rerank-source c)})
-             kept)
-       :outcome :matched
-       :rerank-fallback? rerank-fallback?}
-
-      :else
-      {:behaviors
-       [{:behavior-id (random-uuid)
-         :confidence 0.0
-         :was-fresh-mint? true
-         :reasoning (if (seq candidates)
-                      "No candidate above threshold; minting fresh"
-                      "No behavioral candidates returned; minting fresh")
-         :rerank-source (:rerank-source top-1)}]
-       :outcome :novel
-       :rerank-fallback? rerank-fallback?})))
-
 ;; --- Evolutionary builder ---
 
-(defn get-build-result
-  "Get the result of a completed build by build-id."
-  [event-store build-id]
-  (let [events (into [] (es/read event-store
-                                          {:types #{:evolutionary/build-completed}
-                                           :tags #{[:build build-id]}}))]
-    (some-> events first :body)))
+(defn get-build-result [ctx build-id]
+  (first (into [] (es/read (:event-store ctx)
+                                   {:tenant-id (:tenant-id ctx)
+                                    :types #{:evolutionary/build-completed}
+                                    :tags #{[:build build-id]}}))))
 
-(defn get-ontology-ttl
-  "Get the latest TTL snapshot for an ontology."
-  [event-store ontology-id]
-  (let [events (into [] (es/read event-store
-                                          {:types #{:evolutionary/ttl-snapshot-created}
-                                           :tags #{[:ontology ontology-id]}}))]
-    (some-> events last :body)))
+(defn get-build-history [ctx ontology-id & [opts]]
+  (when-not (:tenant-id ctx) (throw (ex-info "Build history requires tenant-id" {})))
+  (->> (es/read (:event-store ctx)
+                        {:tenant-id (:tenant-id ctx) :types #{:evolutionary/build-completed :evolutionary/build-failed}
+                         :tags #{[:ontology ontology-id]}})
+       (into []) (take-last (or (:limit opts) 10)) vec))
 
-;; --- Evolutionary ---
-
-(defn check-source-processed
-  "Check if a source has already been processed.
-
-   Uses SHA-256 hash comparison to detect duplicates.
-
-   Args:
-     ctx - Context with :event-store
-     source-uri - Path/URI to check (optional)
-     content - Content to check (optional)
-
-   Returns:
-     {:processed? boolean
-      :source-id string (if processed)
-      :computed-hash string}
-
-   Example:
-     (check-source-processed ctx \"data.csv\" nil)
-     (check-source-processed ctx nil \"inline content\")"
-  [{:keys [event-store]} source-uri content]
-  (let [events (es/read event-store
-                                 {:types #{:evolutionary/source-registered}})
-        read-models (logic/build-read-models events)]
-    (logic/check-source-processed read-models source-uri content)))
-
-(defn was-processed?
-  "Simple check if content was already processed.
-
-   Args:
-     ctx - Context with :event-store
-     source-uri-or-content - Path/URI or content string
-
-   Returns: boolean"
-  [{:keys [event-store]} source-uri-or-content]
-  (let [events (es/read event-store
-                                 {:types #{:evolutionary/source-registered}})
-        read-models (logic/build-read-models events)]
-    (logic/was-processed? read-models
-                                    (when (and source-uri-or-content
-                                               (.exists (java.io.File. source-uri-or-content)))
-                                      source-uri-or-content)
-                                    (when (and source-uri-or-content
-                                               (not (.exists (java.io.File. source-uri-or-content))))
-                                      source-uri-or-content))))
-
-(defn- read-events
-  "Read immutable evolutionary evidence within the caller's tenant. Public
-  evolutionary queries must never silently widen a tenant-scoped context to
-  the whole shared event store."
-  ([{:keys [event-store tenant-id]} types]
-   (into [] (es/read event-store
-                              (cond-> {:types types}
-                                tenant-id (assoc :tenant-id tenant-id)))))
-  ([{:keys [event-store tenant-id]} types tags]
-   (into [] (es/read event-store
-                              (cond-> {:types types :tags tags}
-                                tenant-id (assoc :tenant-id tenant-id))))))
-
-(defn get-source
-  "Get source entry by ID."
-  [ctx source-id]
-  (-> (read-events ctx #{:evolutionary/source-registered})
-      logic/build-read-models
-      :source-registry
-      (logic/get-source source-id)))
-
-(defn get-all-sources
-  "Get all registered sources.
-
-   Args:
-     ctx - Context with :event-store
-     opts:
-       :source-type - Filter by type (optional)
-
-   Returns: Vector of source entries"
-  [ctx & [opts]]
-  (let [registry (-> (read-events ctx #{:evolutionary/source-registered})
-                     logic/build-read-models
-                     :source-registry)]
-    (vec (logic/all-sources registry
-                                     :source-type (:source-type opts)))))
-
-(defn evolutionary-get-concepts
-  "Get concepts extracted for an ontology.
-
-   Args:
-     ctx - Context with :event-store
-     ontology-id - UUID of the ontology
-
-   Returns: Vector of concept maps"
-  [ctx ontology-id]
-  (->> (read-events ctx #{:evolutionary/concepts-extracted}
-                    #{[:ontology ontology-id]})
-       (mapcat (comp :concepts logic/body))
-       vec))
-
-(defn get-concepts-by-source
-  "Get concepts extracted from a specific source."
-  [ctx source-id]
-  (->> (read-events ctx #{:evolutionary/concepts-extracted}
-                    #{[:source source-id]})
-       (mapcat (comp :concepts logic/body))
-       vec))
-
-(defn get-concepts-by-type
-  "Get concepts of a specific entity type."
-  [ctx entity-type]
-  (->> (read-events ctx #{:evolutionary/concepts-extracted})
-       (mapcat (comp :concepts logic/body))
-       (filterv #(= entity-type (:entity-type %)))))
-
-(defn get-canonical-uri
-  "Get canonical URI for a given URI."
-  [ctx uri]
-  (get (reduce logic/canonical-uri-map-projection {}
-               (read-events ctx #{:evolutionary/entities-resolved
-                                  :evolutionary/canonical-uri-assigned}))
-       uri))
-
-(defn get-all-canonical-mappings
-  "Get all canonical URI mappings."
-  [ctx]
-  (reduce logic/canonical-uri-map-projection {}
-          (read-events ctx #{:evolutionary/entities-resolved
-                             :evolutionary/canonical-uri-assigned})))
-
-(defn get-evolution-state
-  "Get current evolution state for an ontology."
-  [ctx ontology-id]
-  (some-> (read-events ctx #{:evolutionary/graph-merged}
-                       #{[:ontology ontology-id]})
-          last logic/body))
-
-(defn get-build-history
-  "Get build history for an ontology.
-
-   Args:
-     ctx - Context with :event-store
-     ontology-id - UUID of the ontology
-     opts:
-       :limit - Max results (default: 10)
-
-   Returns: Vector of build completion records"
-  [ctx ontology-id & [opts]]
-  (let [limit (or (:limit opts) 10)]
-    (->> (read-events ctx #{:evolutionary/build-completed}
-                      #{[:ontology ontology-id]})
-         (take-last limit)
-         (mapv logic/body))))
-
-(defn get-statistics
-  "Get comprehensive statistics about the evolutionary ontology."
-  [ctx ontology-id]
-  (let [history (get-build-history ctx ontology-id)
-        concepts (evolutionary-get-concepts ctx ontology-id)]
-    {:ontology-id ontology-id
-     :build-count (count history)
-     :concept-count (count concepts)
-     :latest-build (last history)}))
+(defn get-statistics [ctx ontology-id]
+  (logic/map-query-result (logic/evolutionary-get-concepts ctx ontology-id)
+                (fn [concepts]
+                  (let [history (get-build-history ctx ontology-id)]
+                    {:ontology-id ontology-id :build-count (count history)
+                     :concept-count (count concepts) :latest-build (last history)}))))

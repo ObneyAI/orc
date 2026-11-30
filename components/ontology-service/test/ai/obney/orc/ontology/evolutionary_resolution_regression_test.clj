@@ -1,5 +1,7 @@
 (ns ai.obney.orc.ontology.evolutionary-resolution-regression-test
-  (:require [ai.obney.orc.ontology.core.logic :as logic]
+  (:require [ai.obney.ontology.core.graph-evolver :as graph-evolver]
+            [ai.obney.ontology.core.entity-resolver :as resolver]
+            [ai.obney.orc.ontology.core.logic :as logic]
             [clojure.test :refer [deftest is testing]]))
 
 (deftest aliases-and-existing-identities-participate-in-resolution
@@ -10,10 +12,13 @@
              :entity-type "Component" :source-id source-a}
           b {:uri "urn:b" :label "Sentinel work queue"
              :alt-labels ["Priority Queue"]
-             :entity-type "Queue" :source-id source-b}
-          batch (logic/resolve-within-batch [a b] {})]
+             :entity-type "Component" :source-id source-b}
+          batch (resolver/resolve-within-batch [a b] {})
+          different-types (resolver/resolve-within-batch [a (assoc b :entity-type "Queue")] {})]
       (is (= 1 (:exact-matches batch)))
-      (is (= #{"urn:a" "urn:b"} (set (keys (:canonical-map batch)))))))
+      (is (= #{"urn:a" "urn:b"} (set (keys (:canonical-map batch)))))
+      (is (zero? (:exact-matches different-types)))
+      (is (empty? (:canonical-map different-types)))))
 
   (testing "incremental matching retains the real existing URI and type"
     (let [existing {:uri "urn:existing" :label "Sentinel Queue"
@@ -22,7 +27,7 @@
           new {:uri "urn:new" :label "Sentinel work queue"
                :alt-labels ["Priority Queue"] :entity-type "Component"
                :source-id (random-uuid)}
-          result (logic/resolve-incremental
+          result (resolver/resolve-incremental
                   [new] [existing] #{"urn:existing"} {})]
       (is (= 1 (:exact-matches result)))
       (is (= "urn:existing" (get (:canonical-map result) "urn:new"))))))
@@ -32,10 +37,10 @@
                                           :label "Queue: priority"
                                           :entity-type "Component"}}
                  :relationships []}
-        first-snapshot (logic/generate-ttl-snapshot fixture {})
-        second-snapshot (logic/generate-ttl-snapshot fixture {})
-        owl-first (logic/generate-owl-ttl-snapshot fixture {})
-        owl-second (logic/generate-owl-ttl-snapshot fixture {})]
+        first-snapshot (graph-evolver/generate-ttl-snapshot fixture {})
+        second-snapshot (graph-evolver/generate-ttl-snapshot fixture {})
+        owl-first (graph-evolver/generate-owl-ttl-snapshot fixture {})
+        owl-second (graph-evolver/generate-owl-ttl-snapshot fixture {})]
     (is (= (:ttl-string first-snapshot) (:ttl-string second-snapshot)))
     (is (= (:ttl-string owl-first) (:ttl-string owl-second)))
     (is (:valid? (logic/validate-turtle (:ttl-string first-snapshot))))

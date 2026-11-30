@@ -3,8 +3,11 @@
 
    Issue 001: Verify ontology-id normalization produces valid UUID tags.
    Issue 004: Integration test for full Grain compliance."
-  (:require [ai.obney.orc.ontology.core.logic :as logic]
-            [clojure.test :refer [deftest testing is]]))
+  (:require [ai.obney.orc.ontology.core.commands :as commands]
+            [ai.obney.orc.ontology.core.logic :as logic]
+            [clojure.test :refer [deftest testing is]]
+            [ai.obney.grain.event-store-v3.interface :as es]
+            [ai.obney.ontology.interface :as ontology]))
 
 
 (def normalize-ontology-id #'logic/normalize-ontology-id)
@@ -34,21 +37,29 @@
       (is (= original-uuid result)
           "UUID should pass through unchanged"))))
 
-(deftest duplicate-content-is-deduplicated-within-one-registration-batch
-  (let [source {:type "text" :content "same immutable source"}
-        result (logic/register-sources
-                {:source-registry {} :content-hash-index {}}
-                [source source])]
-    (is (= 2 (count (:registered result))))
-    (is (= [false true] (mapv :already-registered? (:registered result)))
-        "the second input must observe the first registration immediately")
-    (is (= 1 (count (:events result)))
-        "duplicate content emits one registration event")))
-
-
-(deftest grain-schema-compliance-integration
-  (testing "documents expected Grain compliance behavior"
-    (println "NOTE: grain-schema-compliance-integration requires manual verification")
-    (println "      Unit tests verify: UUID normalization, label extraction")
-    (println "      See docs/issues/004-integration-test-grain-compliance.md")
-    (is true "Integration test documents expected behavior")))
+(deftest duplicate-content-is-deduplicated-within-one-build
+  (let [store (es/start {:conn {:type :in-memory} :event-pubsub nil :logger nil})
+        ctx {:event-store store :tenant-id (random-uuid)}
+        calls (atom 0)
+        source {:type "text" :content "same immutable source"}]
+    (try
+      (with-redefs [logic/extract-from-source
+                    (fn [_ source-id _ _ _]
+                      (swap! calls inc)
+                      {:concepts [{:uri "urn:a" :label "A" :definition "Definition"
+                                   :source-id source-id}] :relationships []})]
+        (let [result (commands/evolutionary-builder-build-from-sources ctx
+                       {:sources [source source]
+                        :config {:ontology-id "my-test-ontology"
+                                 :enable-colbert? false :enable-embeddings? false}})
+              oid (:ontology-id result)]
+          (is (uuid? oid))
+          (is (= oid (:ontology-id (commands/evolutionary-builder-build-from-sources ctx
+                                     {:sources [source] :config {:ontology-id "my-test-ontology"
+                                                               :enable-colbert? false :enable-embeddings? false}}))))
+          (is (not= (normalize-ontology-id "my-test-ontology") oid))
+          (is (= 1 @calls) "A second input sees the first committed contribution immediately")
+          (is (= 1 (count (ontology/get-sources ctx oid))))
+          (is (= 1 (:new-sources-processed result)))
+          (is (= 1 (count (ontology/get-contributions ctx oid))))))
+      (finally (es/stop store)))))

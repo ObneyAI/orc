@@ -104,6 +104,8 @@ version-1 cache could return state computed by a previous reducer. Keep the old
 cache available for rollback. Stop the old processors before starting the new
 ones and verify the rebuilt state through the public queries.
 
+The ontology package now persists graph contributions through the pinned standalone graph library. Pre-extraction graph events and source registries require a source rebuild or an explicit transformation into current contributions before the new graph queries can serve them. Preserve the source records during migration. [Ontology migration](docs/ONTOLOGY-EXTRACTION.md)
+
 Consumers that require `ai.obney.orc.orc-service.interface.read-models` should
 use `ai.obney.orc.orc-service.interface.projections`. The corresponding replacement
 for `ai.obney.orc.orc-service.interface.todo-processors` is

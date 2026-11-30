@@ -320,13 +320,12 @@
    the concept graph reflects the replayed events synchronously rather than
    racing the live pubsub-subscribed processors."
   [ctx]
-  (let [c2d1 #'ont-tp/on-tree-description-updated-project-concept
-        r05a #'ont-tp/on-behavioral-subtree-description-updated-project-concept]
-    (doseq [e (into [] (es/read (:event-store ctx)
-                                {:tenant-id (:tenant-id ctx)
-                                 :types #{:ontology/tree-description-updated}}))]
-      (c2d1 (assoc ctx :event e))
-      (r05a (assoc ctx :event e)))))
+  (doseq [event (into [] (es/read (:event-store ctx)
+                                  {:tenant-id (:tenant-id ctx)
+                                   :types #{:ontology/tree-description-updated}}))]
+    (let [context (assoc ctx :event event)]
+      (ontology-logic/on-tree-description-updated-project-concept context)
+      (ontology-logic/on-behavioral-subtree-description-updated-project-concept context))))
 
 (defn- emit-synthetic-padding!
   "Emit N synthetic placeholder node-instance descriptions so the

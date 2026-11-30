@@ -31,6 +31,7 @@
      OPENROUTER_API_KEY=... \\
      clojure -M:dev -m el1b-convergence-capture-proto"
   (:require [runner]
+            [ai.obney.ontology.core.graph :as graph]
             [ai.obney.orc.ontology.interface :as ont]
             [ai.obney.orc.ontology.core.todo-processors :as ont-tp]
             [ai.obney.orc.ontology.core.read-models :as rm]
@@ -139,7 +140,7 @@
         intent-batch (mapv (fn [[id s]] {:uri id :score s}) fit-by-id)
         semantic-batch (mapv (fn [[id s]] {:uri id :score s}) sem-by-id)
         batches (filterv seq [intent-batch semantic-batch])
-        fused (when (seq batches) (ontology-logic/graph-compute-rrf-scores batches))
+        fused (when (seq batches) (graph/compute-rrf-scores batches))
         [top-id rank-score] (first fused)
         fit (get fit-by-id top-id 0.0)
         sem (get sem-by-id top-id 0.0)]

@@ -970,8 +970,7 @@ functions. The lifecycle and every lookup are tenant-scoped through `ctx`.
 (ontology/get-concept-by-uri ctx memory-id "urn:contracts:governing-law")
 ```
 
-Keep a caller-generated `:command/id` with any outbound mutation and reuse it after a
-lost response; retrying the same ID does not append a duplicate. Duplicate URIs within
+Persist a caller-generated `:request-id` with each graph mutation. If a response is lost, retry the same payload and request ID to recover its original result. Duplicate URIs within
 one ontology are rejected, while the same URI in a different ontology remains legal.
 See [ONTOLOGY.md — Ontology Lifecycle](ONTOLOGY.md#ontology-lifecycle) for updates,
 relationships, provenance, validation, and recovery semantics.
@@ -1012,8 +1011,7 @@ C005,License Scope,Grants of rights including sub-licensing exclusions.,licensin
 ;;     :duration-ms        1240}
 ```
 
-Keep the `:ontology-id`. You pass it to embedding and ColBERT search calls to scope
-results to this graph (see BFS scoping note below for an important caveat).
+Keep the `:ontology-id` and pass it to subsequent searches and evolution calls to select the stored graph.
 
 To add sources later, call `evolutionary/evolve` with that ID. It also accepts an
 initially empty ontology returned by `ontology/create-ontology!`; manually created
@@ -1086,8 +1084,7 @@ that graph are tagged with that ID. Multiple separate graphs coexist:
      :config  {:base-uri "http://products.local/"}}))
 
 ;; (:ontology-id products-result) ≠ (:ontology-id build-result)
-;; Embedding search respects :ontology-id — pass it to scope results.
-;; BFS does NOT respect it on main (see Known issue below).
+;; Pass the ontology ID to restrict traversal and retrieval to that graph.
 ```
 
 ### Hybrid search — graph + embeddings via RRF
@@ -1096,43 +1093,25 @@ that graph are tagged with that ID. Multiple separate graphs coexist:
 Fusion (RRF). ColBERT is optional — control signals with `:signals`:
 
 ```clojure
-;; No ColBERT — graph + embedding signals only.
-;; (source-verified: retrieval.clj:860 — signals default is #{:graph :embedding :colbert};
-;;  passing #{:graph :embedding} disables ColBERT)
 (ontology/hybrid-search ctx
-  {:query-text "dispute resolution mechanisms in contracts"
-   :signals    #{:graph :embedding}
+  {:query-text  "dispute resolution mechanisms in contracts"
+   :ontology-id ontology-id
+   :signals     #{:graph :embedding}
    :limit      5})
 
 ;; With ColBERT (Layer 5 — pure JVM; the colbert component on the classpath).
 ;; colbert-index-id is obtained from (colbert/create-index! ctx ...) first.
 (ontology/hybrid-search ctx
   {:query-text       "dispute resolution mechanisms in contracts"
+   :ontology-id      ontology-id
    :colbert-index-id colbert-index-id
    :signals          #{:graph :embedding :colbert}
    :limit            5})
 ```
 
-**Source-verified**: `:signals` parameter documented at `retrieval.clj:860-861`.
-Default when omitted: `#{:graph :embedding :colbert}`.
+### Search one or more stored graphs
 
-### Known issue — BFS scoping on `main`
-
-> **The graph (`BFS`) signal crosses ontology boundaries on the current `main` branch.**
-> `expand-concept-neighborhood` (called internally when `:graph` is in `:signals`) walks
-> all concepts in the event store regardless of `:ontology-id`. If you have multiple
-> ontologies in the same event store, BFS results may include concepts from other graphs.
->
-> **Workaround today:** call `hybrid-search` with `:signals #{:embedding}` or
-> `:signals #{:graph :embedding}` AND pass `:ontology-id` — the embedding signal IS
-> correctly scoped. For purely ontology-scoped results without BFS, use
-> `semantic-search-concepts` directly.
->
-> **Fix landed in `feature/ontology-architecture`** — `expand-concept-neighborhood` now
-> accepts `:ontology-id`/`:ontology-ids` and scopes the BFS accordingly. Merges to `main`
-> when that branch lands.
->
-> **Source:** `COMPONENT-MAP.md § BFS scoping — fixed in feature branch, not yet on main`.
+Pass `:ontology-id` for one graph, or `:ontology-ids` for several. Hybrid search scopes graph traversal, embedding matches and ColBERT hits to that selection and returns the ontology and concept identities. This keeps equal URIs in different graphs distinct during fusion. [Searching a stored graph](ONTOLOGY.md#searching-a-stored-graph)
 
 ### What you just added
 

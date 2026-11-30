@@ -26,16 +26,6 @@
               [granularity target-id :refusals])
       []))
 
-;; --- Read models ---
-
-(rmp/defreadmodel :ontology ontologies
-  {:events logic/ontology-events, :version 1}
-  [state event] (logic/ontologies* state event))
-
-(rmp/defreadmodel :ontology concepts
-  {:events logic/read-models-concept-events, :version 1}
-  [state event] (logic/concepts* state event))
-
 (rmp/defreadmodel :ontology tree-profiles
   {:events logic/read-models-tree-profile-events, :version 1}
   [state event] (logic/tree-profiles* state event))
@@ -465,59 +455,6 @@
   {:events logic/read-models-node-learning-events, :version 1}
   [state event] (logic/node-experiences* state event))
 
-(defn get-concepts
-  "Get all concepts, optionally filtered by scope and/or ontology-id.
-
-   Options:
-     :scope       - Filter by concept scope
-     :broader-uri - Filter by concepts with this URI in their broader set
-     :ontology-id - Filter by single ontology-id
-     :ontology-ids - Filter by multiple ontology-ids (returns union)"
-  [ctx & [{:keys [scope broader-uri ontology-id ontology-ids]}]]
-  (let [normalize-id #(if (string? %)
-                        (java.util.UUID/nameUUIDFromBytes (.getBytes ^String % "UTF-8"))
-                        %)
-        all-concepts (map #(dissoc % :ai.obney.orc.ontology.core.read-models/projection-order)
-                          (vals (rmp/project ctx :ontology/concepts)))
-        ont-id-set (cond
-                     ontology-ids (set (map normalize-id ontology-ids))
-                     ontology-id #{(normalize-id ontology-id)}
-                     :else nil)]
-    (cond->> all-concepts
-      scope (filter #(= scope (:scope %)))
-      broader-uri (filter #(contains? (:broader %) broader-uri))
-      ont-id-set (filter #(contains? ont-id-set (:ontology-id %))))))
-
-(defn get-ontology [ctx ontology-id]
-  (get (rmp/project ctx :ontology/ontologies) ontology-id))
-
-(defn list-ontologies [ctx]
-  (->> (rmp/project ctx :ontology/ontologies)
-       vals
-       (sort-by (juxt :created-at :ontology-id))
-       vec))
-
-(defn ontology-exists? [ctx ontology-id]
-  (boolean (get-ontology ctx ontology-id)))
-
-(defn get-concept-by-uri
-  "Get a concept by ontology identity and URI. The legacy two-argument form
-   returns a value only when the URI is globally unambiguous."
-  ([ctx uri]
-   (let [matches (filter #(= uri (:uri %))
-                         (vals (rmp/project ctx :ontology/concepts)))]
-     (when (= 1 (count matches))
-       (dissoc (first matches) :ai.obney.orc.ontology.core.read-models/projection-order))))
-  ([ctx ontology-id uri]
-   (let [normalized-id (if (string? ontology-id)
-                         (java.util.UUID/nameUUIDFromBytes (.getBytes ^String ontology-id "UTF-8"))
-                         ontology-id)]
-     (some->> (vals (rmp/project ctx :ontology/concepts))
-              (filter #(and (= uri (:uri %))
-                            (= normalized-id (:ontology-id %))))
-              first
-              (#(dissoc % :ai.obney.orc.ontology.core.read-models/projection-order))))))
-
 (defn get-tree-profile
   "Get profile for a specific tree."
   [ctx tree-id]
@@ -556,25 +493,6 @@
          (filter (fn [p]
                    (some #(= failure-uri (:failure %)) (:weaknesses p)))))))
 
-(defn get-narrower-concepts
-  "Get all concepts that are narrower than the given URI."
-  [ctx uri]
-  (get-in (rmp/project ctx :ontology/concepts) [uri :narrower] #{}))
-
-(defn get-broader-concepts
-  "Get all concepts that are broader than the given URI."
-  [ctx uri]
-  (get-in (rmp/project ctx :ontology/concepts) [uri :broader] #{}))
-
-(defn concept-statistics
-  "Get statistics about the concept graph."
-  [ctx]
-  (let [concept-graph (rmp/project ctx :ontology/concepts)
-        by-scope (group-by :scope (vals concept-graph))]
-    {:total-concepts (count concept-graph)
-     :by-scope (into {} (map (fn [[k v]] [k (count v)]) by-scope))
-     :with-indicators (count (filter #(seq (:indicators %)) (vals concept-graph)))}))
-
 (defn tree-profile-statistics
   "Get statistics about tree profiles."
   [ctx]
@@ -597,10 +515,6 @@
                                                      (for [[_ {:keys [effective ineffective]}] patterns]
                                                        (+ (count effective) (count ineffective))))}]))}))
 
-(rmp/defreadmodel :ontology concept-embeddings
-  {:events #{:ontology/concept-embedded}, :version 1}
-  [state event] (logic/concept-embeddings* state event))
-
 (rmp/defreadmodel :ontology tree-profile-embeddings
   {:events #{:ontology/tree-profile-embedded}, :version 1}
   [state event] (logic/tree-profile-embeddings* state event))
@@ -608,29 +522,6 @@
 (rmp/defreadmodel :ontology embedding-config
   {:events #{:ontology/embedding-model-configured}, :version 1}
   [state event] (logic/embedding-config* state event))
-
-(defn get-concept-embedding
-  "Get embedding for a specific concept by URI."
-  [ctx uri]
-  (get (rmp/project ctx :ontology/concept-embeddings) uri))
-
-(defn get-all-concept-embeddings
-  "Get all concept embeddings, optionally filtered by scope and/or ontology-id.
-
-   Options:
-     :scope       - Filter by concept scope
-     :ontology-id - Filter by single ontology-id
-     :ontology-ids - Filter by multiple ontology-ids (returns union)"
-  [ctx & [{:keys [scope ontology-id ontology-ids]}]]
-  (let [all-embeddings (cond->> (rmp/project ctx :ontology/concept-embeddings)
-                         scope (into {} (filter #(= scope (:scope (val %))))))
-        ont-id-set (cond
-                     ontology-ids (set ontology-ids)
-                     ontology-id #{ontology-id}
-                     :else nil)]
-    (if ont-id-set
-      (into {} (filter #(contains? ont-id-set (:ontology-id (val %))) all-embeddings))
-      all-embeddings)))
 
 (defn get-tree-profile-embedding
   "Get embedding for a specific tree profile."
@@ -650,7 +541,7 @@
 (defn embedding-statistics
   "Get statistics about embeddings."
   [ctx]
-  (let [embeddings (rmp/project ctx :ontology/concept-embeddings)
+  (let [embeddings (logic/read-models-get-all-concept-embeddings ctx)
         profile-embs (rmp/project ctx :ontology/tree-profile-embeddings)
         configs (rmp/project ctx :ontology/embedding-config)]
     {:concept-embeddings-count (count embeddings)

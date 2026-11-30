@@ -17,7 +17,7 @@
    Stubbing idiom follows retrieval_batch_test (canned per-query embedding
    results); the throwing colbert layer is stubbed at the colbert INTERFACE var
    so the seam's own try/catch is what's under test."
-  (:require [ai.obney.orc.ontology.core.queries :as queries]
+  (:require [ai.obney.orc.ontology.core.queries]
             [ai.obney.orc.ontology.core.logic :as logic]
             [clojure.test :refer [deftest testing is]]
             [ai.obney.orc.colbert.interface :as colbert]))
@@ -88,10 +88,10 @@
 (deftest hybrid-search-degrades-to-two-signals-when-colbert-throws
   (testing "hybrid-search with a legacy-throwing colbert layer: fused results,
             no exception, :colbert absent from :batches-used, no :colbert-rank"
-    (with-redefs [queries/retrieval-semantic-search-concepts
+    (with-redefs [logic/retrieval-semantic-search-concepts
                   (fn [_ctx query-text & _] (get embedding-by-query query-text))
                   colbert/search-for-rrf (fn [_ _] (throw legacy-ex))]
-      (let [out (queries/hybrid-search {} {:query-text "q1"
+      (let [out (logic/hybrid-search {} {:query-text "q1"
                                              :colbert-index-id index-id
                                              :signals #{:embedding :colbert}})]
         (is (map? out) "no exception escaped")
@@ -100,10 +100,10 @@
         (is (every? #(nil? (:colbert-rank %)) (:results out)))
         (is (= [] (:colbert-results out)) "colbert-results empty, not poisoned"))))
   (testing "hybrid-search-batch: same degradation, aligned per query"
-    (with-redefs [queries/retrieval-semantic-search-concepts
+    (with-redefs [logic/retrieval-semantic-search-concepts
                   (fn [_ctx query-text & _] (get embedding-by-query query-text))
                   colbert/search-for-rrf-batch (fn [_ _] (throw legacy-ex))]
-      (let [out (queries/hybrid-search-batch {} {:query-texts ["q1" "q2"]
+      (let [out (logic/hybrid-search-batch {} {:query-texts ["q1" "q2"]
                                                    :colbert-index-id index-id
                                                    :signals #{:embedding :colbert}})]
         (is (= 2 (count out)) "one result-map per query, no exception")

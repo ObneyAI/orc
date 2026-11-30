@@ -13,10 +13,11 @@
    The aggregate cycle (#12) confirms post-seed-all! that the concepts
    graph has expanded from 7 → 18 tree-class concepts and that each
    flat parent has its new children's URIs in its :narrower set."
-  (:require [ai.obney.orc.ontology.core.todo-processors :as processors]
-            [ai.obney.orc.ontology.core.read-models :as read-models]
-            [ai.obney.orc.ontology.core.queries :as queries]
-            [ai.obney.orc.ontology.core.commands :as commands]
+  (:require [ai.obney.orc.ontology.core.logic :as logic]
+            [ai.obney.orc.ontology.core.todo-processors]
+            [ai.obney.orc.ontology.core.read-models]
+            [ai.obney.orc.ontology.core.queries]
+            [ai.obney.orc.ontology.core.commands]
             [clojure.test :refer [deftest testing is]]
             [malli.core :as m]
             [ai.obney.orc.ontology.interface :as ontology]
@@ -221,7 +222,7 @@
    Mirrors the pattern from tree-class-hierarchy-test — avoids the
    async tp/start race that produced non-deterministic projection."
   [ctx]
-  (let [handler #'processors/on-tree-description-updated-project-concept]
+  (let [handler #'logic/on-tree-description-updated-project-concept]
     (doseq [e (into [] (es/read (:event-store ctx)
                                 {:tenant-id (:tenant-id ctx)
                                  :types #{:ontology/tree-description-updated}}))]

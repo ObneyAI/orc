@@ -17,10 +17,9 @@
    - end-to-end: after seed-all! + R05a processor drive, the concept
      graph contains behavioral-subtree:<investigation-id> with the
      expected behavior:composes-into edges to the 3 abstract patterns"
-  (:require [ai.obney.orc.ontology.core.todo-processors :as processors]
-            [ai.obney.orc.ontology.core.read-models :as read-models]
-            [ai.obney.orc.ontology.core.queries :as queries]
-            [ai.obney.orc.ontology.core.commands :as commands]
+  (:require [ai.obney.orc.ontology.core.logic :as logic]
+            [ai.obney.orc.ontology.core.todo-processors]
+            [ai.obney.orc.ontology.core.read-models]
             [clojure.test :refer [deftest testing is]]
             [malli.core :as m]
             [ai.obney.orc.ontology.interface :as ontology]
@@ -174,7 +173,7 @@
 
 
 (defn- drive-behavioral-subtree-processor! [ctx]
-  (let [handler #'processors/on-behavioral-subtree-description-updated-project-concept]
+  (let [handler #'logic/on-behavioral-subtree-description-updated-project-concept]
     (doseq [e (into [] (es/read (:event-store ctx)
                                 {:tenant-id (:tenant-id ctx)
                                  :types #{:ontology/tree-description-updated}}))]
@@ -184,7 +183,7 @@
   (with-test-ctx [ctx]
     (seeds/seed-all! ctx)
     (drive-behavioral-subtree-processor! ctx)
-    (let [concepts (rmp/project ctx :ontology/concepts)
+    (let [concepts (logic/get-concept-map ctx)
           investigation-uri (str "behavioral-subtree:" seeds/investigation-behavior-id)
           ci (get-in concepts [investigation-uri :composes-into] #{})]
 

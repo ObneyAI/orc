@@ -24,11 +24,11 @@
    NOTE: R-Inject's principle render lives in the orc-service component and
    is therefore exercised out-of-band (see the CC-3 report), not here — an
    ontology test must not depend on orc-service."
-  (:require [ai.obney.orc.ontology.core.todo-processors :as processors]
-            [ai.obney.orc.ontology.core.read-models :as read-models]
+  (:require [ai.obney.orc.ontology.core.todo-processors]
+            [ai.obney.orc.ontology.core.read-models]
             [ai.obney.orc.ontology.core.queries :as queries]
             [ai.obney.orc.ontology.core.logic :as logic]
-            [ai.obney.orc.ontology.core.commands :as commands]
+            [ai.obney.orc.ontology.core.commands]
             [clojure.test :refer [deftest testing is use-fixtures]]
             [clojure.string :as str]
             [ai.obney.orc.ontology.interface :as ontology]
@@ -188,7 +188,7 @@
   (with-test-ctx [ctx]
     (let [target (seed-three-tier-target! ctx)
           body (ontology/get-description ctx :tree-class target)
-          harvested (queries/harvest-body body 42)]
+          harvested (logic/harvest-body body 42)]
       (is (= "[:llm {:top true}]" (:recommended-pattern harvested))
           "harvest sorts strengths by :confidence — derived confidence must make
            the best-supported claim win, or a harvested behavior ships the

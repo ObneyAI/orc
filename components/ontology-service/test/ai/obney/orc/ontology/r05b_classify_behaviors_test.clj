@@ -17,11 +17,11 @@
      onto the emitted task-classified event body
    - C-2c-2 wedge calls classify-behaviors after classify-task and
      forwards :behavioral-subtrees through the command path"
-  (:require [ai.obney.orc.ontology.core.todo-processors :as processors]
-            [ai.obney.orc.ontology.core.read-models :as read-models]
-            [ai.obney.orc.ontology.core.queries :as queries]
+  (:require [ai.obney.orc.ontology.core.todo-processors]
+            [ai.obney.orc.ontology.core.read-models]
+            [ai.obney.orc.ontology.core.queries]
             [ai.obney.orc.ontology.core.logic :as logic]
-            [ai.obney.orc.ontology.core.commands :as commands]
+            [ai.obney.orc.ontology.core.commands]
             [clojure.test :refer [deftest testing is]]
             [malli.core :as m]
             [ai.obney.orc.ontology.interface :as ontology]
@@ -134,7 +134,7 @@
 (deftest classify-behaviors-empty-returns-fresh-mint-marker
   (let [calls (atom [])]
     (with-redefs [ontology/search-descriptions (stub-search! calls [])]
-      (let [result (queries/classify-behaviors
+      (let [result (logic/classify-behaviors
                      {}
                      {:task-signature "x"
                       :threshold 0.7})]
@@ -154,7 +154,7 @@
 (deftest classify-behaviors-uses-shared-intent-constant
   (let [calls (atom [])]
     (with-redefs [ontology/search-descriptions (stub-search! calls [])]
-      (queries/classify-behaviors
+      (logic/classify-behaviors
         {}
         {:task-signature "x" :threshold 0.7}))
     (testing "search-descriptions called with :granularity :behavioral-subtree"
@@ -172,7 +172,7 @@
   (testing "When the caller supplies :model, classify-behaviors forwards it unchanged to search-descriptions"
     (let [calls (atom [])]
       (with-redefs [ontology/search-descriptions (stub-search! calls [])]
-        (queries/classify-behaviors
+        (logic/classify-behaviors
           {}
           {:task-signature "x" :threshold 0.7 :model "anthropic/claude-sonnet-4"}))
       (is (= "anthropic/claude-sonnet-4" (-> @calls first :model))
@@ -181,7 +181,7 @@
   (testing "When the caller omits :model, classify-behaviors forwards nil (no breaking change — search-descriptions/rerank! resolve their own default)"
     (let [calls (atom [])]
       (with-redefs [ontology/search-descriptions (stub-search! calls [])]
-        (queries/classify-behaviors
+        (logic/classify-behaviors
           {}
           {:task-signature "x" :threshold 0.7}))
       (is (nil? (-> @calls first :model))
@@ -214,7 +214,7 @@
                     (mk-candidate b4 0.40 "Below threshold — drop")]]
     (with-redefs [ontology/search-descriptions
                   (stub-search! (atom []) candidates)]
-      (let [result (queries/classify-behaviors
+      (let [result (logic/classify-behaviors
                      {}
                      {:task-signature "x"
                       :threshold 0.7})]
@@ -243,7 +243,7 @@
                       (mk-candidate (random-uuid) 0.78 "c")]]
       (with-redefs [ontology/search-descriptions
                     (stub-search! (atom []) candidates)]
-        (let [result (queries/classify-behaviors
+        (let [result (logic/classify-behaviors
                        {}
                        {:task-signature "x"
                         :threshold 0.7
@@ -259,7 +259,7 @@
                       (mk-candidate (random-uuid) nil nil :colbert-fallback)]]
       (with-redefs [ontology/search-descriptions
                     (stub-search! (atom []) candidates)]
-        (let [result (queries/classify-behaviors
+        (let [result (logic/classify-behaviors
                        {}
                        {:task-signature "x"
                         :threshold 0.7})]
@@ -270,7 +270,7 @@
     (let [candidates [(mk-candidate (random-uuid) 0.9 "ok" :reranker)]]
       (with-redefs [ontology/search-descriptions
                     (stub-search! (atom []) candidates)]
-        (let [result (queries/classify-behaviors
+        (let [result (logic/classify-behaviors
                        {}
                        {:task-signature "x"
                         :threshold 0.7})]
@@ -302,7 +302,7 @@
                    :consolidated-from-event-count 1
                    :scope :behavioral-subtree
                    :composes-into shell-ids}}))
-  (let [handler #'processors/on-behavioral-subtree-description-updated-project-concept]
+  (let [handler #'logic/on-behavioral-subtree-description-updated-project-concept]
     (doseq [e (into [] (es/read (:event-store ctx)
                                 {:tenant-id (:tenant-id ctx)
                                  :types #{:ontology/tree-description-updated}}))]
@@ -323,7 +323,7 @@
             calls (atom [])]
         (with-redefs [ontology/search-descriptions
                       (stub-search! calls candidates)]
-          (let [result (queries/classify-behaviors
+          (let [result (logic/classify-behaviors
                          ctx
                          {:task-signature "x"
                           :threshold 0.7
@@ -350,7 +350,7 @@
           calls (atom [])]
       (with-redefs [ontology/search-descriptions
                     (stub-search! calls candidates)]
-        (let [result (queries/classify-behaviors
+        (let [result (logic/classify-behaviors
                        ctx
                        {:task-signature "x"
                         :threshold 0.7

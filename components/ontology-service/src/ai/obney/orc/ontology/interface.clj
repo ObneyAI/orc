@@ -15,7 +15,9 @@
    - TTL/SKOS/OWL serialization for graph database export
    - Embedding generation and semantic search (Phase 4)
    - Hybrid search combining graph BFS + embeddings via RRF"
-  (:require [ai.obney.orc.integrations.interface :as integrations]
+  (:require [ai.obney.ontology.interface :as ontology-lib]
+            [ai.obney.ontology.core.graph :as graph]
+            [ai.obney.orc.integrations.interface :as integrations]
             [ai.obney.orc.ontology.core.commands :as commands]
             [ai.obney.orc.ontology.core.logic :as logic]
             [ai.obney.orc.ontology.core.queries :as queries]
@@ -71,32 +73,22 @@
   (logic/get-failure-concept-for-dimension dimension-name))
 
 (defn get-ontology [ctx ontology-id]
-  (read-models/get-ontology ctx ontology-id))
+  (ontology-lib/get-ontology ctx ontology-id))
 
 (defn list-ontologies
-  ([ctx] (read-models/list-ontologies ctx))
-  ([ctx _opts] (read-models/list-ontologies ctx)))
+  ([ctx] (ontology-lib/list-ontologies ctx))
+  ([ctx _opts] (ontology-lib/list-ontologies ctx)))
 
 (defn ontology-exists? [ctx ontology-id]
-  (read-models/ontology-exists? ctx ontology-id))
+  (ontology-lib/ontology-exists? ctx ontology-id))
 
-(defn create-ontology!
-  [ctx params]
-  (commands/create-ontology! ctx params))
+(def create-ontology! ontology-lib/create-ontology!)
 
-(defn create-concept!
-  [ctx ontology-id concept]
-  (commands/create-concept! ctx ontology-id concept))
+(def create-concept! ontology-lib/create-concept!)
 
-(defn update-concept!
-  ([ctx ontology-id concept-id changes]
-   (commands/update-concept! ctx ontology-id concept-id changes))
-  ([ctx ontology-id concept-id changes command-meta]
-   (commands/update-concept! ctx ontology-id concept-id changes command-meta)))
+(def update-concept! ontology-lib/update-concept!)
 
-(defn create-relationship!
-  [ctx relationship]
-  (commands/create-relationship! ctx relationship))
+(def create-relationship! ontology-lib/create-relationship!)
 
 (defn get-concepts
   "Get concepts from the event-sourced concept graph.
@@ -105,28 +97,28 @@
    - :broader-uri - Filter by parent concept"
   {:arglists '([ctx & [opts]])}
   [ctx & options]
-  (apply queries/interface-get-concepts ctx options))
+  (apply logic/interface-get-concepts ctx options))
 
 (defn get-concept-by-uri
   "Get a concept from the event-sourced graph. Prefer the scoped
    (ctx ontology-id uri) form; (ctx uri) returns nil when ambiguous."
-  ([ctx uri] (read-models/get-concept-by-uri ctx uri))
-  ([ctx ontology-id uri] (read-models/get-concept-by-uri ctx ontology-id uri)))
+  ([ctx uri] (logic/get-concept-by-uri ctx uri))
+  ([ctx ontology-id uri] (logic/get-concept-by-uri ctx ontology-id uri)))
 
 (defn get-narrower-concepts
   "Get all concepts narrower than (children of) the given URI."
   [ctx uri]
-  (read-models/get-narrower-concepts ctx uri))
+  (logic/get-narrower-concepts ctx uri))
 
 (defn get-broader-concepts
   "Get all concepts broader than (parents of) the given URI."
   [ctx uri]
-  (read-models/get-broader-concepts ctx uri))
+  (logic/get-broader-concepts ctx uri))
 
 (defn concept-statistics
   "Get statistics about the concept graph."
   [ctx]
-  (read-models/concept-statistics ctx))
+  (logic/concept-statistics ctx))
 
 (defn get-tree-profile
   "Get profile for a specific tree including strengths, weaknesses, and problem mappings."
@@ -520,7 +512,7 @@
    how a failure is handled; a lookup that cannot be resolved must defer,
    never silently read as \"no families\" (DomainCoverageIsJudgedNotInferred)."
   [ctx]
-  (queries/existing-domain-families ctx))
+  (logic/existing-domain-families ctx))
 
 (defn tree-class-representatives
   "Every tree class is indexed on BOTH tree axes with the same description, so
@@ -627,7 +619,7 @@
 
    See `ai.obney.orc.ontology.core.task-classifier/classify-behaviors`
    for the full docstring."
-  queries/classify-behaviors)
+  logic/classify-behaviors)
 
 (defn get-all-tree-profiles
   "Get all tree profiles."
@@ -819,7 +811,7 @@
    Returns:
      {:nodes #{uri...} :edges {uri [{:to uri :predicate pred :weight w}...]}}"
   [concepts]
-  (logic/concepts->graph concepts))
+  (graph/concepts->graph concepts))
 
 (defn quick-search
   "Quick graph search without full ORC workflow.
@@ -1009,12 +1001,7 @@
    Returns:
      Results with adjusted scores"
   [results temporal-entities reference-year]
-  (logic/apply-temporal-scoring results temporal-entities reference-year))
-
-(defn build-concepts
-  "Build concept graph from events."
-  [initial-state events]
-  (logic/concepts initial-state events))
+  (graph/apply-temporal-scoring results temporal-entities reference-year))
 
 (defn build-tree-profiles
   "Build tree profiles from events."
@@ -1141,15 +1128,15 @@
   (logic/close-all-embedding-models!))
 
 (defn get-concept-embedding
-  "Get embedding for a specific concept by URI."
-  [ctx uri]
-  (read-models/get-concept-embedding ctx uri))
+  "Read a stored vector by URI. Supply the ontology ID when URIs overlap."
+  ([ctx uri] (logic/get-concept-embedding ctx uri))
+  ([ctx ontology-id uri] (logic/get-concept-embedding ctx ontology-id uri)))
 
 (defn get-all-concept-embeddings
   "Get all concept embeddings, optionally filtered by scope."
   {:arglists '([ctx & [opts]])}
   [ctx & options]
-  (apply queries/get-all-concept-embeddings ctx options))
+  (apply logic/queries-get-all-concept-embeddings ctx options))
 
 (defn get-tree-profile-embedding
   "Get embedding for a specific tree profile."
@@ -1172,29 +1159,12 @@
   (read-models/embedding-statistics ctx))
 
 (defn semantic-search-concepts
-  "Search concepts using embedding similarity.
-
-   Generates an embedding for the query text and finds similar concepts
-   based on cosine similarity with stored concept embeddings.
-
-   Args:
-     event-store: Grain event store (required)
-     query-text: Natural language search query
-     opts:
-       :scope - Filter to specific ontology scope (:failure, :success, :problem)
-       :limit - Maximum results (default 10)
-       :min-similarity - Minimum cosine similarity threshold (default 0.5)
-       :model-id - Embedding model to use (default: all-MiniLM-L6-v2)
-
-   Returns:
-     Vector of {:uri :similarity :label :description} sorted by similarity
-
-   Requires concept embeddings to be generated first via ontology/embed-concepts-batch."
-  {:arglists '([event-store query-text & {:keys [scope limit min-similarity model-id]
-                              :or {limit 10 min-similarity 0.5}
-                              :as opts}])}
-  [event-store query-text & options]
-  (apply queries/interface-semantic-search-concepts event-store query-text options))
+  "Compare a query embedding to stored concept vectors from the same model.
+   Select graphs with :ontology-id or :ontology-ids and restrict concepts with
+   :scope. Accepts :model-id, :min-similarity and :limit. Results include each
+   concept's ontology ID, URI, label, description and similarity."
+  [ctx query-text & opts]
+  (apply logic/interface-semantic-search-concepts ctx query-text opts))
 
 (defn semantic-search-tree-profiles
   "Search tree profiles using embedding similarity.
@@ -1246,7 +1216,7 @@
       :embedding-results [...]
       :method \"rrf\"}"
   [event-store opts]
-  (queries/hybrid-search event-store opts))
+  (logic/hybrid-search event-store opts))
 
 (defn hybrid-search-batch
   "Batched hybrid-search over MANY query-texts. The ColBERT signal runs in ONE
@@ -1265,7 +1235,7 @@
        :query-texts - Vector of natural-language queries (instead of :query-text)
        :seed-uris   - shared graph seeds applied to every query (usually nil)"
   [event-store opts]
-  (queries/hybrid-search-batch event-store opts))
+  (logic/hybrid-search-batch event-store opts))
 
 (defn hybrid-search-failures
   "Search failure concepts using hybrid graph + embedding search.
@@ -1284,7 +1254,7 @@
   {:arglists '([event-store query-text & {:keys [seed-failure-uri limit]
                               :or {limit 5}}])}
   [event-store query-text & options]
-  (apply queries/interface-hybrid-search-failures event-store query-text options))
+  (apply logic/interface-hybrid-search-failures event-store query-text options))
 
 (defn hybrid-search-patterns
   "Search success patterns using hybrid graph + embedding search.
@@ -1303,7 +1273,7 @@
   {:arglists '([event-store query-text & {:keys [seed-pattern-uri limit]
                               :or {limit 5}}])}
   [event-store query-text & options]
-  (apply queries/interface-hybrid-search-patterns event-store query-text options))
+  (apply logic/interface-hybrid-search-patterns event-store query-text options))
 
 (defn build-ontology-context-with-embeddings
   "Build comprehensive ontology context using hybrid search.
@@ -1437,7 +1407,7 @@
   (apply logic/analyze-and-embed ctx schema data options))
 
 (defn preload-ontology-cache!
-  "Preload ontology read models into L1 cache for fast first queries.
+  "Read the standalone graph and preload cached ORC read models.
 
    Call this at application startup to avoid cold-start latency.
    Grain's rmp/project provides L1/L2 caching, but the first call

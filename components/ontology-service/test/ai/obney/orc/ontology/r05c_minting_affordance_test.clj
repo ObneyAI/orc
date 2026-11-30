@@ -14,10 +14,9 @@
    - Minted concept appears in :ontology/concepts after R05a processor runs
    - Skos:broader link projected when :parent-behavior provided
    - Hand-authored mint path with :provenance :human-authored works"
-  (:require [ai.obney.orc.ontology.core.todo-processors :as processors]
-            [ai.obney.orc.ontology.core.read-models :as read-models]
-            [ai.obney.orc.ontology.core.queries :as queries]
-            [ai.obney.orc.ontology.core.commands :as commands]
+  (:require [ai.obney.orc.ontology.core.logic :as logic]
+            [ai.obney.orc.ontology.core.todo-processors]
+            [ai.obney.orc.ontology.core.read-models]
             [clojure.test :refer [deftest testing is]]
             [malli.core :as m]
             [ai.obney.orc.ontology.interface :as ontology]
@@ -257,7 +256,7 @@
 
 
 (defn- drive-r05a-processor! [ctx]
-  (let [handler #'processors/on-behavioral-subtree-description-updated-project-concept]
+  (let [handler #'logic/on-behavioral-subtree-description-updated-project-concept]
     (doseq [e (into [] (es/read (:event-store ctx)
                                 {:tenant-id (:tenant-id ctx)
                                  :types #{:ontology/tree-description-updated}}))]
@@ -292,7 +291,7 @@
 
       (drive-r05a-processor! ctx)
 
-      (let [concepts (rmp/project ctx :ontology/concepts)
+      (let [concepts (logic/get-concept-map ctx)
             child-events (filter #(= "child-behavior" (:name %))
                                  (into [] (es/read (:event-store ctx)
                                                    {:tenant-id (:tenant-id ctx)

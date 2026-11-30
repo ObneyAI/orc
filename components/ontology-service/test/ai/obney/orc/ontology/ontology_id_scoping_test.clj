@@ -1,397 +1,131 @@
 (ns ai.obney.orc.ontology.ontology-id-scoping-test
-  "TDD tests for ontology-id scoping.
+  "Ontology scoping through the standalone public graph boundary."
+  (:require [ai.obney.orc.ontology.core.logic :as logic]
+            [ai.obney.orc.ontology.core.read-models]
+            [clojure.test :refer [deftest testing is]]
+            [ai.obney.ontology.interface :as graph]
+            [ai.obney.grain.query-processor.interface :as qp]
+            [ai.obney.grain.time.interface :as time]
+            [ai.obney.orc.ontology.interface :as orc]
+            [ai.obney.orc.ontology.graph-test-support :as g]))
 
-   Tests that multiple ontologies can coexist and be queried independently.
+(deftest concepts-preserve-qualified-identity
+  (g/with-context [ctx]
+    (let [a (g/ontology! ctx "A") b (g/ontology! ctx "B")]
+      (g/concept! ctx a "person:alice" "Alice")
+      (g/concept! ctx b "person:alice" "Different Alice")
+      (is (= "Alice" (:label (graph/get-concept-by-uri ctx a "person:alice"))))
+      (is (= "Different Alice" (:label (graph/get-concept-by-uri ctx b "person:alice"))))
+      (is (= a (:ontology-id (graph/get-concept-by-uri ctx a "person:alice"))))
+      (is (= b (:ontology-id (graph/get-concept-by-uri ctx b "person:alice"))))
+      (is (= 2 (count (graph/get-concepts ctx)))))))
 
-   Tests the projection and filtering logic directly (not via event store)
-   following the same pattern as other unit tests in core_test.clj."
-  (:require [ai.obney.orc.ontology.core.read-models :as read-models]
-            [ai.obney.orc.ontology.core.logic :as logic]
-            [clojure.test :refer [deftest testing is]]))
+(deftest ontology-filters-and-scope-compose
+  (g/with-context [ctx]
+    (let [a (g/ontology! ctx "A") b (g/ontology! ctx "B") c (g/ontology! ctx "C")]
+      (g/concept! ctx a "person:alice" "Alice" {:scope :person})
+      (g/concept! ctx a "failure:timeout" "Timeout" {:scope :failure})
+      (g/concept! ctx b "failure:crash" "Crash" {:scope :failure})
+      (g/concept! ctx c "product:widget" "Widget" {:scope :product})
+      (is (= #{"Alice" "Timeout"} (set (map :label (logic/get-concepts ctx {:ontology-id a})))))
+      (is (= #{"Crash"} (set (map :label (logic/get-concepts ctx {:ontology-id b})))))
+      (is (= #{"Alice" "Timeout" "Crash"}
+             (set (map :label (logic/get-concepts ctx {:ontology-ids [a b]})))))
+      (is (= ["Timeout"] (mapv :label (logic/get-concepts ctx {:ontology-id a :scope :failure}))))
+      (is (= 4 (count (logic/get-concepts ctx)))))))
 
-;; =============================================================================
-;; Test Data
-;; =============================================================================
+(deftest concept-embedding-identity-and-filtering
+  (g/with-context [ctx]
+    (let [a (g/ontology! ctx "A") b (g/ontology! ctx "B") c (g/ontology! ctx "C")
+          fields {:embedding [0.1 0.2 0.3] :embedding-model "fixture-model"}]
+      (g/concept! ctx a "person:alice" "Alice" fields)
+      (g/concept! ctx a "person:bob" "Bob" fields)
+      (g/concept! ctx b "org:acme" "Acme" fields)
+      (g/concept! ctx c "product:widget" "Widget" fields)
+      (is (= [0.1 0.2 0.3] (:embedding (graph/get-concept-by-uri ctx a "person:alice"))))
+      (is (= a (:ontology-id (graph/get-concept-by-uri ctx a "person:alice"))))
+      (is (= 2 (count (logic/read-models-get-all-concept-embeddings ctx {:ontology-id a}))))
+      (is (= 1 (count (logic/read-models-get-all-concept-embeddings ctx {:ontology-id b}))))
+      (is (= 3 (count (logic/read-models-get-all-concept-embeddings ctx {:ontology-ids [a b]}))))
+      (is (= 4 (count (logic/read-models-get-all-concept-embeddings ctx)))))))
 
-(def ontology-a-id #uuid "aaaa0000-0000-0000-0000-000000000001")
-(def ontology-b-id #uuid "bbbb0000-0000-0000-0000-000000000002")
-(def ontology-c-id #uuid "cccc0000-0000-0000-0000-000000000003")
+(deftest extracted-contribution-preserves-descriptions-types-and-aliases
+  (g/with-context [ctx]
+    (let [a (g/ontology! ctx "Extracted")]
+      (g/contribution! ctx a
+        [{:uri "person:tavidee" :label "Tavidee" :scope :Person
+          :description "A person in the organization"}
+         {:uri "org:bryc" :label "BRYC" :scope :Organization
+          :description "Blue Ridge Youth Collective" :alt-labels ["Blue Ridge Youth Collective"]}])
+      (is (= 2 (count (graph/get-concepts ctx {:ontology-id a}))))
+      (let [person (graph/get-concept-by-uri ctx a "person:tavidee")
+            org (graph/get-concept-by-uri ctx a "org:bryc")]
+        (is (= "Tavidee" (:label person)))
+        (is (= :Person (:scope person)))
+        (is (= "A person in the organization" (:description person)))
+        (is (= "BRYC" (:label org)))
+        (is (= :Organization (:scope org)))
+        (is (= ["Blue Ridge Youth Collective"] (:alt-labels org)))
+        (is (= a (:ontology-id person)))))))
 
-(defn make-concept-event
-  "Create a concept-created event for testing."
-  [{:keys [ontology-id uri label scope description]
-    :or {scope :custom description ""}}]
-  {:event/type :ontology/concept-created
-   :ontology-id ontology-id
-   :concept-id (random-uuid)
-   :uri uri
-   :label label
-   :description description
-   :scope scope
-   :broader []
-   :indicators []
-   :created-at "2026-06-01T00:00:00Z"})
+(deftest extracted-relationships-create-hierarchy-and-symmetric-views
+  (g/with-context [ctx]
+    (let [a (g/ontology! ctx "Relationships")]
+      (g/contribution! ctx a
+        [{:uri "failure:grounding" :label "Grounding" :description "Grounding"}
+         {:uri "failure:hallucination" :label "Hallucination" :description "Hallucination"}]
+        [{:subject "failure:hallucination" :predicate "skos:broader" :object "failure:grounding"}
+         {:subject "failure:hallucination" :predicate "skos:related" :object "failure:grounding"}])
+      (let [parent (graph/get-concept-by-uri ctx a "failure:grounding")
+            child (graph/get-concept-by-uri ctx a "failure:hallucination")]
+        (is (contains? (:broader child) "failure:grounding"))
+        (is (contains? (:narrower parent) "failure:hallucination"))
+        (is (contains? (:related child) "failure:grounding"))
+        (is (contains? (:related parent) "failure:hallucination"))))))
 
+(deftest manual-and-imported-concepts-coexist-across-ontologies
+  (g/with-context [ctx]
+    (let [a (g/ontology! ctx "Manual") b (g/ontology! ctx "Extracted")]
+      (g/concept! ctx a "failure:timeout" "Timeout" {:scope :failure})
+      (g/contribution! ctx b [{:uri "person:bob" :label "Bob" :scope :Person :description "Bob"}])
+      (is (= 2 (count (graph/get-concepts ctx))))
+      (is (= a (:ontology-id (graph/get-concept-by-uri ctx a "failure:timeout"))))
+      (is (= b (:ontology-id (graph/get-concept-by-uri ctx b "person:bob"))))
+      (is (= ["Bob"] (mapv :label (graph/get-concepts ctx {:ontology-id b})))))))
 
-(deftest concepts-projection-preserves-ontology-id
-  (testing "concept-created event stores ontology-id in projection"
-    (let [events [(make-concept-event
-                    {:ontology-id ontology-a-id
-                     :uri "person:tavidee"
-                     :label "Tavidee Hoskins"})]
-          state (logic/concepts {} events)
-          concept (get state "person:tavidee")]
-      (is (some? concept) "concept should exist in projection")
-      (is (= "Tavidee Hoskins" (:label concept)) "should have correct label")
-      (is (= ontology-a-id (:ontology-id concept)) "should preserve ontology-id"))))
-
-
-(deftest multiple-ontologies-coexist
-  (testing "concepts from different ontologies coexist in same projection"
-    (let [events [(make-concept-event
-                    {:ontology-id ontology-a-id
-                     :uri "person:tavidee"
-                     :label "Tavidee Hoskins"})
-                  (make-concept-event
-                    {:ontology-id ontology-a-id
-                     :uri "person:justin"
-                     :label "Justin"})
-                  (make-concept-event
-                    {:ontology-id ontology-b-id
-                     :uri "failure:hallucination"
-                     :label "Hallucination"
-                     :scope :failure})]
-          state (logic/concepts {} events)]
-      (is (= 3 (count state)) "should have 3 concepts total")
-      (is (= ontology-a-id (:ontology-id (get state "person:tavidee"))))
-      (is (= ontology-a-id (:ontology-id (get state "person:justin"))))
-      (is (= ontology-b-id (:ontology-id (get state "failure:hallucination")))))))
-
-
-(defn filter-by-ontology-id
-  "Filter concepts by ontology-id or ontology-ids.
-   This mirrors what get-concepts does internally."
-  [concepts {:keys [ontology-id ontology-ids scope]}]
-  (let [ont-id-set (cond
-                     ontology-ids (set ontology-ids)
-                     ontology-id #{ontology-id}
-                     :else nil)]
-    (cond->> (vals concepts)
-      scope (filter #(= scope (:scope %)))
-      ont-id-set (filter #(contains? ont-id-set (:ontology-id %))))))
-
-(deftest filter-by-single-ontology-id
-  (testing "filter concepts by single ontology-id"
-    (let [events [(make-concept-event
-                    {:ontology-id ontology-a-id
-                     :uri "person:tavidee"
-                     :label "Tavidee Hoskins"})
-                  (make-concept-event
-                    {:ontology-id ontology-a-id
-                     :uri "person:justin"
-                     :label "Justin"})
-                  (make-concept-event
-                    {:ontology-id ontology-b-id
-                     :uri "failure:hallucination"
-                     :label "Hallucination"})]
-          state (logic/concepts {} events)
-          ontology-a-concepts (filter-by-ontology-id state {:ontology-id ontology-a-id})
-          ontology-b-concepts (filter-by-ontology-id state {:ontology-id ontology-b-id})
-          all-concepts (filter-by-ontology-id state {})]
-
-      (is (= 2 (count ontology-a-concepts))
-          "ontology A should have 2 concepts")
-      (is (= 1 (count ontology-b-concepts))
-          "ontology B should have 1 concept")
-      (is (= 3 (count all-concepts))
-          "without filter, should return all 3 concepts")
-
-      (is (= #{"Tavidee Hoskins" "Justin"}
-             (set (map :label ontology-a-concepts)))
-          "ontology A should have Tavidee and Justin")
-      (is (= #{"Hallucination"}
-             (set (map :label ontology-b-concepts)))
-          "ontology B should have Hallucination"))))
-
-
-(deftest filter-by-multiple-ontology-ids
-  (testing "filter concepts by multiple ontology-ids returns union"
-    (let [events [(make-concept-event
-                    {:ontology-id ontology-a-id
-                     :uri "person:alice"
-                     :label "Alice"})
-                  (make-concept-event
-                    {:ontology-id ontology-b-id
-                     :uri "org:acme"
-                     :label "Acme Corp"})
-                  (make-concept-event
-                    {:ontology-id ontology-c-id
-                     :uri "product:widget"
-                     :label "Widget"})]
-          state (logic/concepts {} events)
-          ab-concepts (filter-by-ontology-id state {:ontology-ids [ontology-a-id ontology-b-id]})]
-
-      (is (= 2 (count ab-concepts))
-          "should return concepts from ontology A and B only")
-      (is (= #{"Alice" "Acme Corp"}
-             (set (map :label ab-concepts)))
-          "should have Alice and Acme Corp, not Widget"))))
-
-
-(deftest no-filter-returns-all-backward-compat
-  (testing "no ontology-id filter returns all concepts (backward compatible)"
-    (let [events [(make-concept-event
-                    {:ontology-id ontology-a-id
-                     :uri "person:alice"
-                     :label "Alice"})
-                  (make-concept-event
-                    {:ontology-id ontology-b-id
-                     :uri "org:acme"
-                     :label "Acme Corp"})]
-          state (logic/concepts {} events)
-          all-concepts (filter-by-ontology-id state {})]
-      (is (= 2 (count all-concepts))
-          "without filter, should return all concepts"))))
-
-
-(deftest ontology-id-combined-with-scope-filter
-  (testing "ontology-id filter works with scope filter"
-    (let [events [(make-concept-event
-                    {:ontology-id ontology-a-id
-                     :uri "person:alice"
-                     :label "Alice"
-                     :scope :person})
-                  (make-concept-event
-                    {:ontology-id ontology-a-id
-                     :uri "failure:timeout"
-                     :label "Timeout"
-                     :scope :failure})
-                  (make-concept-event
-                    {:ontology-id ontology-b-id
-                     :uri "failure:crash"
-                     :label "Crash"
-                     :scope :failure})]
-          state (logic/concepts {} events)
-          a-failures (filter-by-ontology-id state {:ontology-id ontology-a-id :scope :failure})]
-
-      (is (= 1 (count a-failures))
-          "should return only failures from ontology A")
-      (is (= "Timeout" (:label (first a-failures)))
-          "should be the Timeout failure"))))
-
-
-(deftest concept-embeddings-preserve-ontology-id
-  (testing "concept embeddings read model preserves ontology-id"
-    (let [events [{:event/type :ontology/concept-embedded
-                   :ontology-id ontology-a-id
-                   :uri "person:alice"
-                   :concept-id #uuid "11111111-1111-1111-1111-111111111111"
-                   :embedding [0.1 0.2 0.3]
-                   :text-embedded "Alice"
-                   :field-source :label
-                   :model-id "text-embedding-3-small"
-                   :embedded-at "2026-06-01T00:00:00Z"}]
-          state (logic/concept-embeddings {} events)
-          embedding (get state "person:alice")]
-      (is (some? embedding))
-      (is (= ontology-a-id (:ontology-id embedding))
-          "ontology-id should be preserved in embeddings"))))
-
-
-(deftest get-concepts-filtering-logic
-  (testing "the get-concepts filtering logic handles ontology-id correctly"
-    (let [concepts {"person:alice" {:uri "person:alice"
-                                     :label "Alice"
-                                     :ontology-id ontology-a-id
-                                     :scope :person}
-                    "failure:timeout" {:uri "failure:timeout"
-                                        :label "Timeout"
-                                        :ontology-id ontology-a-id
-                                        :scope :failure}
-                    "failure:crash" {:uri "failure:crash"
-                                      :label "Crash"
-                                      :ontology-id ontology-b-id
-                                      :scope :failure}}
-          a-only (filter-by-ontology-id concepts {:ontology-id ontology-a-id})
-          ab-only (filter-by-ontology-id concepts {:ontology-ids [ontology-a-id ontology-b-id]})
-          a-failures (filter-by-ontology-id concepts {:ontology-id ontology-a-id :scope :failure})]
-
-      (is (= 2 (count a-only)) "ontology A has 2 concepts")
-      (is (= 3 (count ab-only)) "ontology A+B has 3 concepts")
-      (is (= 1 (count a-failures)) "ontology A failures = 1"))))
-
-
-(defn make-embedding-event
-  "Create a concept-embedded event for testing."
-  [{:keys [ontology-id uri label]}]
-  {:event/type :ontology/concept-embedded
-   :ontology-id ontology-id
-   :uri uri
-   :concept-id (random-uuid)
-   :embedding [0.1 0.2 0.3]
-   :text-embedded label
-   :field-source :label
-   :model-id "text-embedding-3-small"
-   :embedded-at "2026-06-01T00:00:00Z"})
-
-(deftest get-all-concept-embeddings-filters-by-ontology-id
-  (testing "get-all-concept-embeddings filters by single ontology-id"
-    (let [events [(make-embedding-event
-                    {:ontology-id ontology-a-id
-                     :uri "person:alice"
-                     :label "Alice"})
-                  (make-embedding-event
-                    {:ontology-id ontology-a-id
-                     :uri "person:bob"
-                     :label "Bob"})
-                  (make-embedding-event
-                    {:ontology-id ontology-b-id
-                     :uri "org:acme"
-                     :label "Acme Corp"})]
-          state (logic/concept-embeddings {} events)
-          filter-embeddings (fn [embs {:keys [ontology-id ontology-ids]}]
-                              (let [ont-id-set (cond
-                                                 ontology-ids (set ontology-ids)
-                                                 ontology-id #{ontology-id}
-                                                 :else nil)]
-                                (if ont-id-set
-                                  (into {} (filter #(contains? ont-id-set (:ontology-id (val %))) embs))
-                                  embs)))
-          a-embeddings (filter-embeddings state {:ontology-id ontology-a-id})
-          b-embeddings (filter-embeddings state {:ontology-id ontology-b-id})
-          all-embeddings (filter-embeddings state {})]
-
-      (is (= 2 (count a-embeddings)) "ontology A should have 2 embeddings")
-      (is (= 1 (count b-embeddings)) "ontology B should have 1 embedding")
-      (is (= 3 (count all-embeddings)) "no filter should return all 3"))))
-
-
-(deftest get-all-concept-embeddings-filters-by-multiple-ontology-ids
-  (testing "get-all-concept-embeddings filters by multiple ontology-ids"
-    (let [events [(make-embedding-event
-                    {:ontology-id ontology-a-id
-                     :uri "person:alice"
-                     :label "Alice"})
-                  (make-embedding-event
-                    {:ontology-id ontology-b-id
-                     :uri "org:acme"
-                     :label "Acme Corp"})
-                  (make-embedding-event
-                    {:ontology-id ontology-c-id
-                     :uri "product:widget"
-                     :label "Widget"})]
-          state (logic/concept-embeddings {} events)
-          filter-embeddings (fn [embs {:keys [ontology-id ontology-ids]}]
-                              (let [ont-id-set (cond
-                                                 ontology-ids (set ontology-ids)
-                                                 ontology-id #{ontology-id}
-                                                 :else nil)]
-                                (if ont-id-set
-                                  (into {} (filter #(contains? ont-id-set (:ontology-id (val %))) embs))
-                                  embs)))
-          ab-embeddings (filter-embeddings state {:ontology-ids [ontology-a-id ontology-b-id]})]
-
-      (is (= 2 (count ab-embeddings)) "ontology A+B should have 2 embeddings")
-      (is (= #{"person:alice" "org:acme"} (set (keys ab-embeddings)))
-          "should have alice and acme, not widget"))))
-
-
-
-(defn make-concepts-extracted-event
-  "Create an evolutionary/concepts-extracted event for testing."
-  [{:keys [ontology-id concepts]}]
-  {:event/type :evolutionary/concepts-extracted
-   :ontology-id ontology-id
-   :concepts concepts
-   :extracted-at "2026-06-03T00:00:00Z"})
-
-(defn make-relationships-extracted-event
-  "Create an evolutionary/relationships-extracted event for testing."
-  [{:keys [ontology-id relationships]}]
-  {:event/type :evolutionary/relationships-extracted
-   :ontology-id ontology-id
-   :relationships relationships
-   :extracted-at "2026-06-03T00:00:00Z"})
-
-(deftest evolutionary-concepts-extracted-reduces-correctly
-  (testing "concepts from extraction event appear in read model"
-    (let [events [(make-concepts-extracted-event
-                    {:ontology-id ontology-a-id
-                     :concepts [{:uri "person:tavidee"
-                                 :label "Tavidee"
-                                 :entity-type "Person"
-                                 :definition "A person in the organization"}
-                                {:uri "org:bryc"
-                                 :label "BRYC"
-                                 :entity-type "Organization"
-                                 :alt-labels ["Blue Ridge Youth Collective"]}]})]
-          state (logic/concepts {} events)]
-      (is (= 2 (count state)) "should have 2 concepts")
-      (is (= "Tavidee" (:label (get state "person:tavidee"))))
-      (is (= :Person (:scope (get state "person:tavidee"))))
-      (is (= "BRYC" (:label (get state "org:bryc"))))
-      (is (= :Organization (:scope (get state "org:bryc"))))
-      (is (= ["Blue Ridge Youth Collective"] (:alt-labels (get state "org:bryc")))))))
-
-(deftest evolutionary-concepts-preserve-ontology-id
-  (testing "evolutionary concepts preserve ontology-id for filtering"
-    (let [events [(make-concepts-extracted-event
-                    {:ontology-id ontology-a-id
-                     :concepts [{:uri "person:alice" :label "Alice" :entity-type "Person"}]})
-                  (make-concepts-extracted-event
-                    {:ontology-id ontology-b-id
-                     :concepts [{:uri "org:acme" :label "Acme Corp" :entity-type "Organization"}]})]
-          state (logic/concepts {} events)]
-      (is (= ontology-a-id (:ontology-id (get state "person:alice"))))
-      (is (= ontology-b-id (:ontology-id (get state "org:acme")))))))
-
-(deftest evolutionary-relationships-build-graph
-  (testing "relationships create broader/narrower/related edges"
-    (let [concept-event (make-concepts-extracted-event
-                          {:ontology-id ontology-a-id
-                           :concepts [{:uri "failure:grounding" :label "Grounding" :entity-type "FailureType"}
-                                      {:uri "failure:hallucination" :label "Hallucination" :entity-type "FailureType"}]})
-          rel-event (make-relationships-extracted-event
-                      {:ontology-id ontology-a-id
-                       :relationships [{:subject "failure:hallucination"
-                                        :predicate "skos:broader"
-                                        :object "failure:grounding"}]})
-          state (logic/concepts {} [concept-event rel-event])]
-      (is (contains? (:broader (get state "failure:hallucination")) "failure:grounding")
-          "hallucination should have grounding as broader")
-      (is (contains? (:narrower (get state "failure:grounding")) "failure:hallucination")
-          "grounding should have hallucination as narrower"))))
-
-(deftest evolutionary-related-relationships
-  (testing "skos:related creates bidirectional edges"
-    (let [concept-event (make-concepts-extracted-event
-                          {:ontology-id ontology-a-id
-                           :concepts [{:uri "concept:a" :label "Concept A" :entity-type "Concept"}
-                                      {:uri "concept:b" :label "Concept B" :entity-type "Concept"}]})
-          rel-event (make-relationships-extracted-event
-                      {:ontology-id ontology-a-id
-                       :relationships [{:subject "concept:a"
-                                        :predicate "skos:related"
-                                        :object "concept:b"}]})
-          state (logic/concepts {} [concept-event rel-event])]
-      (is (contains? (:related (get state "concept:a")) "concept:b"))
-      (is (contains? (:related (get state "concept:b")) "concept:a")))))
-
-(deftest mixed-domain-and-evolutionary-events
-  (testing "domain and evolutionary events coexist in same projection"
-    (let [domain-event (make-concept-event
-                         {:ontology-id ontology-a-id
-                          :uri "failure:timeout"
-                          :label "Timeout"
-                          :scope :failure})
-          evolutionary-event (make-concepts-extracted-event
-                               {:ontology-id ontology-b-id
-                                :concepts [{:uri "person:bob"
-                                            :label "Bob"
-                                            :entity-type "Person"}]})
-          state (logic/concepts {} [domain-event evolutionary-event])]
-      (is (= 2 (count state)) "should have 2 concepts total")
-      (is (some? (get state "failure:timeout")) "domain concept should exist")
-      (is (some? (get state "person:bob")) "evolutionary concept should exist")
-      (is (= ontology-a-id (:ontology-id (get state "failure:timeout"))))
-      (is (= ontology-b-id (:ontology-id (get state "person:bob")))))))
+(deftest public-queries-and-hybrid-search-preserve-graph-identity
+  (g/with-context [ctx]
+    (let [a (g/ontology! ctx "A") b (g/ontology! ctx "B")
+          query (fn [op params]
+                  (qp/process-query (assoc ctx :query (assoc params :query/name op
+                                      :query/id (random-uuid) :query/timestamp (time/now)))))
+          vectors {:embedding [1.0 0.0] :embedding-model logic/default-model-id}
+          opts {:ontology-id a :query-text "shared" :seed-uris ["urn:parent"]
+                :signals #{:graph :embedding :colbert} :colbert-index-id (random-uuid)}
+          index-hits [{:uri "urn:shared" :score 0.9} {:uri "urn:foreign" :score 0.8}]]
+      (g/concept! ctx a "urn:parent" "Parent")
+      (g/concept! ctx a "urn:shared" "Alpha" (assoc vectors :broader ["urn:parent"]))
+      (g/concept! ctx b "urn:shared" "Beta" vectors)
+      (g/concept! ctx b "urn:foreign" "Foreign" (assoc vectors :embedding-model "different"))
+      (let [rows (:query/result (query :ontology/get-concepts {:ontology-id a :include-narrower? true}))]
+        (is (= #{"Alpha" "Parent"} (set (map :label rows))))
+        (is (= #{"urn:shared"} (:narrower-concepts (first (filter #(= "Parent" (:label %)) rows))))))
+      (is (= :cognitect.anomalies/not-found
+             (:cognitect.anomalies/category (query :ontology/get-concept {:ontology-id b :uri "failure:Hallucination"}))))
+      (doseq [oid [a b]]
+        (g/concept! ctx oid "failure:Hallucination" "Stored definition"))
+      (is (= :cognitect.anomalies/not-found
+             (:cognitect.anomalies/category (query :ontology/get-concept {:uri "failure:Hallucination"}))))
+      (is (= a (:ontology-id (orc/get-concept-embedding ctx a "urn:shared"))))
+      (with-redefs [logic/embedding-embed-text (constantly [1.0 0.0])
+                    logic/colbert-search-concepts (constantly index-hits)
+                    logic/colbert-search-concepts-batch (constantly [index-hits])]
+        (is (= ["Alpha"] (mapv :label (orc/semantic-search-concepts ctx "shared" :ontology-id a))))
+        (let [result (orc/hybrid-search ctx opts)
+              shared (first (filter #(= "urn:shared" (:uri %)) (:results result)))]
+          (is (= #{"Alpha" "Parent"} (set (map :label (:results result)))))
+          (is (= a (:ontology-id shared)))
+          (is (every? pos-int? ((juxt :graph-rank :embedding-rank :colbert-rank) shared)))
+          (is (= result (first (orc/hybrid-search-batch ctx (assoc opts :query-texts ["shared"]))))))
+        (let [result (orc/hybrid-search ctx {:ontology-ids [a b] :query-text "shared" :signals #{:embedding}})]
+          (is (= #{[a "Alpha"] [b "Beta"]} (set (map (juxt :ontology-id :label) (:results result))))))))))

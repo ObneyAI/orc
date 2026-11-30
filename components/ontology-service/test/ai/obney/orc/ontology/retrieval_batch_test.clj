@@ -9,7 +9,7 @@
    single-query hybrid-search. The two in-JVM collaborators (embedding concept
    search + the batched ColBERT search) are stubbed with canned per-query results
    so a mis-alignment would surface as a mismatch."
-  (:require [ai.obney.orc.ontology.core.queries :as queries]
+  (:require [ai.obney.orc.ontology.core.queries]
             [ai.obney.orc.ontology.core.logic :as logic]
             [clojure.test :refer [deftest testing is]]))
 
@@ -23,7 +23,7 @@
 
 (defn- with-stubbed-signals [f]
   (with-redefs [
-                queries/retrieval-semantic-search-concepts
+                logic/retrieval-semantic-search-concepts
                 (fn [_ctx query-text & _] (get embedding-by-query query-text))
                 logic/colbert-search-concepts
                 (fn [_ctx query-text & _] (get colbert-by-query query-text))
@@ -35,7 +35,7 @@
   (testing "hybrid-search-batch returns a vector aligned to :query-texts"
     (with-stubbed-signals
       (fn []
-        (let [out (queries/hybrid-search-batch
+        (let [out (logic/hybrid-search-batch
                    {} {:query-texts ["q1" "q2"]
                        :colbert-index-id #uuid "00000000-0000-0000-0000-0000000000aa"
                        :signals #{:embedding :colbert}})]
@@ -48,9 +48,9 @@
       (fn []
         (let [opts {:colbert-index-id #uuid "00000000-0000-0000-0000-0000000000aa"
                     :signals #{:embedding :colbert}}
-              single-q1 (queries/hybrid-search {} (assoc opts :query-text "q1"))
-              single-q2 (queries/hybrid-search {} (assoc opts :query-text "q2"))
-              batch (queries/hybrid-search-batch {} (assoc opts :query-texts ["q1" "q2"]))]
+              single-q1 (logic/hybrid-search {} (assoc opts :query-text "q1"))
+              single-q2 (logic/hybrid-search {} (assoc opts :query-text "q2"))
+              batch (logic/hybrid-search-batch {} (assoc opts :query-texts ["q1" "q2"]))]
           (is (= (:results single-q1) (:results (nth batch 0)))
               "q1 batched fusion == q1 single fusion")
           (is (= (:results single-q2) (:results (nth batch 1)))
@@ -61,12 +61,12 @@
 (deftest batch-embedding-only-skips-colbert-entirely
   (testing "with signals #{:embedding}, the batch never touches the ColBERT collaborator"
     (let [colbert-called? (atom false)]
-      (with-redefs [queries/retrieval-semantic-search-concepts
+      (with-redefs [logic/retrieval-semantic-search-concepts
                     (fn [_ctx query-text & _] (get embedding-by-query query-text))
                     logic/colbert-search-concepts-batch
                     (fn [& _] (reset! colbert-called? true) nil)]
-        (let [single (queries/hybrid-search {} {:query-text "q1" :signals #{:embedding}})
-              batch (queries/hybrid-search-batch {} {:query-texts ["q1"] :signals #{:embedding}})]
+        (let [single (logic/hybrid-search {} {:query-text "q1" :signals #{:embedding}})
+              batch (logic/hybrid-search-batch {} {:query-texts ["q1"] :signals #{:embedding}})]
           (is (false? @colbert-called?) "no ColBERT batch call when its signal is off")
           (is (= (:results single) (:results (first batch)))
               "embedding-only fusion is identical batched vs single"))))))

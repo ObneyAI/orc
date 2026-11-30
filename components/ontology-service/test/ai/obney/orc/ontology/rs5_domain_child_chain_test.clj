@@ -14,10 +14,10 @@
              :tree-fingerprint (gap A).
    Cycle 4 — RED: the harvested body carries no :domain-label (gap B)."
   (:require [ai.obney.orc.ontology.core.todo-processors :as processors]
-            [ai.obney.orc.ontology.core.read-models :as read-models]
+            [ai.obney.orc.ontology.core.read-models]
             [ai.obney.orc.ontology.core.queries :as queries]
             [ai.obney.orc.ontology.core.logic :as logic]
-            [ai.obney.orc.ontology.core.commands :as commands]
+            [ai.obney.orc.ontology.core.commands]
             [clojure.test :refer [deftest testing is]]
             [clojure.string :as str]
             [ai.obney.orc.ontology.interface :as ontology]
@@ -358,7 +358,7 @@
         (let [ev (last (into [] (es/read (:event-store ctx)
                                          {:tenant-id (:tenant-id ctx)
                                           :types #{:ontology/tree-description-updated}})))]
-          (processors/on-tree-description-updated-project-concept (assoc ctx :event ev)))
+          (logic/on-tree-description-updated-project-concept (assoc ctx :event ev)))
         (with-redefs [logic/reranker-rerank!
                       (fn [_ opts]
                         (reset! captured opts)

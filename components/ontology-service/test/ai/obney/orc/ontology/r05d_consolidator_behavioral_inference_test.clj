@@ -9,11 +9,10 @@
    - dispatch-observed-composes-into-edges! grows behavior:composes-into
      edges when inferred (behavior, shell) pairs aren't yet in the graph
    - idempotency: re-running edge growth doesn't duplicate"
-  (:require [ai.obney.orc.ontology.core.todo-processors :as processors]
-            [ai.obney.orc.ontology.core.read-models :as read-models]
-            [ai.obney.orc.ontology.core.queries :as queries]
-            [ai.obney.orc.ontology.core.commands :as commands]
-
+  (:require [ai.obney.orc.ontology.core.logic :as logic]
+            [ai.obney.orc.ontology.core.todo-processors :as processors]
+            [ai.obney.orc.ontology.core.read-models]
+            [ai.obney.orc.ontology.core.commands]
             [clojure.test :refer [deftest testing is]]
             [malli.core :as m]
             [ai.obney.orc.ontology.interface :as ontology]
@@ -220,7 +219,7 @@
             :command/timestamp (time/now)
             :target-id behavior-id
             :body (assoc (base-body) :scope :behavioral-subtree)}))
-  (let [handler #'processors/on-behavioral-subtree-description-updated-project-concept]
+  (let [handler #'logic/on-behavioral-subtree-description-updated-project-concept]
     (doseq [e (into [] (es/read (:event-store ctx)
                                 {:tenant-id (:tenant-id ctx)
                                  :types #{:ontology/tree-description-updated}}))]
@@ -230,31 +229,10 @@
   "Lazy-create a tree-class concept (the structural shell) directly so the
    composes-into edge has a target URI to point at."
   [ctx shell-id]
-  (let [ontology-id (java.util.UUID/nameUUIDFromBytes
-                     (.getBytes "tree-class-ontology" "UTF-8"))]
-    (cp/process-command
-      (assoc ctx :command
-             {:command/name :ontology/create-ontology
-              :command/id ontology-id
-              :command/timestamp (time/now)
-              :name "Tree class ontology"
-              :scope :tree-class
-              :base-uri "tree-class:"}))
-    (cp/process-command
-      (assoc ctx :command
-             {:command/name :ontology/create-concept
-              :command/id (random-uuid)
-              :command/timestamp (time/now)
-              :ontology-id ontology-id
-              :uri (str "tree-class:" shell-id)
-              :label (str shell-id)
-              :description (str "Tree-class concept for " shell-id)
-              :scope :tree-class
-              :broader []
-              :indicators []}))))
+  (logic/ensure-concept! ctx :tree-class shell-id))
 
 (defn- count-composes-into [ctx behavior-uri]
-  (count (get-in (rmp/project ctx :ontology/concepts)
+  (count (get-in (logic/get-concept-map ctx)
                  [behavior-uri :composes-into] #{})))
 
 
@@ -274,10 +252,10 @@
         (is (zero? (count-composes-into ctx behavior-uri-1)))
         (is (zero? (count-composes-into ctx behavior-uri-2))))
 
-      (let [dispatch! #'processors/dispatch-observed-composes-into-edges!]
+      (let [dispatch! #'logic/dispatch-observed-composes-into-edges!]
         (dispatch! ctx shell-id [behavior-id-1 behavior-id-2]))
 
-      (let [concepts (rmp/project ctx :ontology/concepts)]
+      (let [concepts (logic/get-concept-map ctx)]
         (testing "behavior 1's composes-into now includes the shell"
           (is (contains? (get-in concepts [behavior-uri-1 :composes-into] #{})
                          shell-uri)
@@ -299,7 +277,7 @@
       (emit-behavioral-seed! ctx behavior-id)
       (ensure-tree-class-concept! ctx shell-id)
 
-      (let [dispatch! #'processors/dispatch-observed-composes-into-edges!]
+      (let [dispatch! #'logic/dispatch-observed-composes-into-edges!]
         (dispatch! ctx shell-id [behavior-id])
         (let [edge-count-after-first (count-composes-into ctx behavior-uri)]
           (dispatch! ctx shell-id [behavior-id])
@@ -315,11 +293,11 @@
   (with-test-ctx [ctx]
     (let [shell-id (random-uuid)]
       (ensure-tree-class-concept! ctx shell-id)
-      (let [dispatch! #'processors/dispatch-observed-composes-into-edges!]
+      (let [dispatch! #'logic/dispatch-observed-composes-into-edges!]
         (dispatch! ctx shell-id nil)
         (dispatch! ctx shell-id [])
         (testing "shell concept has no :composed-by set after empty dispatches"
           (let [shell-uri (str "tree-class:" shell-id)]
-            (is (empty? (get-in (rmp/project ctx :ontology/concepts)
+            (is (empty? (get-in (logic/get-concept-map ctx)
                                 [shell-uri :composed-by] #{}))
                 "No edges created for nil/empty input")))))))
