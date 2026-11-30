@@ -72,6 +72,11 @@ RUNS: dict[str, dict[str, Any]] = {
         "description": "reflection_minibatch_size=2, seed 0.",
         "optimize_kwargs": {"seed": 0, "max_metric_calls": 220, "reflection_minibatch_size": 2},
     },
+    "f_duplicate_rows_seed0": {
+        "description": "Identical rows in the trainset and the valset (picks of task.json rows by position), seed 0.",
+        "optimize_kwargs": {"seed": 0, "max_metric_calls": 220},
+        "picks": {"train": [0, 1, 2, 0, 1, 3, 0, 4, 2], "val": [0, 1, 0, 2, 0, 3, 1, 1]},
+    },
 }
 
 # The optimize() arguments that the recorder sets itself and that are echoed
@@ -538,6 +543,10 @@ class Recorder:
 
 
 def run_one(run_id: str, spec: dict[str, Any], task: dict[str, Any]) -> dict[str, Any]:
+    if "picks" in spec:
+        task = dict(task)
+        task["trainset"] = [copy.deepcopy(task["trainset"][i]) for i in spec["picks"]["train"]]
+        task["valset"] = [copy.deepcopy(task["valset"][i]) for i in spec["picks"]["val"]]
     recorder = Recorder()
     adapter = KeywordAdapter(task["vocabulary"], recorder)
     lm = ScriptedReflectionLM(task["scripted_reflection_responses"], recorder)

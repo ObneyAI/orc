@@ -349,9 +349,6 @@
       (is (= before (into {} (map (juxt identity count-of)) (keys before)))
           "re-dispatching the same facts recorded nothing twice"))))
 
-(defn- example-fingerprint [example]
-  (logic/example-fingerprint example))
-
 (deftest candidates-tied-on-an-example-all-stay-on-the-frontier
   (with-world [ctx sheet-id provider] {:proposal improving}
     (let [tied {"question" "0" "answer" "0"}
@@ -365,9 +362,9 @@
           best-at (:best-at frontier)]
       (is (= :completed (:status result)))
       (is (= #{(:candidate-id seed) (:candidate-id child)}
-             (get best-at (example-fingerprint tied)))
+             (get best-at 0))
           "the tied example's frontier entry holds both candidates")
-      (is (= #{(:candidate-id child)} (get best-at (example-fingerprint (row 4))))))))
+      (is (= #{(:candidate-id child)} (get best-at 1))))))
 
 (deftest a-candidate-on-the-frontier-only-through-ties-stays-there
   (with-world [ctx sheet-id provider] {:proposal improving}
@@ -489,12 +486,12 @@
           result (optimize! ctx sheet-id {:trainset valset :valset valset
                                           :config {:max-metric-calls 8}})
           [event] (gepa-events ctx (:optimization-id result) :gepa/candidate-scored)
-          by-question (into {} (map (fn [[fingerprint run-id]]
+          by-question (into {} (map (fn [[index run-id]]
                                       (let [entry (first (filter #(and (= "answer" (:node-name %))
                                                                        (= :success (:status %)))
                                                                  (sheet/get-execution-family ctx run-id)))
                                             question (get-in entry [:inputs :question])]
-                                        [question (get-in event [:scores fingerprint])]))
+                                        [question (get-in event [:scores index])]))
                                     (:run-ids event)))]
       (is (= :completed (:status result)))
       (is (= 8 (count by-question)))
@@ -522,3 +519,19 @@
       (is (= (map :random-state (butlast started))
              (distinct (map :random-state (butlast started))))
           "the stream advances in every round"))))
+
+(deftest identical-validation-rows-are-scored-and-kept-on-the-frontier-by-dataset-index
+  (with-world [ctx sheet-id provider] {}
+    (let [valset [(row 1) (row 2) (row 1) (row 1)]
+          result (optimize! ctx sheet-id {:trainset (mapv row [1 2 3]) :valset valset
+                                          :config {:max-metric-calls 4}})
+          [event] (gepa-events ctx (:optimization-id result) :gepa/candidate-scored)
+          frontier (:query/result (gepa/get-pareto-frontier ctx (:optimization-id result)))]
+      (is (= :completed (:status result)))
+      (is (= #{0 1 2 3} (set (keys (:scores event)))) "one score per dataset index")
+      (is (= #{0 1 2 3} (set (keys (:run-ids event)))))
+      (is (= (logic/example-fingerprint (row 1)) (get (:fingerprints event) 0) (get (:fingerprints event) 2)))
+      (is (not= (get (:fingerprints event) 0) (get (:fingerprints event) 1)))
+      (is (= #{0 1 2 3} (set (keys (:best-at frontier)))))
+      (is (= 4 (get-in (:query/result (gepa/get-progress ctx (:optimization-id result)))
+                       [:frontier :instances-covered]))))))

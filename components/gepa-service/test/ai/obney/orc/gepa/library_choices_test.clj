@@ -12,7 +12,8 @@
             [clojure.test :refer [deftest is testing]]))
 
 (def run-names
-  ["a_defaults_seed0" "b_defaults_seed1" "d_no_skip_perfect_seed0" "e_minibatch2_seed0"])
+  ["a_defaults_seed0" "b_defaults_seed1" "d_no_skip_perfect_seed0" "e_minibatch2_seed0"
+   "f_duplicate_rows_seed0"])
 
 (defn- load-run [run-name]
   (json/parse-string
@@ -27,9 +28,13 @@
 (defn- fold [events]
   (reduce logic/tree-state nil events))
 
-(defn- scores-by-fingerprint [valset-rows scores]
-  (into {} (map (fn [row score] [(logic/example-fingerprint row) (double score)])
-                valset-rows scores)))
+(defn- scored-by-index
+  "The scores of one evaluation keyed by dataset index, each index carrying the
+   content fingerprint of its example."
+  [rows scores]
+  {:scores (into {} (map-indexed (fn [index score] [index (double score)])) scores)
+   :fingerprints (into {} (map-indexed (fn [index row] [index (logic/example-fingerprint row)]))
+                       rows)})
 
 (defn- programs-of [state]
   (filterv #(contains? (:valset-scores state) (:candidate-id %)) (:candidates state)))
@@ -57,7 +62,8 @@
      {:event/type :gepa/candidate-created :candidate-id seed-id
       :instructions (get inputs "seed_candidate") :parent-ids [nil] :generation 0}
      {:event/type :gepa/candidate-scored :candidate-id seed-id :scope :valset
-      :scores (scores-by-fingerprint valset (get initial "scores_by_val_id"))
+      :scores (:scores (scored-by-index valset (get initial "scores_by_val_id")))
+      :fingerprints (:fingerprints (scored-by-index valset (get initial "scores_by_val_id")))
       :metric-calls (count valset)}]))
 
 (defn- iteration-events
@@ -87,8 +93,10 @@
           :parent-ids [parent-id] :generation 1}])
       (when accepted?
         [{:event/type :gepa/candidate-scored :candidate-id child-id :scope :valset
-          :scores (scores-by-fingerprint
-                    valset (get-in iteration ["valset_evaluation" "scores_by_val_id"]))
+          :scores (:scores (scored-by-index
+                             valset (get-in iteration ["valset_evaluation" "scores_by_val_id"])))
+          :fingerprints (:fingerprints (scored-by-index
+                                         valset (get-in iteration ["valset_evaluation" "scores_by_val_id"])))
           :metric-calls (count valset)}])
       [{:event/type :gepa/round-settled :round-index round-index
         :outcome (cond accepted? :accepted proposed? :rejected :else :skipped)
@@ -114,7 +122,6 @@
               choice (logic/choose-round
                        {:state state
                         :trainset-fingerprints (mapv logic/example-fingerprint trainset)
-                        :valset-fingerprints (mapv logic/example-fingerprint valset)
                         :component-names names
                         :minibatch-size (get kwargs "reflection_minibatch_size" 3)
                         :round-index (dec (get iteration "iteration"))
@@ -256,3 +263,16 @@
            (mapv #(get (get % "Inputs") "input")
                  (logic/reflective-examples {:trainset trainset :input-keys [:input]
                                              :results results}))))))
+
+(deftest the-duplicate-row-run-holds-identical-examples-and-keeps-them-apart
+  (let [{:keys [run replay]} (get @replays "f_duplicate_rows_seed0")
+        valset (mapv row (get-in run ["inputs" "valset"]))
+        fingerprints (mapv logic/example-fingerprint valset)
+        state (:final-state replay)]
+    (is (< (count (distinct fingerprints)) (count fingerprints)) "the valset has identical rows")
+    (is (< (count (distinct (map logic/example-fingerprint
+                                 (mapv row (get-in run ["inputs" "trainset"])))))
+           (count (get-in run ["inputs" "trainset"]))) "the trainset has identical rows")
+    (is (= (count valset) (count (:frontier state))) "one frontier entry per dataset index")
+    (is (= (count valset) (count (get-in state [:valset-scores (:candidate-id (first (:candidates state)))]))))
+    (is (= (range (count valset)) (sort (keys (:frontier state)))))))
