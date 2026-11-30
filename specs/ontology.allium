@@ -194,6 +194,45 @@ contract ClaimConsolidation {
         -- incident (W39): the claim path went 0-of-5 timeout-dominated once
         -- the dominant class reached 274 occurrences; CC-15 had measured
         -- 688,018 prompt tokens at a 154-occurrence window. ADR 0030.
+        -- The budget derives from the context limit of the model that runs
+        -- the consolidation, halved, and the measured time ceiling, the lower
+        -- of the two. When the chosen runs do not fit, each is first narrowed
+        -- to full values for the nodes that produce what a judged node reads
+        -- and for every node that failed, the rest of the run kept as facts;
+        -- then whole chosen runs are left out, lowest priority first. A value
+        -- is never cut short, and every narrowing and exclusion is recorded.
+
+    @invariant WhatCountsTowardConsolidation
+        -- Nothing counts toward consolidation unless the tenant's learning
+        -- setting is on. A REPL researcher's completions count toward its own
+        -- targets: its node type, the node in its workflow, the tree it
+        -- emitted and its task family. For any other node only results of its
+        -- learning judges that carry feedback count, toward that node in its
+        -- workflow; a node without such judges never consolidates, and no
+        -- description is kept for a node type other than the researcher's.
+        -- Work done for an assessment or an optimization, every child run of
+        -- it, and a consolidation's own reflection never count. An on-demand
+        -- request is an explicit ask and is not held back by the threshold.
+
+    @invariant TreeSummariesAreSwitchedOnPerWorkflow
+        -- A workflow has a tree summary only while tree tracking is switched
+        -- on for it and the learning setting is on; judging some of its nodes
+        -- alone gives only those nodes summaries. A tree summary reads the
+        -- workflow's node summaries, a line of facts for every node of each
+        -- run in its window, its chosen runs in full, and the feedback of a
+        -- judge attached to its root when there is one. It is consolidated
+        -- again when one of its node summaries changes, not on every run. A
+        -- tracked workflow it delegates to contributes its own tree summary,
+        -- not its runs.
+
+    @invariant ReflectionEvidenceUsesRecordedValues
+        -- Every run in a reflection's window contributes facts: which nodes
+        -- ran, succeeded or failed, how long each took, which fallback branch
+        -- ran, failure messages and the shapes of values. A few chosen runs,
+        -- the lowest scored, the highest scored and the failed, contribute
+        -- every node's recorded inputs and outputs in order, read verbatim from
+        -- the store. A reflection describes patterns and causes; it never
+        -- copies recorded data into a description.
 
     @invariant EveryConsolidationRequestYieldsAnOutcome
         -- A consolidation request terminates in exactly one durable outcome
@@ -1130,12 +1169,9 @@ rule RequestThresholdConsolidation {
     -- a budget-exceeded log). The event stream is wider than this rule;
     -- the effect is the same.
     requires: recent_consolidations(target_type) < policy.hourly_budget
-    -- CC-15 weed (OPEN QUESTION, HITL): policy.enabled is consumed today by
-    -- the JUDGE-ATTACHMENT gate (judge_runtime), not by this trigger or the
-    -- consolidator — the writing side fires regardless of the flag. Either
-    -- the trigger should check it, or this rule's precondition should be
-    -- re-scoped to the read/judge side that actually implements
-    -- ReadWriteOptInSeparation. Not silently resolved; parked for decision.
+    -- policy.enabled is the tenant's learning setting. Which events are
+    -- relevant is WhatCountsTowardConsolidation; tree summaries follow
+    -- TreeSummariesAreSwitchedOnPerWorkflow.
 
     ensures: DescriptionConsolidationRequested(
         target_type: target_type,
@@ -1805,7 +1841,9 @@ surface SemanticMemory {
 
     @guarantee ReadWriteOptInSeparation
         -- Description retrieval and description-writing consolidation are
-        -- independently enabled.
+        -- independently enabled: a researcher retrieves descriptions when it
+        -- classifies its task, and consolidation writes them only while the
+        -- tenant's learning setting is on.
 
     @guarantee ExactIdentitySurvivesRerankerFailure
         -- A failed semantic reranker normally leaves classification uncertain.

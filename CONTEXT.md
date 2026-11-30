@@ -253,6 +253,26 @@ _Avoid_: trace (a trace is one execution's record), lineage (lineage is the pare
 The durable mark that an execution exists to perform an assessment. It is inherited by the executions it delegates to, and work under it is never itself assessed automatically.
 _Avoid_: judge depth
 
+**Optimization origin**:
+The durable mark that an execution exists to run part of an optimization. It is inherited by the executions it delegates to; work under it is never assessed automatically and never feeds Living Descriptions.
+_Avoid_: GEPA mode
+
+**Learning setting**:
+The tenant's switch for the loops that learn from runs: while it is off, no Living Description is written and no default researcher judge applies.
+_Avoid_: Living Description flag (it governs more than descriptions)
+
+**Node summary**:
+The Living Description of one judged node in its workflow, consolidated from its learning judges' scores and feedback and from its recorded runs.
+_Avoid_: node-type description (only the researcher keeps a description per node type)
+
+**Tree tracking**:
+The per-workflow switch that gives a workflow a tree summary.
+_Avoid_: tree judging (judging the root is a separate choice)
+
+**Tree summary**:
+The Living Description of a whole tracked workflow, rolled up from its node summaries, every node's run facts, a few complete runs and the feedback of any judge on its root.
+_Avoid_: tree profile (a tree profile holds strengths and weaknesses a consumer records)
+
 **Node version**:
 A node's effective definition at the moment it executed. Performance is collected per node version, so a changed instruction or model never blends with what came before.
 _Avoid_: sheet version (a sheet version is a published workflow; one node can change within it)

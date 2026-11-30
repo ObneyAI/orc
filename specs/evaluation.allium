@@ -283,6 +283,13 @@ contract EvaluationAttachmentResolver {
         -- enabled. Any node may carry judges: leaves, researchers, composites,
         -- delegates and the root.
 
+    @invariant OptimizationWorkIsNotAutoAssessed
+        -- A completion under a run done for an optimization, including every
+        -- child run of it, is never assessed by attached or default judges,
+        -- as a completion under an assessment is not: the optimization grades
+        -- its candidates itself, and runs with candidate instructions do not
+        -- enter a node's performance.
+
     @invariant PublishedRunsAreJudgedAsTheirSourceNode
         -- A run of a published workflow version is judged by the attachments of
         -- the draft node each of its nodes was published from, so attaching a

@@ -313,6 +313,12 @@ contract DurableOptimizationLifecycle {
         -- steps and are traced like any other step. GEPA makes no model call
         -- outside a workflow.
 
+    @invariant OptimizationRunsCarryTheirOrigin
+        -- Every workflow run an optimization starts, its own steps and every
+        -- run of the target workflow with candidate instructions, carries the
+        -- optimization as its origin, so no attached judge assesses it and no
+        -- Living Description learns from it.
+
     @invariant EvaluationEvidenceIsReferenced
         -- An optimization's records hold its own facts: candidates, parents,
         -- per-example scores, round outcomes and the frontier, with references
