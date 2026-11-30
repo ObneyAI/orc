@@ -497,7 +497,6 @@
         deferred (remove #(some? (:assigned-via %)) records)
         behavioral-entries (mapcat #(get-in % [:classified-event :behavioral-subtrees]) records)
         reached-via-freq (frequencies (keep :reached-via records))
-        newborn-candidates (filter #(contains? #{:index-match :graph-land :walk-down} (:reached-via %)) records)
         usage-totals (keep (comp :total-tokens :usage) records)
         latencies (keep :elapsed-ms records)
         manifest-slugs (set (keep #(when (not= :rejected (:review-status %)) (:slug %))
@@ -537,10 +536,6 @@
                                                      (count behavioral-entries)))
                                           0.0)
              :reached-via-frequencies reached-via-freq
-             :newborn-in-index-rate (if (seq newborn-candidates)
-                                      (double (/ (count (filter :newborn-in-index? newborn-candidates))
-                                                 (count newborn-candidates)))
-                                      0.0)
              :tokens {:total (reduce + 0 usage-totals)
                       :mean (if (seq usage-totals) (double (/ (reduce + usage-totals) (count usage-totals))) 0.0)}
              :latency {:mean-ms (if (seq latencies) (double (/ (reduce + latencies) (count latencies))) 0.0)
@@ -609,7 +604,7 @@
 
 (defn traffic-md
   [{:keys [total groups in-domain-mint-count confounder-mint-count deferral-count
-           behavioral-fresh-mint-rate reached-via-frequencies newborn-in-index-rate
+           behavioral-fresh-mint-rate reached-via-frequencies
            tokens latency identity-stability majority-child-landing-rate]}]
   (str "# RS-7 traffic sweep — TRAFFIC.md\n\n"
        "## Aggregate\n\n"
@@ -620,7 +615,6 @@
        (format "| deferrals | %s |\n" deferral-count)
        (format "| behavioral fresh-mint rate | %.2f |\n" (double (or behavioral-fresh-mint-rate 0.0)))
        (format "| reached-via | %s |\n" reached-via-frequencies)
-       (format "| newborn-in-index rate | %.2f |\n" (double (or newborn-in-index-rate 0.0)))
        (format "| mean tokens | %.0f |\n" (double (get tokens :mean 0.0)))
        (format "| mean latency ms | %.0f |\n" (double (get latency :mean-ms 0.0)))
        (when identity-stability (format "| pass1->pass2 identity stability | %.2f |\n" (double identity-stability)))

@@ -1222,26 +1222,9 @@
 
 ;; --- Interface ---
 
-(def interface-concept-events
-  "Event types that affect the concept graph."
-  ontology-lib/graph-event-types)
-
 ;; --- Read models ---
 
-(def ontology-events
-  "Events that affect the ontology lifecycle"
-  #{:ontology/ontology-created})
-
-(def read-models-all-ontology-events
-  "All events for full ontology reconstruction"
-  (set/union ontology-events
-             ontology-lib/graph-event-types))
-
 ;; --- Interface ---
-
-(def interface-all-ontology-events
-  "All ontology-related event types."
-  read-models-all-ontology-events)
 
 ;; --- Read models ---
 
@@ -2111,16 +2094,6 @@ whose grounding cannot be established must not become a durable claim.")
 
 ;; --- Retrieval ---
 
-(def default-retrieval-config
-  "Default configuration for retrieval operations."
-  {:min-success-rate 0.7
-   :min-confidence   0.5
-   :min-frequency    0.2
-   :max-results      10
-   :bfs-max-depth    2
-   :bfs-decay        0.6
-   :rrf-k            60})
-
 (defn format-rich-pattern
   "Format a pattern with its conditions and actions for LLM injection.
 
@@ -2208,7 +2181,7 @@ whose grounding cannot be established must not become a durable claim.")
    suitable for inclusion in an LLM system prompt.
 
    Args:
-     context: Map from build-ontology-context containing:
+     context: Map containing:
        - :recommended-patterns - Success patterns to use
        - :patterns-to-avoid - Failure patterns to avoid
        - :related-concepts - Neighborhood expansion results

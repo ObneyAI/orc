@@ -974,3 +974,20 @@ Merged after slice 28's round 2: the lib suite passes (356 tests) and the ledger
 6. **Pre-existing:**
    - `family_leaf_on_domain_axis_test` loads the real MiniLM model, and `learning_domain_penalty_model_test` the real ColBERT model. Both predate the slice.
    - The re-grep for slice 36b found more leftovers: `default-retrieval-config`, the unread event-set chain, the RS-7 newborn metric, and four unreferenced builder schema defs, which the builder dossier (slice 41) decides.
+
+## ORC slice 36b (dead-code leftovers), merged
+- **Deleted:**
+  - the RS-7 sweep's `newborn-in-index-rate`, which could only be 0.0 since a search catches the index up, and its synthetic-record assertion
+  - the unread `default-retrieval-config` map
+  - the event-set chain nothing read: `concept-events`, `all-ontology-events` and the four `logic` defs behind them
+- `format-context-for-llm`'s docstrings no longer cite the deleted `build-ontology-context`. The function stays until orc-sessions migrates (slice 39), because its end-to-end test calls it.
+- **Kept, by earlier decision:**
+  - the `get-concepts` and `get-concept` queries, which a test issues by name
+  - event schemas with no writer
+  - the four unreferenced "Legacy Evolutionary Builder" schema defs, left to the builder dossier (slice 41)
+- **Verified:**
+  - no reference to any deleted name in components, bases, development or projects
+  - load 0 of 378
+  - the touched tests: 34 tests, 0 failures
+  - lint and poly check
+- **Process.** I implemented this one myself, because it was four mechanical deletions with zero references.

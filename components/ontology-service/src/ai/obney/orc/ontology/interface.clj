@@ -656,31 +656,20 @@
 (defn format-context-for-llm
   "Format ontology context for injection into LLM prompts.
 
-   Converts the rich ontology context from build-ontology-context into
-   a markdown-formatted string suitable for inclusion in an LLM system prompt.
+   Converts a rich ontology context map (:recommended-patterns,
+   :patterns-to-avoid, :related-concepts, :problem-hierarchy) into a
+   markdown-formatted string suitable for inclusion in an LLM system prompt.
 
    Args:
-     context: Map from build-ontology-context
+     context: The context map
      opts: Configuration map
        :include #{:patterns :failures :related :hierarchy :examples}
        :max-items - Max items per section (default 5)
 
    Returns:
-     Formatted markdown string for prompt injection, or nil if empty
-
-   Example:
-     (let [ctx (build-ontology-context event-store {:problem-type \"problem:Classification\"})]
-       (format-context-for-llm ctx {:include #{:patterns :related} :max-items 3}))"
+     Formatted markdown string for prompt injection, or nil if empty"
   [context opts]
   (logic/format-context-for-llm context opts))
-
-(def concept-events
-  "Event types that affect the concept graph."
-  logic/interface-concept-events)
-
-(def all-ontology-events
-  "All ontology-related event types."
-  logic/interface-all-ontology-events)
 
 (defn merge-guards
   "Merge Grain CAS guards into one that rejects exactly when at least one input
