@@ -168,11 +168,11 @@ Register an LLM provider once (OpenRouter reaches every vendor through one key;
 swap the provider keyword for `:openai`, `:anthropic`, etc. as you like):
 
 ```clojure
-(require '[litellm.router :as r])
-(r/register! :openrouter {:provider :openrouter
-                          :model "google/gemini-2.5-flash"
-                          :config {:api-base "https://openrouter.ai/api/v1"
-                                   :api-key  (System/getenv "OPENROUTER_API_KEY")}})
+(require '[ai.obney.orc.orc-service.interface :as orc])
+(orc/register-provider! :openrouter {:provider :openrouter
+                                     :model "google/gemini-2.5-flash"
+                                     :config {:api-base "https://openrouter.ai/api/v1"
+                                              :api-key  (System/getenv "OPENROUTER_API_KEY")}})
 ```
 
 Start the system and pull out the context:

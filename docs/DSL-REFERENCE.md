@@ -583,7 +583,7 @@ that score-only judges run, and it works in any workflow:
 on it — no other change:
 
 ```clojure
-(llm/register-provider! :jev
+(sheet/register-provider! :jev
   {:provider :openrouter
    :protocol :decision                 ; OpenRouter POST /api/alpha/decisions
    :model "typesafe/jev-1.13"

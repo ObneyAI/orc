@@ -477,7 +477,7 @@ The synchronous judge functions still exist and are what GEPA's judge metric cal
       :instruction "Answer from the FAQ only."})))
 ```
 
-They are configured by `judges/*judge-provider*` (default `:openrouter`) and `judges/*judge-model*` (default `google/gemini-2.5-flash`), set with `judges/with-judge-config`. `judges/with-mock-llm` returns canned results from these functions only. It has no effect on the assessment path: to run assessments without a model, stub `llm/predict` or use a deterministic custom judge, as `docs_examples_test.clj` does.
+They are configured by `judges/*judge-provider*` (default `:openrouter`) and `judges/*judge-model*` (default `google/gemini-2.5-flash`), set with `judges/with-judge-config`. `judges/with-mock-llm` returns canned results from these functions only. It has no effect on the assessment path: to run assessments without a model, register a scripted provider or use a deterministic custom judge, as `docs_examples_test.clj` does.
 
 `evaluate-trace` and `evaluate-traces`, the synchronous all-judges calls, were removed. Aggregation across judges is the composite of a subject's learning judges. The handler-less queries `get-scores`, `get-low-scoring`, `get-trends` and `results-by-node` were also removed: use `get-assessments` and the performance queries.
 

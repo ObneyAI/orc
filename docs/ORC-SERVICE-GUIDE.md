@@ -870,7 +870,27 @@ Create deterministic executors for testing:
 
 ### Judges Without a Model in Tests
 
-Assessments run the judge as a workflow, so test them by stubbing the provider seam with `with-redefs` on `llm/predict`, or by using a deterministic custom judge workflow (see [Building a custom judge](#building-a-custom-judge)). `judges/*use-mock-llm*` and `judges/with-mock-llm` only affect the retained synchronous functions such as `evaluate-single`; they have no effect on assessments. `components/evaluation-service/test/ai/obney/orc/evaluation/docs_examples_test.clj` shows both approaches running.
+Assessments run the judge as a workflow, so test them by running the judge's workflow against a scripted provider (see [Scripted provider](#scripted-provider)), or by using a deterministic custom judge workflow (see [Building a custom judge](#building-a-custom-judge)). `judges/*use-mock-llm*` and `judges/with-mock-llm` only affect the retained synchronous functions such as `evaluate-single`; they have no effect on assessments. `components/evaluation-service/test/ai/obney/orc/evaluation/docs_examples_test.clj` shows both approaches running.
+
+### Scripted provider
+
+A model call is a step in a tree, so a test runs the tree against a scripted provider registered through the workflow interface. The provider answers each model step (`llm`, `llm-decision`, `llm-condition`) with its next reply, in order, without a network call. A reply is a map of output field to value:
+
+```clojure
+(sheet/register-provider! :scripted {:provider :scripted
+                                     :replies [{:answer "forty-two"}]})
+
+(h/with-async-test-context [ctx {:context {:llm-provider :scripted}}]
+  (let [sheet-id (sheet/build-workflow! ctx workflow)
+        result (sheet/execute ctx sheet-id {:question "What is 6 x 7?"})]
+    (get-in result [:outputs :answer])))
+;; => "forty-two"
+
+(sheet/scripted-provider-requests :scripted)
+;; => the requests the provider received, in order
+```
+
+An `llm-condition` reply is `{:result true}`; an `llm-decision` reply is keyed by the key the decision writes. Each reply passes through the step's reply contract exactly as a real provider reply does, so a reply outside the contract fails the step, or is repaired by the step's retry policy, the same way. A step that asks after the script is used up fails as a provider failure. The scripted provider answers in marker or function-calling form; strict structured output is an OpenRouter request mode.
 
 ---
 
@@ -1146,6 +1166,11 @@ See [GEPA-GUIDE.md](./GEPA-GUIDE.md) for comprehensive GEPA documentation.
 | `sheet/condition` | Boolean check |
 | `sheet/llm-condition` | LLM yes/no decision |
 | `sheet/build-workflow!` | Store workflow in event store |
+| `sheet/register-provider!` | Register a model provider under a keyword name |
+| `sheet/list-providers` | List the provider kinds that can be registered |
+| `sheet/quick-setup!` | Register providers from the API keys in the environment |
+| `sheet/preflight-provider!` | Check a step's reply contract against a provider without a network call |
+| `sheet/scripted-provider-requests` | The requests a scripted provider has received |
 
 ### Execution
 
