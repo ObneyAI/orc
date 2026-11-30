@@ -57,7 +57,22 @@ Four steps: search, walk, fuse, render.
 1. **Search.** `search` with `:signals #{:lexical :embedding}` fuses the two signals. `:limit 1` keeps the best hit as the seed.
 2. **Walk.** `subgraph` follows the custom predicates from the seeds to depth 2. It reaches the worktable and the riser block at depth 1, and the trunnion at depth 2 through the refinement `shop:fastenedTo`. `subgraph` returns the concepts with `:depth`, so the seeds (depth 0) separate from what the walk reached.
 3. **Fuse.** `fuse` takes a map of list name to ranked items. An item needs `:uri` and may carry `:ontology-id`. It returns each item with `:score` and `:ranks`, best first.
-4. **Render.** `get-concept-map` returns concepts keyed by `[ontology-id uri]`. The node renders one line per concept and one per relationship, and returns `{:graph-context text}`.
+4. **Render.** `get-concept-map` returns concepts keyed by `[ontology-id uri]`, where the ontology id is the graph's UUID, even when you created the graph with a string id. Look concepts up with the `:ontology-id` the search, `subgraph` or `fuse` item carries, never with your own id. The node renders one line per concept and one per relationship, and returns `{:graph-context text}`.
+
+```clojure
+(defn unwrap! [result]
+  (if (and (map? result) (:cognitect.anomalies/category result))
+    (throw (ex-info (:cognitect.anomalies/message result) result))
+    result))
+
+(defn render-context [context items relationships]
+  (let [concepts (unwrap! (ontology/get-concept-map context {:ontology-ids (vec (distinct (map :ontology-id items)))}))
+        line (fn [{:keys [ontology-id uri]}]
+               (let [{:keys [label description]} (get concepts [ontology-id uri])]
+                 (str "- " label ": " description)))]
+    (str/join "\n" (concat (map line items)
+                           (map #(str (:source-uri %) " " (:predicate %) " " (:target-uri %)) relationships)))))
+```
 
 Use `neighbours` instead of `subgraph` when one hop is enough. Use `expand` when you want activation scores that decay with distance. Use `paths` to show why a concept was included.
 

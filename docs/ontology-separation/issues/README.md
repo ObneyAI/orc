@@ -119,4 +119,8 @@ S0 and E1–E21 are defined in the PRD and the plan. Each slice's acceptance cri
     - the re-exports `get-concepts`, `get-concept-by-uri`, `get-concept-map`
   - Their callers reach some of them as injected defaults (`default-domain-family-parent-fn` and the others).
   - Slice 23b also put the companion embedder's shared state in `logic.clj`. It is model state, not an event-store read, but it belongs with the effects.
+  - **Measured scope.** 67 of `logic.clj`'s 477 definitions reach an effect through their transitive callees.
+    - The effects are library reads, integrations capabilities, and command or query processing. Most predate the separation.
+    - Making `logic.clj` pure is therefore an ORC-wide refactor, not separation work.
+    - **Recommendation for the end-of-arc grill:** defer it to its own arc, with the lint ban landing at the end of that arc.
 

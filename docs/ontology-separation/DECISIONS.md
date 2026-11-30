@@ -680,3 +680,8 @@ Two adversarial reviews of the consolidated plan, checked against the code, refi
 - **Checked like any other schema change.** Declaring an equivalence that the existing graph breaks, or that contradicts a disjointness, is rejected with the violations listed. Registering a property gains this check, because its rules now bind its equivalent's relationships.
 - **`owl:sameAs` is symmetric and transitive by default,** so its closure can be read. It never merges, renames or changes the concepts it links.
 - **For slice 14:** RDF export and import of `owl:equivalentClass` and `owl:equivalentProperty`.
+
+## Found while planning slice 23c: logic purity is wider than the separation
+- **What was measured.** 67 of the 477 definitions in ORC's ontology `logic.clj` reach an effect through their transitive callees: library reads, integrations capabilities, and command or query processing. Most of these effects predate the separation.
+- **Why it is not this arc's work.** Moving them to orchestration files would touch the whole classifier and domain-family machinery and its test fixtures. ORC's own lint exempts `logic.clj` from the function-home rule.
+- **For the end-of-arc grill:** defer logic purity to its own ORC arc, ending with the lint ban on effects in `logic.clj`, or do it now?

@@ -44,7 +44,7 @@ Use the public seam: `build-workflow!` and `execute` from `ai.obney.orc.orc-serv
     ...))
 ```
 
-Replace the provider seam, `litellm.router/completion`, with a function that records every request and returns a fixed tool-call answer. Set `router/supports-function-calling?` to true and give the LLM node `:options {:use-function-calling? true}`:
+Replace the provider seam, `litellm.router/completion` (require `[litellm.router :as router]`), with a function that records every request and returns a fixed tool-call answer. Set `router/supports-function-calling?` to true and give the LLM node `:options {:use-function-calling? true :max-retries 0 :retry-delay-ms 1}`, so a fake answer the node rejects fails at once instead of retrying. A recorded request is a map; assert on its text with `(pr-str request)`. `with-async-test-context` also works with no options when the code node needs only the event store and tenant. A code node in the test namespace is named by its fully qualified string, such as `my.test-ns/graph-context-node`:
 
 ```clojure
 (with-redefs [router/supports-function-calling? (constantly true)

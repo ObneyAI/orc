@@ -16,6 +16,33 @@ ORC's ontology is a standalone library, `ai.obney/ontology`, whose main public n
 
 For ORC's own learning ontology, read [learning consumers](references/learning-consumers.md) first. It is a different graph with a different purpose.
 
+## Setup
+
+ORC's `components/ontology-service` depends on the library, so any ORC brick or test that reaches ontology-service has it on the classpath. The requires a graph tree uses:
+
+```clojure
+(:require [ai.obney.ontology.interface :as ontology]
+          [ai.obney.orc.orc-service.interface :as sheet]   ; sheet/sequence, sheet/code, sheet/llm, build-workflow!, execute
+          [clojure.string :as str])
+```
+
+Build a graph with the library's write functions. Each returns its result, or an anomaly map with `:cognitect.anomalies/category`:
+
+```clojure
+(def graph-id (:ontology-id (ontology/create-ontology! ctx {:name "Workshop"})))
+
+(ontology/register-predicate! ctx graph-id {:predicate "shop:partOf" :policy {}})
+(ontology/register-predicate! ctx graph-id {:predicate "shop:compatibleWith" :policy {:symmetric? true}})
+
+(ontology/create-concept! ctx graph-id {:uri "urn:shop:bandsaw" :label "Bandsaw" :description "A saw with a continuous band blade."})
+(ontology/create-concept! ctx graph-id {:uri "urn:shop:riser" :label "Riser Block" :description "Raises a saw's cutting height."})
+(ontology/create-relationship! ctx {:source-ontology-id graph-id :source-uri "urn:shop:riser"
+                                    :target-ontology-id graph-id :target-uri "urn:shop:bandsaw"
+                                    :predicate "shop:compatibleWith"})
+```
+
+Every predicate a relationship uses must be registered first, except the defaults (`skos:broader`, `skos:narrower`, `skos:related`, `owl:sameAs`, `rdfs:subClassOf`).
+
 ## The core pattern
 
 ```clojure
@@ -38,7 +65,14 @@ The code node's function receives the execution context itself. The node's reads
     (when (:cognitect.anomalies/category result)
       (throw (ex-info (:cognitect.anomalies/message result) result)))
     {:graph-context (render result)}))
+
+(defn render
+  "One line per hit. Search results are concept records, so each carries its label and description."
+  [hits]
+  (str/join "\n" (map #(str "- " (:label %) ": " (:description %)) hits)))
 ```
+
+A lexical-only node needs no index: it is the simplest valid form. Keep `:limit` small; the best few hits are the seeds of any walk. Lexical matching is plain token overlap by default and counts every shared word, including words like "of" and "the". Pass `:lexical-method :bm25` to weight words by how rare they are in the graph, and keep fixture descriptions free of incidental shared words.
 
 Throw on an anomaly. A node that returns an empty context after a failed search gives the model nothing and hides the cause. A node that throws fails, and the failure names the signal.
 

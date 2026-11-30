@@ -1129,3 +1129,21 @@ Merged after slice 28's round 2: the lib suite passes (356 tests) and the ledger
   - The overlap lexical scorer counts stopwords.
 - **The skill:** `SKILL.md` plus four references (code-node search, indexes and embedders, learning consumers, testing). I corrected one sentence that said the library has a single public namespace.
 - **Refreshed skills:** pattern reuse and the REPL researcher no longer treat an authored `:context` as configuration, and use the learning-judges switch's current name.
+
+## ORC slice 42b (real-task validation of the orc-ontology-graph skill), merged
+- **What was asked.** A fresh agent with only the skill built a kitchen-substitution tree:
+  - a recipe graph with `kitchen:usedIn`, its refinement `kitchen:foldedInto` and the symmetric `kitchen:substitutesFor`
+  - a code node (lexical search, `subgraph` over the custom predicates, `fuse`)
+  - an LLM node
+  - a test through ORC's real sheet path
+- **The result.** The ingredient reachable only through `kitchen:substitutesFor` reached the model's prompt.
+  - Its test fails when the walk drops that predicate (mutation checked).
+  - It never needed the E4 test to finish.
+  - The test stays as `kitchen_validation_test.clj`; I re-ran it with E4: 6 tests, 0 failures.
+- **Gaps it found, now fixed in the skill:**
+  - no require block, and no word on where the library comes from
+  - no build-a-graph snippet
+  - the render and unwrap helpers were described but not shown
+  - **one misleading statement:** `get-concept-map` keys hold the graph's UUID, not the string id the graph was created with, so a render keyed by the caller's id finds blank labels
+  - no warning that the default lexical matching counts every shared word; `:lexical-method :bm25` is now named
+  - how to read a recorded request, and `:max-retries 0` for fakes
