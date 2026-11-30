@@ -446,7 +446,7 @@ Static boolean check on blackboard values.
   :check {:key :score :op :gt :value 80})
 
 (sheet/condition "check-has-data"
-  :check {:key :items :op :not-empty})
+  :check {:key :items :op :exists})
 ```
 
 **Supported operators:**
@@ -456,16 +456,34 @@ Static boolean check on blackboard values.
 - `:gte` - Greater than or equal
 - `:lt` - Less than
 - `:lte` - Less than or equal
-- `:contains` - Collection/string contains value
-- `:not-empty` - Collection is not empty
-- `:empty` - Collection is empty
-- `:in` - Value is in the given set
-- `:matches` - Regex match (value is regex pattern)
+- `:contains` - String contains the string value
+- `:exists` - The key holds a value
+- `:truthy` - The value is truthy
 
 **Behavior:**
-- Returns SUCCESS if condition is true
-- Returns FAILURE if condition is false
+- Returns SUCCESS if the check holds
+- When the check does not hold, returns the declared failure result: FAILURE by default, or RUNNING with `:on-fail :running`
 - Use with `fallback` for conditional branching
+
+**`:on-fail`** declares the failure result. The values are `:failure` (default) and `:running`. The option and an `:on-fail` inside `:check` are the same declaration, so both placements store the same node. Two different values, or any other value (including `:success`), are refused when the workflow is built with a message naming the node and the allowed values.
+
+**Failed-check evidence.** A failed check records the key it read, the comparison (`:op`), the expected value and a profile of the value it found, never the value itself. The run's error message names them, and `:sheet/node-trace-detail` returns them as `:check-failure` (`{:key :op :expected :found-profile}`) with the node's `:error`. A check that returns RUNNING is not a failure and records nothing extra.
+
+**Bounded revisit loop.** `:on-fail :running` re-ticks the root, and the blackboard carries state from one tick to the next. A sequence that does one pass of work, accounts for it, and ends with the condition repeats until the accounting step writes the value the condition expects. `:max-ticks` bounds the loop: when it is exhausted the run fails with "Maximum tick budget exhausted (n)".
+
+```clojure
+(sheet/workflow "revisit"
+  (sheet/blackboard {:round :int :done? :boolean})
+  (sheet/sequence "loop"
+    (sheet/delegate "one-pass" :target-sheet-id pass-sheet-id
+      :reads [:round] :writes [:round])
+    (sheet/code "account" :fn "my.app/account" :reads [:round] :writes [:done?])
+    (sheet/condition "done"
+      :check {:key :done? :op :equals :value true}
+      :on-fail :running)))
+
+(sheet/execute ctx sheet-id {:round 0 :done? false} :max-ticks 20)
+```
 
 ### llm-condition
 
