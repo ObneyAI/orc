@@ -236,7 +236,12 @@ contract TaskClassification {
         -- assignment on both. On the domain axis (fallback source
         -- domain_coverage) a deferral means the verdict could not be resolved
         -- — the structural assignment STANDS and the deferral rides beside it
-        -- for the same occurrence. "Uncertain" and "nothing happened" are
+        -- for the same occurrence. When description search itself fails,
+        -- because its retrieval signal fails, the classification defers on the
+        -- fitness axes with the retrieval-failure fallback source: nothing is
+        -- assigned or minted, and the deferral names the failed signal and its
+        -- cause. A context with no description index is not a failure; the
+        -- classification takes its cold path. "Uncertain" and "nothing happened" are
         -- different facts; the deferral rate is a measured number PER AXIS,
         -- partitioned by fallback source, never an inference from missing
         -- events and never a count that mixes the axes.
@@ -1543,6 +1548,16 @@ surface SemanticMemory {
         -- is the ontology library's search, over the vector and late-interaction
         -- indexes a host defines. ORC reaches the library only through its
         -- public interface, never its internal namespaces.
+
+    @guarantee AnyTreeCanRerank
+        -- Any ORC tree can rerank a library search, through a reranker built
+        -- from explicit pointers into the tree's declared blackboard contract:
+        -- where the query and candidates go, which key holds its judgments,
+        -- which field is the score and which marks a candidate unfit. Nothing
+        -- is inferred from outputs; a contract that does not fit is refused
+        -- when the reranker is built, naming the mismatch. The tree's other
+        -- declared judgment fields return as the result's annotations, and a
+        -- run that fails is a failed rerank.
 
     @guarantee RetrySafeMutation
         -- Graph lifecycle retry safety is supplied by graph/CustomOntologyMutation.

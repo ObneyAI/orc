@@ -626,6 +626,18 @@
     (throw (ex-info (:cognitect.anomalies/message result) result))
     result))
 
+(defn retrieval-failure
+  "The retrieval-signal failure an exception carries, or nil. Description search recalls through
+   the library's late-interaction signal, and a failed signal fails the search with an anomaly of
+   category fault naming the signal. Only that anomaly counts: any other exception is not a
+   retrieval failure. Returns `{:signal :late-interaction :message <the cause>}`."
+  [e]
+  (let [data (ex-data e)]
+    (when (and (= :cognitect.anomalies/fault (:cognitect.anomalies/category data))
+               (= :late-interaction (:signal data)))
+      {:signal :late-interaction
+       :message (or (:cognitect.anomalies/message data) (ex-message e))})))
+
 (defn- learning-read
   "A read of the learning ontology, checked: an anomaly throws, except that a tenant with no
    learning ontology yet holds no families, so `absent` stands for the read."
@@ -2707,6 +2719,16 @@ whose grounding cannot be established must not become a durable claim.")
   [ctx opts]
   ((integrations/capability :ontology :search-descriptions)
    ctx opts))
+
+(defn search-descriptions-or-failure
+  "Runs `search-descriptions`. Returns `{:candidates <rows>}`, or `{:retrieval-failure f}` when its
+   retrieval signal failed (see `retrieval-failure`). Any other failure propagates."
+  [ctx opts]
+  (try {:candidates (search-descriptions ctx opts)}
+       (catch clojure.lang.ExceptionInfo e
+         (if-let [failure (retrieval-failure e)]
+           {:retrieval-failure failure}
+           (throw e)))))
 
 (def classifier-intent
   "Text passed as :rerank-with-intent to the reranker. Communicates
@@ -8424,13 +8446,19 @@ per input candidate."))
                      :opts opts})))
   (let [{:keys [task-signature threshold top-n structural-context model]
          :or {top-n default-classify-behaviors-top-n}} opts
-        candidates (search-descriptions ctx
-                     {:query task-signature
-                      :granularity :behavioral-subtree
-                      :rerank-with-intent behavioral-classifier-intent
-                      :k (* 2 top-n)
-                      :model model})
-        filtered (if structural-context
+        searched (search-descriptions-or-failure ctx
+                   {:query task-signature
+                    :granularity :behavioral-subtree
+                    :rerank-with-intent behavioral-classifier-intent
+                    :k (* 2 top-n)
+                    :model model})]
+    (if-let [failure (:retrieval-failure searched)]
+      {:behaviors []
+       :outcome :uncertain
+       :rerank-fallback? false
+       :retrieval-failure failure}
+      (let [candidates (:candidates searched)
+            filtered (if structural-context
                    (let [composer-ids (into #{} (map str) (structural-composers ctx structural-context))
                          composer? (fn [c]
                                      (contains? composer-ids
@@ -8508,7 +8536,7 @@ per input candidate."))
                       "No behavioral candidates returned; minting fresh")
          :rerank-source (:rerank-source top-1)}]
        :outcome :novel
-       :rerank-fallback? rerank-fallback?})))
+       :rerank-fallback? rerank-fallback?})))))
 
 ;; --- Learning ontology ---
 

@@ -5309,7 +5309,10 @@
           (let [fallback-sources @(integrations/capability :ontology :rerank-fallback-sources)
                 fallback-of (fn [entries]
                               (some (comp fallback-sources :rerank-source) entries))
-                fallback-source (or (when (= :uncertain (:outcome result))
+                retrieval-failure (or (:retrieval-failure result)
+                                      (:retrieval-failure behavioral-result))
+                fallback-source (or (when retrieval-failure :retrieval-failure)
+                                    (when (= :uncertain (:outcome result))
                                       (fallback-of (:ranked-candidates result)))
                                     (when (= :uncertain (:outcome behavioral-result))
                                       (fallback-of (:behaviors behavioral-result)))
@@ -5324,9 +5327,17 @@
                   :source-node-id (:id node)
                   :fallback-source fallback-source
                   :ranked-candidates (vec (:ranked-candidates result))
-                  :reasoning (if (= :uncertain (:outcome result))
+                  :reasoning (cond
+                               retrieval-failure
+                               (format "Classification deferred: description search failed (signal %s): %s"
+                                       (name (:signal retrieval-failure))
+                                       (:message retrieval-failure))
+
+                               (= :uncertain (:outcome result))
                                (or (:reasoning result)
                                    "Structural classification deferred: reranker fell back (uncertain).")
+
+                               :else
                                "Behavioral classification deferred: reranker fell back (uncertain); structural assignment withheld.")}
                   (some? (:researcher-ownership-epoch context))
                   (assoc :researcher-ownership-epoch

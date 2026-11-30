@@ -67,12 +67,13 @@
    restriction on a claim follows the property it counts."
   [[:declare-class {:class target-class}]
    [:declare-class {:class shape-class :super-classes [target-class]}]
-   [:declare-class {:class (:tree-class learning-target-classes) :super-classes [shape-class]}]
-   [:declare-class {:class (:node-type learning-target-classes) :super-classes [target-class]}]
-   [:declare-class {:class (:tree-fingerprint learning-target-classes) :super-classes [shape-class]}]
+   [:declare-class {:class (:tree-class learning-target-classes) :super-classes [shape-class] :uri-stable? true}]
+   [:declare-class {:class (:node-type learning-target-classes) :super-classes [target-class] :uri-stable? true}]
+   [:declare-class {:class (:tree-fingerprint learning-target-classes) :super-classes [shape-class] :uri-stable? true}]
    [:declare-class {:class (:behavioral-subtree learning-target-classes)
-                    :super-classes [(:tree-fingerprint learning-target-classes)]}]
-   [:declare-class {:class (:node-instance learning-target-classes) :super-classes [target-class]}]
+                    :super-classes [(:tree-fingerprint learning-target-classes)]
+                    :uri-stable? true}]
+   [:declare-class {:class (:node-instance learning-target-classes) :super-classes [target-class] :uri-stable? true}]
    [:declare-class {:class learning-domain-family-class :super-classes [(:tree-class learning-target-classes)]}]
    [:declare-class {:class learning-claim-class :disjoint-with [target-class]
                     :write-once [[:attributes :evidence-basis]]}]

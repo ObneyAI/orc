@@ -1173,3 +1173,49 @@ Merged after slice 28's round 2: the lib suite passes (356 tests) and the ledger
   - ORC's concept-to-Turtle serializer and `validate-turtle`, which only tests and docs reached once ORC's export was gone
   - their two tests, and the docs' mentions
 - **Pre-existing, not caused here:** `development/src/rs_p1_coverage_probe.clj` fails to load. Its expected "old contract" text stopped matching the reranker instruction at commit `b881031a6`, from the main merge. My earlier load checks never covered `development/src`. It is a stale development probe.
+
+## Library slices 10c and 10d (URI-stable classes; changeable predicate characteristics), merged
+- **10c:** `:uri-stable?` forbids rename for every writer and closes the class-change escape, while merge and delete stay allowed. An identity-stable instance is never renamed either.
+- **10d:** `update-predicate!` changes the symmetric, inverse, hierarchical and cross-ontology settings, checked over the whole graph.
+  - The schema check gained two named violations: a cross-graph link of a property that is no longer cross-ontology, and a hierarchy cycle.
+  - **A latent gap the agent found:** a predicate-updated event never moved the hierarchy index, which only reads healed because read-side projection re-indexes. `update-policy` now re-indexes.
+- **Projection generation.** The agent raised the wrong knob: the read-model version, which lint forbids. Class declarations are stored with `:uri-stable?`, so reducer output for existing history changed. I raised `projection-generation` to 6 and pinned it with a test.
+- **Inspection:**
+  - **Mutants:** 7 of 7 killed (rename not refused, class-change escape open, merge refused too, subclass not bound, cross-ontology breaks unchecked, hierarchy not re-indexed, cycles unchecked).
+  - **Library:** 465 tests, 0 failures; lint; ledger 224.
+- **Existing tests updated for the decided contract:**
+  - declaration maps gain `:uri-stable? false`
+  - "symmetric is rejected" became "symmetric succeeds"
+  - the batch-rejection example now uses an unregistered inverse
+- **Housekeeping:** the 10cd agent left a stash in the library repository; I verified it matched the committed slice and dropped it. Later briefs forbid `git stash`.
+
+## Library slices 11c and 18e (activation-ranked subgraphs; annotating rerankers), merged
+- **18e:**
+  - A reranker's ranked entries may carry `:annotations`, returned as `:rerank-annotations`.
+  - `:excluded` URIs leave the results.
+  - Malformed annotations or exclusions, or a URI both ranked and excluded, fail the rerank.
+- **11c:** `subgraph :rank :activation` keeps the most strongly activated concepts. It reuses `expand`'s spreading activation, so its order (activation, then identity) is `expand`'s.
+- **My test had a wrong expectation.** It expected the seed before a neighbour of equal activation (1.0). The rule I wrote breaks ties by identity, as `expand` does, and the agent stopped and reported the contradiction instead of bending the code. I corrected the expectation, which keeps the exact order the rule states.
+- **Inspection:**
+  - **Mutants:** 7 of 7 killed (annotations not attached, exclusion ignored, annotation shape unchecked, ranked-and-excluded allowed, activation ignored, scores missing, truncation unreported).
+  - **Library:** 471 tests, 0 failures; lint; ledger 224.
+
+## ORC slices 31f and 25b (retrieval-failure deferral; URI-stable learning targets)
+- **31f:**
+  - `classify-task` and `classify-behaviors` catch only a failed retrieval signal of description search: an `ex-info` whose data is the library's anomaly, with `:cognitect.anomalies/fault` and `:signal :late-interaction`.
+  - On that failure they return an uncertain result with `:retrieval-failure {:signal :message}`, before any domain-child or gate step.
+  - The wedge records the deferral with `:fallback-source :retrieval-failure` (added to both enums, additively), and its reasoning names the signal and the cause.
+  - Any other exception still throws, and a missing index keeps its cold path.
+- **25b:**
+  - The five description-target classes are declared `:uri-stable? true`. Domain families, a subclass of tree classes, are bound by the rule too.
+  - ORC's `merge-targets` and `delete-target` still work.
+  - Only `ensure-learning-ontology!` creates the schema, writing it only when absent. A learning ontology created before this change would not gain the flag; none exists, because the arc is unreleased.
+- **A stale test, root-caused.**
+  - **The symptom:** `classifier-test/concurrent-assignment-contenders-have-one-occurrence-winner` failed in about a third of runs after this change, with both contenders succeeding but one event recorded.
+  - **The cause:**
+    - The test synchronises two contenders by intercepting a read whose types are exactly `#{:classification/task-classified}`.
+    - Since the D10 rename (slice 22, commit `367788046`), `assign-task-class` reads `(names/name-types :classification/task-classified)`, which includes the legacy name. The interception never fired.
+    - Since then the test has silently relied on timing: the second contender sometimes read the winner and became a successful no-op.
+    - The invariant (one occurrence) always held; the test's contention proof did not.
+  - **The fix:** intercept any read whose types include `:classification/task-classified`. Then 10 of 10 runs pass, with the compare-and-set rejecting exactly one contender.
+  - The other exact type-set interceptions in the suite use event types the rename did not touch.

@@ -777,3 +777,12 @@ Two adversarial reviews of the consolidated plan, checked against the code, refi
 - **Library:** 19b, the final verification.
 - **ORC:** 43, the whole-spec integration and the live experiment matrix.
 - **With the coworker:** 38 and 39. Then 44, the release.
+
+## Decided in the end-of-arc grill: lossless attribute encoding (refines G6)
+- **Scalars:** XSD-typed literals (string, integer, double, boolean). A keyword scalar uses a library datatype, so it returns as a keyword. A nil value uses a library datatype, so the key survives.
+- **Nested or collection values:** `rdf:JSON` when JSON represents them exactly (string keys; numbers, strings, booleans, null, lists). Anything else (keyword keys or values inside, sets) is one literal of a library EDN datatype: a standard typed literal, opaque to tools that do not know it, and exact on the round trip.
+- **Library-specific fields** (scope, entity type, indicators, concept id, attribute keys) use one library vocabulary namespace, the URN `urn:ai.obney.ontology:`, so the library claims no web domain.
+- **Why:** real graphs carry keywords, sets and nils (every edge of the builder's graph has `{:confidence-class :extracted}`), and `rdf:JSON` alone would turn `:extracted` into `"extracted"`, breaking the lossless round trip.
+- **Split:**
+  - **14a:** lossless export and round trip of what the library holds today
+  - **14b:** language-tagged labels, annotations, header fields, Turtle prefixes

@@ -935,13 +935,26 @@
               bundle-threshold logic/default-bundle-threshold
               retrieval-gate logic/default-retrieval-gate}} opts
         signature (logic/build-effective-signature task-signature parent-summary)
-        raw-candidates (logic/search-descriptions ctx
-                         {:query signature
-                          :granularity #{:tree-fingerprint :tree-class}
-                          :rerank-with-intent logic/classifier-intent
-                          :k logic/classify-retrieval-k
-                          :model model
-                          :exclude? logic/family-candidate?})
+        searched (logic/search-descriptions-or-failure ctx
+                   {:query signature
+                    :granularity #{:tree-fingerprint :tree-class}
+                    :rerank-with-intent logic/classifier-intent
+                    :k logic/classify-retrieval-k
+                    :model model
+                    :exclude? logic/family-candidate?})]
+    (if-let [failure (:retrieval-failure searched)]
+      {:assigned-tree-id nil
+       :confidence       0.0
+       :top-candidates   []
+       :ranked-candidates []
+       :reasoning        (str "Description search failed: " (:message failure)
+                              "; classification deferred (uncertain).")
+       :outcome          :uncertain
+       :was-fresh-mint?  false
+       :parent-tree-id   nil
+       :rerank-fallback? false
+       :retrieval-failure failure}
+      (let [raw-candidates (:candidates searched)
         rerank-fallback?-raw (logic/rerank-fallback?* (first raw-candidates))
         ranked-candidates (logic/reduce-ranked-candidates raw-candidates)
         candidates raw-candidates
@@ -1040,5 +1053,5 @@
                 (assoc :outcome :matched)
                 (assoc :rerank-fallback? rerank-fallback?))))))
       top-1 candidates threshold signature)
-     threshold)))
+     threshold)))))
 

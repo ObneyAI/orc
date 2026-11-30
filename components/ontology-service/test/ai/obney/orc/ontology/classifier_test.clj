@@ -491,8 +491,7 @@
             (with-redefs [es/read
                           (fn [event-store query]
                             (let [result (original-read event-store query)]
-                              (if (and (= #{:classification/task-classified}
-                                          (:types query))
+                              (if (and (contains? (set (:types query)) :classification/task-classified)
                                        (= #{[:tick tick-id]} (:tags query)))
                                 (let [snapshot (into [] result)]
                                   (.countDown both-pre-reads)
