@@ -890,7 +890,15 @@ A model call is a step in a tree, so a test runs the tree against a scripted pro
 ;; => the requests the provider received, in order
 ```
 
-An `llm-condition` reply is `{:result true}`; an `llm-decision` reply is keyed by the key the decision writes. Each reply passes through the step's reply contract exactly as a real provider reply does, so a reply outside the contract fails the step, or is repaired by the step's retry policy, the same way. A step that asks after the script is used up fails as a provider failure. The scripted provider answers in marker or function-calling form; strict structured output is an OpenRouter request mode.
+An `llm-condition` reply is `{:result true}`; an `llm-decision` reply is keyed by the key the decision writes. Each reply passes through the step's reply contract exactly as a real provider reply does, so a reply outside the contract fails the step, or is repaired by the step's retry policy, the same way. A step that asks after the script is used up fails as a provider failure. A scripted provider stands in for a provider kind, `:openrouter` unless the registration says `:stands-in-for` another kind. Request-mode selection, strict compilation and paired function calling therefore behave as they do for that kind: a step that names no mode sends a strict JSON-schema request, and the provider answers with JSON matching the compiled schema. A node that names `:output-mode :marker` gets a marker request and marker-block replies.
+
+The scripted provider answers every model call a tree makes, in the order the calls happen:
+
+- `llm`, `llm-decision` and `llm-condition` steps.
+- A `repl-researcher` iteration. Its reply is `{:reasoning "..." :code "(final! {:answer \"42\"})"}`.
+- An attached built-in judge. The host node's reply comes first and the judge's reply follows. A score-only judge's reply is its band as a string, such as `{:band "2"}`, and the assessment records that band.
+
+A reply may hold optional fields, vectors, closed maps and dictionaries; a contract shape that strict mode cannot compile uses marker mode, as it does for OpenRouter.
 
 ---
 
