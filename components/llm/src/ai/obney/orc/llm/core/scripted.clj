@@ -30,17 +30,29 @@
 
 (defn resolve-spec
   "The registrable configuration for a scripted provider spec
-   {:provider :scripted :replies [{field value} ...]}; any other spec is
-   returned as given."
+   {:provider :scripted :replies [{field value} ...]} or
+   {:provider :scripted :reply-fn (fn [request] {field value})}; any other spec
+   is returned as given."
   [provider-spec]
   (if (scripted-spec? provider-spec)
-    (let [replies (:replies provider-spec)]
-      (when-not (and (sequential? replies) (every? map? replies))
+    (let [replies (:replies provider-spec)
+          reply-fn (:reply-fn provider-spec)
+          has-replies? (contains? provider-spec :replies)
+          has-reply-fn? (contains? provider-spec :reply-fn)]
+      (when (and has-replies? has-reply-fn?)
+        (throw (ex-info "A scripted provider takes :replies or :reply-fn, not both" {})))
+      (when-not (or has-replies? has-reply-fn?)
+        (throw (ex-info "A scripted provider needs :replies, a sequence of maps of output field to value, or :reply-fn, a function of the request" {})))
+      (when (and has-reply-fn? (not (or (fn? reply-fn) (var? reply-fn))))
+        (throw (ex-info "A scripted provider's :reply-fn must be a function of the request" {:reply-fn reply-fn})))
+      (when (and has-replies? (not (and (sequential? replies) (every? map? replies))))
         (throw (ex-info "A scripted provider needs :replies, a sequence of maps of output field to value"
                         {:replies replies})))
-      (-> (dissoc provider-spec :replies)
+      (-> (dissoc provider-spec :replies :reply-fn)
           (update :model #(or % "scripted"))
-          (assoc :config {:script (atom {:replies (vec replies) :requests []})})))
+          (assoc :config {:script (atom (cond-> {:requests []}
+                                          has-replies? (assoc :replies (vec replies))
+                                          has-reply-fn? (assoc :reply-fn reply-fn)))})))
     provider-spec))
 
 (defn requests
@@ -50,9 +62,14 @@
     (:requests @script)
     (throw (ex-info "Not a scripted provider" {:config config}))))
 
-(defn- take-reply!
-  "Record the request and return the reply it is answered with, or nil when the
-   script is used up."
+(defn- reply-fn-failure [detail]
+  (let [message (str "The scripted reply function failed: " detail)
+        error (litellm-errors/provider-error "scripted" message)]
+    (ex-info message (assoc (ex-data error) :provider-error {:message message}))))
+
+(defn- take-scripted-reply!
+  "Record the request and return the next scripted reply, or nil when the script
+   is used up."
   [script request]
   (let [[_ after] (swap-vals! script
                               (fn [{:keys [replies requests] :as state}]
@@ -62,6 +79,20 @@
                                          :answered (when (< position (count replies))
                                                      (nth replies position))))))]
     (:answered after)))
+
+(defn- take-reply!
+  "Record the request and return the reply it is answered with, from the reply
+   function or the script, or nil when the script is used up."
+  [script request]
+  (if-let [reply-fn (:reply-fn @script)]
+    (do (swap! script update :requests conj request)
+        (let [reply (try (reply-fn request)
+                         (catch Exception e
+                           (throw (reply-fn-failure (or (ex-message e) (str e))))))]
+          (when-not (map? reply)
+            (throw (reply-fn-failure (str "it returned " (pr-str reply) ", not a map of output field to value"))))
+          reply))
+    (take-scripted-reply! script request)))
 
 (defn- marker-text [value]
   (cond
