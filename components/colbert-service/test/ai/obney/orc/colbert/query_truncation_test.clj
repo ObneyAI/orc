@@ -63,8 +63,7 @@
        "confirm it passes before reporting success."
        "\n\nREADS: :session :turns :active-plan :workspace-root :user-message"
        "\nWRITES: :assistant-response"
-       "\nMCP-TOOLS: shell/exec fs/read fs/write fs/list apply_patch"
-       "\nBROWSER-TOOLS: (none)"))
+       "\nMCP-TOOLS: shell/exec fs/read fs/write fs/list apply_patch"))
 
 (defn configured-limit
   "The limit the encoder ACTUALLY applies — the configured
