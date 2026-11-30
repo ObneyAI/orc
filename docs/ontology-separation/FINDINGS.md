@@ -884,3 +884,26 @@ Merged after slice 28's round 2: the lib suite passes (356 tests) and the ledger
 5. **Process.**
    - The agent ran its tests together rather than one red at a time, and said so.
    - It wrote its mint fix before confirming the new test red, then reverted to show the red.
+
+## Slice 33b (decisions reason over a cut-over ontology; a refused consolidation reflects once more), merged
+
+1. **What was built.**
+   - `consolidate!` and orc-service's `maybe-auto-classify-and-set-context` cut the tenant over before they read. Classification reaches it through a new `:cut-over!` ontology capability.
+   - A consolidation whose write loses a race reflects once more over the fresh claim set, at most once.
+2. **Found during inspection.**
+   - **The failure reason was misleading.** The first cut recorded a failed cutover as a consolidation failure with `:unparseable`. That closed reason set describes a reflection call that never answered, and no reflection ran. Fixed: such a consolidation is answered by a skip whose reason, `:history-not-cut-over`, says why. The spec's `EveryConsolidationRequestYieldsAnOutcome` is tended to list it.
+   - **A defect from 33a: concurrent cutovers failed.** Several decisions starting together on a tenant not yet cut over all failed but one, with a CAS conflict from a replay batch (3 of 3 runs). In orc-service that failed the researcher node. Fixed: a cutover that meets another resumes it, up to the claim-delta retry budget. The new test passed 8 of 8 runs.
+   - **A minor imprecision:** a resumed cutover's `{:batches n}` can undercount the batches of the pass that conflicted.
+3. **Inspection.**
+   - **Gate:** wide 0 failures, port 0, oracle and goldens 246, learning runner 138, main's changed namespaces 0, load 0 of 378, lint, poly check, pre-commit 30 of 30. The spec has 11 files: 0 errors, 34 warnings, 109 info.
+   - **Mutants:** all 6 killed:
+     - no cutover in consolidation
+     - no cutover in classification
+     - no second attempt
+     - a third attempt
+     - concurrent cutovers not resuming
+     - a failed cutover still consolidating
+4. **Not exercised:** classification's handling of a cutover anomaly, which throws as a classifier exception does, so the node fails. It is rarer now, because concurrent cutovers resume.
+5. **Process.**
+   - My first context for the consolidation tests had no processors, so the reflection workflow's promise never resolved. pr2's tests start the registered processors for this reason.
+   - The agent wrote the cutover and the retry together, not one test at a time, and said so.

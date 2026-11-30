@@ -49,3 +49,9 @@ These are the Core disciplines from the global CLAUDE.md, copied verbatim:
 
 ## Found in slice 31e
 The domain-family mint's de-duplication fence is now the learning ontology: a mint whose family already exists there emits nothing. Before this slice the fence was the managed tree-class graph. So in a tenant whose history has not yet been replayed into the learning ontology, a mint of a family the tenant minted before emits a second `:classification/domain-child-minted`. Readers already miss such families until the replay, since slice 30a moved them to the learning ontology. The cutover's replay must therefore run before such a tenant mints. It must also be idempotent over a history that may hold a repeated mint of one family.
+
+## Done in slices 33a and 33b
+- **Idempotent replay per tenant:** `ontology/cut-over!`, run before every learning decision, by the consolidator and classification before they read, and by hosts ahead of time (`CUTOVER.md`).
+- **An in-flight consolidation that goes stale is refused, then reflects once more** over the fresh claim set.
+- **The old managed graphs are left untouched,** proved by `a-cutover-writes-only-the-learning-ontology`.
+
