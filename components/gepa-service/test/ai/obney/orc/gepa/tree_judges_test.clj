@@ -7,6 +7,7 @@
    provider that answers the target step, each judge's grading step and the
    proposal step."
   (:require [ai.obney.orc.gepa.interface :as gepa]
+            [cognitect.anomalies :as anom]
             [ai.obney.orc.orc-service.interface :as sheet]
             [ai.obney.orc.orc-service.test-helpers :as h]
             [clojure.string :as str]
@@ -188,3 +189,66 @@
                 'reasoning-judge-sheet 'completeness-judge-sheet]]
     (is (nil? (ns-resolve 'ai.obney.orc.evaluation.interface dead)) (str dead)))
   (is (some? (resolve 'ai.obney.orc.evaluation.interface/rubric-outcome))))
+
+(defn- judge-requests [provider]
+  (filterv #(judge-of (request-text %)) (sheet/scripted-provider-requests provider)))
+
+(deftest the-judges-see-exactly-the-targets-input-keys
+  (with-world [ctx sheet-id provider] world
+    (let [rows (mapv (fn [n] (assoc (row n) "gold" (str "GOLDVAL-" n))) [1 2])
+          result (gepa/optimize! ctx {:sheet-id sheet-id :trainset rows :valset rows
+                                      :judges judges-config :config {:max-metric-calls 2}
+                                      :runtime :tree :inherit-from-previous false
+                                      :block? true :timeout-ms 60000})
+          texts (mapv (comp request-text) (judge-requests provider))]
+      (is (= :completed (:status result)) (pr-str (dissoc result :best-candidate)))
+      (is (= 4 (count texts)))
+      (is (not-any? #(str/includes? % "GOLDVAL") texts) "an expected field that is not an input never reaches a judge")
+      (is (every? #(str/includes? % "\"question\"") texts) "the target's input reaches the judges"))))
+
+(deftest an-input-named-label-reaches-the-judges
+  (with-world [ctx sheet-id provider] world
+    (let [labelled (sheet/build-workflow! ctx
+                     (sheet/workflow (str "gepa-tree-judges-label-" (random-uuid))
+                       (sheet/blackboard {:question :string :label :string :answer :string})
+                       (sheet/llm "answer" :instruction "Answer the question. TIMES-1"
+                                  :reads [:question :label] :writes [:answer])))
+          rows (mapv #(assoc (row %) "label" (str "LABELVAL-" %)) [1 2])
+          result (gepa/optimize! ctx {:sheet-id labelled :trainset rows :valset rows
+                                      :judges judges-config :config {:max-metric-calls 2}
+                                      :runtime :tree :inherit-from-previous false
+                                      :block? true :timeout-ms 60000})
+          texts (mapv request-text (judge-requests provider))]
+      (is (= :completed (:status result)) (pr-str (dissoc result :best-candidate)))
+      (is (every? #(str/includes? % "LABELVAL") texts)))))
+
+(deftest the-judge-model-is-applied-and-recorded-in-the-metric-identity
+  (with-world [ctx sheet-id provider] world
+    (let [result (optimize! ctx sheet-id (assoc judges-config :model "judge/model-x")
+                            {:max-metric-calls 2})
+          [started] (gepa-events ctx (:optimization-id result) :gepa/optimization-started)
+          requests (sheet/scripted-provider-requests provider)]
+      (is (= :completed (:status result)) (pr-str (dissoc result :best-candidate)))
+      (is (= "judge/model-x" (get-in started [:metric-descriptor :configuration :model])))
+      (is (= #{"judge/model-x"} (into #{} (map :model) (judge-requests provider))))
+      (is (not-any? #(= "judge/model-x" (:model %))
+                    (remove #(judge-of (request-text %)) requests))
+          "the target step keeps its own model resolution"))))
+
+(deftest an-invalid-judges-configuration-is-refused-before-any-event
+  (with-world [ctx sheet-id provider] world
+    (doseq [bad [{:weights {:nope 1.0}}
+                 {:weights {:grounding -1.0 :completeness 2.0}}
+                 {:weights {:grounding 0.0}}
+                 {:weights {:grounding 1.0} :model 7}]]
+      (let [result (optimize! ctx sheet-id bad {:max-metric-calls 2})]
+        (is (= ::anom/incorrect (::anom/category result)) (pr-str bad result))
+        (is (string? (::anom/message result)))))
+    (is (empty? (filter #(= "gepa" (namespace (:event/type %))) (h/read-all-events ctx))))))
+
+(deftest the-judges-of-one-example-run-in-parallel
+  (with-world [ctx sheet-id provider] world
+    (let [result (optimize! ctx sheet-id judges-config {:max-metric-calls 2})
+          [event] (gepa-events ctx (:optimization-id result) :gepa/candidate-scored)
+          family (sheet/get-execution-family ctx (first (vals (:run-ids event))))]
+      (is (some #(= :parallel (:node-type %)) family)))))

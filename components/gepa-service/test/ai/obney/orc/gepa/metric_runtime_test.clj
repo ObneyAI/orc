@@ -164,3 +164,16 @@
         (deliver release true)
         (future-cancel invocation)
         (logic/unregister! ctx descriptor)))))
+
+(deftest restored-judge-metric-keeps-its-judge-model
+  (let [provider (keyword (str "gepa-restored-model-" (random-uuid)))
+        requests (atom [])]
+    (sheet/register-provider! provider
+      {:provider :scripted :reply-fn (fn [request] (swap! requests conj request) incident-answer)})
+    (h/with-async-test-context [ctx {:context {:llm-provider provider}}]
+      (let [descriptor (logic/prepare! ctx (random-uuid)
+                         {:judges {:weights {:instruction-following 1.0} :model "judge/model-x"}})
+            restored (edn/read-string (pr-str descriptor))]
+        (is (= "judge/model-x" (get-in restored [:configuration :model])))
+        ((:metric-fn (logic/resolve-metric ctx restored)) {"q" "x"} {:answer "y"})
+        (is (= ["judge/model-x"] (mapv :model @requests)))))))
