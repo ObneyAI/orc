@@ -22,7 +22,9 @@
 (defn register-provider!
   "Register a provider under a keyword name. A spec of
    {:provider :scripted :replies [{field value} ...]} registers a provider that
-   answers each request with its next reply and keeps the requests it receives."
+   answers each request with its next reply and keeps the requests it receives.
+   {:provider :scripted :reply-fn (fn [request] {field value})} answers each
+   request with the reply the function returns for it."
   [config-name provider-spec]
   (router/register! config-name (scripted/resolve-spec provider-spec)))
 
