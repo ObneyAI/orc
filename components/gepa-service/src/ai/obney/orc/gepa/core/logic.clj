@@ -578,19 +578,6 @@ Provide the new instructions within ``` blocks.")
      :feedback nil}))
 
 ;; =============================================================================
-;; Workflow Execution with Instruction Patching
-;; =============================================================================
-
-(defn patch-workflow-instructions
-  "Create a context with patched instructions for execution.
-
-   This temporarily associates instructions with a workflow execution
-   without modifying the persisted workflow. The instructions are
-   passed through the execution context and applied during runtime."
-  [context sheet-id instructions]
-  (assoc context :gepa/patched-instructions instructions))
-
-;; =============================================================================
 ;; ReflectiveExample Structure - Matches Python TypedDict
 ;; =============================================================================
 

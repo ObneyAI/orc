@@ -8,14 +8,12 @@
             [ai.obney.orc.grain-test-utils.interface :as tu]
             [ai.obney.grain.todo-processor-v2.interface :as tp]))
 
-(defn answer [_] {:answer "fixed"})
-
 (defn- setup! [ctx budget]
+  (sheet/register-provider! :gepa-partial-budget {:provider :scripted :replies (vec (repeat 200 {:answer "fixed"}))})
   (let [sheet-id (sheet/build-workflow! ctx
                    (sheet/workflow "partial-budget"
                      (sheet/blackboard {:question :string :expected :string :answer :string})
-                     (sheet/code "answer"
-                       :fn "ai.obney.orc.orc-service.gepa-partial-budget-test/answer"
+                     (sheet/llm "answer" :instruction "Answer the supplied question." :provider :gepa-partial-budget
                        :reads [:question] :writes [:answer])))
         examples [{"question" "first" "expected" "fixed"}
                   {"question" "second" "expected" "fixed"}]]

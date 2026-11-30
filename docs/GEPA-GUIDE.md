@@ -40,7 +40,7 @@ Here is the whole arc, from the tree you already have to an instruction you didn
 
 You don't restructure anything. GEPA optimizes the instruction **in place**: it walks your tree, finds every `:llm` node, and reads each node's `:instruction` keyed by the node's `:name`. That set of `{node-name -> instruction}` strings becomes the **seed candidate** GEPA starts mutating from. At evaluation time GEPA patches its candidate instruction back onto the node *by name*, runs the tree, and never modifies your saved sheet.
 
-> Verified in source: `gepa/core/logic.clj` `extract-workflow-instructions` (collects `{node-name -> instruction}` from `:llm` / `:ai` / `:llm-condition` nodes) and `orc-service .../core/todo_processors.clj` `apply-instruction-override` (re-applies a candidate instruction when its key matches the node's `:name`).
+> Verified in source: `gepa/core/logic.clj` `extract-workflow-instructions` (collects `{node-name -> instruction}` from model steps, model decisions and `:llm-condition` nodes). A candidate runs through the `:instructions` option of `sheet/execute` (and of the `:sheet/tick-tree` command), which replaces the instruction of the node whose `:name` matches each key for that run only.
 
 So the only requirement to make a node optimizable is that it has a stable `:name` — which `"draft-reply"` already has. GEPA will vary *that node's* `"Write a reply to the support ticket."`. You do **not** move the instruction into the blackboard, and you do **not** touch `:reads`.
 
@@ -644,7 +644,7 @@ The defaults apply when `:judges` is a bare set or `true`; a weight map you pass
 
 GEPA optimizes the `:instruction` you already wrote — **in place**. Before each run it walks the target sheet, collects every `:llm` node's `:instruction` keyed by node `:name` (the seed candidate), mutates those strings, and patches a candidate's instruction back onto the matching node *by name* at execution time. Your saved sheet is never modified.
 
-> Source: `extract-workflow-instructions` (`gepa/core/logic.clj`) builds `{node-name -> instruction}` from `:llm` / `:ai` / `:llm-condition` nodes; `apply-instruction-override` (`orc-service .../core/todo_processors.clj`) re-applies a candidate's string when its key equals the node's `:name`.
+> Source: `extract-workflow-instructions` (`gepa/core/logic.clj`) builds `{node-name -> instruction}` from model steps, model decisions and `:llm-condition` nodes; the run's `:instructions` option applies a candidate's string to the node whose `:name` equals its key.
 
 The only requirements:
 

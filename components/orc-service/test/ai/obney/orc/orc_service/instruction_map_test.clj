@@ -83,9 +83,9 @@
                        :trace-id trace-id
                        :trace-instance-id (:trace-instance-id node-trace)}))))
 
-;; ---------------------------------------------------------------------------
+;; =============================================================================
 ;; InstructionMapReplacesAuthoredInstructionsForOneRun
-;; ---------------------------------------------------------------------------
+;; =============================================================================
 
 (deftest a-mapped-step-runs-with-the-mapped-instruction-and-an-unmapped-step-keeps-its-own
   (register! :im-two-step [{:first "a"} {:second "b"}])
@@ -159,9 +159,9 @@
       (is (= :success (:status result)) (pr-str result))
       (is (str/includes? (first (request-texts :im-stream)) "MAPPED-ONE streamed.")))))
 
-;; ---------------------------------------------------------------------------
+;; =============================================================================
 ;; UnknownInstructionTargetsAreRefused
-;; ---------------------------------------------------------------------------
+;; =============================================================================
 
 (defn- refused-workflow [workflow-name]
   (sheet/workflow workflow-name
@@ -219,9 +219,9 @@
             (is (empty? (sheet/scripted-provider-requests provider)))
             (is (empty? (events-of-type ctx :sheet/tree-tick-started)))))))))
 
-;; ---------------------------------------------------------------------------
+;; =============================================================================
 ;; InstructionMapIsRecorded
-;; ---------------------------------------------------------------------------
+;; =============================================================================
 
 (deftest the-start-event-records-the-map-and-each-model-trace-records-the-instruction-and-its-source
   (register! :im-record [{:first "a"} {:second "b"}])
@@ -308,9 +308,9 @@
               (tp/stop restarted)
               (reset! resume-state nil))))))))
 
-;; ---------------------------------------------------------------------------
+;; =============================================================================
 ;; DelegatedInstructionMap
-;; ---------------------------------------------------------------------------
+;; =============================================================================
 
 (defn- child-workflow [workflow-name]
   (sheet/workflow workflow-name
@@ -437,9 +437,9 @@
         (is (str/includes? middle-text "MAPPED-STEP reply."))
         (is (str/includes? grand-text "MAPPED-STEP reply."))))))
 
-;; ---------------------------------------------------------------------------
-;; instructions-from round-trips like the other delegate options
-;; ---------------------------------------------------------------------------
+;; =============================================================================
+;; InstructionsFromRoundTrip
+;; =============================================================================
 
 (def ^:private delegate-fields
   [:target-sheet-id :reads :writes :timeout-ms :max-ticks :instructions-from])

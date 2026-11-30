@@ -34,20 +34,34 @@
   (throw (ex-info "the workflow cannot produce an output" {})))
 
 (defn- echo-workflow []
-  (sheet/workflow "gepa-parent-minibatch-test"
-    (sheet/blackboard {:input :string :output :string})
-    (sheet/code "echo"
-      :fn "ai.obney.orc.gepa.parent-minibatch-reflection-test/echo-fn"
-      :reads [:input]
-      :writes [:output])))
+  (do
+    (sheet/register-provider! :gepa-fixture-scripted
+                              {:provider :scripted :replies (vec (repeat 500 {:ack "ok"}))})
+    (sheet/workflow "gepa-parent-minibatch-test"
+      (sheet/blackboard {:input :string :ack :string :output :string})
+      (sheet/sequence "main"
+        (sheet/llm "default" :instruction "Acknowledge the input."
+                   :provider :gepa-fixture-scripted
+                   :reads [:input] :writes [:ack])
+        (sheet/code "echo"
+          :fn "ai.obney.orc.gepa.parent-minibatch-reflection-test/echo-fn"
+          :reads [:input]
+          :writes [:output])))))
 
 (defn- failing-workflow []
-  (sheet/workflow "gepa-parent-minibatch-failing-test"
-    (sheet/blackboard {:input :string :output :string})
-    (sheet/code "boom"
-      :fn "ai.obney.orc.gepa.parent-minibatch-reflection-test/failing-fn"
-      :reads [:input]
-      :writes [:output])))
+  (do
+    (sheet/register-provider! :gepa-fixture-scripted
+                              {:provider :scripted :replies (vec (repeat 500 {:ack "ok"}))})
+    (sheet/workflow "gepa-parent-minibatch-failing-test"
+      (sheet/blackboard {:input :string :ack :string :output :string})
+      (sheet/sequence "main"
+        (sheet/llm "default" :instruction "Acknowledge the input."
+                   :provider :gepa-fixture-scripted
+                   :reads [:input] :writes [:ack])
+        (sheet/code "boom"
+          :fn "ai.obney.orc.gepa.parent-minibatch-reflection-test/failing-fn"
+          :reads [:input]
+          :writes [:output])))))
 
 (defn- examples [prefix n]
   (mapv (fn [i] {"input" (str prefix "-" i)}) (range n)))

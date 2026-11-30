@@ -13,12 +13,19 @@
             [ai.obney.grain.read-model-processor-v2.interface :as rmp]))
 
 (defn make-identity-workflow []
-  (sheet/workflow "gepa-budget-test"
-    (sheet/blackboard {:input :string :output :string})
-    (sheet/code "pass-through"
-      :fn "ai.obney.orc.gepa.budget-integration-test/identity-fn"
-      :reads [:input]
-      :writes [:output])))
+  (do
+    (sheet/register-provider! :gepa-fixture-scripted
+                              {:provider :scripted :replies (vec (repeat 500 {:ack "ok"}))})
+    (sheet/workflow "gepa-budget-test"
+      (sheet/blackboard {:input :string :ack :string :output :string})
+      (sheet/sequence "main"
+        (sheet/llm "fixture-model" :instruction "Acknowledge the input."
+                   :provider :gepa-fixture-scripted
+                   :reads [:input] :writes [:ack])
+        (sheet/code "pass-through"
+          :fn "ai.obney.orc.gepa.budget-integration-test/identity-fn"
+          :reads [:input]
+          :writes [:output])))))
 
 (defn identity-fn [{:keys [inputs]}]
   {:output (get inputs :input "default")})
