@@ -51,7 +51,25 @@
             [ai.obney.orc.gepa.core.periodic-tasks]
             [ai.obney.orc.gepa.core.queries :as queries]
             [ai.obney.orc.gepa.core.read-models :as rm]
-            [ai.obney.orc.gepa.core.todo-processors :as todo]))
+            [ai.obney.orc.gepa.core.todo-processors :as todo]
+            [ai.obney.orc.integrations.interface :as integrations]))
+
+(integrations/register-code-functions!
+  :gepa
+  {'ai.obney.orc.gepa.core.todo-processors/tree-unpack #'todo/tree-unpack
+   'ai.obney.orc.gepa.core.todo-processors/tree-grade #'todo/tree-grade
+   'ai.obney.orc.gepa.core.todo-processors/tree-record-seed #'todo/tree-record-seed
+   'ai.obney.orc.gepa.core.todo-processors/tree-account #'todo/tree-account
+   'ai.obney.orc.gepa.core.todo-processors/tree-complete #'todo/tree-complete
+   'ai.obney.orc.gepa.core.todo-processors/tree-begin #'todo/tree-begin
+   'ai.obney.orc.gepa.core.todo-processors/tree-reflect #'todo/tree-reflect
+   'ai.obney.orc.gepa.core.todo-processors/tree-child #'todo/tree-child
+   'ai.obney.orc.gepa.core.todo-processors/tree-decide #'todo/tree-decide
+   'ai.obney.orc.gepa.core.todo-processors/tree-record-valset #'todo/tree-record-valset
+   'ai.obney.orc.gepa.core.todo-processors/tree-settle-attempt #'todo/tree-settle-attempt
+   'ai.obney.orc.gepa.core.todo-processors/tree-settle-skip #'todo/tree-settle-skip
+   'ai.obney.orc.gepa.core.logic/mark-proposed #'logic/mark-proposed
+   'ai.obney.orc.gepa.core.logic/mark-skipped #'logic/mark-skipped})
 
 (defn register-completion!
   "Register a promise for an optimization-id. Returns the promise.

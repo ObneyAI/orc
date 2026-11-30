@@ -4,7 +4,9 @@
    queries; the target model and the proposal step are a scripted provider whose
    reply is computed from the request, and the metric is a deterministic custom
    function. Facts are asserted by reading GEPA's events and read model back."
-  (:require [ai.obney.orc.gepa.interface :as gepa]
+  (:require [ai.obney.grain.time.interface :as time]
+            [ai.obney.orc.gepa.core.logic :as logic]
+            [ai.obney.orc.gepa.interface :as gepa]
             [ai.obney.orc.grain-test-utils.interface :as tu]
             [ai.obney.orc.orc-service.interface :as sheet]
             [ai.obney.orc.orc-service.test-helpers :as h]
@@ -108,8 +110,17 @@
   {:answer (:question inputs)})
 
 (defn- trace-instruction [ctx run-id node-name]
-  (some #(when (= node-name (:node-name %)) (:instruction %))
-        (sheet/get-execution-family ctx run-id)))
+  (let [entry (first (filter #(= node-name (:node-name %)) (sheet/get-execution-family ctx run-id)))
+        trace-id (:tick-id entry)
+        stored? #(some? (get-in (h/run-query ctx (h/make-get-trace-query trace-id))
+                                [:query/result :trace]))]
+    (h/settle-until! stored?)
+    (let [trace (get-in (h/run-query ctx (h/make-get-trace-query trace-id)) [:query/result :trace])
+          node-trace (first (filter #(= (:node-id entry) (:node-id %)) (:node-traces trace)))]
+      (:instruction (:query/result
+                     (h/run-query ctx {:query/name :sheet/node-trace-detail
+                                       :trace-id trace-id
+                                       :trace-instance-id (:trace-instance-id node-trace)}))))))
 
 (deftest seed-only-evaluates-every-validation-example-through-delegated-child-runs
   (with-world [ctx sheet-id provider] {}
@@ -134,7 +145,8 @@
         (is (not-any? #(contains? event %) [:outputs :feedbacks :feedback :output])
             "the event holds scores and run references, never outputs or feedback")
         (doseq [run-id (vals (:run-ids event))]
-          (is (= :run-map (:source (trace-instruction ctx run-id "answer")))
+          (is (= {:text "Answer the question. TIMES-1" :source :run-map}
+                 (trace-instruction ctx run-id "answer"))
               "the delegated child run ran the candidate's instruction from the run map")))
       (is (= 1 (count completed)))
       (is (= (:candidate-id (first created)) (:best-candidate-id (first completed))))
@@ -290,7 +302,7 @@
                           [:metric-calls :used])))))))
 
 (defn- redeliver! [ctx command]
-  (tu/process-command! ctx (merge {:command/timestamp (java.time.Instant/now)} command)))
+  (tu/process-command! ctx (merge {:command/timestamp (time/now)} command)))
 
 (deftest recording-the-same-fact-twice-records-it-once
   (with-world [ctx sheet-id provider] {:proposal improving}
@@ -332,8 +344,57 @@
                                     :command/name :gepa/complete-tree-optimization
                                     :optimization-id optimization-id})]]
       (is (every? #(nil? (:cognitect.anomalies/category %)) replies) (pr-str replies))
+      (is (every? #(true? (get-in % [:command/result :reused?])) replies)
+          "each command reports that its fact was already recorded")
       (is (= before (into {} (map (juxt identity count-of)) (keys before)))
           "re-dispatching the same facts recorded nothing twice"))))
+
+(deftest candidates-tied-on-an-example-all-stay-on-the-frontier
+  (with-world [ctx sheet-id provider] {:proposal improving}
+    (let [valset [{"question" "0" "answer" "0"} (row 4) (row 5) (row 6)]
+          result (optimize! ctx sheet-id {:trainset (mapv row [1 2 3]) :valset valset
+                                          :config {:max-metric-calls 5
+                                                   :reflection-minibatch-size 3}})
+          progress (:query/result (gepa/get-progress ctx (:optimization-id result)))]
+      (is (= :completed (:status result)))
+      (is (= 2 (count (gepa-events ctx (:optimization-id result) :gepa/candidate-created))))
+      (is (= 4 (get-in progress [:frontier :instances-covered])))
+      (is (= 2 (get-in progress [:frontier :size]))
+          "the seed ties the child on the first example, so both are on the frontier"))))
+
+(defn- command! [ctx command]
+  (tu/process-command! ctx (merge {:command/id (random-uuid) :command/timestamp (time/now)} command)))
+
+(deftest a-run-has-at-most-one-undecided-round
+  (h/with-async-test-context [ctx]
+    (let [optimization-id (random-uuid)
+          candidate-id (random-uuid)
+          random-state {:mt (vec (repeat 624 1)) :index 624}
+          round (fn [index] {:command/name :gepa/start-tree-round
+                             :optimization-id optimization-id :round-index index
+                             :parent-id candidate-id :component "answer"
+                             :minibatch [{:index 0 :fingerprint "f"}] :random-state random-state})]
+      (command! ctx {:command/name :gepa/start-optimization :optimization-id optimization-id
+                     :sheet-id (random-uuid) :trainset [(row 1)] :valset [(row 1)]
+                     :config {:runtime :tree :max-metric-calls 10}})
+      (command! ctx {:command/name :gepa/create-candidate :optimization-id optimization-id
+                     :candidate-id candidate-id :instructions {"answer" "x"}
+                     :parent-ids [nil] :mutation-reason nil})
+      (is (nil? (:cognitect.anomalies/category (command! ctx (round 0)))))
+      (let [refused (command! ctx (round 1))]
+        (is (= :cognitect.anomalies/conflict (:cognitect.anomalies/category refused)) (pr-str refused))
+        (is (str/includes? (str (:cognitect.anomalies/message refused)) "undecided")))
+      (is (nil? (:cognitect.anomalies/category
+                 (command! ctx {:command/name :gepa/settle-tree-round :optimization-id optimization-id
+                                :round-index 0 :outcome :skipped :parent-id candidate-id
+                                :perfect? true :reached-reflection? false}))))
+      (is (nil? (:cognitect.anomalies/category (command! ctx (round 1))))
+          "once round 0 is decided, round 1 may start"))))
+
+(deftest a-round-with-no-reflective-examples-is-not-worth-proposing
+  (let [plan (logic/reflection-plan {:trainset [] :results [] :config {}})]
+    (is (false? (:worth-proposing? plan)))
+    (is (false? (:perfect? plan)))))
 
 (defn- run-probe-workflows! [ctx]
   (let [child-id (sheet/build-workflow! ctx

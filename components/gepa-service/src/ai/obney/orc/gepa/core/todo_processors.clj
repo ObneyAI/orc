@@ -62,12 +62,13 @@
          :candidate-id (:candidate-id event))
 
   (let [{:keys [optimization-id candidate-id]} event]
-    (run-command! context
-      {:command/id (random-uuid)
-       :command/timestamp (time/now)
-       :command/name :gepa/evaluate-candidate
-       :optimization-id optimization-id
-       :candidate-id candidate-id})))
+    (when-not (rm/tree-run? context optimization-id)
+      (run-command! context
+        {:command/id (random-uuid)
+         :command/timestamp (time/now)
+         :command/name :gepa/evaluate-candidate
+         :optimization-id optimization-id
+         :candidate-id candidate-id}))))
 
 (defn- metric-descriptor-for [context optimization-id]
   (or (:metric-descriptor (rm/get-optimization-summary context optimization-id))
@@ -1088,6 +1089,7 @@
   (u/log ::on-optimization-started
          :optimization-id (:optimization-id event))
 
+  (when-not (= :tree (get-in event [:config :runtime]))
   (let [{:keys [optimization-id sheet-id config]} event
         inherit? (get config :inherit-from-previous true)
         inherit-limit (get config :inherit-limit 10)
@@ -1131,7 +1133,7 @@
            :parent-ids [nil]
            :mutation-reason "inherited-from-previous-run"
            :source-optimization-id (:source-optimization-id cand)
-           :historical-val-subscores subscores})))))
+           :historical-val-subscores subscores}))))))
 
 (defn- request-mutation-round-within-budget!
   [context optimization-id fallback-parent-id]
@@ -1325,6 +1327,217 @@
                           :candidate-id best-candidate-id})
        :best-score final-score
        :improvement improvement})))
+
+;; =============================================================================
+;; Tree Runtime Code Steps
+;; =============================================================================
+
+(defn- tree-state-of [ctx]
+  (rm/get-tree-state ctx (get-in ctx [:inputs :gepa-optimization-id])))
+
+(defn- tree-example-row [ctx {:keys [scope index fingerprint]}]
+  (let [datasets (rm/get-datasets ctx (get-in ctx [:inputs :gepa-optimization-id]))
+        rows (if (= "train" scope) (:trainset datasets) (:valset datasets))
+        row (nth rows index nil)]
+    (when-not row
+      (throw (ex-info (str "The " scope " set has no example at index " index)
+                      {:scope scope :index index})))
+    (when-not (= fingerprint (logic/example-fingerprint row))
+      (throw (ex-info (str "The " scope " example at index " index
+                           " no longer has the content that was recorded for it")
+                      {:scope scope :index index})))
+    row))
+
+(defn tree-unpack
+  "Code step: write the target's input keys from the example this run evaluates."
+  [{:keys [inputs node] :as ctx}]
+  (let [row (tree-example-row ctx (:gepa-example inputs))]
+    (into {}
+          (map (fn [k]
+                 (let [value (get row (name k) ::missing)]
+                   (when (= ::missing value)
+                     (throw (ex-info (str "The example has no field " (name k)) {:key k})))
+                   [k value])))
+          (:writes node))))
+
+(defn tree-grade
+  "Code step: grade the target's outputs on the example with the run's metric.
+   A metric that produces no valid grade fails the step; no score is invented."
+  [{:keys [inputs node tick-id] :as ctx}]
+  (let [state (tree-state-of ctx)
+        row (tree-example-row ctx (:gepa-example inputs))
+        output (select-keys inputs (logic/grading-output-keys (:reads node)))
+        outcome (logic/invoke-once! ctx (:metric-descriptor state) row output)]
+    (if (= :completed (:status outcome))
+      {:gepa-grade {:score (:score (:result outcome))
+                    :feedback (:feedback (:result outcome))
+                    :run-id tick-id
+                    :output output}}
+      (throw (ex-info (str "The metric produced no grade: "
+                           (name (or (:reason outcome) (:status outcome)))
+                           (when-let [message (get-in outcome [:error :message])]
+                             (str ": " message)))
+                      {:outcome outcome})))))
+
+(defn tree-record-seed
+  "Code step: create the seed candidate and record its scores on the validation set."
+  [{:keys [inputs] :as ctx}]
+  (let [optimization-id (:gepa-optimization-id inputs)
+        results (logic/graded-results "Seed evaluation on the validation set"
+                                      (:gepa-seed-results inputs))
+        candidate-id (logic/candidate-identity optimization-id :seed)]
+    (commands/create-tree-candidate!
+      ctx optimization-id {:candidate-id candidate-id
+                           :instructions (:gepa-candidate-instructions inputs)
+                           :parent-ids [nil]
+                           :mutation-reason nil})
+    (commands/record-scores!
+      ctx optimization-id (assoc (logic/results->scores results)
+                                 :candidate-id candidate-id :scope :valset))
+    {:gepa-seeded? true}))
+
+(defn tree-account
+  "Code step: whether the metric budget is reached, checked before each round."
+  [ctx]
+  {:gepa-finished? (logic/tree-budget-reached? (tree-state-of ctx))})
+
+(defn tree-complete
+  "Code step: complete the optimization with its best candidate."
+  [ctx]
+  {:gepa-best-candidate-id
+   (:best-candidate-id (commands/complete-tree! ctx (get-in ctx [:inputs :gepa-optimization-id])))})
+
+(defn tree-begin
+  "Code step: start the next round, or take up the round a crash left undecided.
+   Choose its parent, component and training minibatch and record them."
+  [{:keys [inputs] :as ctx}]
+  (let [optimization-id (:gepa-optimization-id inputs)
+        state (tree-state-of ctx)
+        round (or (logic/unsettled-round state)
+                  (let [index (count (:rounds state))
+                        components (logic/model-components
+                                     (sheet/get-nodes-for-sheet ctx (:sheet-id state)))
+                        choices (logic/choose-round
+                                  {:state state
+                                   :trainset-fingerprints (mapv logic/example-fingerprint
+                                                                (rm/get-trainset ctx optimization-id))
+                                   :component-names (mapv :name components)
+                                   :minibatch-size (get-in state [:config :reflection-minibatch-size])
+                                   :round-index index
+                                   :seed (get-in state [:config :seed] 0)})
+                        round (assoc choices :round-index index)]
+                    (commands/start-round! ctx optimization-id round)
+                    round))
+        parent (logic/tree-candidate state (:parent-id round))]
+    {:gepa-round-index (:round-index round)
+     :gepa-minibatch (mapv #(assoc % :scope "train") (:minibatch round))
+     :gepa-candidate-instructions (:instructions parent)}))
+
+(defn tree-reflect
+  "Code step: record the parent's scores on the minibatch, then build what the
+   proposer sees from that evaluation alone."
+  [{:keys [inputs] :as ctx}]
+  (let [optimization-id (:gepa-optimization-id inputs)
+        state (tree-state-of ctx)
+        round (logic/round-of state inputs)
+        parent (logic/tree-candidate state (:parent-id round))
+        results (logic/graded-results "Parent evaluation on the training minibatch"
+                                      (:gepa-parent-results inputs))
+        plan (logic/reflection-plan {:trainset (rm/get-trainset ctx optimization-id)
+                                     :results results
+                                     :config (:config state)})]
+    (commands/record-scores!
+      ctx optimization-id (assoc (logic/results->scores results)
+                                 :candidate-id (:candidate-id parent)
+                                 :scope :minibatch
+                                 :round-index (:round-index round)))
+    {:gepa-perfect? (:perfect? plan)
+     :gepa-worth-proposing? (:worth-proposing? plan)
+     :current-instruction (get (:instructions parent) (:component round))
+     :examples-with-feedback (:formatted plan)}))
+
+(defn tree-child
+  "Code step: create the child candidate, the parent's instructions with the
+   selected component replaced by the proposal."
+  [{:keys [inputs] :as ctx}]
+  (let [optimization-id (:gepa-optimization-id inputs)
+        state (tree-state-of ctx)
+        round (logic/round-of state inputs)
+        parent (logic/tree-candidate state (:parent-id round))
+        instructions (assoc (:instructions parent) (:component round)
+                            (logic/extract-instruction-from-response (:new-instruction inputs)))]
+    (commands/create-tree-candidate!
+      ctx optimization-id
+      {:candidate-id (logic/candidate-identity optimization-id (:round-index round))
+       :instructions instructions
+       :parent-ids [(:candidate-id parent)]
+       :mutation-reason (str "Reflective mutation of " (:component round))})
+    {:gepa-candidate-instructions instructions}))
+
+(defn tree-decide
+  "Code step: record the child's scores on the minibatch and accept it only when
+   its score sum is strictly greater than the parent's on the same examples."
+  [{:keys [inputs] :as ctx}]
+  (let [optimization-id (:gepa-optimization-id inputs)
+        round (logic/round-of (tree-state-of ctx) inputs)
+        parents (logic/graded-results "Parent evaluation on the training minibatch"
+                                      (:gepa-parent-results inputs))
+        children (logic/graded-results "Child evaluation on the training minibatch"
+                                       (:gepa-child-results inputs))]
+    (commands/record-scores!
+      ctx optimization-id (assoc (logic/results->scores children)
+                                 :candidate-id (logic/candidate-identity optimization-id
+                                                                         (:round-index round))
+                                 :scope :minibatch
+                                 :round-index (:round-index round)))
+    {:gepa-accepted? (logic/strictly-improves? (logic/result-scores parents)
+                                               (logic/result-scores children))}))
+
+(defn tree-record-valset
+  "Code step: record an accepted child's scores on the whole validation set."
+  [{:keys [inputs] :as ctx}]
+  (let [optimization-id (:gepa-optimization-id inputs)
+        round (logic/round-of (tree-state-of ctx) inputs)
+        results (logic/graded-results "Child evaluation on the validation set"
+                                      (:gepa-valset-results inputs))]
+    (commands/record-scores!
+      ctx optimization-id (assoc (logic/results->scores results)
+                                 :candidate-id (logic/candidate-identity optimization-id
+                                                                         (:round-index round))
+                                 :scope :valset))
+    {:gepa-valset-recorded? true}))
+
+(defn tree-settle-attempt
+  "Code step: settle a round whose proposal was evaluated, accepted or rejected."
+  [{:keys [inputs] :as ctx}]
+  (let [optimization-id (:gepa-optimization-id inputs)
+        round (logic/round-of (tree-state-of ctx) inputs)
+        outcome (if (:gepa-accepted? inputs) :accepted :rejected)]
+    (commands/settle-round!
+      ctx optimization-id {:round-index (:round-index round)
+                           :outcome outcome
+                           :parent-id (:parent-id round)
+                           :child-id (logic/candidate-identity optimization-id (:round-index round))
+                           :perfect? false
+                           :reached-reflection? true})
+    {:gepa-round-outcome (name outcome)}))
+
+(defn tree-settle-skip
+  "Code step: settle a round that made no proposal: the parent was perfect on
+   its minibatch, it had no reflective examples, or the proposal step failed."
+  [{:keys [inputs] :as ctx}]
+  (let [optimization-id (:gepa-optimization-id inputs)
+        state (tree-state-of ctx)
+        round (logic/round-of state inputs)
+        perfect? (boolean (:gepa-perfect? inputs))
+        perfect-skip? (and perfect? (get-in state [:config :skip-perfect-score] true))]
+    (commands/settle-round!
+      ctx optimization-id {:round-index (:round-index round)
+                           :outcome :skipped
+                           :parent-id (:parent-id round)
+                           :perfect? perfect?
+                           :reached-reflection? (not perfect-skip?)})
+    {:gepa-round-outcome "skipped"}))
 
 ;; =============================================================================
 ;; Todo Processor Registry

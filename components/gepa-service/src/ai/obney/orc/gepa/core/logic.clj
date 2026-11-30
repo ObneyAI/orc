@@ -3150,3 +3150,568 @@ Provide the new instructions within ``` blocks.")
           (aset arr i (aget arr j))
           (aset arr j tmp)
           (recur (dec i) st'))))))
+
+(def tree-event-types
+  #{:gepa/optimization-started
+    :gepa/candidate-created
+    :gepa/candidate-scored
+    :gepa/round-started
+    :gepa/round-settled
+    :gepa/optimization-completed
+    :gepa/optimization-failed})
+
+(defn canonical-value
+  "A value with every map replaced by a sorted map, so equal content renders
+   to equal text whatever order its keys were built in."
+  [value]
+  (cond
+    (map? value) (into (sorted-map-by #(compare (pr-str %1) (pr-str %2)))
+                       (map (fn [[k v]] [k (canonical-value v)]))
+                       value)
+    (sequential? value) (mapv canonical-value value)
+    (set? value) (into (sorted-set-by #(compare (pr-str %1) (pr-str %2)))
+                       (map canonical-value)
+                       value)
+    :else value))
+
+(defn example-fingerprint
+  "The identity of one dataset example: a hash of its content."
+  [example]
+  (sha256-string (pr-str (canonical-value example))))
+
+(defn- model-node? [node]
+  (or (and (= :leaf (:type node)) (contains? #{:ai :llm :decision} (:executor node)))
+      (= :llm-condition (:type node))))
+
+(defn model-components
+  "The optimizable model instructions of a workflow, as a vector of
+   {:name :instruction} in the order the workflow declares its model nodes."
+  [nodes]
+  (let [by-id (into {} (map (juxt :id identity)) nodes)
+        root (first (filter #(nil? (:parent-id %)) nodes))
+        walk (fn walk [node]
+               (cons node (mapcat #(when-let [child (get by-id %)] (walk child))
+                                  (:children-ids node))))]
+    (if root
+      (->> (walk root)
+           (filter model-node?)
+           (keep (fn [node]
+                   (let [instruction (:instruction node)]
+                     (when (and (string? instruction) (not (str/blank? instruction)))
+                       {:name (:name node) :instruction instruction}))))
+           vec)
+      [])))
+
+(defn target-contract
+  "How a target workflow is run on a dataset example: the declared blackboard
+   keys the examples supply and no node writes are its inputs; the declared
+   keys some node writes are its outputs."
+  [nodes blackboard examples]
+  (let [declared (into {} (map (juxt :key :schema)) blackboard)
+        written (into #{} (comp (mapcat (fn [node] (cons (:output-key node) (:writes node))))
+                                (filter keyword?))
+                      nodes)
+        example-keys (into #{} (mapcat keys) examples)
+        input-keys (->> (keys declared)
+                        (filter #(and (contains? example-keys (name %))
+                                      (not (contains? written %))))
+                        sort vec)
+        output-keys (->> written (filter #(contains? declared %)) sort vec)]
+    {:input-keys input-keys
+     :output-keys output-keys
+     :schemas (select-keys declared (concat input-keys output-keys))}))
+
+(defn tree-refusal
+  "The reason a workflow cannot be optimized, or nil."
+  [components trainset valset contract]
+  (cond
+    (empty? components)
+    "The workflow has no model step, model decision or model-backed condition with an instruction to optimize"
+    (empty? valset) "A validation set is required"
+    (empty? trainset) "A training set is required"
+    (empty? (:input-keys contract))
+    "No dataset field matches a declared blackboard key that no node writes"
+    (empty? (:output-keys contract)) "The workflow declares no output key that a node writes"))
+
+(defn- initial-tree-state []
+  {:candidates [] :candidate-index {} :valset-scores {} :frontier {}
+   :metric-calls 0 :rounds {} :scored #{} :status :running})
+
+(defn scored-key
+  "The identity of one recording of scores: candidate, scope and round."
+  [candidate-id scope round-index]
+  (str candidate-id "|" (name scope) "|" round-index))
+
+(defn- merge-frontier [frontier candidate-id scores]
+  (reduce-kv
+    (fn [frontier fingerprint score]
+      (let [best (get frontier fingerprint)]
+        (cond
+          (nil? best) (assoc frontier fingerprint {:score score :candidate-ids [candidate-id]})
+          (> score (:score best)) (assoc frontier fingerprint {:score score :candidate-ids [candidate-id]})
+          (= score (:score best)) (assoc-in frontier [fingerprint :candidate-ids]
+                                            (conj (vec (:candidate-ids best)) candidate-id))
+          :else frontier)))
+    frontier
+    scores))
+
+(defn tree-state
+  "Fold one GEPA event into the state of a tree run: candidates in creation
+   order, per-example validation scores, the frontier derived from them, the
+   metric calls spent, the rounds and the seeded random stream."
+  [state event]
+  (let [state (update (merge (initial-tree-state) state) :candidates vec)]
+    (case (:event/type event)
+      :gepa/optimization-started
+      (assoc state
+             :optimization-id (:optimization-id event)
+             :sheet-id (:sheet-id event)
+             :config (:config event)
+             :metric-descriptor (:metric-descriptor event)
+             :started-at (:started-at event))
+
+      :gepa/candidate-created
+      (let [candidate-id (:candidate-id event)]
+        (if (contains? (:candidate-index state) candidate-id)
+          state
+          (let [rotation (reduce max 0
+                                 (keep #(some->> (get-in state [:candidate-index %])
+                                                 (nth (:candidates state))
+                                                 :rotation)
+                                       (:parent-ids event)))]
+            (-> state
+                (assoc-in [:candidate-index candidate-id] (count (:candidates state)))
+                (update :candidates conj
+                        {:candidate-id candidate-id
+                         :instructions (:instructions event)
+                         :parent-ids (:parent-ids event)
+                         :generation (:generation event)
+                         :mutation-reason (:mutation-reason event)
+                         :rotation rotation})))))
+
+      :gepa/candidate-scored
+      (let [{:keys [candidate-id scope round-index scores metric-calls]} event]
+        (cond-> (-> state
+                    (update :metric-calls + metric-calls)
+                    (update :scored conj (scored-key candidate-id scope round-index)))
+          (= :valset scope)
+          (-> (assoc-in [:valset-scores candidate-id] scores)
+              (update :frontier merge-frontier candidate-id scores))))
+
+      :gepa/round-started
+      (-> state
+          (assoc-in [:rounds (:round-index event)]
+                    (select-keys event [:round-index :parent-id :component :minibatch :random-state]))
+          (assoc :random-state (:random-state event)))
+
+      :gepa/round-settled
+      (let [parent-index (get-in state [:candidate-index (:parent-id event)])]
+        (cond-> (assoc-in state [:rounds (:round-index event) :settled]
+                          (select-keys event [:outcome :child-id :perfect? :reached-reflection?]))
+          (and (:reached-reflection? event) parent-index)
+          (update :candidates #(assoc % parent-index (update (nth % parent-index) :rotation inc)))))
+
+      :gepa/optimization-completed
+      (assoc state :status :completed
+             :best-candidate-id (:best-candidate-id event)
+             :completed-at (:completed-at event))
+
+      :gepa/optimization-failed
+      (assoc state :status :failed :error-message (:error-message event))
+
+      state)))
+
+(defn tree-candidate
+  [state candidate-id]
+  (when-let [index (get-in state [:candidate-index candidate-id])]
+    (nth (:candidates state) index nil)))
+
+(defn candidate-aggregate
+  "The mean validation score of an evaluated candidate, else nil."
+  [state candidate-id]
+  (when-let [scores (seq (vals (get-in state [:valset-scores candidate-id])))]
+    (/ (reduce + scores) (double (count scores)))))
+
+(defn tree-best-candidate-id
+  "The evaluated candidate with the highest mean validation score; the earliest
+   created wins a tie, as the reference's idxmax does."
+  [state]
+  (->> (:candidates state)
+       (keep (fn [candidate]
+               (when-let [aggregate (candidate-aggregate state (:candidate-id candidate))]
+                 [(:candidate-id candidate) aggregate])))
+       (reduce (fn [best [candidate-id aggregate]]
+                 (if (or (nil? best) (> aggregate (second best)))
+                   [candidate-id aggregate]
+                   best))
+               nil)
+       first))
+
+(defn tree-best-candidate
+  "The best evaluated candidate of a tree run as a candidate map, or nil."
+  [state]
+  (when-let [candidate-id (or (:best-candidate-id state) (tree-best-candidate-id state))]
+    (when-let [candidate (tree-candidate state candidate-id)]
+      (assoc candidate
+             :optimization-id (:optimization-id state)
+             :aggregate-score (candidate-aggregate state candidate-id)
+             :scores (get-in state [:valset-scores candidate-id])))))
+
+(defn tree-progress
+  "The progress view of a tree run."
+  [state]
+  (let [used (:metric-calls state 0)
+        budget (get-in state [:config :max-metric-calls] 0)
+        best-id (or (:best-candidate-id state) (tree-best-candidate-id state))]
+    {:optimization-id (:optimization-id state)
+     :status (:status state)
+     :progress-percentage (if (pos? budget) (min 100.0 (* 100.0 (/ used budget))) 0.0)
+     :metric-calls {:used used :reserved 0 :available (max 0 (- budget used)) :budget budget}
+     :candidates {:total (count (:candidates state))
+                  :evaluated (count (:valset-scores state))}
+     :frontier {:size (count (into #{} (mapcat :candidate-ids) (vals (:frontier state))))
+                :instances-covered (count (:frontier state))}
+     :best-score (when best-id (candidate-aggregate state best-id))
+     :best-candidate-id best-id}))
+
+(defn unsettled-round [state]
+  (->> (sort-by key (:rounds state))
+       (map val)
+       (remove :settled)
+       first))
+
+(defn tree-budget-reached? [state]
+  (>= (:metric-calls state 0) (get-in state [:config :max-metric-calls] 0)))
+
+(defn choose-round
+  "Choose one round's parent, component and training minibatch. Pure: it takes
+   the run's state and returns the choices with the random stream after them."
+  [{:keys [state trainset-fingerprints component-names minibatch-size round-index seed]}]
+  (let [candidates (:candidates state)
+        aggregates (mapv #(or (candidate-aggregate state (:candidate-id %)) 0.0) candidates)
+        mapping (into {}
+                      (map (fn [[fingerprint {:keys [candidate-ids]}]]
+                             [fingerprint (into #{} (map #(get-in state [:candidate-index %])) candidate-ids)]))
+                      (:frontier state))
+        stream (atom (or (:random-state state) (py-random-seed seed)))
+        draw (fn [n]
+               (let [[value next-stream] (py-random-randbelow @stream (long n))]
+                 (reset! stream next-stream)
+                 value))
+        parent-index (select-program-candidate-from-pareto-front mapping aggregates draw)
+        parent (nth candidates parent-index)
+        names (filterv #(contains? (:instructions parent) %) component-names)
+        component (nth names (mod (:rotation parent 0) (count names)))
+        indices (epoch-shuffled-batch-sampler (count trainset-fingerprints) minibatch-size
+                                              round-index seed)]
+    {:parent-id (:candidate-id parent)
+     :component component
+     :minibatch (mapv (fn [index] {:index index :fingerprint (nth trainset-fingerprints index)})
+                      indices)
+     :random-state @stream}))
+
+(defn graded-results
+  "The results of one map-each evaluation, or an exception naming every example
+   that did not produce a grade. A failed or ungraded example is never a score."
+  [label results]
+  (let [problems (keep-indexed
+                   (fn [position result]
+                     (cond
+                       (not (map? result))
+                       {:position position :reason "no result"}
+                       (= :failure (:__status result))
+                       {:position position :index (:index result)
+                        :reason (or (:__error result) "failed")}
+                       (nil? (:gepa-grade result))
+                       {:position position :index (:index result) :reason "no grade was produced"}))
+                   results)]
+    (when (seq problems)
+      (throw (ex-info (str label " failed for " (count problems) " of " (count results)
+                           " example(s): "
+                           (str/join "; " (map #(str "position " (:position %) " (dataset index "
+                                                     (:index %) "): " (:reason %))
+                                               problems)))
+                      {:failed-positions (mapv :position problems)
+                       :problems (vec problems)})))
+    (vec results)))
+
+(defn results->scores
+  "Per-example scores and run references of graded results, keyed by the
+   example fingerprint."
+  [results]
+  {:scores (into {} (map (fn [r] [(:fingerprint r) (double (get-in r [:gepa-grade :score]))])) results)
+   :run-ids (into {} (map (fn [r] [(:fingerprint r) (get-in r [:gepa-grade :run-id])])) results)
+   :metric-calls (count results)})
+
+(defn result-scores [results]
+  (mapv #(double (get-in % [:gepa-grade :score])) results))
+
+(defn reflection-plan
+  "What a parent's evaluation on its training minibatch gives the proposer:
+   whether it is perfect, its reflective examples and their rendering."
+  [{:keys [trainset results config]}]
+  (let [scores (result-scores results)
+        indices (mapv :index results)
+        outputs (into {} (map (fn [r] [(:index r) (get-in r [:gepa-grade :output])])) results)
+        feedbacks (into {} (keep (fn [r]
+                                   (when-let [feedback (get-in r [:gepa-grade :feedback])]
+                                     [(:index r) feedback])))
+                        results)
+        examples (build-reflective-dataset trainset indices {:scores scores :outputs outputs
+                                                            :feedbacks feedbacks})
+        perfect-score (or (:perfect-score config) 1.0)
+        perfect? (boolean (and (seq scores) (every? #(>= % perfect-score) scores)))
+        perfect-skip? (boolean (and perfect? (get config :skip-perfect-score true)))]
+    {:perfect? perfect?
+     :perfect-skip? perfect-skip?
+     :worth-proposing? (boolean (and (seq examples) (not perfect-skip?)))
+     :formatted (format-reflective-examples examples)}))
+
+(defn strictly-improves?
+  "The reference's acceptance rule: the child's score sum on the minibatch is
+   strictly greater than the parent's on the same examples."
+  [parent-scores child-scores]
+  (> (reduce + 0.0 child-scores) (reduce + 0.0 parent-scores)))
+
+(def proposal-task-text
+  (subs python-gepa-prompt-template
+        (str/index-of python-gepa-prompt-template
+                      "Your task is to write a new instruction for the assistant.")))
+
+(def ^:private example-item-schema
+  [:map [:scope :string] [:index :int] [:fingerprint :string]])
+
+(defn- grade-schema [output-keys schemas]
+  [:map
+   [:score :double]
+   [:feedback [:maybe :string]]
+   [:run-id :uuid]
+   [:output (if (seq output-keys)
+              (into [:map] (map (fn [k] [k {:optional true} (get schemas k)])) output-keys)
+              [:map {:closed true}])]])
+
+(defn- result-item-schema [output-keys schemas]
+  [:map
+   [:scope :string]
+   [:index :int]
+   [:fingerprint :string]
+   [:gepa-grade {:optional true} (grade-schema output-keys schemas)]
+   [:__status {:optional true} [:= :failure]]
+   [:__error {:optional true} :string]])
+
+(defn- step-fn [step-name]
+  (str "ai.obney.orc.gepa.core."
+       (if (contains? #{"mark-proposed" "mark-skipped"} step-name) "logic/" "todo-processors/tree-")
+       step-name))
+
+(defn- short-hash [value]
+  (subs (sha256-string (pr-str (canonical-value value))) 0 12))
+
+(defn evaluate-example-workflow
+  "One example, one candidate: unpack the example into the target's inputs, run
+   the target workflow with the candidate's instruction map, grade its outputs."
+  [{:keys [target-sheet-id contract]}]
+  (let [{:keys [input-keys output-keys schemas]} contract
+        workflow-name (str "gepa-evaluate-" (short-hash [target-sheet-id contract]))]
+    (sheet/workflow workflow-name
+      (sheet/blackboard
+        (merge schemas
+               {:gepa-optimization-id :uuid
+                :gepa-example example-item-schema
+                :gepa-candidate-instructions [:map-of :string :string]
+                :gepa-grade (grade-schema output-keys schemas)}))
+      (sheet/sequence "evaluate"
+        (sheet/code "unpack" :fn (step-fn "unpack")
+                    :reads [:gepa-optimization-id :gepa-example] :writes input-keys)
+        (sheet/delegate "run-target" :target-sheet-id target-sheet-id
+                        :reads input-keys :writes output-keys
+                        :instructions-from :gepa-candidate-instructions)
+        (sheet/code "grade" :fn (step-fn "grade")
+                    :reads (into [:gepa-optimization-id :gepa-example] output-keys)
+                    :writes [:gepa-grade])))))
+
+(defn round-workflow
+  "One mutation round: choose and record the round, evaluate the parent on its
+   training minibatch, reflect, propose with a model step, evaluate the child on
+   the same minibatch, accept strictly, evaluate an accepted child on the
+   validation set, settle the round."
+  [{:keys [evaluate-sheet-id contract config]}]
+  (let [{:keys [output-keys schemas]} contract
+        parallel (get config :parallel 4)
+        results-schema [:vector (result-item-schema output-keys schemas)]
+        evaluate-leaf (fn [leaf-name]
+                        (sheet/delegate leaf-name :target-sheet-id evaluate-sheet-id
+                                        :reads [:gepa-optimization-id :gepa-example
+                                                :gepa-candidate-instructions]
+                                        :writes [:gepa-grade]))
+        workflow-name (str "gepa-round-" (short-hash [evaluate-sheet-id contract parallel
+                                                      (:reflection-lm config)
+                                                      (:reflection-options config)]))]
+    (sheet/workflow workflow-name
+      (sheet/blackboard
+        {:gepa-optimization-id :uuid
+         :gepa-valset-items [:vector example-item-schema]
+         :gepa-example example-item-schema
+         :gepa-grade (grade-schema output-keys schemas)
+         :gepa-round-index :int
+         :gepa-minibatch [:vector example-item-schema]
+         :gepa-candidate-instructions [:map-of :string :string]
+         :gepa-parent-results results-schema
+         :gepa-child-results results-schema
+         :gepa-valset-results results-schema
+         :gepa-perfect? :boolean
+         :gepa-worth-proposing? :boolean
+         :gepa-proposed? :boolean
+         :gepa-accepted? :boolean
+         :gepa-valset-recorded? :boolean
+         :gepa-round-outcome [:string {:description "How the round settled: accepted, rejected or skipped"}]
+         :current-instruction [:string {:description "The instructions I provided to the assistant to perform a task for me"}]
+         :examples-with-feedback [:string {:description "Examples of different task inputs provided to the assistant along with the assistant's response for each of them, and some feedback on how the assistant's response could be better"}]
+         :reasoning [:string {:description "Your analysis of the examples and their feedback, written before the new instruction"}]
+         :new-instruction [:string {:description "The new instruction for the assistant, within ``` blocks"}]})
+      (sheet/sequence "round"
+        (sheet/code "begin" :fn (step-fn "begin")
+                    :reads [:gepa-optimization-id]
+                    :writes [:gepa-round-index :gepa-minibatch :gepa-candidate-instructions])
+        (sheet/map-each "evaluate-parent" :from :gepa-minibatch :as :gepa-example
+                        :into :gepa-parent-results :parallel parallel :preserve-failures? true
+          (evaluate-leaf "evaluate-parent-example"))
+        (sheet/code "reflect" :fn (step-fn "reflect")
+                    :reads [:gepa-optimization-id :gepa-round-index :gepa-parent-results]
+                    :writes [:gepa-perfect? :gepa-worth-proposing? :current-instruction
+                             :examples-with-feedback])
+        (sheet/fallback "propose-or-skip"
+          (sheet/sequence "propose-path"
+            (sheet/condition "worth-proposing"
+                             :check {:key :gepa-worth-proposing? :op :equals :value true})
+            (apply sheet/llm "propose"
+                   :model (:reflection-lm config)
+                   :instruction proposal-task-text
+                   :reads [:current-instruction :examples-with-feedback]
+                   :writes [:reasoning :new-instruction]
+                   (when (:reflection-options config)
+                     [:options (:reflection-options config)]))
+            (sheet/code "mark-proposed" :fn (step-fn "mark-proposed")
+                        :reads [:new-instruction] :writes [:gepa-proposed?]))
+          (sheet/code "mark-skipped" :fn (step-fn "mark-skipped")
+                      :reads [:gepa-optimization-id] :writes [:gepa-proposed?]))
+        (sheet/fallback "settle"
+          (sheet/sequence "skip-path"
+            (sheet/condition "skipped" :check {:key :gepa-proposed? :op :equals :value false})
+            (sheet/code "settle-skip" :fn (step-fn "settle-skip")
+                        :reads [:gepa-optimization-id :gepa-round-index :gepa-perfect?]
+                        :writes [:gepa-round-outcome]))
+          (sheet/sequence "attempt"
+            (sheet/code "child" :fn (step-fn "child")
+                        :reads [:gepa-optimization-id :gepa-round-index :new-instruction]
+                        :writes [:gepa-candidate-instructions])
+            (sheet/map-each "evaluate-child" :from :gepa-minibatch :as :gepa-example
+                            :into :gepa-child-results :parallel parallel :preserve-failures? true
+              (evaluate-leaf "evaluate-child-example"))
+            (sheet/code "decide" :fn (step-fn "decide")
+                        :reads [:gepa-optimization-id :gepa-round-index :gepa-parent-results
+                                :gepa-child-results]
+                        :writes [:gepa-accepted?])
+            (sheet/fallback "full-evaluation"
+              (sheet/condition "rejected" :check {:key :gepa-accepted? :op :equals :value false})
+              (sheet/sequence "evaluate-on-valset"
+                (sheet/map-each "evaluate-child-on-valset" :from :gepa-valset-items
+                                :as :gepa-example :into :gepa-valset-results
+                                :parallel parallel :preserve-failures? true
+                  (evaluate-leaf "evaluate-valset-example"))
+                (sheet/code "record-valset" :fn (step-fn "record-valset")
+                            :reads [:gepa-optimization-id :gepa-round-index :gepa-valset-results]
+                            :writes [:gepa-valset-recorded?])))
+            (sheet/code "settle-attempt" :fn (step-fn "settle-attempt")
+                        :reads [:gepa-optimization-id :gepa-round-index :gepa-accepted?]
+                        :writes [:gepa-round-outcome])))))))
+
+(defn optimization-workflow
+  "The root: seed once, then repeat a round until the metric budget is reached,
+   and complete with the best candidate."
+  [{:keys [evaluate-sheet-id round-sheet-id contract config]}]
+  (let [{:keys [output-keys schemas]} contract
+        parallel (get config :parallel 4)
+        workflow-name (str "gepa-optimization-" (short-hash [evaluate-sheet-id round-sheet-id parallel]))]
+    (sheet/workflow workflow-name
+      (sheet/blackboard
+        {:gepa-optimization-id :uuid
+         :gepa-seeded? :boolean
+         :gepa-finished? :boolean
+         :gepa-valset-items [:vector example-item-schema]
+         :gepa-example example-item-schema
+         :gepa-grade (grade-schema output-keys schemas)
+         :gepa-candidate-instructions [:map-of :string :string]
+         :gepa-seed-results [:vector (result-item-schema output-keys schemas)]
+         :gepa-round-outcome [:string {:description "How the last round settled"}]
+         :gepa-best-candidate-id :uuid})
+      (sheet/sequence "optimization"
+        (sheet/fallback "seed"
+          (sheet/condition "seeded" :check {:key :gepa-seeded? :op :equals :value true})
+          (sheet/sequence "seed-evaluation"
+            (sheet/map-each "evaluate-seed" :from :gepa-valset-items :as :gepa-example
+                            :into :gepa-seed-results :parallel parallel :preserve-failures? true
+              (sheet/delegate "evaluate-seed-example" :target-sheet-id evaluate-sheet-id
+                              :reads [:gepa-optimization-id :gepa-example
+                                      :gepa-candidate-instructions]
+                              :writes [:gepa-grade]))
+            (sheet/code "record-seed" :fn (step-fn "record-seed")
+                        :reads [:gepa-optimization-id :gepa-seed-results
+                                :gepa-candidate-instructions]
+                        :writes [:gepa-seeded?])))
+        (sheet/code "account" :fn (step-fn "account")
+                    :reads [:gepa-optimization-id] :writes [:gepa-finished?])
+        (sheet/fallback "work"
+          (sheet/condition "done" :check {:key :gepa-finished? :op :equals :value true})
+          (sheet/sequence "next-round"
+            (sheet/delegate "round" :target-sheet-id round-sheet-id
+                            :reads [:gepa-optimization-id :gepa-valset-items]
+                            :writes [:gepa-round-outcome])
+            (sheet/condition "again" :check {:key :gepa-finished? :op :equals :value true}
+                             :on-fail :running)))
+        (sheet/code "complete" :fn (step-fn "complete")
+                    :reads [:gepa-optimization-id] :writes [:gepa-best-candidate-id])))))
+
+(defn candidate-identity
+  "The stable identity of the candidate a round creates, or of the seed."
+  [optimization-id round-index]
+  (stable-call-id :gepa/candidate optimization-id round-index))
+
+(defn normalize-example
+  "A dataset example with string keys."
+  [example]
+  (into {} (map (fn [[k v]] [(name k) v])) example))
+
+(defn tree-run-problem
+  "The anomaly that stops a fact being recorded on this tree run, or nil."
+  [state]
+  (cond
+    (nil? (:optimization-id state))
+    {:cognitect.anomalies/category :cognitect.anomalies/not-found
+     :cognitect.anomalies/message "Optimization not found"}
+    (contains? #{:completed :failed} (:status state))
+    {:cognitect.anomalies/category :cognitect.anomalies/conflict
+     :cognitect.anomalies/message "Optimization is terminal"}))
+
+(defn round-of
+  "The recorded round a code step belongs to."
+  [state inputs]
+  (get-in state [:rounds (:gepa-round-index inputs)]))
+
+(defn grading-output-keys
+  "The target output keys a grading step reads: its reads other than GEPA's own."
+  [reads]
+  (remove #(str/starts-with? (name %) "gepa-") reads))
+
+(defn mark-proposed
+  "Code step: accept a proposal that carries an instruction; a blank one fails
+   the step so the round settles as skipped."
+  [{:keys [inputs]}]
+  (when (str/blank? (extract-instruction-from-response (:new-instruction inputs)))
+    (throw (ex-info "The proposal holds no instruction" {})))
+  {:gepa-proposed? true})
+
+(defn mark-skipped
+  "Code step: the round has no proposal."
+  [_]
+  {:gepa-proposed? false})

@@ -28,6 +28,12 @@
                      true
                      (catch java.time.format.DateTimeParseException _ false))))]]
 
+   :gepa/random-state
+   [:map [:mt [:vector :int]] [:index :int]]
+
+   :gepa/minibatch-entry
+   [:map [:index :int] [:fingerprint :string]]
+
    :gepa/example-value
    [:or :nil :boolean :string char? :keyword :symbol number? :uuid inst?
     :time/offset-date-time
@@ -348,7 +354,39 @@
    [:map
     [:optimization-id :uuid]
     [:error-message :string]
-    [:failed-at :gepa/timestamp]]})
+    [:failed-at :gepa/timestamp]]
+
+   :gepa/round-started
+   [:map
+    [:optimization-id :uuid]
+    [:round-index :int]
+    [:parent-id :uuid]
+    [:component :string]
+    [:minibatch [:vector :gepa/minibatch-entry]]
+    [:random-state :gepa/random-state]
+    [:started-at :gepa/timestamp]]
+
+   :gepa/candidate-scored
+   [:map
+    [:optimization-id :uuid]
+    [:candidate-id :uuid]
+    [:scope [:enum :valset :minibatch]]
+    [:round-index {:optional true} :int]
+    [:scores [:map-of :string :double]]
+    [:run-ids [:map-of :string :uuid]]
+    [:metric-calls :int]
+    [:scored-at :gepa/timestamp]]
+
+   :gepa/round-settled
+   [:map
+    [:optimization-id :uuid]
+    [:round-index :int]
+    [:outcome [:enum :accepted :rejected :skipped]]
+    [:parent-id :uuid]
+    [:child-id {:optional true} :uuid]
+    [:perfect? :boolean]
+    [:reached-reflection? :boolean]
+    [:settled-at :gepa/timestamp]]})
 
 
 (defschemas commands
@@ -378,9 +416,42 @@
               [:pause-after-proposal? {:optional true :default false} :boolean]]]
     [:inherit-from-previous {:optional true :default true} :boolean]]
 
+   :gepa/start-tree-round
+   [:map
+    [:optimization-id :uuid]
+    [:round-index :int]
+    [:parent-id :uuid]
+    [:component :string]
+    [:minibatch [:vector :gepa/minibatch-entry]]
+    [:random-state :gepa/random-state]]
+
+   :gepa/record-candidate-scores
+   [:map
+    [:optimization-id :uuid]
+    [:candidate-id :uuid]
+    [:scope [:enum :valset :minibatch]]
+    [:round-index {:optional true} :int]
+    [:scores [:map-of :string :double]]
+    [:run-ids [:map-of :string :uuid]]
+    [:metric-calls :int]]
+
+   :gepa/settle-tree-round
+   [:map
+    [:optimization-id :uuid]
+    [:round-index :int]
+    [:outcome [:enum :accepted :rejected :skipped]]
+    [:parent-id :uuid]
+    [:child-id {:optional true} :uuid]
+    [:perfect? :boolean]
+    [:reached-reflection? :boolean]]
+
+   :gepa/complete-tree-optimization
+   [:map [:optimization-id :uuid]]
+
    :gepa/create-candidate
    [:map
     [:optimization-id :uuid]
+    [:candidate-id {:optional true} :uuid]
     [:instructions [:map-of :string :string]]
     [:parent-ids [:vector [:maybe :uuid]]]
     [:mutation-reason [:maybe :string]]
