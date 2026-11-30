@@ -4650,14 +4650,51 @@
                       {:schema schema}
                       e)))))
 
+(def condition-failure-results
+  "The results a condition returns when its check does not hold."
+  #{:failure :running})
+
+(defn resolve-condition-failure-result
+  "Return the condition node with its declared failure result in one place:
+   :on-fail inside :check, present only when it is :running. The DSL's :on-fail
+   option and an :on-fail inside :check are the same declaration; two different
+   values, or a value other than :failure or :running, are refused."
+  [{:keys [name check on-fail] :as node}]
+  (let [inside (:on-fail check)
+        refuse (fn [message]
+                 (throw (ex-info (str "Condition " (pr-str name) " " message
+                                      ". The :on-fail values are :failure (default) and :running.")
+                                 {:node name :on-fail-option on-fail :on-fail-in-check inside
+                                  :allowed (sort condition-failure-results)})))]
+    (doseq [declared (remove nil? [on-fail inside])]
+      (when-not (contains? condition-failure-results declared)
+        (refuse (str "declares :on-fail " (pr-str declared)))))
+    (when (and (some? on-fail) (some? inside) (not= on-fail inside))
+      (refuse (str "declares :on-fail " (pr-str on-fail) " as an option and "
+                   (pr-str inside) " inside :check")))
+    (let [resolved (or inside on-fail :failure)]
+      (when (and (nil? check) (not= :failure resolved))
+        (refuse (str "declares :on-fail " (pr-str resolved) " without a :check")))
+      (cond-> (dissoc node :on-fail)
+        check (assoc :check (if (= :running resolved)
+                              (assoc check :on-fail :running)
+                              (dissoc check :on-fail)))))))
+
+(defn- resolve-condition-failure-results [node]
+  (cond-> node
+    (= :condition (:node-type node)) resolve-condition-failure-result
+    (seq (:children node)) (update :children #(mapv resolve-condition-failure-results %))))
+
 (defn effective-workflow-definition
   [workflow-def]
-  (update workflow-def :blackboard-schema
-          (fn [schema-map]
-            (into (empty schema-map)
-                  (map (fn [[key schema]]
-                         [key (effective-schema-form schema)]))
-                  schema-map))))
+  (cond-> (update workflow-def :blackboard-schema
+                  (fn [schema-map]
+                    (into (empty schema-map)
+                          (map (fn [[key schema]]
+                                 [key (effective-schema-form schema)]))
+                          schema-map)))
+    (:root-node workflow-def)
+    (update :root-node resolve-condition-failure-results)))
 
 (defn workflow-content-hash
   "Compute a deterministic SHA-256 hash of a workflow definition."
@@ -4826,14 +4863,18 @@
 
    Options:
      :check - {:key :bb-key :op :equals/:gt/:lt/etc :value expected}
-     :on-fail - :failure (default) or :success
+     :on-fail - The result when the check does not hold: :failure (default)
+                or :running, which re-ticks the root for a bounded revisit.
+                Any other value is refused when the workflow is built. The
+                same value may instead be written as :on-fail inside :check;
+                two different values are refused.
      :judges - Vector of judge names (defined in sheet/judges). A condition
                completes like any node, so a judge may monitor it."
   [name & {:keys [check on-fail judges]}]
   (cond-> {:node-type :condition
            :name name
-           :check check
-           :on-fail (or on-fail :failure)}
+           :check check}
+    (some? on-fail) (assoc :on-fail on-fail)
     judges (assoc :judges (vec judges))))
 
 (defn llm-condition
@@ -5300,8 +5341,7 @@
                             (:options node) (assoc :options (:options node))))))
           (= :condition (:type node))
           (merge (cond-> {}
-                   (:check node) (assoc :check (:check node))
-                   (:on-fail node) (assoc :on-fail (:on-fail node))))
+                   (:check node) (assoc :check (:check node))))
           (= :llm-condition (:type node))
           (merge (cond-> {}
                    (:instruction node) (assoc :instruction (:instruction node))
@@ -5452,12 +5492,11 @@
   "Convert a condition node to DSL form."
   [node]
   (let [check (:check node)
-        on-fail (:on-fail node)
+        on-fail (:on-fail check)
         opts (build-keyword-args
-               (cond-> {:check (when check (into (sorted-map) check))
+               (cond-> {:check (when check (into (sorted-map) (dissoc check :on-fail)))
                         :judges (:judges node)}
-                 (and on-fail (not= on-fail :failure))
-                 (assoc :on-fail on-fail)))]
+                 on-fail (assoc :on-fail on-fail)))]
     (if (empty? opts)
       (list (dsl-sym 'condition) (:name node))
       (apply list (dsl-sym 'condition) (:name node) opts))))
@@ -5839,7 +5878,6 @@
                            (some? (:abstain tree-node)) (assoc :abstain (:abstain tree-node))
                            (:options tree-node) (assoc :options (:options tree-node))))
                   (:check tree-node) (assoc :check (:check tree-node))
-                  (:on-fail tree-node) (assoc :on-fail (:on-fail tree-node))
                   (:success-policy tree-node) (assoc :success-policy (:success-policy tree-node))
                   (:failure-policy tree-node) (assoc :failure-policy (:failure-policy tree-node))
                   (:source-key tree-node) (assoc :source-key (:source-key tree-node))
@@ -5903,8 +5941,7 @@
                             (:options node) (assoc :options (:options node))))))
           (= :condition (:type node))
           (merge (cond-> {}
-                   (:check node) (assoc :check (:check node))
-                   (:on-fail node) (assoc :on-fail (:on-fail node))))
+                   (:check node) (assoc :check (:check node))))
           (= :llm-condition (:type node))
           (merge (cond-> {}
                    (:instruction node) (assoc :instruction (:instruction node))
@@ -5997,7 +6034,7 @@
   [from-node to-node]
   (let [fields-to-compare [:type :name :executor :model :instruction :fn
                            :options-from :bands-from :min-confidence :abstain
-                           :reads :writes :check :on-fail
+                           :reads :writes :check
                            :success-policy :failure-policy
                            :source-key :item-key :output-key :max-concurrency
                            :preserve-failures?]]
@@ -6659,7 +6696,6 @@
     :sheet/node-instruction-set
     :sheet/node-context-set
     :sheet/node-io-set
-    :sheet/node-decorators-set
     :sheet/node-check-set
     :sheet/node-executor-set
     :sheet/node-model-policy-set
@@ -6713,7 +6749,6 @@
     :sheet/node-instruction-set
     :sheet/node-context-set
     :sheet/node-io-set
-    :sheet/node-decorators-set
     :sheet/node-check-set
     :sheet/node-executor-set
     :sheet/node-model-policy-set
@@ -6855,7 +6890,6 @@
                 :instruction nil
                 :reads []
                 :writes []
-                :decorators []
                 :executor nil
                 :model nil
                 :fn nil
@@ -6939,10 +6973,6 @@
   (-> state
       (assoc-in [(:node-id event) :reads] (:reads event))
       (assoc-in [(:node-id event) :writes] (:writes event))))
-
-(defmethod nodes* :sheet/node-decorators-set
-  [state event]
-  (assoc-in state [(:node-id event) :decorators] (:decorators event)))
 
 (defmethod nodes* :sheet/node-check-set
   [state event]
@@ -9004,7 +9034,6 @@
                        :instruction (:instruction snapshot-node)
                        :reads (or (:reads snapshot-node) [])
                        :writes (or (:writes snapshot-node) [])
-                       :decorators []
                        :executor (:executor snapshot-node)
                        :model (:model snapshot-node)
                        :fn (:fn snapshot-node)
@@ -11034,6 +11063,38 @@
       :truthy (boolean norm-bb)
       false)))
 
+(defn condition-outcome
+  "Evaluate a condition node's check against a blackboard. Returns {:status s},
+   where s is :success, or the declared failure result. A failure also carries
+   :error and :check-failure: the key read, the comparison, the expected value
+   and a profile of the value found, never the value itself. A :running result
+   is not a failure and carries nothing more."
+  [{:keys [name check]} blackboard]
+  (cond
+    (nil? check)
+    {:status :failure
+     :error (str "Condition " (pr-str name) " has no check to evaluate")}
+
+    (evaluate-condition-check check blackboard)
+    {:status :success}
+
+    (= :running (:on-fail check))
+    {:status :running}
+
+    :else
+    (let [{:keys [key op]} check
+          found-profile (profile-values {key (get-in blackboard [key :value])})
+          check-failure (cond-> {:key key :op op :found-profile found-profile}
+                          (contains? check :value) (assoc :expected (:value check)))]
+      {:status :failure
+       :check-failure check-failure
+       :error (str "Condition " (pr-str name) " failed: " (pr-str key) " "
+                   (pr-str op)
+                   (when (contains? check :value) (str " " (pr-str (:value check))))
+                   "; found " (if (seq found-profile)
+                                (str "a value with profile " (pr-str (get found-profile key)))
+                                "no value"))})))
+
 (defn ephemeral-summary-event [sheet-id tick-id iteration steps]
   (when (seq steps)
     (->event {:type :sheet/ephemeral-evaluations-recorded
@@ -11060,15 +11121,15 @@
         {:boundary node-id :steps []})
 
       :condition
-      (let [check (:check node)
-            passed? (and check (evaluate-condition-check check blackboard))
-            recorded? (contains? decisions node-id)
-            status (or (get decisions node-id)
-                       (if passed? :success (get check :on-fail :failure)))]
-        {:status status
-         :steps (if recorded?
-                  []
-                  [{:node-id node-id :status status :node-type :condition}])})
+      (let [decision (get decisions node-id)
+            outcome (or decision (condition-outcome node blackboard))]
+        (cond-> {:status (:status outcome)
+                 :steps (if decision
+                          []
+                          [(assoc (select-keys outcome [:status :error :check-failure])
+                                  :node-id node-id
+                                  :node-type :condition)])}
+          (:error outcome) (assoc :error (:error outcome))))
 
       :sequence
       (loop [children (:children-ids node) steps []]
