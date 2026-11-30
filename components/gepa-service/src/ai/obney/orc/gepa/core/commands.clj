@@ -175,7 +175,9 @@
 
 (defn- dispatch-root!
   "Start the root run as an ordinary durable ORC execution under its derived
-   identity. Dispatching it again starts nothing. Returns an anomaly or nil."
+   identity. Dispatching it again starts nothing: a concurrent dispatch that lost
+   the race for the start conflicts, which means it is already started. Returns
+   an anomaly or nil."
   [context optimization-id {:keys [root-sheet-id inputs]} config]
   (let [result (command-processor/process-command
                  (assoc context :command
@@ -188,7 +190,8 @@
                          :inputs (assoc inputs :gepa-optimization-id optimization-id)
                          :options {:store-trace? true
                                    :max-ticks (+ 2 (:max-metric-calls config))}}))]
-    (when (::anom/category result) result)))
+    (when (and (::anom/category result) (not= ::anom/conflict (::anom/category result)))
+      result)))
 
 (defn- record-failure!
   [context optimization-id message]
@@ -581,9 +584,26 @@
                      :command/name :gepa/complete-optimization
                      :optimization-id optimization-id})))
 
+(defn- undispatched-tree-run?
+  "A tree run that is still running, whose root execution was never started,
+   and that began longer ago than the grace period, so a run that is only now
+   starting is left to its starter. Dispatching is idempotent regardless."
+  [ctx optimization-id now]
+  (let [state (rm/get-tree-state ctx optimization-id)
+        grace-ms (long (or (:gepa/root-dispatch-grace-ms ctx) 60000))]
+    (and (= :tree (get-in state [:config :runtime]))
+         (= :running (:status state))
+         (some? (:started-at state))
+         (.isBefore (.plusMillis (Instant/parse (str (:started-at state))) grace-ms) now)
+         (empty? (into [] (event-store/read (:event-store ctx)
+                            {:tenant-id (:tenant-id ctx)
+                             :types #{:sheet/tree-tick-started}
+                             :tags #{[:tick (logic/root-tick-id optimization-id)]}}))))))
+
 (defn recover-in-progress!
   "Discover abandoned task boundaries and request processor-owned recovery.
-   Healthy task ownership and completed aggregates are left untouched."
+   Healthy task ownership and completed aggregates are left untouched. A tree
+   run whose root was never dispatched is dispatched, as `resume!` does."
   [ctx]
   (when-not (uuid? (:tenant-id ctx))
     (throw (ex-info "GEPA recovery requires a tenant UUID" {})))
@@ -591,14 +611,19 @@
         ids (into #{} (map :optimization-id)
                   (event-store/read (:event-store ctx)
                     {:tenant-id (:tenant-id ctx) :types #{:gepa/optimization-started}}))]
-    (into []
-      (comp
-        (filter #(logic/due? (rm/get-state ctx %) now))
-        (map (fn [id]
-               (command-processor/process-command
-                 (assoc ctx :command {:command/id (random-uuid) :command/timestamp (time/now)
-                                      :command/name :gepa/request-recovery :optimization-id id})))))
-      ids)))
+    (into (into []
+                (comp
+                  (filter #(logic/due? (rm/get-state ctx %) now))
+                  (map (fn [id]
+                         (command-processor/process-command
+                           (assoc ctx :command {:command/id (random-uuid) :command/timestamp (time/now)
+                                                :command/name :gepa/request-recovery
+                                                :optimization-id id})))))
+                ids)
+          (comp
+            (filter #(undispatched-tree-run? ctx % now))
+            (map #(resume-tree! ctx %)))
+          ids)))
 
 (defcommand :gepa start-optimization
   "Start a new GEPA optimization run.
