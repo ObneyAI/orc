@@ -16,7 +16,7 @@ Workflows are behavior trees written as plain Clojure data. Nodes declare what t
 - [DSL Reference](DSL-REFERENCE.md): every node and option. Core Concepts is the entry point.
 - [ORC Principles](ORC-PRINCIPLES.md): how to compose well, including the node palette, `:delegate`, and events-first.
 - [RLM Guide](RLM-GUIDE.md): `repl-researcher`, where a model designs and runs its own subtree.
-- [MCP Sheet Builder](MCP-SHEET-BUILDER-GUIDE.md): generating workflows from MCP tool schemas.
+- [MCP Client](MCP-CLIENT.md): connecting behavior trees to MCP tool servers.
 - [Pattern Recording](PATTERN-RECORDING.md): recording and reusing patterns by hand.
 
 <br clear="right">

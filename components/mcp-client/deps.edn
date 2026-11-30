@@ -1,0 +1,6 @@
+{:paths ["src" "resources"]
+ :deps {clj-http/clj-http {:mvn/version "3.12.3"}
+        cheshire/cheshire {:mvn/version "5.13.0"}}
+ :aliases {:test {:extra-paths ["test"]
+                  :extra-deps {orc/llm {:local/root "../llm"}
+                               orc/orc-service {:local/root "../orc-service"}}}}}

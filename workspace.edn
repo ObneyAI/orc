@@ -17,7 +17,6 @@
             "orc-service" {:test {:include ["orc-service"]}}
             "orc-evaluation" {:test {:include ["evaluation-service"]}}
             "orc-gepa" {:test {:include ["gepa-service"]}}
-            "orc-mcp-sheet-builder" {:test {:include ["mcp-sheet-builder"]}}
             "orc-ontology" {:test {:include ["ontology-service"]}}
             ;; LMDB-NATIVE-HARNESS-CRASH: colbert's brick tests moved OUT of
             ;; the `orc` project and INTO their own `orc-colbert` project.

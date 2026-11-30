@@ -33,8 +33,8 @@
             [ai.obney.orc.colbert.interface.schemas]
             [ai.obney.orc.ontology.interface]
             [ai.obney.orc.ontology.interface.schemas]
-            [ai.obney.orc.mcp-sheet-builder.interface]
-            [ai.obney.orc.mcp-sheet-builder.interface.schemas]
+            [ai.obney.orc.mcp-client.interface]
+            [ai.obney.orc.mcp-client.interface.schemas]
             [ai.obney.orc.langfuse.interface]
 
             [integrant.core :as ig]

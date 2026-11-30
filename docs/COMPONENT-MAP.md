@@ -1,6 +1,6 @@
 # ORC Component Map
 
-Use `projects/orc-service` for workflow execution. The other packages add judges, optimization, ontology, retrieval, or MCP sheet generation. Package identifiers appear under `projects/`. Physical brick names such as `evaluation-service` appear under `components/` and in Polylith test selectors. Consumers continue to require public namespaces such as `ai.obney.orc.evaluation.interface`. [Installation and package coordinates](PACKAGES.md)
+Use `projects/orc-service` for workflow execution. The other packages add judges, optimization, ontology, or retrieval. The `mcp-client` component adds MCP server connections. Package identifiers appear under `projects/`. Physical brick names such as `evaluation-service` appear under `components/` and in Polylith test selectors. Consumers continue to require public namespaces such as `ai.obney.orc.evaluation.interface`. [Installation and package coordinates](PACKAGES.md)
 
 ## Opt-in layer table
 
@@ -15,7 +15,7 @@ Use `projects/orc-service` for workflow execution. The other packages add judges
 | 5 | ColBERT late-interaction retrieval and reranking | `colbert-service` | DJL OnnxRuntime and Hugging Face tokenizers run the `answerai-colbert-small-v1` checkpoint on the JVM. |
 | 6 | Event-sourced concept graph, manual graph lifecycle and evolutionary ingestion from CSV, JSON, SQL, text or N-Triples | `ontology-service` | The ontology package includes DJL. Manual graph operations and deterministic N-Triples ingestion can run without loading an embedding model. |
 | 7 | Self-improving loop, including execution classification, pattern evolution and behavior minting | `orc-service`, `evaluation-service`, `ontology-service` and `colbert-service` for the full retrieval stack | Ontology and ColBERT supply the model-backed retrieval signals. [Self-improving loop](SELF-IMPROVING-LOOP.md) |
-| 8 | Generate behavior trees from MCP tool schemas | `mcp-sheet-builder` | Uses the engine and LLM adapter. No DJL. |
+| 8 | Connect behavior trees to MCP tool servers over stdio or Streamable HTTP | `mcp-client` | Runs next to the engine. No DJL. |
 
 ## Pull in only what you need
 
@@ -26,7 +26,6 @@ Use `projects/orc-service` for workflow execution. The other packages add judges
 | `projects/orc-gepa` | Engine, judges and GEPA optimization |
 | `projects/orc-ontology` | Engine, concept graph, embeddings and evolutionary builder |
 | `projects/orc-colbert` | ColBERT and the integration registry. This package runs independently and can add a third retrieval signal to ontology. |
-| `projects/orc-mcp-sheet-builder` | Engine and MCP sheet generation |
 | `projects/orc` | All of the standalone packages above, including local and S3 file-store backends |
 
 For example, to add judges to an application, pin the evaluation package in its `deps.edn`.
@@ -50,7 +49,7 @@ The table lists the direct, runtime ORC dependencies of the package bricks. The 
 | `gepa-service` | `evaluation-service`, `integrations`, `llm`, `orc-service` |
 | `ontology-service` | `integrations`, `orc-service` |
 | `colbert-service` | `integrations` |
-| `mcp-sheet-builder` | `llm`, `orc-service` |
+| `mcp-client` | None. The engine supplies logging at run time. |
 
 ### Optional integrations
 

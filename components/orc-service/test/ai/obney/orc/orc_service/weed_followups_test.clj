@@ -10,7 +10,6 @@
        owner lives (OwnedWorkIsNotAbandoned)
    R   a healthy non-checkpointed researcher is not replayed by recovery
        (OwnedWorkIsNotAbandoned — 'never begins a second invocation')
-   D7  an explicit MCP dry run never calls out (ExecutorsUseTheNodesToolCaller)
    U2  a model decision gets the default provider retry and honours the deadline
    U3  a delegated child draws on the family wall-clock budget (FamilyBudgetIsShared)"
   (:require [clojure.string :as str]
@@ -18,7 +17,6 @@
             [ai.obney.grain.event-store-v3.interface :as es]
             [ai.obney.grain.todo-processor-v2.interface :as tp]
             [ai.obney.orc.llm.interface :as llm]
-            [ai.obney.orc.mcp-sheet-builder.core.mcp-client :as mcp-client]
             [ai.obney.orc.orc-service.interface :as sheet]
             [ai.obney.orc.orc-service.test-helpers :as h]))
 
@@ -154,25 +152,6 @@
             (deliver release true)
             (is (= :success (:status (deref run 20000 ::timeout))))
             (is (= 1 @calls) "the researcher ran once")))))))
-
-
-(deftest explicit-dry-run-never-calls-out
-  (let [session-calls (atom 0) caller-calls (atom 0)]
-    (h/with-async-test-context [ctx {:context {:mcp/dry-run? true
-                                               :call-tool-fn (fn [& _] (swap! caller-calls inc) {:via "caller"})}}]
-      (with-redefs [mcp-client/call-tool (fn [& _] (swap! session-calls inc) {:via "session"})]
-        (let [result (sheet/execute (assoc ctx :mcp-session :live)
-                                    (sheet/build-workflow!
-                                     ctx (sheet/workflow "weed-d7"
-                                           (sheet/blackboard {:query :string
-                                                              :seamEcho-result [:map [:dry-run? :boolean]]})
-                                           (sheet/code "call-seamEcho"
-                                             :fn "ai.obney.orc.mcp-sheet-builder.core.executors/call-mcp-tool"
-                                             :reads [:query] :writes [:seamEcho-result])))
-                                    {:query "q"} :timeout-ms 10000)]
-          (is (= :success (:status result)) (pr-str (select-keys result [:status :error])))
-          (is (true? (get-in result [:outputs :seamEcho-result :dry-run?])))
-          (is (zero? @session-calls)) (is (zero? @caller-calls)))))))
 
 
 (def ^:private route-schema [:enum {:descriptions {"a" "A" "b" "B"}} "a" "b"])
