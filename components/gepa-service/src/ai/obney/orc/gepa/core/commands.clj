@@ -118,20 +118,21 @@
   [context optimization-id start-time]
   (let [state (rm/get-tree-state context optimization-id)
         best (logic/tree-best-candidate state)]
-    {:optimization-id optimization-id
-     :status (:status state)
-     :best-candidate (when best
-                       {:instructions (:instructions best)
-                        :score (:aggregate-score best)
-                        :candidate-id (:candidate-id best)})
-     :best-score (:aggregate-score best)
-     :improvement (when best
-                    (- (:aggregate-score best)
-                       (or (some->> (first (:candidates state))
-                                    :candidate-id
-                                    (logic/candidate-aggregate state))
-                           0.0)))
-     :duration-ms (- (System/currentTimeMillis) start-time)}))
+    (cond-> {:optimization-id optimization-id
+             :status (:status state)
+             :best-candidate (when best
+                               {:instructions (:instructions best)
+                                :score (:aggregate-score best)
+                                :candidate-id (:candidate-id best)})
+             :best-score (:aggregate-score best)
+             :improvement (when best
+                            (- (:aggregate-score best)
+                               (or (some->> (first (:candidates state))
+                                            :candidate-id
+                                            (logic/candidate-aggregate state))
+                                   0.0)))
+             :duration-ms (- (System/currentTimeMillis) start-time)}
+      (:continuation state) (assoc :continues (get-in state [:continuation :continues])))))
 
 (defn- tree-target
   "What GEPA optimizes in a workflow: its model components and its dataset contract."
@@ -163,10 +164,10 @@
      :evidence-schemas (logic/judge-evidence-schemas (:blackboard (val (first judges))))}))
 
 (defn- tree-plan
-  "The root workflow of a tree run and the inputs it starts with. The three
-   workflows are built idempotently by content, so planning again after a
-   restart finds the workflows the run started on."
-  [context sheet-id valset merged {:keys [components contract]} metric-descriptor]
+  "The root workflow of a tree run. The workflows are built idempotently by
+   content, so planning again after a restart finds the workflows the run
+   started on."
+  [context sheet-id merged {:keys [components contract]} metric-descriptor]
   (try
     (let [judges (when (= :judges (:kind metric-descriptor))
                    (judge-grading context contract (:configuration metric-descriptor)))
@@ -179,21 +180,16 @@
                                {:evaluate-sheet-id evaluate-id :contract contract
                                 :config merged
                                 :components (mapv (comp str :name) components)}))
+          carry-id (sheet/build-workflow!
+                     context (logic/carry-workflow
+                               {:evaluate-sheet-id evaluate-id :contract contract
+                                :config merged}))
           root-id (sheet/build-workflow!
                     context (logic/optimization-workflow
                               {:evaluate-sheet-id evaluate-id :round-sheet-id round-id
-                               :contract contract :config merged}))]
+                               :carry-sheet-id carry-id :contract contract :config merged}))]
       {:root-sheet-id root-id
-       :inputs {:gepa-seeded? false
-                :gepa-finished? false
-                :gepa-valset-items (into []
-                                         (map-indexed
-                                           (fn [index example]
-                                             {:scope "val" :index index
-                                              :fingerprint (logic/example-fingerprint example)}))
-                                         valset)
-                :gepa-candidate-instructions (into {} (map (juxt :name :instruction))
-                                                   components)}})
+       :components components})
     (catch Exception e
       {::anom/category ::anom/incorrect
        ::anom/message (str "The evaluation workflows could not be built: " (ex-message e))})))
@@ -203,7 +199,7 @@
    identity. Dispatching it again starts nothing: a concurrent dispatch that lost
    the race for the start conflicts, which means it is already started. Returns
    an anomaly or nil."
-  [context optimization-id {:keys [root-sheet-id inputs]} config]
+  [context optimization-id {:keys [root-sheet-id inputs extra-ticks]} config]
   (let [result (command-processor/process-command
                  (assoc context :command
                         {:command/id (random-uuid)
@@ -214,7 +210,7 @@
                          :correlation-id optimization-id
                          :inputs (assoc inputs :gepa-optimization-id optimization-id)
                          :options {:store-trace? true
-                                   :max-ticks (+ 2 (:max-metric-calls config))}}))]
+                                   :max-ticks (+ 2 (:max-metric-calls config) (or extra-ticks 0))}}))]
     (when (and (::anom/category result) (not= ::anom/conflict (::anom/category result)))
       result)))
 
@@ -291,7 +287,9 @@
   "Run an optimization as workflows: refuse a workflow with nothing to
    optimize, record the start, build the evaluation, round and optimization
    workflows for the target, and start the optimization workflow as a durable
-   ORC execution. Blocking waits for it; non-blocking returns once it started."
+   ORC execution. The start continues the latest completed run of the workflow,
+   or the run the caller names, unless the caller turned continuation off.
+   Blocking waits for it; non-blocking returns once it started."
   [context {:keys [sheet-id trainset valset config block? timeout-ms judges metric-fn]
             :or {block? false timeout-ms 300000}
             :as opts}]
@@ -300,7 +298,10 @@
         trainset (mapv logic/normalize-example trainset)
         valset (mapv logic/normalize-example valset)
         target (tree-target context sheet-id trainset valset)
+        {:keys [from previous? invalid-from?]} (logic/continuation-option opts)
+        config (logic/without-continuation-options config)
         refusal (or judges-error
+                    (when invalid-from? "inherit-from is not an optimization id")
                     (logic/tree-refusal (:components target) trainset valset (:contract target))
                     (logic/invalid-reflection-template (:reflection-prompt-template config))
                     (logic/invalid-merge-config config))]
@@ -312,7 +313,7 @@
                                config {:runtime :tree})
             merged (logic/merge-config tree-config)
             metric-descriptor (logic/prepare! context optimization-id opts)
-            plan (tree-plan context sheet-id valset merged target metric-descriptor)]
+            plan (tree-plan context sheet-id merged target metric-descriptor)]
         (if (::anom/category plan)
           plan
           (let [started (process-command!
@@ -326,17 +327,20 @@
                                            :trainset trainset
                                            :valset valset
                                            :config tree-config
-                                           :inherit-from-previous false}))]
+                                           :inherit-from-previous previous?
+                                           :inherit-from from}))]
             (if (::anom/category started)
               started
-              (if-let [refused (dispatch-root! context optimization-id plan merged)]
-                (do (record-failure! context optimization-id (::anom/message refused))
-                    refused)
-                (if block?
-                  (await-tree! context optimization-id timeout-ms start-time)
-                  {:optimization-id optimization-id
-                   :status :running
-                   :config merged})))))))))
+              (let [plan (logic/with-root-inputs plan (rm/get-tree-state context optimization-id) valset)]
+                (if-let [refused (dispatch-root! context optimization-id plan merged)]
+                  (do (record-failure! context optimization-id (::anom/message refused))
+                      refused)
+                  (if block?
+                    (await-tree! context optimization-id timeout-ms start-time)
+                    (cond-> {:optimization-id optimization-id
+                             :status :running
+                             :config merged}
+                      (:continues started) (assoc :continues (:continues started)))))))))))))
 
 (defn fail-root-completion!
   "A tick completed: when it is a tree run's root and it ended without
@@ -374,8 +378,10 @@
       (let [datasets (rm/get-datasets context optimization-id)
             merged (logic/merge-config (:config state))
             target (tree-target context (:sheet-id state) (:trainset datasets) (:valset datasets))
-            plan (tree-plan context (:sheet-id state) (:valset datasets) merged target
-                             (:metric-descriptor state))
+            plan (tree-plan context (:sheet-id state) merged target (:metric-descriptor state))
+            plan (if (::anom/category plan)
+                   plan
+                   (logic/with-root-inputs plan state (:valset datasets)))
             refused (or (when (::anom/category plan) plan)
                         (dispatch-root! context optimization-id plan merged))]
         (if refused
@@ -662,6 +668,79 @@
             (map #(resume-tree! ctx %)))
           ids)))
 
+(defn- gepa-events-of
+  "A run's GEPA events in the order they were recorded."
+  [{:keys [event-store tenant-id]} optimization-id]
+  (into [] (event-store/read event-store
+             {:tenant-id tenant-id
+              :types (into logic/gepa-event-types logic/tree-event-types)
+              :tags #{[:optimization optimization-id]}})))
+
+(defn- latest-completed-run
+  "The run of the workflow that completed last, other than `excluded`."
+  [{:keys [event-store tenant-id]} sheet-id excluded]
+  (->> (event-store/read event-store {:tenant-id tenant-id
+                                      :types #{:gepa/optimization-completed}
+                                      :tags #{[:sheet sheet-id]}})
+       (into [] (remove #(= excluded (:optimization-id %))))
+       last
+       :optimization-id))
+
+(defn- tick-starts
+  "The recorded start, with its workflow snapshot, of each tick named."
+  [{:keys [event-store tenant-id]} tick-ids]
+  (into {}
+        (keep (fn [tick-id]
+                (when-let [start (some #(when (:execution-snapshot %) %)
+                                       (into [] (event-store/read event-store
+                                                  {:tenant-id tenant-id
+                                                   :types #{:sheet/tree-tick-started}
+                                                   :tags #{[:tick tick-id]}})))]
+                  [tick-id start])))
+        tick-ids))
+
+(defn- continuation-body
+  "What a run being started carries over from the run it continues, or an
+   anomaly when the run named cannot be continued, or nil when it continues
+   nothing. The run is the one named, else the latest completed run of the
+   workflow unless continuation is off. A run named while it is failed or still
+   recording is continued as it stands, from its last settled round."
+  [ctx {:keys [optimization-id sheet-id inherit-from inherit-from-previous valset-fingerprints
+               workflow-fingerprint metric-descriptor]}]
+  (let [source-id (cond
+                    inherit-from inherit-from
+                    (false? inherit-from-previous) nil
+                    :else (latest-completed-run ctx sheet-id optimization-id))]
+    (when source-id
+      (let [events (gepa-events-of ctx source-id)
+            started (first (filter #(= :gepa/optimization-started (:event/type %)) events))
+            refuse (fn [message] {::anom/category ::anom/incorrect ::anom/message message})]
+        (cond
+          (= source-id optimization-id) (refuse "A run cannot continue itself")
+          (nil? started) {::anom/category ::anom/not-found
+                          ::anom/message (str "Optimization " source-id " not found")}
+          (not= sheet-id (:sheet-id started))
+          (refuse (str "Optimization " source-id " ran another workflow"))
+          :else
+          (let [tree? (= :tree (get-in started [:config :runtime]))
+                carried (if tree?
+                          (logic/carry-over-tree-run
+                            {:continues source-id :events events
+                             :valset-fingerprints valset-fingerprints
+                             :workflow-fingerprint workflow-fingerprint
+                             :metric-descriptor metric-descriptor})
+                          (logic/carry-over-legacy-run
+                            {:continues source-id :events events
+                             :ticks (tick-starts ctx (into #{} (comp (filter #(= :gepa/candidate-evaluated
+                                                                                (:event/type %)))
+                                                                    (mapcat :trace-ids))
+                                                           events))
+                             :valset-fingerprints valset-fingerprints
+                             :workflow-fingerprint workflow-fingerprint
+                             :metric-descriptor metric-descriptor}))]
+            (or carried
+                (refuse (str "Optimization " source-id " evaluated no candidate to continue")))))))))
+
 (defcommand :gepa start-optimization
   "Start a new GEPA optimization run.
 
@@ -670,8 +749,12 @@
 
    Emits two events:
    1. :gepa/optimization-started - Metadata about the optimization
-   2. :gepa/datasets-stored - Full trainset and valset for evaluation"
-  [{{:keys [sheet-id trainset valset config optimization-id metric-descriptor]} :command
+   2. :gepa/datasets-stored - Full trainset and valset for evaluation
+
+   A tree run also records which run it continues and what it carries over from
+   that run in a third event, :gepa/run-continued, in the same append."
+  [{{:keys [sheet-id trainset valset config optimization-id metric-descriptor
+            inherit-from-previous inherit-from]} :command
     :keys [event-store] :as ctx}]
   (let [optimization-id (or optimization-id (random-uuid))
         merged-config (logic/merge-config (or config {}))
@@ -682,31 +765,57 @@
                                  :configuration {} :retry-safe? true
                                  :max-attempts 3 :timeout-ms 300000}))
         now (time/now)
-        normalize-keys (fn [m] (into {} (map (fn [[k v]] [(name k) v]) m)))
+        normalize-keys (fn [m] (into {} (map (fn [[k v]] [(name k) v])) m))
         normalized-trainset (mapv normalize-keys trainset)
-        normalized-valset (mapv normalize-keys valset)]
-    (if template-error
+        normalized-valset (mapv normalize-keys valset)
+        tree? (= :tree (:runtime merged-config))
+        workflow-fingerprint (when tree?
+                               (logic/workflow-fingerprint
+                                 (sheet/get-nodes-for-sheet ctx sheet-id)
+                                 (sheet/get-blackboard-for-sheet ctx sheet-id)))
+        carried (when (and tree? (not template-error))
+                  (continuation-body ctx {:optimization-id optimization-id
+                                          :sheet-id sheet-id
+                                          :inherit-from inherit-from
+                                          :inherit-from-previous inherit-from-previous
+                                          :valset-fingerprints (mapv logic/example-fingerprint
+                                                                     normalized-valset)
+                                          :workflow-fingerprint workflow-fingerprint
+                                          :metric-descriptor metric-descriptor}))]
+    (cond
+      template-error
       {::anom/category ::anom/incorrect ::anom/message template-error}
-    {:command-result/events
-     [
-      (->event {:type :gepa/optimization-started
-                :tags #{[:optimization optimization-id]
-                        [:sheet sheet-id]}
-                :body (cond-> {:optimization-id optimization-id
-                       :sheet-id sheet-id
-                       :config merged-config
-                       :trainset-size (count trainset)
-                       :valset-size (count valset)
-                       :started-at now}
-                        metric-descriptor (assoc :metric-descriptor metric-descriptor))})
-      (->event {:type :gepa/datasets-stored
-                :tags #{[:optimization optimization-id]}
-                :body {:optimization-id optimization-id
-                       :trainset normalized-trainset
-                       :valset normalized-valset
-                       :stored-at now}})]
-     :command/result {:optimization-id optimization-id
-                      :config merged-config}})))
+
+      (::anom/category carried) carried
+
+      :else
+      {:command-result/events
+       (cond-> [(->event {:type :gepa/optimization-started
+                          :tags #{[:optimization optimization-id]
+                                  [:sheet sheet-id]}
+                          :body (cond-> {:optimization-id optimization-id
+                                         :sheet-id sheet-id
+                                         :config merged-config
+                                         :trainset-size (count trainset)
+                                         :valset-size (count valset)
+                                         :started-at now}
+                                  metric-descriptor (assoc :metric-descriptor metric-descriptor)
+                                  workflow-fingerprint (assoc :workflow-fingerprint
+                                                              workflow-fingerprint))})
+                (->event {:type :gepa/datasets-stored
+                          :tags #{[:optimization optimization-id]}
+                          :body {:optimization-id optimization-id
+                                 :trainset normalized-trainset
+                                 :valset normalized-valset
+                                 :stored-at now}})]
+         carried (conj (->event {:type :gepa/run-continued
+                                 :tags #{[:optimization optimization-id]}
+                                 :body (assoc carried
+                                              :optimization-id optimization-id
+                                              :continued-at now)})))
+       :command/result (cond-> {:optimization-id optimization-id
+                                :config merged-config}
+                         carried (assoc :continues (:continues carried)))})))
 
 (defcommand :gepa select-metric
   {:authorized? (fn [ctx] (uuid? (:tenant-id ctx)))}

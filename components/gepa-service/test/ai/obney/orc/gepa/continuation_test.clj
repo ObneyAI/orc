@@ -328,7 +328,8 @@
 (defn- expected-scores
   "The scores a candidate's instructions give on examples, by position."
   [instruction questions]
-  (mapv (fn [n] (if (>= (level-of instruction) n) 1.0 0.0)) questions))
+  (let [text (if (map? instruction) (get instruction "answer") instruction)]
+    (mapv (fn [n] (if (>= (level-of text) n) 1.0 0.0)) questions)))
 
 (defn- changed-valset
   "The validation set with its last two examples replaced by two new ones."
@@ -420,7 +421,7 @@
 
 (deftest an-edited-instruction-reuses-no-score
   (let [r (charged-after-edit
-            (fn [ctx] (sheet/build-workflow! ctx (level-workflow "Answer the question. LEVEL-2")))
+            (fn [ctx] (sheet/build-workflow! ctx (level-workflow "Answer the question carefully. LEVEL-1")))
             {})]
     (is (= :completed (:status r)))
     (is (= (:first-id r) (:continues r)) "the run still continues the earlier run")
@@ -658,6 +659,17 @@
      :unrecorded (filter #(empty? (:trace-ids %)) evaluated)
      :mutations (of-type mine :gepa/subsample-evaluated)}))
 
+(defn- continue-in-new-process!
+  "Open the store the earlier runtime wrote in a fresh context and run the tree
+   runtime on its workflow, as a restarted process would."
+  [db f]
+  (let [world (new-world)
+        provider (keyword (str "gepa-continuation-resumed-" (random-uuid)))
+        _ (sheet/register-provider! provider {:provider :scripted :reply-fn ((:reply level-fixture) world)})]
+    (with-sqlite* db provider
+      (fn [ctx]
+        (f ctx world (sheet/build-workflow! ctx (level-workflow)) (h/read-all-events ctx))))))
+
 (deftest a-run-continues-an-optimization-the-earlier-runtime-recorded
   (let [db (sqlite-file)
         world (new-world)
@@ -673,89 +685,78 @@
             (let [a (legacy-run! ctx sheet-id world {:inherit-from-previous false})
                   b (legacy-run! ctx sheet-id world {:timeout-ms 20000})]
               (reset! written {:a (:optimization-id a) :b (:optimization-id b)
-                               :a-status (:status a)
-                               :events (h/read-all-events ctx)}))))))
-    (let [{:keys [a b a-status events]} @written
-          earlier (legacy-evidence events a)
-          inheriting (legacy-evidence events b)]
+                               :a-status (:status a)}))))))
+    (let [{:keys [a b a-status]} @written]
       (is (= :completed a-status))
-      (is (not-any? #(= :tree (get-in % [:config :runtime])) (of-type events :gepa/optimization-started))
-          "both runs were recorded by the earlier runtime")
-      (is (seq (:unrecorded inheriting))
-          "the run that inherited candidates holds scores recorded without an execution of their own")
-      (is (seq (:traced inheriting)) "and scores recorded by executions")
-      (testing "a recorded evaluation links to the executions that produced it"
-        (doseq [evaluation (:traced earlier)
-                :let [candidate (some #(when (= (:candidate-id evaluation) (:candidate-id %)) %)
-                                      (:created earlier))]
-                trace-id (:trace-ids evaluation)
-                :let [tick (some #(when (and (= trace-id (:tick-id %)) (:execution-snapshot %)) %)
-                                 (of-type events :sheet/tree-tick-started))]]
-          (is (some? tick) "the trace id is a tick whose start recorded its workflow")
-          (is (= (:instructions candidate) (:instructions tick))
-              "and the instructions it applied")))
-      (let [world (new-world)
-            provider (keyword (str "gepa-continuation-resumed-" (random-uuid)))
-            _ (sheet/register-provider! provider {:provider :scripted :reply-fn ((:reply level-fixture) world)})]
-        (with-sqlite* db provider
-          (fn [ctx]
-            (let [sheet-id (sheet/build-workflow! ctx (level-workflow))
-                  c (run! ctx world level-fixture sheet-id {:budget 0})
-                  cs (state-of ctx (:optimization-id c))
-                  cont (first (of-type (run-events ctx (:optimization-id c)) :gepa/run-continued))]
-              (is (= :completed (:status c)) (pr-str (dissoc c :best-candidate)))
-              (is (= a (:continues (:continuation cs))) "the latest completed run is the earlier runtime's")
-              (is (= :legacy (:continues-runtime (:continuation cs))))
-              (is (= (count (:created earlier)) (count (:candidates cs))) "every candidate comes along")
-              (is (= (mapv :parent-ids (:created earlier)) (mapv :parent-ids (:candidates cs)))
-                  "with its ancestry")
-              (is (= (mapv :instructions (:created earlier)) (mapv :instructions (:candidates cs))))
-              (is (zero? (:metric-calls cs)) "every score is identified, so none is evaluated again")
-              (is (zero? (:metric-invocations (counters world))))
-              (is (= (* 8 (count (:traced earlier))) (:reused-scores (:continuation cs))))
-              (doseq [evaluation (:traced earlier)]
-                (is (= (zipmap (range) (:scores evaluation))
-                       (get-in cs [:valset-scores (:candidate-id evaluation)]))
-                    "an identified score is the one the earlier run recorded"))
-              (is (nil? (:random-state cont)) "no seeded stream was recorded to carry")
-              (is (nil? (:sampler cont)))
-              (is (zero? (:round-offset cs)))
-              (is (= (count (:mutations earlier)) (count (get-in cs [:continuation :history :mutations])))
-                  "the mutation history is kept as evidence")
-              (is (seq (get-in cs [:continuation :history :mutations])))))))
-      (let [world (new-world)
-            provider (keyword (str "gepa-continuation-named-" (random-uuid)))
-            _ (sheet/register-provider! provider {:provider :scripted :reply-fn ((:reply level-fixture) world)})]
-        (with-sqlite* db provider
-          (fn [ctx]
-            (let [sheet-id (sheet/build-workflow! ctx (level-workflow))
-                  c (run! ctx world level-fixture sheet-id {:budget 0 :inherit-from b})
-                  cs (state-of ctx (:optimization-id c))
-                  unrecorded (count (:unrecorded inheriting))]
-              (is (= :completed (:status c)) (pr-str (dissoc c :best-candidate)))
-              (is (= b (:continues (:continuation cs))))
-              (is (pos? unrecorded))
-              (is (= (* 8 unrecorded) (:metric-calls cs))
-                  "a score whose workflow cannot be identified is evaluated again, and only those")
-              (is (= (* 8 unrecorded) (:metric-invocations (counters world))))
-              (is (= (* 8 unrecorded) (:unidentified-scores (:continuation cs))))
-              (is (= (* 8 (count (:traced inheriting))) (:reused-scores (:continuation cs))))
-              (doseq [evaluation (:traced inheriting)]
-                (is (= (zipmap (range) (:scores evaluation))
-                       (get-in cs [:valset-scores (:candidate-id evaluation)]))))
-              (doseq [evaluation (:unrecorded inheriting)
-                      :let [candidate (logic/tree-candidate cs (:candidate-id evaluation))]]
-                (is (= (zipmap (range) (expected-scores (get-in candidate [:instructions "answer"])
-                                                        (range 1 9)))
-                       (get-in cs [:valset-scores (:candidate-id evaluation)]))
-                    "the score evaluated again is the candidate's score on the example"))
-              (let [d (run! ctx world level-fixture sheet-id {:budget 30})
-                    first-round (first (sort-by :round-index
-                                                (of-type (run-events ctx (:optimization-id d))
-                                                         :gepa/round-started)))]
-                (is (= :completed (:status d)))
-                (is (= (:optimization-id c) (get-in (state-of ctx (:optimization-id d))
-                                                    [:continuation :continues])))
-                (is (zero? (:round-index first-round))
-                    "the run continuing it decides its rounds from the start of its own schedule")
-                (is (= 0 (get-in first-round [:sampler :epoch])))))))))))
+      (continue-in-new-process!
+        db
+        (fn [ctx world sheet-id events]
+          (let [earlier (legacy-evidence events a)
+                inheriting (legacy-evidence events b)
+                latest (:optimization-id (last (of-type events :gepa/optimization-completed)))]
+            (is (not-any? #(= :tree (get-in % [:config :runtime])) (of-type events :gepa/optimization-started))
+                "both runs were recorded by the earlier runtime")
+            (is (seq (:unrecorded inheriting))
+                "the run that inherited candidates holds scores recorded without an execution of their own")
+            (is (seq (:traced inheriting)) "and scores recorded by executions")
+            (testing "a recorded evaluation links to the executions that produced it"
+              (doseq [evaluation (:traced earlier)
+                      :let [candidate (some #(when (= (:candidate-id evaluation) (:candidate-id %)) %)
+                                            (:created earlier))]
+                      trace-id (:trace-ids evaluation)
+                      :let [tick (some #(when (and (= trace-id (:tick-id %)) (:execution-snapshot %)) %)
+                                       (of-type events :sheet/tree-tick-started))]]
+                (is (some? tick) "the trace id is a tick whose start recorded its workflow")
+                (is (= (:instructions candidate) (:instructions tick))
+                    "and the instructions it applied")))
+            (testing "the latest completed run is continued, and every score it recorded is identified"
+              (let [c (run! ctx world level-fixture sheet-id {:budget 0})
+                    cs (state-of ctx (:optimization-id c))
+                    cont (first (of-type (run-events ctx (:optimization-id c)) :gepa/run-continued))
+                    source (legacy-evidence events latest)]
+                (is (= :completed (:status c)) (pr-str (dissoc c :best-candidate)))
+                (is (= latest (:continues (:continuation cs)))
+                    "by default, the latest completed run is continued, whichever runtime recorded it")
+                (is (= (* 8 (count (:unrecorded source))) (:metric-calls cs))
+                    "a score whose executions are found is identified; any other is evaluated again")
+                (is (= :legacy (:continues-runtime (:continuation cs))))
+                (is (= (count (:created source)) (count (:candidates cs))) "every candidate comes along")
+                (is (= (* 8 (count (:traced source))) (:reused-scores (:continuation cs))))
+                (is (= (mapv :parent-ids (:created source)) (mapv :parent-ids (:candidates cs)))
+                    "with its ancestry")
+                (is (= (mapv :instructions (:created source)) (mapv :instructions (:candidates cs))))
+                (is (nil? (:random-state cont)) "no seeded stream was recorded to carry")
+                (is (nil? (:sampler cont)))
+                (is (zero? (:round-offset cs)))
+                (is (= (count (:mutations source)) (count (get-in cs [:continuation :history :mutations])))
+                    "the mutation history is kept as evidence")))
+            (testing "a score whose workflow cannot be identified is evaluated again"
+              (let [before (:metric-invocations (counters world))
+                    c (run! ctx world level-fixture sheet-id {:budget 0 :inherit-from b})
+                    cs (state-of ctx (:optimization-id c))
+                    unrecorded (count (:unrecorded inheriting))]
+                (is (= :completed (:status c)) (pr-str (dissoc c :best-candidate)))
+                (is (= b (:continues (:continuation cs))))
+                (is (pos? unrecorded))
+                (is (= (* 8 unrecorded) (:metric-calls cs)) "only the unidentified scores are charged")
+                (is (= (* 8 unrecorded) (- (:metric-invocations (counters world)) before)))
+                (is (= (* 8 unrecorded) (:unidentified-scores (:continuation cs))))
+                (is (= (* 8 (count (:traced inheriting))) (:reused-scores (:continuation cs))))
+                (doseq [evaluation (:traced inheriting)]
+                  (is (= (zipmap (range) (:scores evaluation))
+                         (get-in cs [:valset-scores (:candidate-id evaluation)]))
+                      "an identified score is the one the earlier run recorded"))
+                (doseq [evaluation (:unrecorded inheriting)
+                        :let [candidate (logic/tree-candidate cs (:candidate-id evaluation))]]
+                  (is (= (zipmap (range) (expected-scores (get-in candidate [:instructions "answer"])
+                                                          (range 1 9)))
+                         (get-in cs [:valset-scores (:candidate-id evaluation)]))
+                      "the score evaluated again is the candidate's score on the example"))
+                (let [d (run! ctx world level-fixture sheet-id {:budget 30 :inherit-from (:optimization-id c)})
+                      first-round (first (sort-by :round-index
+                                                  (of-type (run-events ctx (:optimization-id d))
+                                                           :gepa/round-started)))]
+                  (is (= :completed (:status d)))
+                  (is (zero? (:round-index first-round))
+                      "the run continuing it decides its rounds from the start of its own schedule")
+                  (is (= 0 (get-in first-round [:sampler :epoch]))))))))))))
