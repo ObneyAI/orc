@@ -1,0 +1,420 @@
+(ns ai.obney.orc.gepa.tree-skeleton-test
+  "Generated from specs/gepa.allium: GEPA runs as ORC workflows (gepa/optimize!
+   with :runtime :tree). Every test drives the public optimize! and GEPA's own
+   queries; the target model and the proposal step are a scripted provider whose
+   reply is computed from the request, and the metric is a deterministic custom
+   function. Facts are asserted by reading GEPA's events and read model back."
+  (:require [ai.obney.orc.gepa.interface :as gepa]
+            [ai.obney.orc.grain-test-utils.interface :as tu]
+            [ai.obney.orc.orc-service.interface :as sheet]
+            [ai.obney.orc.orc-service.test-helpers :as h]
+            [clojure.string :as str]
+            [clojure.test :refer [deftest is testing]]))
+
+(defn- request-text [request]
+  (let [content (get-in request [:messages 0 :content])]
+    (if (string? content) content (str/join "\n" (keep :text content)))))
+
+(defn- proposal-request? [text]
+  (str/includes? text "write a new instruction"))
+
+(defn- times-of [text]
+  (some-> (re-find #"TIMES-(\d+)" text) second parse-long))
+
+(defn- question-of [text]
+  (some-> (re-find #"question: (\d+)" text) second parse-long))
+
+(defn- world-reply
+  "The target answers question n with k*n, k read from the instruction in the
+   request. The proposal step answers with the configured improved instruction,
+   or fails."
+  [{:keys [proposal failing-question]}]
+  (fn [request]
+    (let [text (request-text request)]
+      (cond
+        (proposal-request? text)
+        (case (:mode proposal)
+          :throw (throw (ex-info "scripted proposal failure" {}))
+          {:reasoning "The answers should be three times the question."
+           :new-instruction (:instruction proposal)})
+
+        :else
+        (let [n (question-of text)]
+          (when (= failing-question n)
+            (throw (ex-info "scripted target failure" {:question n})))
+          {:answer (str (* (or (times-of text) 1) n))})))))
+
+(defn- register-world! [provider world]
+  (sheet/register-provider! provider {:provider :scripted :reply-fn (world-reply world)})
+  provider)
+
+(defn- target-workflow [workflow-name]
+  (sheet/workflow workflow-name
+    (sheet/blackboard {:question :string :answer :string})
+    (sheet/llm "answer" :instruction "Answer the question. TIMES-1"
+               :reads [:question] :writes [:answer])))
+
+(defn- row [n]
+  {"question" (str n) "answer" (str (* 3 n))})
+
+(defn- metric [input output]
+  (let [expected (get input "answer")
+        actual (or (:answer output) (get output "answer"))]
+    {:score (if (= expected (str actual)) 1.0 0.0)
+     :feedback (str "expected " expected " but the assistant said " actual)}))
+
+(defn- gepa-events [ctx optimization-id event-type]
+  (filterv #(and (= event-type (:event/type %)) (= optimization-id (:optimization-id %)))
+           (h/read-all-events ctx)))
+
+(defn- all-gepa-events [ctx]
+  (filterv #(= "gepa" (namespace (:event/type %))) (h/read-all-events ctx)))
+
+(defn- optimize! [ctx sheet-id {:keys [trainset valset config]}]
+  (gepa/optimize! ctx {:sheet-id sheet-id
+                       :trainset trainset
+                       :valset valset
+                       :metric-fn metric
+                       :config config
+                       :runtime :tree
+                       :inherit-from-previous false
+                       :block? true
+                       :timeout-ms 30000}))
+
+(defn- proposal-requests [provider]
+  (filterv proposal-request? (mapv request-text (sheet/scripted-provider-requests provider))))
+
+(defmacro ^:private with-world [[ctx sheet-id provider] world & body]
+  `(let [provider# (register-world! (keyword (str "gepa-tree-" (random-uuid))) ~world)]
+     (h/with-async-test-context [~ctx {:context {:llm-provider provider#}}]
+       (let [~provider provider#
+             ~sheet-id (sheet/build-workflow! ~ctx (target-workflow (str "gepa-tree-target-" (random-uuid))))]
+         ~@body))))
+
+(deftest a-workflow-with-no-model-node-is-refused-before-any-event
+  (h/with-async-test-context [ctx]
+    (let [sheet-id (sheet/build-workflow! ctx
+                     (sheet/workflow (str "gepa-tree-no-model-" (random-uuid))
+                       (sheet/blackboard {:question :string :answer :string})
+                       (sheet/code "plain" :fn "ai.obney.orc.gepa.tree-skeleton-test/plain"
+                                   :reads [:question] :writes [:answer])))
+          result (optimize! ctx sheet-id {:trainset [(row 1)] :valset [(row 1)]
+                                          :config {:max-metric-calls 1}})]
+      (is (= :cognitect.anomalies/incorrect (:cognitect.anomalies/category result)) (pr-str result))
+      (is (str/includes? (str (:cognitect.anomalies/message result)) "model") (pr-str result))
+      (is (empty? (all-gepa-events ctx)) "no GEPA event was recorded"))))
+
+(defn plain [{:keys [inputs]}]
+  {:answer (:question inputs)})
+
+(defn- trace-instruction [ctx run-id node-name]
+  (some #(when (= node-name (:node-name %)) (:instruction %))
+        (sheet/get-execution-family ctx run-id)))
+
+(deftest seed-only-evaluates-every-validation-example-through-delegated-child-runs
+  (with-world [ctx sheet-id provider] {}
+    (let [valset (mapv row [1 2 3])
+          result (optimize! ctx sheet-id {:trainset valset :valset valset
+                                          :config {:max-metric-calls 3}})
+          optimization-id (:optimization-id result)
+          created (gepa-events ctx optimization-id :gepa/candidate-created)
+          scored (gepa-events ctx optimization-id :gepa/candidate-scored)
+          completed (gepa-events ctx optimization-id :gepa/optimization-completed)]
+      (is (= :completed (:status result)) (pr-str (dissoc result :best-candidate)))
+      (is (= 1 (count created)))
+      (is (= {"answer" "Answer the question. TIMES-1"} (:instructions (first created))))
+      (is (= 1 (count scored)))
+      (let [event (first scored)]
+        (is (= :valset (:scope event)))
+        (is (= (:candidate-id (first created)) (:candidate-id event)))
+        (is (= 3 (:metric-calls event)))
+        (is (= 3 (count (:scores event))))
+        (is (every? #(= 0.0 %) (vals (:scores event))))
+        (is (= (set (keys (:scores event))) (set (keys (:run-ids event)))))
+        (is (not-any? #(contains? event %) [:outputs :feedbacks :feedback :output])
+            "the event holds scores and run references, never outputs or feedback")
+        (doseq [run-id (vals (:run-ids event))]
+          (is (= :run-map (:source (trace-instruction ctx run-id "answer")))
+              "the delegated child run ran the candidate's instruction from the run map")))
+      (is (= 1 (count completed)))
+      (is (= (:candidate-id (first created)) (:best-candidate-id (first completed))))
+      (is (= (:candidate-id (first created))
+             (:candidate-id (gepa/get-best-candidate ctx optimization-id))))
+      (is (= {"answer" "Answer the question. TIMES-1"}
+             (:instructions (gepa/get-best-candidate ctx optimization-id))))
+      (let [progress (:query/result (gepa/get-progress ctx optimization-id))]
+        (is (= :completed (:status progress)))
+        (is (= 3 (get-in progress [:metric-calls :used])))
+        (is (= 3 (get-in progress [:metric-calls :budget])))
+        (is (empty? (proposal-requests provider)))))))
+
+(def ^:private improving {:instruction "Answer the question. TIMES-3"})
+
+(deftest an-improving-proposal-is-accepted-evaluated-on-the-valset-and-becomes-best
+  (with-world [ctx sheet-id provider] {:proposal improving}
+    (let [trainset (mapv row [1 2 3])
+          valset (mapv row [4 5 6 7])
+          result (optimize! ctx sheet-id {:trainset trainset :valset valset
+                                          :config {:max-metric-calls 5
+                                                   :reflection-minibatch-size 3}})
+          optimization-id (:optimization-id result)
+          created (gepa-events ctx optimization-id :gepa/candidate-created)
+          started (gepa-events ctx optimization-id :gepa/round-started)
+          settled (gepa-events ctx optimization-id :gepa/round-settled)
+          scored (gepa-events ctx optimization-id :gepa/candidate-scored)
+          [seed child] created]
+      (is (= :completed (:status result)) (pr-str (dissoc result :best-candidate)))
+      (is (= 2 (count created)))
+      (is (= [(:candidate-id seed)] (:parent-ids child)))
+      (is (= {"answer" "Answer the question. TIMES-3"} (:instructions child)))
+      (is (= 1 (count started)))
+      (is (= (:candidate-id seed) (:parent-id (first started))))
+      (is (= "answer" (:component (first started))))
+      (is (= 3 (count (:minibatch (first started)))))
+      (is (= 624 (count (get-in (first started) [:random-state :mt]))))
+      (is (= [[:valset 4] [:minibatch 3] [:minibatch 3] [:valset 4]]
+             (mapv (juxt :scope :metric-calls) scored)))
+      (is (= [(:candidate-id seed) (:candidate-id seed) (:candidate-id child) (:candidate-id child)]
+             (mapv :candidate-id scored)))
+      (is (every? #(= 1.0 %) (vals (:scores (nth scored 3)))))
+      (is (= 1 (count settled)))
+      (is (= :accepted (:outcome (first settled))))
+      (is (= (:candidate-id child) (:child-id (first settled))))
+      (is (= 1 (count (proposal-requests provider))))
+      (is (= (:candidate-id child) (:candidate-id (gepa/get-best-candidate ctx optimization-id))))
+      (is (= {"answer" "Answer the question. TIMES-3"}
+             (:instructions (gepa/get-best-candidate ctx optimization-id))))
+      (let [progress (:query/result (gepa/get-progress ctx optimization-id))]
+        (is (= 14 (get-in progress [:metric-calls :used])))
+        (is (= 2 (get-in progress [:candidates :total])))
+        (is (= 2 (get-in progress [:candidates :evaluated])))
+        (is (= 1 (get-in progress [:frontier :size])))
+        (is (= 4 (get-in progress [:frontier :instances-covered])))
+        (is (= 1.0 (:best-score progress)))
+        (is (= (:candidate-id child) (:best-candidate-id progress)))))))
+
+(deftest a-proposal-step-is-a-reasoning-first-model-node
+  (with-world [ctx sheet-id provider] {:proposal improving}
+    (optimize! ctx sheet-id {:trainset (mapv row [1 2 3]) :valset (mapv row [4 5])
+                             :config {:max-metric-calls 3}})
+    (let [round-sheet (first (filter #(str/starts-with? (str (:name %)) "gepa-round-")
+                                     (sheet/get-sheets-all ctx)))
+          propose (first (filter #(= "propose" (:name %))
+                                 (sheet/get-nodes-for-sheet ctx (:id round-sheet))))]
+      (is (some? propose))
+      (is (= :ai (:executor propose)))
+      (is (= [:reasoning :new-instruction] (:writes propose)))
+      (is (str/includes? (str (:instruction propose)) "write a new instruction")))))
+
+(deftest a-non-improving-proposal-is-rejected-without-a-valset-evaluation
+  (with-world [ctx sheet-id provider] {:proposal {:instruction "Answer the question. TIMES-1 again"}}
+    (let [result (optimize! ctx sheet-id {:trainset (mapv row [1 2 3]) :valset (mapv row [4 5 6 7])
+                                          :config {:max-metric-calls 5
+                                                   :reflection-minibatch-size 3}})
+          optimization-id (:optimization-id result)
+          scored (gepa-events ctx optimization-id :gepa/candidate-scored)
+          settled (gepa-events ctx optimization-id :gepa/round-settled)
+          created (gepa-events ctx optimization-id :gepa/candidate-created)]
+      (is (= :completed (:status result)))
+      (is (= [[:valset 4] [:minibatch 3] [:minibatch 3]] (mapv (juxt :scope :metric-calls) scored)))
+      (is (= [:rejected] (mapv :outcome settled)))
+      (is (= 2 (count created)))
+      (is (= (:candidate-id (first created))
+             (:candidate-id (gepa/get-best-candidate ctx optimization-id)))
+          "the seed stays best"))))
+
+(deftest a-perfect-parent-skips-the-round-without-a-proposal-request
+  (with-world [ctx sheet-id provider] {:proposal improving}
+    (let [seed-workflow (sheet/build-workflow! ctx
+                          (sheet/workflow (str "gepa-tree-perfect-" (random-uuid))
+                            (sheet/blackboard {:question :string :answer :string})
+                            (sheet/llm "answer" :instruction "Answer the question. TIMES-3"
+                                       :reads [:question] :writes [:answer])))
+          result (optimize! ctx seed-workflow {:trainset (mapv row [1 2 3]) :valset (mapv row [4 5 6 7])
+                                               :config {:max-metric-calls 5
+                                                        :reflection-minibatch-size 3}})
+          optimization-id (:optimization-id result)
+          settled (gepa-events ctx optimization-id :gepa/round-settled)]
+      (is (= :completed (:status result)))
+      (is (= [:skipped] (mapv :outcome settled)))
+      (is (true? (:perfect? (first settled))))
+      (is (false? (:reached-reflection? (first settled))))
+      (is (empty? (proposal-requests provider)) "no proposal request was made")
+      (is (= 1 (count (gepa-events ctx optimization-id :gepa/candidate-created))))
+      (is (= [[:valset 4] [:minibatch 3]]
+             (mapv (juxt :scope :metric-calls)
+                   (gepa-events ctx optimization-id :gepa/candidate-scored)))))))
+
+(deftest a-failed-proposal-skips-the-round-and-the-run-continues
+  (with-world [ctx sheet-id provider] {:proposal {:mode :throw}}
+    (let [result (optimize! ctx sheet-id {:trainset (mapv row [1 2 3]) :valset (mapv row [4 5 6 7])
+                                          :config {:max-metric-calls 8
+                                                   :reflection-minibatch-size 3}})
+          optimization-id (:optimization-id result)
+          started (gepa-events ctx optimization-id :gepa/round-started)
+          settled (gepa-events ctx optimization-id :gepa/round-settled)]
+      (is (= :completed (:status result)) (pr-str (dissoc result :best-candidate)))
+      (is (= [0 1] (mapv :round-index started)))
+      (is (= [:skipped :skipped] (mapv :outcome settled)))
+      (is (= [true true] (mapv :reached-reflection? settled)))
+      (is (every? nil? (map :child-id settled)))
+      (is (= 1 (count (gepa-events ctx optimization-id :gepa/candidate-created))))
+      (is (<= 2 (count (proposal-requests provider))))
+      (is (= 10 (get-in (:query/result (gepa/get-progress ctx optimization-id))
+                        [:metric-calls :used]))))))
+
+(deftest the-budget-is-a-stopping-rule-checked-before-each-round
+  (testing "a round that starts finishes even when it passes the budget"
+    (with-world [ctx sheet-id provider] {:proposal {:instruction "Answer the question. TIMES-1 again"}}
+      (let [result (optimize! ctx sheet-id {:trainset (mapv row [1 2 3]) :valset (mapv row [4 5 6 7])
+                                            :config {:max-metric-calls 7
+                                                     :reflection-minibatch-size 3}})
+            optimization-id (:optimization-id result)]
+        (is (= :completed (:status result)))
+        (is (= 1 (count (gepa-events ctx optimization-id :gepa/round-started))))
+        (is (= 1 (count (gepa-events ctx optimization-id :gepa/round-settled))))
+        (is (= 10 (get-in (:query/result (gepa/get-progress ctx optimization-id))
+                          [:metric-calls :used]))
+            "the count passes the budget of 7 by the one round that had started")
+        (is (= 1 (count (gepa-events ctx optimization-id :gepa/optimization-completed)))))))
+  (testing "no round starts once the budget is reached"
+    (with-world [ctx sheet-id provider] {:proposal {:instruction "Answer the question. TIMES-1 again"}}
+      (let [result (optimize! ctx sheet-id {:trainset (mapv row [1 2 3]) :valset (mapv row [4 5 6 7])
+                                            :config {:max-metric-calls 10
+                                                     :reflection-minibatch-size 3}})
+            optimization-id (:optimization-id result)]
+        (is (= :completed (:status result)))
+        (is (= 1 (count (gepa-events ctx optimization-id :gepa/round-started)))
+            "the second round would start at 10 of 10, so it does not")
+        (is (= 10 (get-in (:query/result (gepa/get-progress ctx optimization-id))
+                          [:metric-calls :used])))))))
+
+(defn- redeliver! [ctx command]
+  (tu/process-command! ctx (merge {:command/timestamp (java.time.Instant/now)} command)))
+
+(deftest recording-the-same-fact-twice-records-it-once
+  (with-world [ctx sheet-id provider] {:proposal improving}
+    (let [result (optimize! ctx sheet-id {:trainset (mapv row [1 2 3]) :valset (mapv row [4 5 6 7])
+                                          :config {:max-metric-calls 5
+                                                   :reflection-minibatch-size 3}})
+          optimization-id (:optimization-id result)
+          count-of #(count (gepa-events ctx optimization-id %))
+          before (into {} (map (juxt identity count-of))
+                       [:gepa/round-started :gepa/round-settled :gepa/candidate-scored
+                        :gepa/candidate-created :gepa/optimization-completed])
+          [round] (gepa-events ctx optimization-id :gepa/round-started)
+          [settled] (gepa-events ctx optimization-id :gepa/round-settled)
+          [_ child-scores] (gepa-events ctx optimization-id :gepa/candidate-scored)
+          [_ child] (gepa-events ctx optimization-id :gepa/candidate-created)
+          replies [(redeliver! ctx (-> round
+                                       (select-keys [:optimization-id :round-index :parent-id :component
+                                                     :minibatch :random-state])
+                                       (assoc :command/id (random-uuid)
+                                              :command/name :gepa/start-tree-round)))
+                   (redeliver! ctx (-> child-scores
+                                       (select-keys [:optimization-id :candidate-id :scope :round-index
+                                                     :scores :run-ids :metric-calls])
+                                       (assoc :command/id (random-uuid)
+                                              :command/name :gepa/record-candidate-scores)))
+                   (redeliver! ctx (-> settled
+                                       (select-keys [:optimization-id :round-index :outcome :parent-id
+                                                     :child-id :perfect? :reached-reflection?])
+                                       (assoc :command/id (random-uuid)
+                                              :command/name :gepa/settle-tree-round)))
+                   (redeliver! ctx {:command/id (random-uuid)
+                                    :command/name :gepa/create-candidate
+                                    :optimization-id optimization-id
+                                    :candidate-id (:candidate-id child)
+                                    :instructions (:instructions child)
+                                    :parent-ids (:parent-ids child)
+                                    :mutation-reason (:mutation-reason child)})
+                   (redeliver! ctx {:command/id (random-uuid)
+                                    :command/name :gepa/complete-tree-optimization
+                                    :optimization-id optimization-id})]]
+      (is (every? #(nil? (:cognitect.anomalies/category %)) replies) (pr-str replies))
+      (is (= before (into {} (map (juxt identity count-of)) (keys before)))
+          "re-dispatching the same facts recorded nothing twice"))))
+
+(defn- run-probe-workflows! [ctx]
+  (let [child-id (sheet/build-workflow! ctx
+                   (sheet/workflow (str "probe-child-" (random-uuid))
+                     (sheet/blackboard {:item [:map [:index :int]]
+                                        :square [:int {:description "the item's index squared"}]})
+                     (sheet/code "square" :fn "ai.obney.orc.gepa.tree-skeleton-test/probe-square"
+                                 :reads [:item] :writes [:square])))
+        parent-id (sheet/build-workflow! ctx
+                    (sheet/workflow (str "probe-parent-" (random-uuid))
+                      (sheet/blackboard
+                        {:items [:vector [:map [:index :int]]]
+                         :item [:map [:index :int]]
+                         :square [:int {:description "the item's index squared"}]
+                         :results [:vector [:map [:index :int]
+                                            [:square {:optional true} :int]
+                                            [:__status {:optional true} [:= :failure]]
+                                            [:__error {:optional true} :string]]]})
+                      (sheet/map-each "probe" :from :items :as :item :into :results
+                                      :parallel 4 :preserve-failures? true
+                        (sheet/delegate "square-one" :target-sheet-id child-id
+                                        :reads [:item] :writes [:square]))))]
+    (sheet/execute ctx parent-id {:items (mapv (fn [i] {:index i}) (range 8))} :timeout-ms 30000)))
+
+(defn probe-square [{:keys [inputs]}]
+  (let [index (get-in inputs [:item :index])]
+    (when (= 5 index)
+      (throw (ex-info "induced failure for item 5" {})))
+    {:square (* index index)}))
+
+(deftest map-each-with-a-delegate-leaf-keeps-every-result-with-its-own-item-under-parallel-four
+  (h/with-async-test-context [ctx]
+    (let [result (run-probe-workflows! ctx)
+          results (get-in result [:outputs :results])]
+      (is (= :partial (:status result)) (pr-str (select-keys result [:status :error])))
+      (is (= 8 (count results)) "the results stay positional, one slot per item")
+      (is (= (range 8) (map :index results)) "every slot holds its own item")
+      (doseq [{:keys [index square] :as slot} (remove #(= 5 (:index %)) results)]
+        (is (= (* index index) square) (str "item " index " holds its own square"))
+        (is (not (contains? slot :__status))))
+      (let [failed (nth results 5)]
+        (is (= :failure (:__status failed)))
+        (is (str/includes? (str (:__error failed)) "induced failure for item 5"))
+        (is (not (contains? failed :square)) "no value from another item bleeds into the failed slot")))))
+
+(deftest a-failed-example-fails-the-evaluation-and-never-becomes-a-zero
+  (with-world [ctx sheet-id provider] {:failing-question 4}
+    (let [valset (mapv row [1 2 3 4 5 6])
+          result (optimize! ctx sheet-id {:trainset valset :valset valset
+                                          :config {:max-metric-calls 6}})
+          optimization-id (:optimization-id result)]
+      (is (= :failed (:status result)) (pr-str (dissoc result :best-candidate)))
+      (is (str/includes? (str (:error result)) "3") "the message names the failed example's index")
+      (is (empty? (gepa-events ctx optimization-id :gepa/candidate-scored))
+          "no partial or zero score was recorded")
+      (is (empty? (gepa-events ctx optimization-id :gepa/optimization-completed)))
+      (let [partial-completion (first (filter #(and (= :sheet/node-execution-completed (:event/type %))
+                                                    (= :partial (:status %))
+                                                    (:partial-summary %))
+                                              (h/read-all-events ctx)))]
+        (is (= [3] (get-in partial-completion [:partial-summary :failure-indices])))))))
+
+(deftest every-grade-stays-attributed-to-its-own-example-under-parallel-evaluation
+  (with-world [ctx sheet-id provider] {}
+    (let [valset (mapv row [1 2 3 4 5 6 7 8])
+          valset (mapv (fn [r] (if (even? (parse-long (get r "question")))
+                                 (assoc r "answer" (get r "question"))
+                                 r))
+                       valset)
+          result (optimize! ctx sheet-id {:trainset valset :valset valset
+                                          :config {:max-metric-calls 8}})
+          [event] (gepa-events ctx (:optimization-id result) :gepa/candidate-scored)
+          by-question (into {} (map (fn [[fingerprint run-id]]
+                                      (let [entry (first (filter #(and (= "answer" (:node-name %))
+                                                                       (= :success (:status %)))
+                                                                 (sheet/get-execution-family ctx run-id)))
+                                            question (get-in entry [:inputs :question])]
+                                        [question (get-in event [:scores fingerprint])]))
+                                    (:run-ids event)))]
+      (is (= :completed (:status result)))
+      (is (= 8 (count by-question)))
+      (is (= {"1" 0.0 "2" 1.0 "3" 0.0 "4" 1.0 "5" 0.0 "6" 1.0 "7" 0.0 "8" 1.0} by-question)
+          "each run's score is the score of the example that run evaluated"))))
+
