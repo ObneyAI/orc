@@ -10343,7 +10343,9 @@ per input candidate."))
    already holds their value (a replay resuming). `representation` and `target-state` read
    a target's stored representation and its stored class and links, as the read models do.
    A minted family's target carries the mint's domain label and its birth description (the
-   default one when the mint has none), set at creation or, on a stored target, by an update.
+   default one when the mint has none), set when its target is created, or by an update on a
+   stored target that is not yet a domain family. A stored domain family keeps the label and
+   birth description it was born with, whatever a later mint carries.
    Kinds follow what is known of a target: a domain family once a mint names it, a behavior
    once its body's scope or a mint or a link names it, otherwise its granularity's class. A
    stored specific kind is never moved back. Links are hierarchy (`skos:broader` between
@@ -10429,6 +10431,7 @@ per input candidate."))
                                    (let [wanted (get mint-families uri)
                                          state (when wanted (state-of ref))]
                                      (when (and state
+                                                (not= learning/learning-domain-family-class (:class state))
                                                 (or (not= (:label wanted) (:label state))
                                                     (not= (:description wanted) (:description state))))
                                        [[:update-concept {:ontology-id oid :concept-id (:concept-id state)

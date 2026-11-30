@@ -513,6 +513,18 @@ contract LearningOntology {
         -- history gains the new version, and the merged target's history is
         -- kept.
 
+    @invariant HistoryIsReplayedBeforeTheFirstDecision
+        -- A tenant whose learning history was recorded before its learning
+        -- ontology existed has that history replayed into it once, before any
+        -- learning decision of its own is written, so no decision lands on a
+        -- half-migrated ontology and no family the history minted is minted
+        -- again. A host may cut a tenant over ahead of time; until then, a
+        -- reader sees none of the history. Cutting over again writes nothing,
+        -- an interrupted cutover resumes, and a target already written by a
+        -- decision after the ontology was created is never rolled back. Only
+        -- the learning ontology is written: the managed graphs of earlier
+        -- versions are left as they are, and nothing reads them.
+
     @invariant DeletedTargetTakesItsClaims
         -- A description target is deleted in one commit together with every
         -- claim it holds, retired claims included, so no claim is ever left
@@ -929,7 +941,9 @@ rule MintDomainFamily {
 
     -- The family's target in the learning ontology, its kind, its parent link
     -- and its rich birth description are born together, before anything
-    -- references it; minting the same identity again creates nothing. Its
+    -- references it; minting the same identity again creates and changes
+    -- nothing (the family keeps the label and birth description it was born
+    -- with, whatever the later mint carries). Its
     -- meaning is indexed from its description, never stored on it. A shape
     -- that already has families mints a new one the same way (the verdict
     -- decided it is a new domain).

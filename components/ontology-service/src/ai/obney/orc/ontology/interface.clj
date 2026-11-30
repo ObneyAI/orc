@@ -1263,3 +1263,13 @@
    no ORC decision events. Returns `{:batches n}`, or the anomaly that stopped the replay."
   [ctx events]
   (commands/learning-replay! ctx events))
+
+(defn cut-over!
+  "Replay the tenant's learning history, recorded by an earlier ORC as ORC events before the
+   learning ontology existed, into its learning ontology. A host runs it for each tenant
+   before serving the tenant's traffic, because readers see none of the history until then;
+   otherwise the tenant's first learning decision runs it. Running it again writes nothing.
+   Returns `{:batches n}`, n being the replay batches this call appended, or the anomaly that
+   stopped it; an interrupted cutover resumes on the next call."
+  [ctx]
+  (commands/cut-over! ctx))
