@@ -232,11 +232,11 @@
                 (mapcat logic/touched-targets))
           events)))
 
-(defn- replay-history!
-  "Replay the tenant's learning events, minus those about a target a decision wrote after the
-   ontology's creation, then append the cutover marker under a guard that no marker exists.
-   A conflict on the marker means another process finished first. Returns `{:batches n}` or
-   the anomaly that stopped it."
+(defn- replay-history-once!
+  "One pass of the replay: replay the tenant's learning events, minus those about a target a
+   decision wrote after the ontology's creation, then append the cutover marker under a guard
+   that no marker exists. A conflict on the marker means another process finished first.
+   Returns `{:batches n}` or the anomaly that stopped it."
   [ctx]
   (let [category :cognitect.anomalies/category
         marker-tag [:learning-history learning/learning-ontology-id]
@@ -261,6 +261,31 @@
                 (= :cognitect.anomalies/conflict (category result)))
           {:batches (:batches replayed)}
           result)))))
+
+(defn- replay-history!
+  "Replay the tenant's learning history and record the cutover marker, resuming a cutover that
+   meets another one in progress rather than failing. When a pass stops on a CAS conflict,
+   because a concurrent cutover or decision wrote to the same ontology first, the marker is
+   checked again: if another process finished, the cutover is done and this call returns the
+   batches it appended itself so far; otherwise the history is read again and replayed again,
+   the replay being idempotent, up to `logic/claim-delta-retry-attempts` passes. Any other
+   anomaly returns at once, and a conflict on the last pass is returned. Returns `{:batches n}`
+   or the anomaly that stopped it."
+  [ctx]
+  (let [marker-query {:types #{replayed-event}
+                      :tags #{[:learning-history learning/learning-ontology-id]}}]
+    (loop [attempt 1 appended 0]
+      (let [result (replay-history-once! ctx)
+            total (+ appended (or (:batches result) 0))]
+        (cond
+          (not= :cognitect.anomalies/conflict (:cognitect.anomalies/category result))
+          (if (:cognitect.anomalies/category result) result {:batches total})
+
+          (first-event ctx marker-query) {:batches total}
+
+          (< attempt logic/claim-delta-retry-attempts) (recur (inc attempt) total)
+
+          :else result)))))
 
 (defn cut-over!
   "Replay the tenant's learning history into its learning ontology, once, before any

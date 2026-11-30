@@ -1143,11 +1143,24 @@
   [ctx events]
   (commands/learning-writes ctx events))
 
+(defn cut-over!
+  "Replay the tenant's learning history, recorded by an earlier ORC as ORC events before the
+   learning ontology existed, into its learning ontology. A host runs it for each tenant
+   before serving the tenant's traffic, because readers see none of the history until then;
+   otherwise the tenant's first learning decision runs it. A consolidation and a
+   classification run it before they read, through the `:cut-over!` capability of the
+   `:ontology` integration. Running it again writes nothing.
+   Returns `{:batches n}`, n being the replay batches this call appended, or the anomaly that
+   stopped it; an interrupted cutover resumes on the next call."
+  [ctx]
+  (commands/cut-over! ctx))
+
 (integrations/register-capabilities!
  :ontology
  {:build-task-signature #'logic/build-task-signature
   :classify-behaviors #'classify-behaviors
   :classify-task #'classify-task
+  :cut-over! #'cut-over!
   :default-rerank-timeout-ms #'logic/default-rerank-timeout-ms
   :existing-domain-families #'existing-domain-families
   :get-behavior-mint-by-logical-action #'get-behavior-mint-by-logical-action
@@ -1263,13 +1276,3 @@
    no ORC decision events. Returns `{:batches n}`, or the anomaly that stopped the replay."
   [ctx events]
   (commands/learning-replay! ctx events))
-
-(defn cut-over!
-  "Replay the tenant's learning history, recorded by an earlier ORC as ORC events before the
-   learning ontology existed, into its learning ontology. A host runs it for each tenant
-   before serving the tenant's traffic, because readers see none of the history until then;
-   otherwise the tenant's first learning decision runs it. Running it again writes nothing.
-   Returns `{:batches n}`, n being the replay batches this call appended, or the anomaly that
-   stopped it; an interrupted cutover resumes on the next call."
-  [ctx]
-  (commands/cut-over! ctx))

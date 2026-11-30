@@ -5246,6 +5246,11 @@
                                             command, set
                                             :orc.runtime/classification
 
+   Before it reads anything, the tenant is cut over (the ontology's `:cut-over!`
+   capability), so the classifier reads the history an earlier ORC recorded even
+   when its outcome writes nothing. A cutover anomaly throws, as a classifier
+   exception does: the node is not classified.
+
    Context map must carry :sheet-id and :tick-id so the emitted event
    carries the provenance triple needed for downstream auditing.
 
@@ -5276,6 +5281,15 @@
                            :sheet-id (:sheet-id context)
                            :tick-id (:tick-id context)
                            :node-id (:id node)}))))
+            cut-over! (integrations/capability :ontology :cut-over!)
+            cut (cut-over! context)
+            _ (when (:cognitect.anomalies/category cut)
+                (throw
+                 (ex-info "Classification could not cut the tenant over before reading"
+                          {:cutover-anomaly cut
+                           :sheet-id (:sheet-id context)
+                           :tick-id (:tick-id context)
+                           :node-id (:id node)})))
             parent-summary (logic/maybe-lookup-parent-summary context (:sheet-id context))
             result (classify-task context
                      (cond-> {:task-signature signature
