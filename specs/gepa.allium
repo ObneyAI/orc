@@ -184,6 +184,11 @@ contract ReflectiveInstructionProposer {
         -- past the budget by its own usage. A completed proposer call reused on
         -- resume is not counted again.
 
+    @invariant AWorkflowWithoutModelInstructionsIsRefused
+        -- An optimization of a workflow that has no model step, model decision
+        -- or model-backed condition is refused when it starts, before any
+        -- evaluation: there is no instruction to optimize.
+
     @invariant EveryModelInstructionIsAComponent
         -- Every model leaf, model decision and model-backed condition
         -- contributes its instruction as a named component, and when a

@@ -772,6 +772,8 @@ contract RunInstructionMap {
         -- blackboard value of the parent; the child applies it as a run does.
         -- A map applies only to the workflow of the run that receives it, and
         -- reaches a deeper child only when that child's delegate hands it on.
+        -- A delegate whose named value is absent or is not a map fails, naming
+        -- the key, and its child does not run.
 }
 
 contract ModelDecision {
