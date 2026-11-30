@@ -71,6 +71,20 @@
     (throw (failure :mcp/connection-closed server-id transport :request
                     "MCP connection is closed"))))
 
+(defn- unique-tools!
+  "The tools unchanged, or a failure naming every tool name the server lists more than once."
+  [tools server-id transport]
+  (let [duplicated (->> tools (map :name) frequencies
+                        (keep (fn [[tool-name n]] (when (> n 1) tool-name)))
+                        sort vec)]
+    (if (empty? duplicated)
+      tools
+      (let [message (str "MCP server lists duplicate tool names: " (str/join ", " duplicated))]
+        (throw (ex-info message
+                        (assoc (ex-data (failure :mcp/duplicate-tool-names server-id transport
+                                                 :tools/list message))
+                               :mcp/duplicate-names duplicated)))))))
+
 (defn- parse-sse-response
   "Parse an SSE (Server-Sent Events) response body.
    Returns the JSON-RPC result from the data lines."
@@ -183,7 +197,8 @@
           {:keys [id parsed response]} (http-exchange! this :post
                                                        {:jsonrpc "2.0" :method "tools/list"}
                                                        :tools/list)
-          tools (:tools (json-rpc-result! parsed server-id transport :tools/list))]
+          tools (unique-tools! (:tools (json-rpc-result! parsed server-id transport :tools/list))
+                              server-id transport)]
       (emit! trace-context server-id transport :tools-listed :succeeded
              {:request-id id :started-at started :byte-count (count (:body response))})
       (vec tools)))
@@ -297,7 +312,8 @@
   (list-tools* [this]
     (let [started (now)
           {:keys [id parsed]} (stdio-send! this "tools/list" nil false)
-          tools (:tools (json-rpc-result! parsed server-id transport :tools/list))]
+          tools (unique-tools! (:tools (json-rpc-result! parsed server-id transport :tools/list))
+                              server-id transport)]
       (emit! trace-context server-id transport :tools-listed :succeeded
              {:request-id id :started-at started})
       (vec tools)))
@@ -448,7 +464,7 @@
    Optionally accepts :call-tool-handler (fn [tool-name args] -> result)
    for deterministic tool responses in tests."
   [{:keys [name tools call-tool-handler]}]
-  (->StaticMCPClient name tools call-tool-handler))
+  (->StaticMCPClient name (unique-tools! tools name :static) call-tool-handler))
 
 (defn connect-static
   "Create an in-process deterministic tool connection. This is deliberately not
@@ -519,8 +535,10 @@
 
    server-map is {\"server-name\" mcp-connection, ...}
 
-   Auto-discovers tools from each connection. Validates server names
-   are valid identifiers. Detects duplicate tool names across servers.
+   Auto-discovers tools from each connection and catalogs each under
+   \"server-name/tool-name\", so the same tool name on different servers stays
+   distinct. Validates server names are valid identifiers. A connection whose
+   server lists duplicate tool names fails with `:mcp/duplicate-tool-names`.
 
    Returns:
    {:connections {\"linear\" conn, \"github\" conn, ...}

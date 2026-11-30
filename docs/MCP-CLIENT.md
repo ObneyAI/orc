@@ -23,6 +23,8 @@ The `mcp-client` add-on component (`ai.obney.orc.mcp-client.interface`) connects
 
 `(mcp/supported-transports)` returns the transports `connect` accepts, `#{:stdio :streamable-http}`. `(mcp/connection-schema)` returns the Malli schema of a connection configuration. A connection config with any other transport throws `ExceptionInfo` with `:orc/error :mcp/unsupported-transport` before a connection exists. A connection becomes usable only after MCP initialization completes. Concurrent requests are matched to their own responses. A closed connection rejects further calls, and closing twice is harmless.
 
+A server that lists two or more tools with the same name fails `list-tools` with `ExceptionInfo` carrying `:orc/error :mcp/duplicate-tool-names`, `:mcp/server-id` and `:mcp/duplicate-names`, and a message naming the duplicates. `connect-static` fails the same way at connect, and `create-registry` fails over such a connection.
+
 A tool result that the server marks `isError` fails the call: `call-tool` throws `ExceptionInfo`, and `:orc.tool/message` in its `ex-data` carries the server's error text.
 
 `connect-static` builds an in-process fixture from a tool list and a handler, for deterministic tests:

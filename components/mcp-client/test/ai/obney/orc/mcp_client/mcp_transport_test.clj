@@ -97,12 +97,12 @@
        (catch clojure.lang.ExceptionInfo e
          {:data (ex-data e) :message (ex-message e)})))
 
-(defn- is-duplicate-names-failure [outcome server-id]
+(defn- is-duplicate-names-failure [outcome server-id duplicated]
   (is (not= ::returned outcome) "duplicate tool names are never listed")
   (is (= :mcp/duplicate-tool-names (get-in outcome [:data :orc/error])))
   (is (= server-id (get-in outcome [:data :mcp/server-id])))
-  (is (= ["dup"] (vec (get-in outcome [:data :mcp/duplicate-names]))))
-  (is (re-find #"dup" (str (:message outcome)))))
+  (is (= [duplicated] (vec (get-in outcome [:data :mcp/duplicate-names]))))
+  (is (re-find (re-pattern duplicated) (str (:message outcome)))))
 
 (deftest static-connection-with-duplicate-tool-names-fails-at-connect
   (let [tool (fn [d] {:name "dup" :description d :inputSchema {:type "object"}})]
@@ -110,13 +110,13 @@
      (duplicate-names-failure
       #(mcp/connect-static {:type :static :name "static-dups"
                             :tools [(tool "first") (tool "second") {:name "ok"}]}))
-     "static-dups")))
+     "static-dups" "dup")))
 
 (deftest stdio-connection-with-duplicate-tool-names-fails-to-list
   (let [conn (mcp/connect (stdio-config "duplicate-tools"))]
     (try
       (is-duplicate-names-failure (duplicate-names-failure #(mcp/list-tools conn))
-                                  "stdio-fixture")
+                                  "stdio-fixture" "echo")
       (finally (mcp/close conn)))))
 
 (deftest registry-over-a-connection-with-duplicate-tool-names-fails
@@ -124,7 +124,7 @@
     (try
       (is-duplicate-names-failure
        (duplicate-names-failure #(mcp/create-registry {"fixture" conn}))
-       "stdio-fixture")
+       "stdio-fixture" "echo")
       (finally (mcp/close conn)))))
 
 (deftest streamable-http-connection-with-duplicate-tool-names-fails-to-list
@@ -132,7 +132,7 @@
         conn (mcp/connect {:type :streamable-http :server-id "http-dups" :url (url server)})]
     (try
       (is-duplicate-names-failure (duplicate-names-failure #(mcp/list-tools conn))
-                                  "http-dups")
+                                  "http-dups" "dup")
       (finally (mcp/close conn) (.stop server 0)))))
 
 (defn- connection-phases [trace]
