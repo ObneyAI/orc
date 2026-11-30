@@ -853,3 +853,34 @@ Merged after slice 28's round 2: the lib suite passes (356 tests) and the ledger
 5. **Process.**
    - The agent wrote the whole design before its first run, not one test at a time, and said so. It found its own missed `target-deleted` selection on that run.
    - It overwrote the orchestrator's scratchpad load script with a narrower one; that was restored.
+
+## Slice 33a (the per-tenant cutover), merged
+
+1. **What was built.**
+   - `learning-ontology!`, which every learning write path calls, now cuts a tenant over first. It replays, once, the learning history recorded before the learning ontology's creation, and records the marker `:living-description/learning-history-replayed`.
+   - `ontology/cut-over!` lets a host do it ahead of time. `docs/ontology-separation/CUTOVER.md` is the host runbook.
+   - A tenant with no earlier history gains no event.
+   - Merge and delete cut over before reading their targets, and never create the ontology for a tenant with no history.
+2. **Found: a regression from slice 31e.**
+   - Re-minting an existing domain family appended a second `:classification/domain-child-minted` event and overwrote the family's label and birth description.
+   - The managed-graph fence it replaced, `prepare-vocabulary`, retained existing concepts, so a re-mint changed nothing. In production a re-mint's birth description is freshly generated, so this fired.
+   - 31e's own test used identical mint parameters and missed it. The cutover test's realistic re-mint exposed it.
+   - The agent first called the failure a test bug. The old fence's code showed otherwise.
+   - Fixed: a stored domain family keeps its label and birth description, which restores the old behaviour.
+3. **Inspection.**
+   - **Gate:** wide 0 failures, port 0, oracle and goldens 246, learning runner 138, main's changed namespaces 0, load 0 of 376, lint, poly check, pre-commit 30 of 30. The spec has 11 files: 0 errors, 34 warnings, 109 info.
+   - **Live:** a durable SQLite tenant with a pre-separation history cut over in 9 batches, and every target read as the frozen fold says. After a restart, a second cutover wrote nothing and the store holds one marker.
+   - **Mutants:** 8 mutants, 6 killed by the first tests.
+     - **C3 (the skip of targets written after the creation dropped):** survived because the full-log replay's resume already protects a target written live, unless a merge or deletion happened after the creation, since the replay's steps ignore those. A new test covers an earlier build's merge before any cutover, and kills it.
+     - **C2 (the marker written after a failed replay):** equivalent. Such a marker carries a nil batch count, which its schema rejects, so no marker is recorded and the next call resumes.
+   - **Found while writing the tests:**
+     - A refused merge on a new tenant created the learning ontology, which a refused decision must not record. Fixed: merge and delete call the cutover, not the creation.
+     - A test of mine read the claim-set version inside a measured read window. The version's read model folds the whole history; I moved the read out.
+4. **For slice 33b.** Readers see none of the history until the cutover. The two decision processes that reason over what they read must cut over before reading:
+   - the consolidator, which reflects over a target's claims
+   - classification, which reads descriptions before landing or minting
+
+   The LLM consolidator's write also lacks the retry on a lost race that the other claim writers have.
+5. **Process.**
+   - The agent ran its tests together rather than one red at a time, and said so.
+   - It wrote its mint fix before confirming the new test red, then reverted to show the red.

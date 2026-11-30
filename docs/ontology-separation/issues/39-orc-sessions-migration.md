@@ -48,3 +48,8 @@ These are the Core disciplines from the global CLAUDE.md, copied verbatim:
 **Behaviour preservation.** Behaviour stays identical except for the decided changes listed in `BEHAVIOR-PRESERVATION.md`. Any other observed change is a defect.
 
 **Generality (lib slices).** Tests use a non-ORC domain fixture. No ORC vocabulary or assumption enters the lib (P2).
+
+## Found in slices 24 and 33a
+- **Cut over before serving.** Run `ontology/cut-over!` for each orc-sessions tenant before it serves traffic; see `docs/ontology-separation/CUTOVER.md`. Readers see none of the earlier history until the cutover runs.
+- **Stale ColBERT wiring.** orc-sessions still wires the retired `colbert-service` (`maybe-wire-colbert!`, `warm-colbert-corpus!`, the `:colbert` deps alias) and calls `bootstrap-reindex!`, which slice 31c deleted. Its host context must instead declare the description and family indexes on the library's ColBERT companion, as orc-dev's `ontology-host-context` does.
+
