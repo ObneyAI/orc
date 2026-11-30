@@ -500,6 +500,26 @@ contract LearningOntology {
         -- refused and recorded as refused, whatever writer changed it, so a
         -- slow consolidation can never overwrite newer evidence.
 
+    @invariant MergedTargetCarriesItsClaims
+        -- A description target merges into another target of the same
+        -- granularity in one commit, through the library's merge: every claim
+        -- of the merged target, retired claims included, becomes a claim of the
+        -- survivor, after the survivor's own and in its own order. When either
+        -- target is claim-backed, the survivor's Living Description is
+        -- re-assembled from its claims that are not retired and keeps the
+        -- survivor's place in the graph; otherwise the survivor keeps its own
+        -- whole body. The claim-set versions of both targets advance, so a
+        -- decision based on either claim set is refused. The survivor's
+        -- history gains the new version, and the merged target's history is
+        -- kept.
+
+    @invariant DeletedTargetTakesItsClaims
+        -- A description target is deleted in one commit together with every
+        -- claim it holds, retired claims included, so no claim is ever left
+        -- without its target. Its claim-set version advances and its history is
+        -- kept. A library deletion of a target that still holds a claim is
+        -- rejected, because each claim has exactly one target.
+
     @invariant LearnedArtifactModelProvenance
         -- Model-derived descriptions and claims retain the resolved model, trace
         -- identity and usage that produced them.
@@ -1209,6 +1229,40 @@ rule AssembleDescriptionFromClaims {
     )
 }
 
+-- LIFECYCLE OF A DESCRIPTION TARGET (PRD story 45; DECISIONS.md D3, "ORC as
+-- author"). ORC merges and deletes its own targets; each is one decision,
+-- committed with the library's lifecycle operation and the claims it moves or
+-- removes (LearningOntology.MergedTargetCarriesItsClaims and
+-- DeletedTargetTakesItsClaims). A merge across granularities is refused: the
+-- granularity is part of a target's identity. A target is named exactly as its
+-- learning history names it (a tree class by its UUID, never by the UUID's
+-- text): a merge or deletion naming it otherwise is refused and records
+-- nothing, because two forms of one identifier would fork its description.
+-- exists_description(granularity, identifier) is true when the learning
+-- ontology holds that target under that name.
+rule MergeDescriptionTargets {
+    when: DescriptionTargetMergeRequested(consumer, granularity, source_identifier, survivor_identifier)
+    requires: source_identifier != survivor_identifier
+    requires: exists_description(granularity, source_identifier)
+    requires: exists_description(granularity, survivor_identifier)
+
+    ensures: DescriptionTargetsMerged(
+        granularity: granularity,
+        source_identifier: source_identifier,
+        survivor_identifier: survivor_identifier
+    )
+}
+
+rule DeleteDescriptionTarget {
+    when: DescriptionTargetDeletionRequested(consumer, granularity, target_identifier)
+    requires: exists_description(granularity, target_identifier)
+
+    ensures: DescriptionTargetDeleted(
+        granularity: granularity,
+        target_identifier: target_identifier
+    )
+}
+
 -- HARVEST — the only automatic path that CREATES a durable behavior, and
 -- previously unmodelled in this spec despite being shipped. Describing a class
 -- is earned by RECURRENCE; promoting one is earned by CONSISTENT, per-dimension
@@ -1419,6 +1473,8 @@ surface SemanticMemory {
     provides:
         BaselineCorpusSeedingRequested(consumer)
         DescriptionSearchRequested(consumer, intent, granularities, limit, rerank)
+        DescriptionTargetMergeRequested(consumer, granularity, source_identifier, survivor_identifier)
+        DescriptionTargetDeletionRequested(consumer, granularity, target_identifier)
 
     exposes:
         graph/Ontology

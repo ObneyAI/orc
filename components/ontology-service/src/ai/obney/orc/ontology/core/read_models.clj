@@ -30,7 +30,7 @@
       []))
 
 (rmp/defreadmodel :living-description descriptions
-  {:events (set/union logic/description-events logic/claim-events), :version 1}
+  {:events (set/union logic/description-events logic/claim-events logic/lifecycle-events), :version 1}
   [state event] (logic/descriptions* state event))
 
 (defn get-description

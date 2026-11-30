@@ -778,6 +778,24 @@
     [:request-id        {:optional true} :uuid]
     [:refused-at        :string]]
 
+   :living-description/targets-merged
+   [:map
+    [:granularity           description-granularity]
+    [:source-identifier     consolidation-target-identifier]
+    [:survivor-identifier   consolidation-target-identifier]
+    [:source-value          [:map
+                             [:current        {:optional true} :any]
+                             [:claims         {:optional true} [:vector :map]]
+                             [:retired-claims {:optional true} [:vector :map]]
+                             [:updated-at     {:optional true} :string]]]
+    [:recorded-at           :string]]
+
+   :living-description/target-deleted
+   [:map
+    [:granularity        description-granularity]
+    [:target-identifier  consolidation-target-identifier]
+    [:recorded-at        :string]]
+
    :living-description/consolidation-failed
    [:map
     [:granularity        description-granularity]
@@ -1013,6 +1031,17 @@
     [:claim-set-version    :int]
     [:model-provenance     {:optional true} [:maybe :map]]
     [:request-id           {:optional true} :uuid]]
+
+   :living-description/merge-targets
+   [:map
+    [:granularity         description-granularity]
+    [:source-identifier   consolidation-target-identifier]
+    [:survivor-identifier consolidation-target-identifier]]
+
+   :living-description/delete-target
+   [:map
+    [:granularity       description-granularity]
+    [:target-identifier consolidation-target-identifier]]
 
    :living-description/record-consolidation-failure
    [:map
