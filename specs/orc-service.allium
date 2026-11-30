@@ -705,6 +705,44 @@ contract ModelBackedCondition {
         -- structured provider failure evidence instead of only an error text.
 }
 
+contract DeterministicCondition {
+    check: (configuration: NodeConfiguration, inputs: Any) -> Any
+
+    @invariant ConditionFailureResultIsDeclared
+        -- A condition compares one top-level blackboard value with its declared
+        -- check and succeeds when the check holds. When it does not, the node
+        -- returns the author's declared failure result: failure by default, or
+        -- running to request another bounded root iteration. A declared result
+        -- outside those two is refused when the workflow is built; an authored
+        -- failure result is never ignored.
+
+    @invariant FailedCheckIsExplained
+        -- A failed check records the key it read, the comparison, the expected
+        -- value and a profile of the value it found, retrievable through the
+        -- same trace-detail surfaces as any node failure. The found value
+        -- itself stays in the value store.
+}
+
+contract ProviderSetup {
+    register_provider: (name: String, configuration: Any) -> Any
+    setup_environment_providers: () -> Any
+    list_providers: () -> Any
+    preflight_provider: (provider: Any, specification: Any, options: Any) -> Any
+
+    @invariant ProvidersAreConfiguredThroughTheWorkflowInterface
+        -- An application names, lists and checks its model providers through
+        -- the workflow interface. A provider registered here is the provider
+        -- model steps resolve. Preflight reports the request mode and options
+        -- a model step would use, without invoking the provider.
+
+    @invariant ScriptedProviderAnswersFromItsScript
+        -- A provider registered with scripted replies answers each model step
+        -- with its next reply, in order, without a network call, and keeps the
+        -- request it received for inspection. Each reply is checked against the
+        -- step's reply contract exactly as a provider reply is. A step that asks
+        -- after the script is used up fails as a provider failure.
+}
+
 contract ModelDecision {
     decide: (configuration: NodeConfiguration, inputs: Any) -> Any
 
@@ -2557,6 +2595,17 @@ surface WorkflowAuthoring {
         fulfils WorkflowDefinitionConstruction
 }
 
+surface ModelProviderConfiguration {
+    facing consumer: WorkflowConsumer
+
+    contracts:
+        fulfils ProviderSetup
+
+    @guarantee ModelCallsAreWorkflowSteps
+        -- An application reaches a model through a model step in a workflow.
+        -- The workflow interface offers no direct model call.
+}
+
 -- Internal boundary used by the native executor's injected provider-admission
 -- callbacks. The caller is an actual node execution, not an application user;
 -- exposing this boundary does not add a consumer-facing workflow command.
@@ -2609,6 +2658,7 @@ surface WorkflowExecutionAccess {
         fulfils ExecutionRecovery
         fulfils CheckpointedResearcherExecution
         fulfils ModelBackedCondition
+        fulfils DeterministicCondition
         fulfils ModelDecision
         fulfils DelegationBoundary
         demands LeafExecutor
