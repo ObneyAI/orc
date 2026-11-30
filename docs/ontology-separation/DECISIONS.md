@@ -631,3 +631,17 @@ Two adversarial reviews of the consolidated plan, checked against the code, refi
 - **Rename is not an ORC decision.** ORC addresses a target by its granularity and identifier. A library rename of a learning target keeps its claims and description, but takes it out of ORC's addressing.
   - The library's `:identity-stable?` would forbid rename, but it also forbids merge and delete, which ORC needs.
   - **For the end-of-arc grill.** Should the library let a class forbid rename alone, for hosts whose URIs encode identity?
+
+## Found while planning slice 23: what is dead, what is a copy, and what sormo loses
+- **Dead in ORC.** A survey found every remaining private library call, and every write or read of a vector stored on a concept, unreachable from ORC's production code. This covers:
+  - the re-exports of the library's BFS, link expansion, RRF, batch merge, quick search and temporal scoring
+  - ORC's hybrid search and semantic concept search
+  - the embed commands
+  - two read models with no event source
+
+  No learning path reads a stored embedding. Slice 23 deletes all of it and adds a static check, the S0 lint, that no ORC code reaches `ai.obney.ontology.core`.
+- **sormo is the one live user.** It uses `hybrid-search` with the embedding signal and the `:ontology/embed-concepts-batch` command. sormo pins its own ORC version, so nothing breaks until it upgrades. Its migration (slice 38) moves it to the library's `search` with a vector index its host defines. This is a breaking change for sormo, and it belongs to the final library PR's coordination.
+- **Split: copies on live paths move later (slice 23b), each with a measured parity check.**
+  - classify-task's `rrf-fuse` copies the library's RRF, but orders exact ties by hash order where the library's `fuse` orders them by URI.
+  - The domain penalty's embedding fallback computes cosine without the library's scaling and clamping, and embeds with ORC's own DJL code where the library has the `embed-djl` companion.
+  - Swapping either can change rankings in ties or scores in their last bits, and the goldens cover the penalty's embedding scorer. So they move in 23b, against the goldens, not in a deletion slice. 23b also gives the penalty a host-supplied embedder, as 31b did for its ColBERT model.

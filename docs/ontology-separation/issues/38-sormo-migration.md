@@ -41,3 +41,12 @@ These are the Core disciplines from the global CLAUDE.md, copied verbatim:
 **Behaviour preservation.** Behaviour stays identical except for the decided changes listed in `BEHAVIOR-PRESERVATION.md`. Any other observed change is a defect.
 
 **Generality (lib slices).** Tests use a non-ORC domain fixture. No ORC vocabulary or assumption enters the lib (P2).
+
+## Found in slice 23
+- **What sormo uses from ORC today:**
+  - `orc-ontology/hybrid-search` with `{:signals #{:embedding}}`, in `defquery :knowledge relevant-beliefs`
+  - the command `:ontology/embed-concepts-batch`, from the processors `index-semantic-concept` and `repair-semantic-index`
+  - a projection named `:ontology/concept-embeddings`, which no ORC or library read model provides
+- **What slice 23 removes from ORC:** `hybrid-search` and the embedding commands. Library slice 15b then removes `:embedding` from concepts.
+- **The migration:** sormo defines a vector index over its concepts with an Embedder (the library's `embed-djl` companion) and searches with `ontology/search` and `:signals #{:embedding}`. The index catches up on read, so the two processors that embed on create and repair have nothing left to do.
+

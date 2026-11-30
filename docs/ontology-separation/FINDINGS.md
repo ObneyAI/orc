@@ -907,3 +907,23 @@ Merged after slice 28's round 2: the lib suite passes (356 tests) and the ledger
 5. **Process.**
    - My first context for the consolidation tests had no processors, so the reflection workflow's promise never resolved. pr2's tests start the registered processors for this reason.
    - The agent wrote the cutover and the retry together, not one test at a time, and said so.
+
+## Slice 23 (S0: ORC reaches the library only through its public interface; no stored embeddings), merged
+
+1. **What went.**
+   - Every private library require: `core.graph` in three files and `core.entity-resolver` in one.
+   - ORC's embed commands, its hybrid and semantic concept searches, the embedding read models, and the re-exports of library internals.
+   - Event, command and query schemas nothing used.
+   - Tests whose subject was a deleted mechanism, and two tests of the library's private resolver and evolver.
+   - In all, 2,072 lines deleted.
+2. **The S0 lint.** `scripts/lint_no_private_ontology_requires.bb` runs in `lint.sh`, and the pre-commit fixture copies it. It rejects any require, qualified symbol or keyword under `ai.obney.ontology.core`, in tests and development code too. Its three mutants are killed: a private require in source, in a test, in a development file.
+3. **Inspection.**
+   - **Gate:** wide 0 failures (93 namespaces), port 0, oracle and goldens 246 (identical), learning runner 138, main's changed namespaces 0, load 0 of 376, lint, poly check, pre-commit 30 of 30. The spec has 11 files: 0 errors.
+   - **Live orc-dev:** recall, the domain penalty and the per-start indexes behave as before.
+4. **Kept, and why.**
+   - The domain penalty's DJL embedding path and its public wrappers (`embed-text`, `embed-texts-batch`, `cosine-similarity`): live, and moving in slice 23b.
+   - The D6-kept field-selection helpers, and the field-analyser chain they call.
+   - classify-task's `rrf-fuse`: moving in 23b.
+5. **Process.**
+   - The agent wrote the lint before running its test red, and proved the API tests red afterwards by stashing the source. It said both.
+   - I left the repointed development probe out of the slice commit, and committed it after the merge.
