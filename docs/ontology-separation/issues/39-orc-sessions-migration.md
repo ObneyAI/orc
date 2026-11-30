@@ -53,3 +53,6 @@ These are the Core disciplines from the global CLAUDE.md, copied verbatim:
 - **Cut over before serving.** Run `ontology/cut-over!` for each orc-sessions tenant before it serves traffic; see `docs/ontology-separation/CUTOVER.md`. Readers see none of the earlier history until the cutover runs.
 - **Stale ColBERT wiring.** orc-sessions still wires the retired `colbert-service` (`maybe-wire-colbert!`, `warm-colbert-corpus!`, the `:colbert` deps alias) and calls `bootstrap-reindex!`, which slice 31c deleted. Its host context must instead declare the description and family indexes on the library's ColBERT companion, as orc-dev's `ontology-host-context` does.
 
+
+## Decided in the end-of-arc grill: ORC no longer re-exports library functions
+Slice 36d deletes ORC's re-exports of generic library functions (`create-ontology!`, `create-concept!`, `update-concept!`, `get-ontology`, `get-concept-by-uri` and the rest). Every call this consumer makes to them through `ai.obney.orc.ontology.interface` switches to `ai.obney.ontology.interface` directly. Find them with `grep -rn 'ontology/\(create-ontology!\|create-concept!\|update-concept!\|get-ontology\|get-concept-by-uri\|get-concepts\)'` in the consumer's `src`.

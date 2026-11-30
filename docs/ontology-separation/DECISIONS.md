@@ -697,3 +697,83 @@ Two adversarial reviews of the consolidated plan, checked against the code, refi
   - **Relationship metadata:** reified statements on a stable IRI derived from the relationship id.
   - **Classes and predicate policies:** exported as OWL.
 - **Round trip:** export, `import-rdf!` into a fresh ontology, export again. The two exports are identical and the concepts are equal.
+
+## Decided in the end-of-arc grill: the classifier defers when its only signal fails
+- **Decision (the user's).** When description search fails because its late-interaction signal fails, the classifier catches only that retrieval failure and defers. The outcome is `:uncertain`, and nothing mints. The classified event records a deferral that names the failed signal and its cause, so the degraded classification is visible and attributable.
+  - A missing description index keeps its cold path.
+  - Any other exception still throws.
+- **Why not partial:** with one signal, a partial search finds nothing, and the classifier would mint a fresh class for every task while the model is broken.
+- **Work:** a follow-on ORC slice, 31f, with the spec tended first.
+
+## Decided in the end-of-arc grill: rerankers annotate and exclude; ORC trees as rerankers
+- **Library (slice 18e).**
+  - Each entry a reranker ranks may carry `:annotations`, any map. The library checks only that it is a map, and puts it on the matching result unchanged.
+  - The envelope may also carry `:excluded [uri ...]`, which removes those candidates from the results. It is explicit and opt-in, so nothing is dropped silently.
+  - Score-only rerankers (cross-encoders, MaxSim) are unaffected.
+  - A malformed envelope is still a failed rerank, and the search fails loudly naming the reranker.
+- **ORC (slice 42c).** A `tree-reranker` helper turns any ORC tree (decision model, LLM judge, cross-encoder behaviour tree) into a library reranker.
+  - **Mapping, from explicit pointers:** the candidates input key, the per-candidate output key, the score field and an optional exclusion field.
+  - **No inference from outputs.** The helper reads the tree's declared blackboard contract at construction and refuses a mismatch (no URI, a non-numeric score, a non-boolean exclusion), naming it.
+  - **On each search:** it runs the tree, maps each judgment to URI, score and exclusion, and puts the tree's other declared fields into `:annotations`.
+- **Scope:** both in this arc, because the arc works on both sides. ORC's classifier keeps its own pipeline. The helper is for any ORC tree that searches with the library.
+
+## Decided in the end-of-arc grill: remove the dead add-on package mechanisms
+- **Decision (the user's).** Delete two mechanisms only `orc-colbert` used: the add-on package overlap rule in `lint_package_disjointness.bb` (its list is empty), and the integrations brick's loader for a declared `integration-capabilities` map (no brick declares one). Their tests go with them.
+- **Kept:** the add-on component rule in the same lint, which protects six components today.
+- **Why:** ColBERT lives permanently in the ontology library's companion, outside ORC, so ORC has no add-on package. Both pieces are recoverable from history.
+- **Work:** slice 36c.
+
+## Decided in the end-of-arc grill: a class may forbid rename alone
+- **Decision (the user's).** The library adds a class flag `:uri-stable? true`. Instances of the class, and of its subclasses, cannot be renamed, but can be merged and deleted. `:identity-stable?` keeps forbidding all three.
+- **Users:**
+  - ORC declares its learning-target classes URI-stable, because ORC finds a target by computing its URI.
+  - The builder can do the same for its keyed classes and still delete concepts that vanish from a source.
+- **Work:** library slice 10c (the flag), then ORC slice 25b (declare it on the learning-target classes).
+
+## Decided in the end-of-arc grill: pending concepts are not meaning candidates
+- **Decision (the user's).** In a prepared batch, an import's meaning-based resolution compares only concepts already recorded, and the vector index it reads. A concept an earlier operation of the same batch creates is a label candidate, not a meaning candidate. This stays as documented.
+- **The consumer solves it:** include the concepts in one import, where entries are compared with each other, or commit two batches. The builder's own resolver already settles identity before landing.
+- **A duplicate that slips through is repaired with `merge-concepts!`:** the survivor keeps its identity, relationships are redirected to it, and later imports naming the merged-away URI land on the survivor.
+
+## Decided in the end-of-arc grill: the traversal defaults, and subgraph ranked by activation
+- **Defaults stay:**
+  - `paths`: 3 steps and 10 routes, shortest first, measured by length
+  - `subgraph`: 1 step and 100 concepts, nearest first
+- **New option (the user's choice).** `subgraph` takes an optional `:rank :activation`, using `expand`'s decay and predicate weights. When the cap cuts, it keeps the most strongly related concepts, and each concept carries its activation score. The default stays depth-first, so existing callers are unchanged.
+- **Scored relatedness already has two routes:** `expand` directly, and the `:graph` signal in `search`.
+- **Work:** library slice 11c.
+
+## Decided in the end-of-arc grill: logic purity deferred; ORC stops re-exporting the library
+- **Deferred to its own ORC arc:** moving the effectful definitions of `logic.clj` into orchestration files, ending with a lint ban on effects there. Those definitions are ORC's learning system reading the learning ontology through the library, and the classifier and domain-family flow, both ORC's own design.
+- **Done in this arc, slice 36d (the user's call):** delete every ORC interface re-export of generic library functions: `create-ontology!`, `create-concept!`, `update-concept!`, `create-relationship!`, `get-ontology`, `list-ontologies`, `ontology-exists?`, `get-concepts`, `get-concept-by-uri`, `get-narrower-concepts`, `get-broader-concepts`, `concept-statistics`, `export-turtle` and `concepts->turtle`.
+  - ORC's internal calls switch to the library directly.
+  - sormo and orc-sessions call the library directly when they migrate (slices 38 and 39); their current calls are listed in those issues.
+  - ORC's ontology interface then exposes only ORC's learning system.
+
+## Decided in the end-of-arc grill: builder-facing library gaps
+- **Close now, library slice 10d:** `update-predicate!` may change `:symmetric?`, `:inverse`, `:hierarchical?` and `:cross-ontology?` after registration. The whole graph is checked as for every schema change, and a change existing data breaks is refused with its violations.
+- **Left to the builder project, as recorded in `BUILDER-PORT.md`:**
+  - attribute union by key on re-landing (the host computes it)
+  - per-signal caps (per-signal `search` plus `fuse`)
+  - chain axioms (deferred, as the PRD says)
+  - Turtle import (the builder keeps its parser)
+- **Header fields** are covered by the G6 decision.
+
+## End-of-arc grill: the resulting work, in order
+- **ORC:**
+  - 36c: remove the dead add-on mechanisms
+  - 36d: stop re-exporting the library
+- **Library:**
+  - 10c: `:uri-stable?`
+  - 10d: predicate characteristics changeable
+  - 11c: `subgraph` ranked by activation
+  - 18e: reranker annotations and exclusion
+  - 14: export fidelity, the full G6 set
+- **ORC:**
+  - 31f: classifier defers on a failed signal
+  - 25b: URI-stable learning targets (after 10c)
+  - 42c: `tree-reranker` (after 18e)
+  - 40b: E7's export half (after 14)
+- **Library:** 19b, the final verification.
+- **ORC:** 43, the whole-spec integration and the live experiment matrix.
+- **With the coworker:** 38 and 39. Then 44, the release.

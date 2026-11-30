@@ -50,3 +50,6 @@ These are the Core disciplines from the global CLAUDE.md, copied verbatim:
 - **What slice 23 removes from ORC:** `hybrid-search` and the embedding commands. Library slice 15b then removes `:embedding` from concepts.
 - **The migration:** sormo defines a vector index over its concepts with an Embedder (the library's `embed-djl` companion) and searches with `ontology/search` and `:signals #{:embedding}`. The index catches up on read, so the two processors that embed on create and repair have nothing left to do.
 
+
+## Decided in the end-of-arc grill: ORC no longer re-exports library functions
+Slice 36d deletes ORC's re-exports of generic library functions (`create-ontology!`, `create-concept!`, `update-concept!`, `get-ontology`, `get-concept-by-uri` and the rest). Every call this consumer makes to them through `ai.obney.orc.ontology.interface` switches to `ai.obney.ontology.interface` directly. Find them with `grep -rn 'ontology/\(create-ontology!\|create-concept!\|update-concept!\|get-ontology\|get-concept-by-uri\|get-concepts\)'` in the consumer's `src`.

@@ -124,3 +124,15 @@ S0 and E1–E21 are defined in the PRD and the plan. Each slice's acceptance cri
     - Making `logic.clj` pure is therefore an ORC-wide refactor, not separation work.
     - **Recommendation for the end-of-arc grill:** defer it to its own arc, with the lint ban landing at the end of that arc.
 
+
+## Added in the end-of-arc grill
+- **14:** export fidelity, the full G6 encoding set (decided).
+- **18e (lib):** rerankers may annotate what they rank and explicitly exclude candidates.
+- **31f (orc):** the classifier defers as uncertain when its only retrieval signal fails.
+- **42c (orc):** a `tree-reranker` helper that turns any ORC tree into a library reranker from its declared contract. Blocked by 18e.
+- **36c (orc):** delete the unused add-on package overlap rule and the declared-capabilities loader; keep the add-on component rule.
+- **10c (lib):** the `:uri-stable?` class flag (rename forbidden; merge and delete allowed).
+- **25b (orc):** declare the learning-target classes URI-stable. Blocked by 10c.
+- **11c (lib):** `subgraph` with an optional `:rank :activation` (expand's decay and weights; the cap keeps the strongest; concepts carry their score).
+- **36d (orc):** delete ORC's re-exports of generic library functions; ORC's internal calls use the library directly. The logic purity refactor is deferred to its own arc.
+- **10d (lib):** `update-predicate!` changes symmetric, inverse, hierarchical and cross-ontology settings, with whole-graph validation.
