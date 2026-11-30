@@ -3153,6 +3153,7 @@ Provide the new instructions within ``` blocks.")
 
 (def tree-event-types
   #{:gepa/optimization-started
+    :gepa/datasets-stored
     :gepa/candidate-created
     :gepa/candidate-scored
     :gepa/round-started
@@ -3233,6 +3234,12 @@ Provide the new instructions within ``` blocks.")
     "No dataset field matches a declared blackboard key that no node writes"
     (empty? (:output-keys contract)) "The workflow declares no output key that a node writes"))
 
+(defn unsettled-round [state]
+  (->> (sort-by key (:rounds state))
+       (map val)
+       (remove :settled)
+       first))
+
 (defn- initial-tree-state []
   {:candidates [] :candidate-index {} :valset-scores {} :frontier {}
    :metric-calls 0 :rounds {} :scored #{} :status :running})
@@ -3244,12 +3251,12 @@ Provide the new instructions within ``` blocks.")
 
 (defn- merge-frontier [frontier candidate-id scores]
   (reduce-kv
-    (fn [frontier fingerprint score]
-      (let [best (get frontier fingerprint)]
+    (fn [frontier index score]
+      (let [best (get frontier index)]
         (cond
-          (nil? best) (assoc frontier fingerprint {:score score :candidate-ids [candidate-id]})
-          (> score (:score best)) (assoc frontier fingerprint {:score score :candidate-ids [candidate-id]})
-          (= score (:score best)) (assoc-in frontier [fingerprint :candidate-ids]
+          (nil? best) (assoc frontier index {:score score :candidate-ids [candidate-id]})
+          (> score (:score best)) (assoc frontier index {:score score :candidate-ids [candidate-id]})
+          (= score (:score best)) (assoc-in frontier [index :candidate-ids]
                                             (conj (vec (:candidate-ids best)) candidate-id))
           :else frontier)))
     frontier
@@ -3270,14 +3277,22 @@ Provide the new instructions within ``` blocks.")
              :metric-descriptor (:metric-descriptor event)
              :started-at (:started-at event))
 
+      :gepa/datasets-stored
+      (assoc state
+             :trainset-fingerprints (mapv example-fingerprint (:trainset event))
+             :valset-fingerprints (mapv example-fingerprint (:valset event)))
+
       :gepa/candidate-created
       (let [candidate-id (:candidate-id event)]
         (if (contains? (:candidate-index state) candidate-id)
           state
-          (let [rotation (reduce max 0
-                                 (keep #(some->> (get-in state [:candidate-index %])
-                                                 (nth (:candidates state))
-                                                 :rotation)
+          (let [reflecting-parent (:parent-id (unsettled-round state))
+                rotation (reduce max 0
+                                 (keep (fn [parent-id]
+                                         (some-> (get-in state [:candidate-index parent-id])
+                                                 (->> (nth (:candidates state)))
+                                                 :rotation
+                                                 (+ (if (= parent-id reflecting-parent) 1 0))))
                                        (:parent-ids event)))]
             (-> state
                 (assoc-in [:candidate-index candidate-id] (count (:candidates state)))
@@ -3301,8 +3316,10 @@ Provide the new instructions within ``` blocks.")
       :gepa/round-started
       (-> state
           (assoc-in [:rounds (:round-index event)]
-                    (select-keys event [:round-index :parent-id :component :minibatch :random-state]))
-          (assoc :random-state (:random-state event)))
+                    (select-keys event [:round-index :parent-id :component :minibatch :random-state
+                                        :sampler]))
+          (assoc :random-state (:random-state event)
+                 :sampler (:sampler event)))
 
       :gepa/round-settled
       (let [parent-index (get-in state [:candidate-index (:parent-id event)])]
@@ -3326,26 +3343,70 @@ Provide the new instructions within ``` blocks.")
   (when-let [index (get-in state [:candidate-index candidate-id])]
     (nth (:candidates state) index nil)))
 
+(defn py-float-sum
+  "sum() of floats as CPython 3.12 computes it, with Neumaier compensation."
+  [numbers]
+  (let [[total compensation]
+        (reduce (fn [[total compensation] x]
+                  (let [x (double x)
+                        t (+ total x)]
+                    [t (+ compensation (if (>= (Math/abs total) (Math/abs x))
+                                         (+ (- total t) x)
+                                         (+ (- x t) total)))]))
+                [0.0 0.0]
+                numbers)]
+    (if (and (not (zero? compensation)) (Double/isFinite compensation))
+      (+ total compensation)
+      total)))
+
+(defn library-average
+  "The mean of a program's validation scores, in validation order, as the
+   library computes it; nil when it has none."
+  [scores]
+  (when (seq scores)
+    (/ (py-float-sum scores) (double (count scores)))))
+
+(defn best-program-index
+  "FullEvaluationPolicy.get_best_program over programs given as score vectors
+   in validation order: the highest average, then the larger coverage, then the
+   lowest index."
+  [programs]
+  (first
+    (reduce (fn [[best-index best-average best-coverage :as best] [index scores]]
+              (let [coverage (count scores)
+                    average (or (library-average scores) Double/NEGATIVE_INFINITY)]
+                (if (or (> average best-average)
+                        (and (= average best-average) (> coverage best-coverage)))
+                  [index average coverage]
+                  best)))
+            [-1 Double/NEGATIVE_INFINITY -1]
+            (map-indexed vector programs))))
+
+(defn- ordered-valset-scores [state candidate-id]
+  (vec (vals (into (sorted-map) (get-in state [:valset-scores candidate-id])))))
+
 (defn candidate-aggregate
-  "The mean validation score of an evaluated candidate, else nil."
+  "The mean validation score of an evaluated candidate, else nil. The scores
+   are summed in validation order as the library sums them."
   [state candidate-id]
-  (when-let [scores (seq (vals (get-in state [:valset-scores candidate-id])))]
-    (/ (reduce + scores) (double (count scores)))))
+  (library-average (ordered-valset-scores state candidate-id)))
+
+(defn evaluated-candidates
+  "The programs of a tree run in the library's sense: the candidates that have
+   a validation evaluation, in creation order. A rejected child has none."
+  [state]
+  (filterv #(contains? (:valset-scores state) (:candidate-id %)) (:candidates state)))
 
 (defn tree-best-candidate-id
-  "The evaluated candidate with the highest mean validation score; the earliest
-   created wins a tie, as the reference's idxmax does."
+  "The best evaluated candidate as the library's FullEvaluationPolicy picks it:
+   the highest mean validation score, then the wider coverage, then the
+   earliest created."
   [state]
-  (->> (:candidates state)
-       (keep (fn [candidate]
-               (when-let [aggregate (candidate-aggregate state (:candidate-id candidate))]
-                 [(:candidate-id candidate) aggregate])))
-       (reduce (fn [best [candidate-id aggregate]]
-                 (if (or (nil? best) (> aggregate (second best)))
-                   [candidate-id aggregate]
-                   best))
-               nil)
-       first))
+  (let [programs (evaluated-candidates state)]
+    (when (seq programs)
+      (:candidate-id (nth programs (best-program-index
+                                     (mapv #(ordered-valset-scores state (:candidate-id %))
+                                           programs)))))))
 
 (defn tree-best-candidate
   "The best evaluated candidate of a tree run as a candidate map, or nil."
@@ -3375,48 +3436,207 @@ Provide the new instructions within ``` blocks.")
      :best-candidate-id best-id}))
 
 (defn tree-frontier-view
-  "The frontier of a tree run: for each validation example fingerprint, its best
+  "The frontier of a tree run: for each validation example index, its best
    score and every candidate tied for it."
   [state]
   {:max-scores (into {} (map (fn [[fp {:keys [score]}]] [fp score])) (:frontier state))
    :best-at (into {} (map (fn [[fp {:keys [candidate-ids]}]] [fp (set candidate-ids)]))
                   (:frontier state))})
 
-(defn unsettled-round [state]
-  (->> (sort-by key (:rounds state))
-       (map val)
-       (remove :settled)
-       first))
-
 (defn tree-budget-reached? [state]
   (>= (:metric-calls state 0) (get-in state [:config :max-metric-calls] 0)))
 
+(defn- py-set-slot
+  "The slot CPython's set uses for a non-negative int key: the key's own slot
+   or the first free one, probing linearly then by perturbation."
+  [table key]
+  (let [mask (dec (count table))]
+    (loop [i (bit-and key mask)
+           perturb key]
+      (let [probes (if (<= (+ i 9) mask) 9 0)
+            found (loop [j i n 0]
+                    (when (<= n probes)
+                      (let [entry (nth table j)]
+                        (if (or (nil? entry) (= entry key))
+                          j
+                          (recur (inc j) (inc n))))))]
+        (or found
+            (let [perturb (unsigned-bit-shift-right perturb 5)]
+              (recur (bit-and (+ (* i 5) 1 perturb) mask) perturb)))))))
+
+(defn- py-set-insert-clean [table key]
+  (assoc table (py-set-slot table key) key))
+
+(defn- py-set-resized [table minused]
+  (let [size (loop [size 8] (if (<= size minused) (recur (bit-shift-left size 1)) size))]
+    (reduce py-set-insert-clean (vec (repeat size nil)) (remove nil? table))))
+
+(defn- py-set-add
+  "set.add(key) on a CPython 3.12 set of non-negative ints. The set is
+   {:table [slot ...] :used n}; its iteration order is the table order."
+  [{:keys [table used] :as py-set} key]
+  (let [slot (py-set-slot table key)]
+    (if (= key (nth table slot))
+      py-set
+      (let [table (assoc table slot key)
+            used (inc used)
+            mask (dec (count table))]
+        (if (< (* used 5) (* mask 3))
+          {:table table :used used}
+          {:table (py-set-resized table (if (> used 50000) (* used 2) (* used 4)))
+           :used used})))))
+
+(defn- py-set-of
+  "The set built by adding the keys in order."
+  [keys]
+  (reduce py-set-add {:table (vec (repeat 8 nil)) :used 0} keys))
+
+(defn- py-set-elements [{:keys [table]}]
+  (vec (remove nil? table)))
+
+(defn- py-set-copy
+  "set(other) for a set: the copy CPython makes, which may use a table of
+   another size and so iterate in another order."
+  [{:keys [table used] :as other}]
+  (if (zero? used)
+    (py-set-of [])
+    (let [empty-table (vec (repeat 8 nil))
+          resized (if (>= (* used 5) (* 7 3))
+                    (py-set-resized empty-table (* used 2))
+                    empty-table)]
+      (if (= (count resized) (count table))
+        {:table table :used used}
+        {:table (reduce py-set-insert-clean resized (remove nil? table))
+         :used used}))))
+
+(defn- dominated-programs [fronts programs]
+  (loop [dominated #{}]
+    (let [found (first
+                  (filter
+                    (fn [y]
+                      (and (not (contains? dominated y))
+                           (let [others (disj (set/difference (set programs) dominated) y)]
+                             (every? (fn [front] (some #(contains? others %) (py-set-elements front)))
+                                     (filter #(some #{y} (py-set-elements %)) fronts)))))
+                    programs))]
+      (if found (recur (conj dominated found)) dominated))))
+
+(defn- first-appearance-counts [fronts]
+  (reduce (fn [{:keys [order counts]} program]
+            {:order (if (contains? counts program) order (conj order program))
+             :counts (update counts program (fnil inc 0))})
+          {:order [] :counts {}}
+          (mapcat py-set-elements fronts)))
+
+(defn parent-selection-pool
+  "The list the library draws a parent from. fronts holds, for each validation
+   example in order, the program indices tied for its best score in the order
+   they joined the frontier; scores is each program's average. Dominated
+   programs are removed, then each remaining program appears once per example
+   it is best on, in order of first appearance."
+  [fronts scores]
+  (let [sets (mapv (comp py-set-copy py-set-of) fronts)
+        {:keys [order]} (first-appearance-counts sets)
+        programs (vec (sort-by #(nth scores %) order))
+        dominated (dominated-programs sets programs)
+        dominators (into #{} (remove dominated) programs)
+        kept (mapv (fn [front] (py-set-of (filter dominators (py-set-elements front)))) sets)
+        {:keys [order counts]} (first-appearance-counts kept)]
+    (when (empty? order)
+      (throw (ex-info "No Pareto programs survived filtering" {})))
+    (vec (mapcat #(repeat (get counts %) %) order))))
+
+(defn select-parent
+  "random.choice over the sampling list. Returns [program-index next-stream]."
+  [stream fronts scores]
+  (py-random-choice stream (parent-selection-pool fronts scores)))
+
+(defn- padded-shuffle [stream ids minibatch-size]
+  (let [[shuffled stream] (py-random-shuffle stream ids)
+        remainder (mod (count ids) minibatch-size)
+        padding (if (zero? remainder) 0 (- minibatch-size remainder))
+        order (distinct shuffled)]
+    [(loop [padded shuffled counts (frequencies shuffled) n padding]
+       (if (zero? n)
+         padded
+         (let [lowest (apply min (vals counts))
+               picked (last (filter #(= lowest (get counts %)) order))]
+           (recur (conj padded picked) (update counts picked inc) (dec n)))))
+     stream]))
+
+(defn next-minibatch
+  "EpochShuffledBatchSampler.next_minibatch_ids for one call in iteration
+   (the library's 0-based state.i). sampler is nil before the first call, then
+   what the previous call returned. Returns {:ids :sampler :rng}."
+  [{:keys [rng sampler trainset-size minibatch-size iteration]}]
+  (let [{:keys [epoch shuffled size] :or {epoch -1 shuffled [] size 0}} sampler
+        base (* iteration minibatch-size)
+        current-epoch (if (= epoch -1) 0 (quot base (max (count shuffled) 1)))
+        refresh? (or (empty? shuffled) (not= trainset-size size) (> current-epoch epoch))
+        [shuffled rng epoch] (if refresh?
+                               (let [[padded rng] (padded-shuffle rng (vec (range trainset-size))
+                                                                  minibatch-size)]
+                                 [padded rng current-epoch])
+                               [shuffled rng epoch])
+        start (mod base (count shuffled))]
+    {:ids (subvec shuffled start (+ start minibatch-size))
+     :sampler {:epoch epoch :shuffled shuffled :size trainset-size}
+     :rng rng}))
+
+(defn- state-selection-input [state]
+  (let [programs (evaluated-candidates state)
+        index-of (into {} (map-indexed (fn [i c] [(:candidate-id c) i])) programs)
+        fronts (mapv (fn [index]
+                       (into [] (keep index-of) (get-in state [:frontier index :candidate-ids])))
+                     (sort (keys (:frontier state))))]
+    {:programs programs
+     :fronts fronts
+     :scores (mapv #(library-average (ordered-valset-scores state (:candidate-id %))) programs)}))
+
+(defn parent-pool
+  "The list a round draws its parent from, given the state before the round."
+  [state]
+  (let [{:keys [fronts scores]} (state-selection-input state)]
+    (parent-selection-pool fronts scores)))
+
 (defn choose-round
-  "Choose one round's parent, component and training minibatch. Pure: it takes
-   the run's state and returns the choices with the random stream after them."
+  "Choose one round's parent, component and training minibatch as the library
+   does in one iteration. Pure: it takes the run's state, whose random stream
+   and sampler it continues, and returns the choices with the stream and the
+   sampler after them. The round index is the library's 0-based state.i."
   [{:keys [state trainset-fingerprints component-names minibatch-size round-index seed]}]
-  (let [candidates (:candidates state)
-        aggregates (mapv #(or (candidate-aggregate state (:candidate-id %)) 0.0) candidates)
-        mapping (into {}
-                      (map (fn [[fingerprint {:keys [candidate-ids]}]]
-                             [fingerprint (into #{} (map #(get-in state [:candidate-index %])) candidate-ids)]))
-                      (:frontier state))
-        stream (atom (or (:random-state state) (py-random-seed seed)))
-        draw (fn [n]
-               (let [[value next-stream] (py-random-randbelow @stream (long n))]
-                 (reset! stream next-stream)
-                 value))
-        parent-index (select-program-candidate-from-pareto-front mapping aggregates draw)
-        parent (nth candidates parent-index)
+  (let [{:keys [programs fronts scores]} (state-selection-input state)
+        stream (or (:random-state state) (py-random-seed seed))
+        [parent-index stream] (select-parent stream fronts scores)
+        parent (nth programs parent-index)
         names (filterv #(contains? (:instructions parent) %) component-names)
         component (nth names (mod (:rotation parent 0) (count names)))
-        indices (epoch-shuffled-batch-sampler (count trainset-fingerprints) minibatch-size
-                                              round-index seed)]
+        {:keys [ids sampler rng]} (next-minibatch {:rng stream
+                                                   :sampler (:sampler state)
+                                                   :trainset-size (count trainset-fingerprints)
+                                                   :minibatch-size minibatch-size
+                                                   :iteration round-index})]
     {:parent-id (:candidate-id parent)
      :component component
      :minibatch (mapv (fn [index] {:index index :fingerprint (nth trainset-fingerprints index)})
-                      indices)
-     :random-state @stream}))
+                      ids)
+     :random-state rng
+     :sampler sampler}))
+
+(defn reflective-examples
+  "The examples the proposer reflects on, as the library builds them: one per
+   graded training example in minibatch order, each with the target's input
+   fields only, the generated outputs and the feedback."
+  [{:keys [trainset input-keys results]}]
+  (into []
+        (comp (filter #(number? (get-in % [:gepa-grade :score])))
+              (map (fn [{:keys [index gepa-grade]}]
+                     (let [row (nth trainset index)]
+                       (make-reflective-example
+                         (into {} (map (fn [k] [(name k) (get row (name k))])) input-keys)
+                         (into {} (map (fn [[k v]] [(name k) v])) (:output gepa-grade))
+                         (or (:feedback gepa-grade) ""))))))
+        results))
 
 (defn graded-results
   "The results of one map-each evaluation, or an exception naming every example
@@ -3444,11 +3664,12 @@ Provide the new instructions within ``` blocks.")
     (vec results)))
 
 (defn results->scores
-  "Per-example scores and run references of graded results, keyed by the
-   example fingerprint."
+  "Per-example scores, run references and content fingerprints of graded
+   results, keyed by dataset index."
   [results]
-  {:scores (into {} (map (fn [r] [(:fingerprint r) (double (get-in r [:gepa-grade :score]))])) results)
-   :run-ids (into {} (map (fn [r] [(:fingerprint r) (get-in r [:gepa-grade :run-id])])) results)
+  {:scores (into {} (map (fn [r] [(:index r) (double (get-in r [:gepa-grade :score]))])) results)
+   :run-ids (into {} (map (fn [r] [(:index r) (get-in r [:gepa-grade :run-id])])) results)
+   :fingerprints (into {} (map (fn [r] [(:index r) (:fingerprint r)])) results)
    :metric-calls (count results)})
 
 (defn result-scores [results]
@@ -3457,21 +3678,16 @@ Provide the new instructions within ``` blocks.")
 (defn reflection-plan
   "What a parent's evaluation on its training minibatch gives the proposer:
    whether it is perfect, its reflective examples and their rendering."
-  [{:keys [trainset results config]}]
+  [{:keys [trainset input-keys results config]}]
   (let [scores (result-scores results)
-        indices (mapv :index results)
-        outputs (into {} (map (fn [r] [(:index r) (get-in r [:gepa-grade :output])])) results)
-        feedbacks (into {} (keep (fn [r]
-                                   (when-let [feedback (get-in r [:gepa-grade :feedback])]
-                                     [(:index r) feedback])))
-                        results)
-        examples (build-reflective-dataset trainset indices {:scores scores :outputs outputs
-                                                            :feedbacks feedbacks})
+        examples (reflective-examples {:trainset trainset :input-keys input-keys
+                                       :results results})
         perfect-score (or (:perfect-score config) 1.0)
         perfect? (boolean (and (seq scores) (every? #(>= % perfect-score) scores)))
         perfect-skip? (boolean (and perfect? (get config :skip-perfect-score true)))]
     {:perfect? perfect?
      :perfect-skip? perfect-skip?
+     :examples examples
      :worth-proposing? (boolean (and (seq examples) (not perfect-skip?)))
      :formatted (format-reflective-examples examples)}))
 

@@ -1534,7 +1534,7 @@
   "Record one round's choices: its parent, component, training minibatch and
    the random stream after them. A run has at most one undecided round, and
    recording a round that already exists records nothing."
-  [{{:keys [optimization-id round-index parent-id component minibatch random-state]} :command
+  [{{:keys [optimization-id round-index parent-id component minibatch random-state sampler]} :command
     :as ctx}]
   (let [state (rm/get-tree-state ctx optimization-id)
         open (logic/unsettled-round state)]
@@ -1553,13 +1553,14 @@
       {:command-result/events
        [(->event {:type :gepa/round-started
                   :tags #{[:optimization optimization-id]}
-                  :body {:optimization-id optimization-id
-                         :round-index round-index
-                         :parent-id parent-id
-                         :component component
-                         :minibatch minibatch
-                         :random-state random-state
-                         :started-at (time/now)}})]
+                  :body (cond-> {:optimization-id optimization-id
+                                 :round-index round-index
+                                 :parent-id parent-id
+                                 :component component
+                                 :minibatch minibatch
+                                 :random-state random-state
+                                 :started-at (time/now)}
+                          sampler (assoc :sampler sampler))})]
        :command-result/cas
        {:types #{:gepa/round-started :gepa/round-settled}
         :tags #{[:optimization optimization-id]}
@@ -1572,10 +1573,11 @@
        :command/result {:round-index round-index}})))
 
 (defcommand :gepa record-candidate-scores
-  "Record one candidate's per-example scores, keyed by example fingerprint, with
-   the workflow runs that produced them. Outputs and feedback stay in those
+  "Record one candidate's per-example scores, keyed by dataset index, with the
+   content fingerprint of each example and the workflow runs that produced them. Outputs and feedback stay in those
    runs. Recording the same candidate, scope and round again records nothing."
-  [{{:keys [optimization-id candidate-id scope round-index scores run-ids metric-calls]} :command
+  [{{:keys [optimization-id candidate-id scope round-index scores run-ids fingerprints
+            metric-calls]} :command
     :as ctx}]
   (let [state (rm/get-tree-state ctx optimization-id)
         key (logic/scored-key candidate-id scope round-index)]
@@ -1598,6 +1600,7 @@
                                  :scope scope
                                  :scores scores
                                  :run-ids run-ids
+                                 :fingerprints fingerprints
                                  :metric-calls metric-calls
                                  :scored-at (time/now)}
                           round-index (assoc :round-index round-index))})]
