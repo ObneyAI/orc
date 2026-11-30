@@ -12,6 +12,7 @@
             [ai.obney.orc.gepa.interface :as gepa]
             [ai.obney.orc.gepa.tree-recovery-test :as t]
             [ai.obney.orc.orc-service.interface :as sheet]
+            [ai.obney.grain.todo-processor-v2.interface :as tp]
             [ai.obney.orc.orc-service.test-helpers :as h]
             [clojure.edn :as edn]
             [clojure.java.io :as io]
@@ -40,10 +41,24 @@
                         :orc/execution-lease-ms 400}
                        extra)})))
 
+(defn- poller-context
+  "A context whose processors will run on Grain's tenant poller, as in
+   production: the test pubsub processors are stopped before any event exists."
+  [database tenant-id world extra]
+  (let [ctx (sqlite-context database tenant-id world extra)]
+    (h/stop-test-processors! ctx)
+    (dissoc ctx :processors)))
+
+(defn- start-poller! [ctx]
+  (tp/start-tenant-poller {:event-store (:event-store ctx)
+                           :tenant-ids #{(:tenant-id ctx)}
+                           :context (dissoc ctx :tenant-id :event-store)
+                           :poll-interval-ms 50}))
+
 (defn- event-counts [ctx optimization-id]
   (frequencies (map :event/type (t/opt-events ctx optimization-id))))
 
-(defn prepare! [point manifest-path]
+(defn prepare! [point manifest-path poller?]
   (when (.exists (io/file manifest-path))
     (throw (ex-info "Refusing to replace an existing recovery manifest" {:path manifest-path})))
   (let [{:keys [pred]} (get points point)
@@ -52,7 +67,10 @@
         database (str (io/file dir "events.db"))
         tenant-id (random-uuid)
         world (t/new-world)
-        ctx (sqlite-context database tenant-id world {})
+        ctx (if poller?
+              (poller-context database tenant-id world {})
+              (sqlite-context database tenant-id world {}))
+        poller (when poller? (start-poller! ctx))
         original-account todo/tree-account
         gate-step (fn [step-key original]
                     (fn [step-ctx]
@@ -86,17 +104,20 @@
                                   :tick-starts (t/tick-starts ctx)
                                   :event-counts counts}}))
           (prn {:manifest manifest-path :database database :point point :reached reached
-                :event-counts counts}))))
+                :event-counts counts :poller? (boolean poller)}))))
     (flush)
     nil))
 
-(defn recover! [point manifest-path]
+(defn recover! [point manifest-path poller?]
   (let [{:keys [database tenant-id prepare-pid optimization-id before]}
         (edn/read-string (slurp manifest-path))
         {:keys [interrupted-model-call?]} (get points point)
         reference (t/reference-run metric-options)
         world (t/new-world)
-        ctx (sqlite-context database tenant-id world {:orc/clock-fn (t/later-clock)})]
+        ctx (if poller?
+              (poller-context database tenant-id world {})
+              (sqlite-context database tenant-id world {:orc/clock-fn (t/later-clock)}))
+        poller (atom nil)]
     (try
       (is (not= prepare-pid (.pid (java.lang.ProcessHandle/current)))
           "Recovery must run in a separate JVM")
@@ -110,6 +131,7 @@
         (gepa/register-metric! ctx (:metric-descriptor state) (t/metric-for world)))
       (is (= (:event-counts before) (event-counts ctx optimization-id))
           "the new JVM sees exactly what the dead one recorded")
+      (when poller? (reset! poller (start-poller! ctx)))
       (let [stop-scan (t/start-recovery-scan! ctx)]
         (try
           (is (= :completed (t/await-status ctx optimization-id #{:completed :failed} 90000)))
@@ -139,20 +161,24 @@
               :proposals-recover @(:proposals world)
               :before (select-keys before [:target-calls :proposals :metric-calls])
               :reference (select-keys reference [:target-calls :proposals :metric-calls :tick-starts])}))
-      (finally (h/stop-async-context ctx)))))
+      (finally
+        (when @poller (tp/stop-tenant-poller @poller))
+        (h/stop-async-context ctx)))))
 
 (defn -main [mode manifest-path]
   (let [watchdog (doto (Thread. (fn [] (Thread/sleep 240000) (System/exit 2)))
                    (.setDaemon true) (.start))
-        [action point] (let [i (.indexOf ^String mode "-")]
+        [action named] (let [i (.indexOf ^String mode "-")]
                          [(subs mode 0 i) (subs mode (inc i))])
+        poller? (.startsWith ^String named "poller-")
+        point (if poller? (subs named (count "poller-")) named)
         counts (binding [test/*report-counters* (ref test/*initial-report-counters*)]
                  (try
                    (when-not (contains? points point)
                      (throw (ex-info "Unknown crash point" {:point point :known (keys points)})))
                    (case action
-                     "prepare" (prepare! point manifest-path)
-                     "recover" (recover! point manifest-path)
+                     "prepare" (prepare! point manifest-path poller?)
+                     "recover" (recover! point manifest-path poller?)
                      (throw (ex-info "Expected prepare-<point> or recover-<point>" {:mode mode})))
                    (catch Throwable e
                      (test/do-report {:type :error :message "Tree cold recovery CLI failed"
