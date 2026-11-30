@@ -214,7 +214,10 @@ contract ParetoPopulationSelection {
         -- With the same seed, data, workflow outputs and grades, a run makes
         -- the same parent, component, minibatch and merge choices, in the same
         -- order, as the reference library, and selects the same best
-        -- candidate, ties included. The seed defaults to 0.
+        -- candidate, ties included. The seed defaults to 0. Where the
+        -- reference's own order depends on its process's string hashing
+        -- (the components a merge compares when parent scores tie), the
+        -- workflow's declared component order is used.
 
     @invariant OneMutationRoundAtATime
         -- A run has at most one undecided round. A round is decided when its
@@ -231,17 +234,23 @@ contract ParetoPopulationSelection {
     @invariant CommonAncestorCrossover
         -- Merge candidates share an ancestor and contribute different improved
         -- components; an already-attempted pair is not retried. Merge is off
-        -- unless the run enables it, and follows the reference's schedule: it
-        -- is attempted at the start of the round after a round that produced
-        -- an accepted candidate, while accepted merges stay below the
-        -- configured limit, and a merge round takes the place of that round's
-        -- reflective mutation.
+        -- unless the run enables it, and follows the reference's schedule:
+        -- each accepted reflective candidate makes one more merge due while
+        -- accepted merges stay below the configured limit, and a due merge is
+        -- searched for at the start of the round after a round that produced
+        -- an accepted candidate. A merge that is found takes the place of
+        -- that round's reflective mutation, accepted or not; when none is
+        -- found, the round's reflective mutation runs, drawing after the
+        -- merge search's draws. A merge round's choices are recorded when it
+        -- starts, so resuming it draws nothing again. With merge enabled, a
+        -- run whose minimum validation overlap is not positive is refused.
 
     @invariant MergeAcceptance
         -- A merged candidate is accepted only when its score on its validation
         -- subsample is at least the better parent's on the same examples, as
         -- the reference accepts it. An accepted merge then has a full
-        -- validation evaluation.
+        -- validation evaluation, uses one due merge and counts toward the
+        -- limit; a rejected merge changes neither.
 }
 
 contract DurableOptimizationLifecycle {
