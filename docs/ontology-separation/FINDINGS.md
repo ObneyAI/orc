@@ -1071,3 +1071,26 @@ Merged after slice 28's round 2: the lib suite passes (356 tests) and the ledger
   - **Confidence class:** an edge's confidence class goes into relationship metadata.
   - **Nil attributes:** the library accepts nil attribute values (395 in the graph).
 - **Not covered here:** export fidelity, slice 14.
+
+## ORC slice 41 (the builder port dossier), written
+- **`BUILDER-PORT.md`** frames the builder as a separate project. It holds:
+  - the S01–S21 surface map, each surface marked library or builder-app
+  - the builder-need-to-library-API table
+  - the mapping from EIS (the builder's embed-and-index step) to library indexes
+  - the S19 sandbox tools and S20 orientation card rewrite
+  - every `:ontology/*` name of the builder, with an `:evolution/*` replacement
+  - the merge strategy, dead code, tests to port, risks, and the vanished-concept removal follow-on
+- **What the dossier found that changes the port's size:**
+  - Local `main` is stale. `origin/main` is 473 commits past the builder's last merge and renamed the bricks.
+  - 20 of the 28 `orc-service` files the builder changed are absent on this branch.
+  - The sandbox has no extra-bindings seam for the builder's ontology tools (checked: `build-sci-context` and `build-rlm-context` take tool names and a tool-call function only).
+  - Three engine functions the builder calls are gone.
+- **Library gaps that block parts of the port:**
+  - symmetric and inverse can be set only at registration
+  - no chain axioms
+  - attribute union by key stays in the host
+  - export fidelity is pending its encoding decision
+  - RDF import is N-Triples only
+  - no ontology header fields (version, licence, creator)
+  - no per-signal cap in search
+- **Correction.** My research notes listed one legacy-builder test as a Turtle round-trip test; the dossier corrected it.
