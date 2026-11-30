@@ -188,8 +188,9 @@ contract ReflectiveInstructionProposer {
         -- Every model leaf, model decision and model-backed condition
         -- contributes its instruction as a named component, and when a
         -- candidate is evaluated that node uses the candidate's instruction in
-        -- place of its authored one. Researcher instructions are not
-        -- components.
+        -- place of its authored one: the evaluation runs the workflow with the
+        -- candidate's instructions as the run's instruction map. Researcher
+        -- instructions are not components.
 }
 
 contract ParetoPopulationSelection {

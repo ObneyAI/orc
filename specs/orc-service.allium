@@ -743,6 +743,34 @@ contract ProviderSetup {
         -- after the script is used up fails as a provider failure.
 }
 
+contract RunInstructionMap {
+    run_with_instructions: (workflow: Any, inputs: Any, instructions: Any) -> Any
+
+    @invariant InstructionMapReplacesAuthoredInstructionsForOneRun
+        -- A run may carry an instruction map from model node name to
+        -- instruction text. Each named model step, model decision and
+        -- model-backed condition runs with the mapped instruction in place of
+        -- its authored one, for that run only. The stored workflow and its
+        -- versions are unchanged. A researcher's instruction is not part of the
+        -- map. Authoring a model node is the same whether or not a run maps it.
+
+    @invariant InstructionMapIsRecorded
+        -- A run records its instruction map when it starts, and each node's
+        -- trace records the instruction it ran with and whether that came from
+        -- the map. A run resumed after a crash applies its recorded map.
+
+    @invariant UnknownInstructionTargetsAreRefused
+        -- A map entry that names no model step, model decision or model-backed
+        -- condition of the workflow, or whose instruction is not text, refuses
+        -- the run before any node executes.
+
+    @invariant DelegatedInstructionMap
+        -- A delegate may hand its child the instruction map held in a named
+        -- blackboard value of the parent; the child applies it as a run does.
+        -- A map applies only to the workflow of the run that receives it, and
+        -- reaches a deeper child only when that child's delegate hands it on.
+}
+
 contract ModelDecision {
     decide: (configuration: NodeConfiguration, inputs: Any) -> Any
 
@@ -2659,6 +2687,7 @@ surface WorkflowExecutionAccess {
         fulfils CheckpointedResearcherExecution
         fulfils ModelBackedCondition
         fulfils DeterministicCondition
+        fulfils RunInstructionMap
         fulfils ModelDecision
         fulfils DelegationBoundary
         demands LeafExecutor
