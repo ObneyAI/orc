@@ -796,6 +796,12 @@
     [:target-identifier  consolidation-target-identifier]
     [:recorded-at        :string]]
 
+   :living-description/learning-history-replayed
+   [:map
+    [:through-event-id  :uuid]
+    [:batches           :int]
+    [:replayed-at       :string]]
+
    :living-description/consolidation-failed
    [:map
     [:granularity        description-granularity]

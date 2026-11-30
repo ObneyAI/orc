@@ -85,6 +85,26 @@
             "the second mint appends nothing but Grain's own transaction record")
         (is (= 1 (count (events-of ctx :classification/domain-child-minted))))))))
 
+(deftest minting-a-family-again-under-another-label-or-description-changes-nothing
+  (with-ctx [ctx]
+    (let [parent (random-uuid) child (random-uuid)
+          uri (logic/learning-target-uri :tree-class child)]
+      (ok! (command! ctx :classification/mint-domain-child
+                     {:parent-tree-id parent :child-tree-id child :domain-label "invoice-ledger"
+                      :birth-description "Turns supplier invoices into ledger postings."}))
+      (let [domain-events #(into [] (remove (comp #{:grain/tx} :event/type))
+                                 (es/read (:event-store ctx) {:tenant-id (:tenant-id ctx)}))
+            before (count (domain-events))
+            family-before (lib/get-concept-by-uri ctx learning/learning-ontology-id uri)]
+        (ok! (command! ctx :classification/mint-domain-child
+                       {:parent-tree-id parent :child-tree-id child :domain-label "supplier-invoices"
+                        :birth-description "A freshly generated description of the same family."}))
+        (is (= before (count (domain-events)))
+            "a family that exists is minted once: a later mint, as the managed graph fence had it, appends nothing")
+        (is (= ((juxt :label :description) family-before)
+               ((juxt :label :description) (lib/get-concept-by-uri ctx learning/learning-ontology-id uri)))
+            "the family keeps the label and birth description it was born with")))))
+
 (deftest a-family-described-before-its-mint-is-still-minted
   (with-ctx [ctx]
     (let [parent (random-uuid) child (random-uuid)]

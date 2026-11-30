@@ -7,6 +7,7 @@
             [ai.obney.grain.command-processor-v2.interface :as cp]
             [ai.obney.grain.event-store-v3.interface :as es]
             [ai.obney.grain.time.interface :as time]
+            [clj-uuid :as uuid]
             [ai.obney.orc.ontology.core.learning-ontology :as learning]
             [ai.obney.orc.ontology.core.logic :as logic]
             [ai.obney.orc.ontology.core.queries :as queries]
@@ -127,11 +128,12 @@
                             :tags #{[:claim-target target-uuid]}
                             :tenant-id tenant-id}))))
 
-(defn learning-ontology!
+(defn ensure-learning-ontology!
   "Return `{:ontology-id uuid}` of the tenant's learning ontology, creating it with its
    whole schema in one append the first time. When it exists nothing is written. When
    a concurrent caller created it first, the conflict is resolved by reading it back;
-   any other failure is returned as the anomaly."
+   any other failure is returned as the anomaly. Creation only: it never replays the
+   tenant's earlier history (see `learning-ontology!`)."
   [ctx]
   (let [created {:ontology-id learning/learning-ontology-id}
         category :cognitect.anomalies/category
@@ -149,6 +151,155 @@
           (and (= :cognitect.anomalies/conflict (category result))
                (= :present (read-models/learning-ontology-state ctx))) created
           :else result)))))
+
+(defn learning-replay!
+  "Write the state an ordered learning event log implies into the tenant's learning
+   ontology: each target's kind and description, its claims, live and retired, and the
+   links its decisions state, as today's fold derives them. Events are folded one at a time
+   and each event's changes are one batch, the difference between what the ontology holds
+   and the fold's value, so a claim keeps its recorded identity and a kind change replaces
+   its relationship in one commit. A mint event names its target's kind. Kinds and links
+   are added and never moved back or removed, and are derived at every event, so a target
+   that already holds its description still gains them. Idempotent: a target that already
+   holds a state the log reaches resumes from there, so replaying the same log again
+   appends nothing. Appends no ORC decision events. Returns `{:batches n}`, or the anomaly
+   that stopped the replay."
+  [ctx events]
+  (let [category :cognitect.anomalies/category
+        ensured (ensure-learning-ontology! ctx)]
+    (if (category ensured)
+      ensured
+      (let [steps (logic/description-steps events)
+            targets (into #{} (mapcat (comp keys :targets)) steps)
+            stored (into {} (map (fn [[granularity target-id :as target]]
+                                   [target (read-models/learning-description ctx granularity target-id)]))
+                         targets)
+            resume (logic/replay-resume-points steps stored)]
+        (loop [[{:keys [event event-index touched] changed :targets} & more] steps
+               batches 0]
+          (if (nil? event-index)
+            {:batches batches}
+            (let [operations (logic/learning-operations
+                              {:representation #(read-models/read-representation ctx %1 %2)
+                               :target-state #(read-models/read-target-state ctx %1 %2)}
+                              {:values touched
+                               :mints (filterv #(contains? logic/learning-mint-events (:event/type %)) [event])
+                               :skip-writes (into #{}
+                                                  (keep (fn [[[granularity target-id :as target] _]]
+                                                          (when-not (and (contains? changed target)
+                                                                         (> event-index (get resume target -1)))
+                                                            (logic/learning-target-uri granularity target-id))))
+                                                  touched)})]
+              (if (empty? operations)
+                (recur more batches)
+                (let [prepared (grain/prepare ctx operations)
+                      result (if (category prepared)
+                               prepared
+                               (es/append (:event-store ctx) {:tenant-id (:tenant-id ctx)
+                                                              :events (vec (:command-result/events prepared))
+                                                              :cas (:command-result/cas prepared)}))]
+                  (if (category result)
+                    result
+                    (recur more (inc batches))))))))))))
+
+(def ^:private history-events
+  "The learning decision events a cutover replays, under every earlier name."
+  (set/union logic/description-events logic/claim-events logic/learning-mint-events))
+
+(def ^:private replayed-event
+  :living-description/learning-history-replayed)
+
+(defn- first-event
+  "The first event of the tenant matching `query`, or nil, read with `:limit 1`."
+  [{:keys [event-store tenant-id]} query]
+  (first (into [] (es/read event-store (assoc query :tenant-id tenant-id :limit 1)))))
+
+(defn- history-exists?
+  "Whether the tenant recorded a learning decision before its learning ontology was created:
+   `first-decision`, the tenant's first learning decision event, is earlier, in event-id
+   order, than the first event tagged with the learning ontology."
+  [ctx first-decision]
+  (let [created (first-event ctx {:tags #{[:ontology learning/learning-ontology-id]}})]
+    (boolean (and created (uuid/uuid< (:event/id first-decision) (:event/id created))))))
+
+(defn- written-live-targets
+  "The targets any learning event recorded after the learning ontology's creation is about.
+   A decision wrote each of them folded from its whole history."
+  [ctx events]
+  (let [created (first-event ctx {:tags #{[:ontology learning/learning-ontology-id]}})]
+    (into #{}
+          (comp (filter #(uuid/uuid< (:event/id created) (:event/id %)))
+                (mapcat logic/touched-targets))
+          events)))
+
+(defn- replay-history!
+  "Replay the tenant's learning events, minus those about a target a decision wrote after the
+   ontology's creation, then append the cutover marker under a guard that no marker exists.
+   A conflict on the marker means another process finished first. Returns `{:batches n}` or
+   the anomaly that stopped it."
+  [ctx]
+  (let [category :cognitect.anomalies/category
+        marker-tag [:learning-history learning/learning-ontology-id]
+        events (into [] (es/read (:event-store ctx)
+                                 {:tenant-id (:tenant-id ctx)
+                                  :types (set/union history-events logic/lifecycle-events)}))
+        live (written-live-targets ctx events)
+        replayed (learning-replay! ctx (filterv #(not-any? live (logic/touched-targets %)) events))]
+    (if (category replayed)
+      replayed
+      (let [result (es/append (:event-store ctx)
+                              {:tenant-id (:tenant-id ctx)
+                               :events [(es/->event {:type replayed-event
+                                                     :tags #{marker-tag}
+                                                     :body {:through-event-id (:event/id (last events))
+                                                            :batches (:batches replayed)
+                                                            :replayed-at (logic/now-str)}})]
+                               :cas {:types #{replayed-event}
+                                     :tags #{marker-tag}
+                                     :predicate-fn logic/no-events?}})]
+        (if (or (nil? (category result))
+                (= :cognitect.anomalies/conflict (category result)))
+          {:batches (:batches replayed)}
+          result)))))
+
+(defn cut-over!
+  "Replay the tenant's learning history into its learning ontology, once, before any
+   learning decision of the tenant is written, creating the ontology first when a history
+   exists and it does not. Returns `{:batches n}`, n being the replay
+   batches this call appended, or the anomaly that stopped it. A tenant with the cutover
+   marker, or with no learning decision recorded before the ontology's creation, is left as
+   it is and gains no event. Events about a target that a decision wrote after the
+   ontology's creation are not replayed, which would roll the target back. An interrupted
+   cutover leaves no marker and resumes on the next call, the replay being idempotent. The
+   marker is appended under a guard that no marker exists; a conflict means another process
+   finished first and counts as done."
+  [ctx]
+  (let [category :cognitect.anomalies/category
+        lctx (dissoc ctx :command)]
+    (cond
+      (first-event lctx {:types #{replayed-event}
+                         :tags #{[:learning-history learning/learning-ontology-id]}}) {:batches 0}
+      :else
+      (let [first-decision (first-event lctx {:types history-events})
+            ensured (when first-decision (ensure-learning-ontology! lctx))]
+        (cond
+          (nil? first-decision) {:batches 0}
+          (category ensured) ensured
+          (not (history-exists? lctx first-decision)) {:batches 0}
+          :else (replay-history! lctx))))))
+
+(defn learning-ontology!
+  "Return `{:ontology-id uuid}` of the tenant's learning ontology, creating it with its
+   whole schema in one append the first time and then cutting the tenant over, so the
+   history an earlier ORC recorded is replayed before any learning decision reads or writes
+   the ontology. When it exists and the tenant is cut over nothing is written. Any failure
+   of the creation or the cutover is returned as the anomaly."
+  [ctx]
+  (let [ensured (ensure-learning-ontology! ctx)]
+    (if (:cognitect.anomalies/category ensured)
+      ensured
+      (let [cut (cut-over! ctx)]
+        (if (:cognitect.anomalies/category cut) cut ensured)))))
 
 (defn- tagged-events
   "The learning events recorded under the tags of one target, before any filter on which
@@ -249,8 +400,8 @@
   "Mint one domain family: its decision event, and the family's target, kind, label, birth
    description and parent link in the learning ontology, born together. The learning
    ontology's own writes are the de-duplication fence: when they would change nothing, because
-   the family already exists with its kind, label, description and link, the mint emits
-   nothing. Outside a classification commit the writes and their guard ride on the result;
+   the family already exists as a domain family under its parent, the mint emits nothing,
+   whatever label and birth description it carries: the family keeps those it was born with. Outside a classification commit the writes and their guard ride on the result;
    inside one (`:defer-learning-writes`) only the decision is emitted and the commit prepares
    the writes under its own guard. No managed graph is written."
   [{{:keys [parent-tree-id child-tree-id domain-label birth-description
@@ -532,12 +683,15 @@
    result."
   [{{:keys [granularity source-identifier survivor-identifier]} :command :as ctx}]
   (let [lctx (dissoc ctx :command)
+        ensured (cut-over! lctx)
         source-target [granularity source-identifier]
         survivor-target [granularity survivor-identifier]
-        source (when-not (= source-identifier survivor-identifier)
+        source (when-not (or (:cognitect.anomalies/category ensured) (= source-identifier survivor-identifier))
                  (read-models/read-representation lctx granularity source-identifier))
         survivor (when source (read-models/read-representation lctx granularity survivor-identifier))]
     (cond
+      (:cognitect.anomalies/category ensured) ensured
+
       (= source-identifier survivor-identifier)
       {:cognitect.anomalies/category :cognitect.anomalies/incorrect
        :cognitect.anomalies/message "A description target cannot merge into itself"
@@ -583,8 +737,12 @@
    ontology is `not-found` and appends nothing. A library anomaly is the result."
   [{{:keys [granularity target-identifier]} :command :as ctx}]
   (let [lctx (dissoc ctx :command)
-        stored (read-models/read-representation lctx granularity target-identifier)]
+        ensured (cut-over! lctx)
+        stored (when-not (:cognitect.anomalies/category ensured)
+                 (read-models/read-representation lctx granularity target-identifier))]
     (cond
+      (:cognitect.anomalies/category ensured) ensured
+
       (nil? stored)
       {:cognitect.anomalies/category :cognitect.anomalies/not-found
        :cognitect.anomalies/message "The target to delete is not in the learning ontology"
@@ -1108,55 +1266,3 @@
                                   (dissoc entry :handler-fn))))))
 
 (register-legacy-command-aliases!)
-
-;; --- Learning ontology ---
-
-(defn learning-replay!
-  "Write the state an ordered learning event log implies into the tenant's learning
-   ontology: each target's kind and description, its claims, live and retired, and the
-   links its decisions state, as today's fold derives them. Events are folded one at a time
-   and each event's changes are one batch, the difference between what the ontology holds
-   and the fold's value, so a claim keeps its recorded identity and a kind change replaces
-   its relationship in one commit. A mint event names its target's kind. Kinds and links
-   are added and never moved back or removed, and are derived at every event, so a target
-   that already holds its description still gains them. Idempotent: a target that already
-   holds a state the log reaches resumes from there, so replaying the same log again
-   appends nothing. Appends no ORC decision events. Returns `{:batches n}`, or the anomaly
-   that stopped the replay."
-  [ctx events]
-  (let [category :cognitect.anomalies/category
-        ensured (learning-ontology! ctx)]
-    (if (category ensured)
-      ensured
-      (let [steps (logic/description-steps events)
-            targets (into #{} (mapcat (comp keys :targets)) steps)
-            stored (into {} (map (fn [[granularity target-id :as target]]
-                                   [target (read-models/learning-description ctx granularity target-id)]))
-                         targets)
-            resume (logic/replay-resume-points steps stored)]
-        (loop [[{:keys [event event-index touched] changed :targets} & more] steps
-               batches 0]
-          (if (nil? event-index)
-            {:batches batches}
-            (let [operations (logic/learning-operations
-                              {:representation #(read-models/read-representation ctx %1 %2)
-                               :target-state #(read-models/read-target-state ctx %1 %2)}
-                              {:values touched
-                               :mints (filterv #(contains? logic/learning-mint-events (:event/type %)) [event])
-                               :skip-writes (into #{}
-                                                  (keep (fn [[[granularity target-id :as target] _]]
-                                                          (when-not (and (contains? changed target)
-                                                                         (> event-index (get resume target -1)))
-                                                            (logic/learning-target-uri granularity target-id))))
-                                                  touched)})]
-              (if (empty? operations)
-                (recur more batches)
-                (let [prepared (grain/prepare ctx operations)
-                      result (if (category prepared)
-                               prepared
-                               (es/append (:event-store ctx) {:tenant-id (:tenant-id ctx)
-                                                              :events (vec (:command-result/events prepared))
-                                                              :cas (:command-result/cas prepared)}))]
-                  (if (category result)
-                    result
-                    (recur more (inc batches))))))))))))

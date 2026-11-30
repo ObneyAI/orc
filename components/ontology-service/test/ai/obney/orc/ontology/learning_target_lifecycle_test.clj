@@ -350,3 +350,9 @@
           (is (= before (count (domain-events ctx))))
           (is (= claims (mapv #(ontology/get-claims ctx :tree-class %) [source survivor])))
           (is (= bodies (mapv #(ontology/get-description ctx :tree-class %) [source survivor]))))))))
+
+(deftest an-impossible-merge-or-delete-on-a-new-tenant-records-nothing
+  (with-ctx [ctx]
+    (is (= :cognitect.anomalies/not-found (category (merge! ctx :tree-class (random-uuid) (random-uuid)))))
+    (is (= :cognitect.anomalies/not-found (category (delete! ctx :tree-class (random-uuid)))))
+    (is (= [] (domain-events ctx)) "not even the learning ontology is created")))
