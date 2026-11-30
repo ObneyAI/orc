@@ -3481,10 +3481,102 @@ Provide the new instructions within ``` blocks.")
   [parent-scores child-scores]
   (> (reduce + 0.0 child-scores) (reduce + 0.0 parent-scores)))
 
+(def proposal-closing-line
+  "The library template's last line. It asks for a fenced reply, which the
+   proposal step's typed output replaces."
+  "Provide the new instructions within ``` blocks.")
+
 (def proposal-task-text
+  "The library template's task text, without the closing line."
   (subs python-gepa-prompt-template
         (str/index-of python-gepa-prompt-template
-                      "Your task is to write a new instruction for the assistant.")))
+                      "Your task is to write a new instruction for the assistant.")
+        (str/index-of python-gepa-prompt-template (str "\n\n" proposal-closing-line))))
+
+(def ^:private proposal-framing-lines
+  (str/split-lines python-gepa-prompt-template))
+
+(def proposal-current-instruction-description
+  "The template's sentence that introduces the current instruction."
+  (first proposal-framing-lines))
+
+(def proposal-examples-description
+  "The template's sentence that introduces the examples with feedback."
+  (some #(when (str/starts-with? % "The following are examples") %) proposal-framing-lines))
+
+(defn proposal-blackboard
+  "The blackboard keys of a proposal step. The two inputs are described by the
+   library template's own framing sentences."
+  [_template]
+  {:current-instruction [:string {:description proposal-current-instruction-description}]
+   :examples-with-feedback [:string {:description proposal-examples-description}]
+   :reasoning [:string {:description "Your analysis of the examples and their feedback, written before the new instruction"}]
+   :new-instruction [:string {:description "The new instruction for the assistant"}]})
+
+(defn reflection-template-parts
+  "How a reflection prompt template becomes a proposal step: the step's
+   instruction and the order of its two inputs. The default template gives its
+   task text. Any other template gives its whole text with the two placeholders
+   removed, less the library's closing line. A template missing a placeholder
+   is refused."
+  [template]
+  (if (or (nil? template) (= template python-gepa-prompt-template))
+    {:instruction proposal-task-text
+     :reads [:current-instruction :examples-with-feedback]}
+    (do
+      (validate-prompt-template template)
+      (let [current-at (str/index-of template "<curr_param>")
+            examples-at (str/index-of template "<side_info>")
+            text (-> template
+                     (str/replace "<curr_param>" "")
+                     (str/replace "<side_info>" "")
+                     str/trim)
+            text (if (str/ends-with? text proposal-closing-line)
+                   (str/trim (subs text 0 (- (count text) (count proposal-closing-line))))
+                   text)]
+        {:instruction text
+         :reads (if (< current-at examples-at)
+                  [:current-instruction :examples-with-feedback]
+                  [:examples-with-feedback :current-instruction])}))))
+
+(defn proposal-step
+  "The model step that proposes a new instruction: it reads the current
+   instruction and the examples, writes its reasoning and then the new
+   instruction. A temporary provider failure is attempted once more and a
+   permanent refusal is not sent again."
+  [step-name {:keys [template model options]}]
+  (let [{:keys [instruction reads]} (reflection-template-parts template)]
+    (apply sheet/llm step-name
+           :instruction instruction
+           :reads reads
+           :writes [:reasoning :new-instruction]
+           :options (assoc (or options {}) :max-retries 1)
+           (when model [:model model]))))
+
+(defn template-for-component
+  "The reflection template a component's proposals use: its own when the
+   configured template is a map holding one, otherwise the one for every
+   component, otherwise nil for the default."
+  [template component]
+  (if (map? template)
+    (some (fn [[k v]] (when (= (name k) (str component)) v)) template)
+    template))
+
+(defn proposal-nodes
+  "The proposal nodes of a round: one step for the whole run when the template
+   is the same for every component, otherwise one step per component chosen by
+   the component the round reflects on."
+  [{:keys [template components model options]}]
+  (if (map? template)
+    [(apply sheet/fallback "propose"
+            (for [component components]
+              (sheet/sequence (str "propose-" component "-path")
+                (sheet/condition (str "reflects-on-" component)
+                                 :check {:key :gepa-component :op :equals :value (str component)})
+                (proposal-step (str "propose-" component)
+                               {:template (template-for-component template component)
+                                :model model :options options}))))]
+    [(proposal-step "propose" {:template template :model model :options options})]))
 
 (def ^:private example-item-schema
   [:map [:scope :string] [:index :int] [:fingerprint :string]])
@@ -3509,7 +3601,7 @@ Provide the new instructions within ``` blocks.")
 
 (defn- step-fn [step-name]
   (str "ai.obney.orc.gepa.core."
-       (if (contains? #{"mark-proposed" "mark-skipped"} step-name) "logic/" "todo-processors/tree-")
+       (if (= "mark-skipped" step-name) "logic/" "todo-processors/tree-")
        step-name))
 
 (defn- short-hash [value]
@@ -3543,9 +3635,11 @@ Provide the new instructions within ``` blocks.")
    training minibatch, reflect, propose with a model step, evaluate the child on
    the same minibatch, accept strictly, evaluate an accepted child on the
    validation set, settle the round."
-  [{:keys [evaluate-sheet-id contract config]}]
+  [{:keys [evaluate-sheet-id contract config components]}]
   (let [{:keys [output-keys schemas]} contract
         parallel (get config :parallel 4)
+        template (:reflection-prompt-template config)
+        per-component? (map? template)
         results-schema [:vector (result-item-schema output-keys schemas)]
         evaluate-leaf (fn [leaf-name]
                         (sheet/delegate leaf-name :target-sheet-id evaluate-sheet-id
@@ -3554,14 +3648,19 @@ Provide the new instructions within ``` blocks.")
                                         :writes [:gepa-grade]))
         workflow-name (str "gepa-round-" (short-hash [evaluate-sheet-id contract parallel
                                                       (:reflection-lm config)
-                                                      (:reflection-options config)]))]
+                                                      (:reflection-options config)
+                                                      template
+                                                      (when per-component? components)]))]
     (sheet/workflow workflow-name
       (sheet/blackboard
+        (merge
+        (proposal-blackboard template)
         {:gepa-optimization-id :uuid
          :gepa-valset-items [:vector example-item-schema]
          :gepa-example example-item-schema
          :gepa-grade (grade-schema output-keys schemas)
          :gepa-round-index :int
+         :gepa-component :string
          :gepa-minibatch [:vector example-item-schema]
          :gepa-candidate-instructions [:map-of :string :string]
          :gepa-parent-results results-schema
@@ -3572,11 +3671,7 @@ Provide the new instructions within ``` blocks.")
          :gepa-proposed? :boolean
          :gepa-accepted? :boolean
          :gepa-valset-recorded? :boolean
-         :gepa-round-outcome [:string {:description "How the round settled: accepted, rejected or skipped"}]
-         :current-instruction [:string {:description "The instructions I provided to the assistant to perform a task for me"}]
-         :examples-with-feedback [:string {:description "Examples of different task inputs provided to the assistant along with the assistant's response for each of them, and some feedback on how the assistant's response could be better"}]
-         :reasoning [:string {:description "Your analysis of the examples and their feedback, written before the new instruction"}]
-         :new-instruction [:string {:description "The new instruction for the assistant, within ``` blocks"}]})
+         :gepa-round-outcome [:string {:description "How the round settled: accepted, rejected or skipped"}]}))
       (sheet/sequence "round"
         (sheet/code "begin" :fn (step-fn "begin")
                     :reads [:gepa-optimization-id]
@@ -3589,18 +3684,20 @@ Provide the new instructions within ``` blocks.")
                     :writes [:gepa-perfect? :gepa-worth-proposing? :current-instruction
                              :examples-with-feedback])
         (sheet/fallback "propose-or-skip"
-          (sheet/sequence "propose-path"
-            (sheet/condition "worth-proposing"
-                             :check {:key :gepa-worth-proposing? :op :equals :value true})
-            (apply sheet/llm "propose"
-                   :model (:reflection-lm config)
-                   :instruction proposal-task-text
-                   :reads [:current-instruction :examples-with-feedback]
-                   :writes [:reasoning :new-instruction]
-                   (when (:reflection-options config)
-                     [:options (:reflection-options config)]))
-            (sheet/code "mark-proposed" :fn (step-fn "mark-proposed")
-                        :reads [:new-instruction] :writes [:gepa-proposed?]))
+          (apply sheet/sequence "propose-path"
+            (concat
+              [(sheet/condition "worth-proposing"
+                                :check {:key :gepa-worth-proposing? :op :equals :value true})]
+              (when per-component?
+                [(sheet/code "select-component" :fn (step-fn "select-component")
+                             :reads [:gepa-optimization-id :gepa-round-index]
+                             :writes [:gepa-component])])
+              (proposal-nodes {:template template :components components
+                               :model (:reflection-lm config)
+                               :options (:reflection-options config)})
+              [(sheet/code "mark-proposed" :fn (step-fn "mark-proposed")
+                           :reads [:gepa-optimization-id :gepa-round-index :new-instruction]
+                           :writes [:gepa-proposed?])]))
           (sheet/code "mark-skipped" :fn (step-fn "mark-skipped")
                       :reads [:gepa-optimization-id] :writes [:gepa-proposed?]))
         (sheet/fallback "settle"
@@ -3711,13 +3808,19 @@ Provide the new instructions within ``` blocks.")
   [reads]
   (remove #(str/starts-with? (name %) "gepa-") reads))
 
-(defn mark-proposed
-  "Code step: accept a proposal that carries an instruction; a blank one fails
-   the step so the round settles as skipped."
-  [{:keys [inputs]}]
-  (when (str/blank? (extract-instruction-from-response (:new-instruction inputs)))
-    (throw (ex-info "The proposal holds no instruction" {})))
-  {:gepa-proposed? true})
+(defn proposed-instruction
+  "The instruction a proposal carries: the step's new instruction as written,
+   without the whitespace around it, as the reference strips its extraction.
+   An empty one stays empty."
+  [new-instruction]
+  (str/trim (str new-instruction)))
+
+(defn tree-reflection-budget-reached?
+  "True when a reflection token budget is set and the recorded reflection
+   tokens have reached it."
+  [state tokens-used]
+  (let [limit (get-in state [:config :max-reflection-tokens])]
+    (boolean (and (some? limit) (>= tokens-used limit)))))
 
 (defn mark-skipped
   "Code step: the round has no proposal."

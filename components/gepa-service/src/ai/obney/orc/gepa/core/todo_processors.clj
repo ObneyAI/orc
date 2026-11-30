@@ -1397,9 +1397,14 @@
     {:gepa-seeded? true}))
 
 (defn tree-account
-  "Code step: whether the metric budget is reached, checked before each round."
+  "Code step: whether the metric budget or the reflection token budget is
+   reached, checked before each round, so before each proposal."
   [ctx]
-  {:gepa-finished? (logic/tree-budget-reached? (tree-state-of ctx))})
+  (let [state (tree-state-of ctx)]
+    {:gepa-finished? (boolean (or (logic/tree-budget-reached? state)
+                                  (logic/tree-reflection-budget-reached?
+                                    state (rm/get-reflection-tokens-used
+                                            ctx (get-in ctx [:inputs :gepa-optimization-id])))))}))
 
 (defn tree-complete
   "Code step: complete the optimization with its best candidate."
@@ -1456,6 +1461,40 @@
      :current-instruction (get (:instructions parent) (:component round))
      :examples-with-feedback (:formatted plan)}))
 
+(defn tree-select-component
+  "Code step: the component this round reflects on, so the proposal step for
+   that component's reflection template runs."
+  [{:keys [inputs] :as ctx}]
+  {:gepa-component (str (:component (logic/round-of (tree-state-of ctx) inputs)))})
+
+(defn tree-mark-proposed
+  "Code step: the round has a proposal. Record the reflection model call's
+   tokens, once, against the reflection token budget. A proposal with no
+   instruction fails the step, so the round settles as skipped: a run cannot
+   evaluate a node whose instruction is empty."
+  [{:keys [inputs tick-id] :as ctx}]
+  (let [optimization-id (:gepa-optimization-id inputs)
+        state (tree-state-of ctx)
+        round (logic/round-of state inputs)
+        provenance (trace-model-provenance ctx tick-id)
+        response (str (:new-instruction inputs))]
+    (when provenance
+      (commands/record-proposal!
+        ctx optimization-id
+        {:round-index (:round-index round)
+         :parent-candidate-id (:parent-id round)
+         :component (str (:component round))
+         :provider (or (:llm-provider ctx) :unknown)
+         :model (:model provenance)
+         :usage (:usage provenance)
+         :prompt ""
+         :response response
+         :prompt-sha256 (logic/sha256-string "")
+         :response-sha256 (logic/sha256-string response)}))
+    (when (empty? (logic/proposed-instruction response))
+      (throw (ex-info "The proposal holds no instruction" {})))
+    {:gepa-proposed? true}))
+
 (defn tree-child
   "Code step: create the child candidate, the parent's instructions with the
    selected component replaced by the proposal."
@@ -1465,7 +1504,7 @@
         round (logic/round-of state inputs)
         parent (logic/tree-candidate state (:parent-id round))
         instructions (assoc (:instructions parent) (:component round)
-                            (logic/extract-instruction-from-response (:new-instruction inputs)))]
+                            (logic/proposed-instruction (:new-instruction inputs)))]
     (commands/create-tree-candidate!
       ctx optimization-id
       {:candidate-id (logic/candidate-identity optimization-id (:round-index round))

@@ -68,7 +68,8 @@
    'ai.obney.orc.gepa.core.todo-processors/tree-record-valset #'todo/tree-record-valset
    'ai.obney.orc.gepa.core.todo-processors/tree-settle-attempt #'todo/tree-settle-attempt
    'ai.obney.orc.gepa.core.todo-processors/tree-settle-skip #'todo/tree-settle-skip
-   'ai.obney.orc.gepa.core.logic/mark-proposed #'logic/mark-proposed
+   'ai.obney.orc.gepa.core.todo-processors/tree-select-component #'todo/tree-select-component
+   'ai.obney.orc.gepa.core.todo-processors/tree-mark-proposed #'todo/tree-mark-proposed
    'ai.obney.orc.gepa.core.logic/mark-skipped #'logic/mark-skipped})
 
 (defn register-completion!

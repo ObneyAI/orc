@@ -22,7 +22,7 @@
    "d_no_skip_perfect_seed0" "e_minibatch2_seed0"])
 
 (defn- golden-run [file]
-  (with-open [reader (io/reader (io/resource (str "gepa_reference/" file ".json")))]
+  (with-open [reader (io/reader (io/resource (str "resources/gepa_reference/" file ".json")))]
     (json/parse-stream reader false)))
 
 (def ^:private template-parts
@@ -84,7 +84,7 @@
         task (subs after (count "\n```\n\n")
                    (- (count after) (count "\n\nProvide the new instructions within ``` blocks.")))
         current-framing (first (str/split-lines before-current))
-        examples-framing (second (str/split-lines (str/replace between "\n```\n\n" "")))]
+        examples-framing (first (str/split-lines (str/replace-first between "\n```\n\n" "")))]
     (is (< 100 (count golden)) "the golden runs hold many reflected iterations")
     (is (every? #(str/starts-with? (:prompt %) (:head %)) golden)
         "each golden prompt is the library template around that iteration's instruction")
@@ -183,12 +183,13 @@
 (defn- answer-reply [text]
   {:answer (str (* (or (times-of text) 1) (question-of text)))})
 
-(deftest a-round-carries-the-text-the-library-extracted-and-does-what-the-library-did-for-an-empty-one
+(deftest a-round-carries-the-text-the-library-extracted
   (let [golden (reflected-iterations)
         extracted (vec (distinct (map :extracted golden)))
         padded "  Padded text.\n"
         shapes (into extracted ["   \n  " padded])
-        expected (into extracted ["" "Padded text."])
+        texts (mapv str/trim shapes)
+        blank? str/blank?
         position (atom -1)
         provider (register-scripted!
                    (keyword (str "gepa-shapes-" (random-uuid)))
@@ -197,21 +198,21 @@
                        (if (proposal-request? text)
                          {:reasoning "reasoned" :new-instruction (nth shapes (swap! position inc))}
                          (answer-reply text)))))]
-    (is (some #{""} extracted) "the library built a child with empty text when its extraction was empty")
+    (is (some blank? extracted) "the library's extraction was sometimes empty")
     (is (some #(str/includes? % "```") extracted) "some extracted instructions hold fences of their own")
     (h/with-async-test-context [ctx {:context {:llm-provider provider}}]
       (let [sheet-id (sheet/build-workflow! ctx (target-workflow (str "gepa-shapes-target-" (random-uuid))))
-            rounds (count shapes)
+            cost (reduce + 1 (map #(if (blank? %) 1 2) texts))
             result (optimize! ctx sheet-id {:trainset [(row 1)] :valset [(row 1)]
-                                            :config {:max-metric-calls (+ 1 (* 2 rounds))
+                                            :config {:max-metric-calls cost
                                                      :reflection-minibatch-size 1}})
             optimization-id (:optimization-id result)
             created (gepa-events ctx optimization-id :gepa/candidate-created)
             settled (gepa-events ctx optimization-id :gepa/round-settled)]
         (is (= :completed (:status result)) (pr-str (dissoc result :best-candidate)))
-        (is (= rounds (count settled)))
-        (is (every? #(= :rejected (:outcome %)) settled))
-        (is (= expected (mapv #(get-in % [:instructions "answer"]) (rest created))))))))
+        (is (= (mapv #(if (blank? %) :skipped :rejected) texts) (mapv :outcome settled)))
+        (is (= (remove blank? texts) (mapv #(get-in % [:instructions "answer"]) (rest created)))
+            "a child carries exactly the text the model proposed, trimmed as the library trims its extraction")))))
 
 (def ^:private http-provider :gepa-proposal-http)
 
