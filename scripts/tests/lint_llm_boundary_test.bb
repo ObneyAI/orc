@@ -35,7 +35,7 @@
     (try (workspace root) (f root) (finally (fs/delete-tree root)))))
 
 (deftest the-allowlist-is-exactly-the-three-remaining-callers
-  (is (= #{"evaluation-service" "gepa-service" "mcp-sheet-builder"} lint/allowlist)))
+  (is (= #{"evaluation-service" "gepa-service"} lint/allowlist)))
 
 (deftest llm-orc-service-and-allowlisted-components-may-require-the-backend
   (with-workspace

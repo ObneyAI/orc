@@ -372,7 +372,6 @@ that verifies the stated observable results.
 - [x] **DET-E2E-142 — MCP sibling failure isolation.** Failure of one independently connected server leaves a healthy sibling callable.
 - [x] **DET-E2E-143 — Sanitized MCP lifecycle tracing.** Every required phase is queryable with identity, correlation, timing and status while header and environment secrets are absent.
 - [x] **DET-E2E-144 — Unified MCP transport contract.** Public schemas, documentation, and runtime dispatch enumerate the identical portable transport set.
-- [x] **DET-E2E-145 — Existing MCP workflow compatibility.** Generated ORC tool nodes retain discovery and invocation behavior through the portable client boundary.
 
 - [x] **DET-E2E-096 — Tool failure propagation.** A reconstructed in-process tool caller throws; the leaf and tick fail and both returned and durable completion errors retain the tool exception detail.
 - [x] **DET-E2E-097 — PDF pipeline.** Both PDFBox fixtures retain exact page alignment across page count, 72-DPI PNG rendering, text extraction, and per-page metadata aggregation.
