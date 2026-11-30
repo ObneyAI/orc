@@ -47,6 +47,13 @@ Each change below comes from a recorded decision, and each has a proving experim
 
 **RRF fusion weights now take effect.** The only live hybrid-search caller, domain-family "nearest", passes no weights and so uses the default of 1.0. Its results are unchanged. The callers that did pass weights are dead and are removed (slice 36).
 
+**The domain penalty's embedding backend embeds through the library's `embed-djl` companion, and compares and fuses with the library's functions (slice 23b).** Each part was measured before the change:
+- The companion, called one text at a time, gives vectors bit-identical to ORC's DJL code, including on a 4,740-character text. ORC calls it one text at a time.
+- A blank text still has no vector, and a text whose embedding fails still has none (logged with mulog instead of printed).
+- The library's cosine is bit-identical on every golden. It clamps to [-1, 1] and rounds differently in the last bits: on a real-model run of the penalty over 4 candidates, 2 tasks and both backends, the records are identical except for 120 numbers that differ by at most 1.6e-15, with the same candidates in the same order. Vectors it cannot compare give 0.0, as ORC's zero-vector rule did.
+- The bundle's fused scores are bit-identical. A fused tie goes to the better fit, which is what ORC's order gave for up to 8 candidates; beyond 8 ORC's order was a hash map's, and is now this rule.
+- The companion caps a text at 8,000 characters before tokenising, and the tokeniser truncates at its token limit first for ordinary text.
+
 ## Library behaviour
 
 These changes are visible to other users of the library and are agreed in Step 0:

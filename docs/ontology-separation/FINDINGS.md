@@ -941,3 +941,36 @@ Merged after slice 28's round 2: the lib suite passes (356 tests) and the ledger
    - **The agent's own mutants:** it found the entity-type check doubled, in the candidate filter and in the resolver, so dropping either alone survives.
 3. **Not yet run:** `scripts/verify-tests.sh`, which regenerates the tracked `evidence/` files. It belongs to the library's PR-readiness slice (19).
 4. **Process.** The agent applied the changes in two groups rather than one test at a time, and said so.
+
+## ORC slice 23b (the penalty embeds through the library; the bundle fuses through the library), merged
+
+1. **What changed.**
+   - The domain penalty's embedding backend embeds through the library's `Embedder` protocol: the context's `:domain-penalty-embedder`, else the shared `embed-djl` companion, one text per call.
+   - ORC's own DJL code, cosine, RRF and public `embed-text`/`embed-texts-batch`/`cosine-similarity` are gone, and ontology-service depends on the companion instead of DJL.
+   - The bundle fuses through the library's `fuse` and breaks a fused tie by fit rank (new invariant `BundleLandsOnTheFusedWinner`).
+2. **Measured before the change.**
+   - The companion's one-text vectors are bit-identical to ORC's.
+   - The library's cosine is bit-identical on every golden.
+   - Neither the goldens nor any test reached `bundle-decision`'s fusion, so the two bundle tests are new preservation guards.
+3. **Inspection.**
+   - **Gate:** identical to slice 23's (goldens 246, wide, port, the learning runner, load 0 of 378, lint, poly check, pre-commit 30 of 30, spec 0 errors). Main's `unfinished_node_trace_test` failed once, and passed on re-run: the known millisecond race.
+   - **Real-model run:** penalties identical in structure and order; 120 numbers differ by at most 1.6e-15 (the library cosine's rounding).
+   - **Mutants:** 9 of 9 killed after one test was added:
+     - host embedder ignored
+     - blank check dropped
+     - failure catch dropped
+     - two texts per call
+     - tie order dropped
+     - fit rank reversed
+     - incomparable cosine not 0.0
+     - companion not shared
+     - config model ignored
+   - **The mutant that first survived:** "incomparable cosine not 0.0". Downstream, a nil cosine is dropped, which differs from 0.0 only when every other cosine on that side is negative, and bag-of-words vectors never are. `vectors-the-library-cannot-compare-count-as-no-similarity` now uses a zero vector and an opposite vector.
+4. **Green before implementation, as guards:**
+   - `a-blank-text-is-never-embedded`
+   - the "fails on everything" case
+   - the two bundle tests
+5. **Process.** The agent wrote the change in one pass and recovered the red evidence by stashing; it said so.
+6. **Pre-existing:**
+   - `family_leaf_on_domain_axis_test` loads the real MiniLM model, and `learning_domain_penalty_model_test` the real ColBERT model. Both predate the slice.
+   - The re-grep for slice 36b found more leftovers: `default-retrieval-config`, the unread event-set chain, the RS-7 newborn metric, and four unreferenced builder schema defs, which the builder dossier (slice 41) decides.

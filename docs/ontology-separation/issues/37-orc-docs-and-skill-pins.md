@@ -64,3 +64,25 @@ These are the Core disciplines from the global CLAUDE.md, copied verbatim:
 - `.claude/skills/grain-command-handler/SKILL.md` and `.claude/skills/grain-service/SKILL.md`: examples that use `colbert-service` as the sample component.
 - `development/bench/SETUP.md`: the ColBERT setup steps.
 - These are history, kept as written: the build-timeline records, handoffs, issues and the LMDB crash dossier.
+
+## Found in slice 23b and the dead-code re-grep: docs that describe deleted functions
+- **ORC's own embedding functions are gone.** ORC's public `embed-text`, `embed-texts-batch` and `cosine-similarity` were deleted in 23b; text embedding is the library's `Embedder` protocol and its `embed-djl` companion, and cosine is the library's `cosine-similarity`. Docs that still show them:
+  - `docs/GETTING-STARTED.md` (the `embed-text` section, around 1020–1041)
+  - `docs/ONTOLOGY.md` (around 40–45, 2096–2104 and 2356)
+- **The domain penalty's embedding backend** takes a host embedder from the context (`:domain-penalty-embedder`), else the companion. Document this where the penalty's configuration is described.
+- **`docs/ONTOLOGY.md` still describes deleted features as current:**
+  - the legacy context API: `build-ontology-context`, `build-ontology-context-with-embeddings` and `format-context-for-llm`
+  - the deleted retrieval functions (`find-similar-trees` and its group)
+  - hybrid pattern search, tree-profile embeddings, learned rules, temporal scoring
+  - "Pattern D"
+- **`docs/PATTERN-RECORDING.md`:** the retrieval functions, `:self-learning?` and learned rules.
+- **`docs/RLM-GUIDE.md` (around 687–749)** still says `:self-learning?` turns on retrieval. Nothing reads that key now, and a user-written `:context` is dropped (slice 35).
+- **`components/ontology-service/README.md`:**
+  - the legacy context API (around 63–69)
+  - the retrieval functions (around 144–174)
+  - `propose-failure-subtype` (181)
+  - the "MCP Server" section (222–236), which names a `:ontology-server` alias that exists in no `deps.edn`
+  - line 248
+- **The deleted MCP doc** is still linked from `docs/README.md:68` and `components/ontology-service/README.md:8,236`.
+- **A false claim about schemas.** `D10-ALIAS-TABLE.md` (around line 86) says the `tree-profile-embedded` schema stays readable, but slice 23 deleted it, with `concept-embedded`, `evaluation-embedded` and `embedding-model-configured`. Legacy events of those types still read, because Grain validates only on append. Correct the table, which is a living reference. `handoffs/34` is history and stays as written.
+- **`docs/issues/doc-overhaul/DOC-21-pattern-recording.md`** names the deleted retrieval functions. It is history, so keep it as written.
