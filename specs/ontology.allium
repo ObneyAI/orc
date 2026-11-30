@@ -346,6 +346,14 @@ contract TaskClassification {
         -- revised C5': in the RS-7 post-fix arm families filled whole rankings
         -- and in-domain tasks never saw their seeds.
 
+    @invariant BundleLandsOnTheFusedWinner
+        -- A non-match bundles onto the shape class ranked first when each
+        -- candidate's reranker fit and its description match are rank-fused,
+        -- by the ontology library's fusion, and only when that class's fit is
+        -- in the bundle band. A tie on the fused rank goes to the better fit,
+        -- whatever the candidates' identities or the order retrieval returned
+        -- them in.
+
     @invariant DomainChildrenAreAlwaysConsidered
         -- A matched shape class is never treated as a leaf on the domain axis
         -- merely because retrieval was confident: after EVERY tree-class match,

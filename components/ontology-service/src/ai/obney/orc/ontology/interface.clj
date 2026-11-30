@@ -682,40 +682,6 @@
   "All ontology-related event types."
   logic/interface-all-ontology-events)
 
-(defn embed-text
-  "Generate an embedding vector for text.
-
-   Args:
-     text: String to embed
-     opts: {:model-id \"sentence-transformers/all-MiniLM-L6-v2\"}
-
-   Returns:
-     Vector of doubles (384 dimensions for default model), or nil on error."
-  {:arglists '([text & [opts]])}
-  [text & options]
-  (apply logic/interface-embed-text text options))
-
-(defn embed-texts-batch
-  "Generate embeddings for multiple texts.
-
-   Args:
-     texts: Collection of strings to embed
-     opts: {:model-id \"...\"}
-
-   Returns:
-     Vector of embedding vectors"
-  {:arglists '([texts & [opts]])}
-  [texts & options]
-  (apply logic/interface-embed-texts-batch texts options))
-
-(defn cosine-similarity
-  "Compute cosine similarity between two embedding vectors.
-
-   Returns:
-     Similarity score in range [-1, 1], or 0.0 if either vector is zero."
-  [a b]
-  (logic/embedding-cosine-similarity a b))
-
 (defn merge-guards
   "Merge Grain CAS guards into one that rejects exactly when at least one input
    would. Forwards to the ontology library's merge helper; returns an anomaly on

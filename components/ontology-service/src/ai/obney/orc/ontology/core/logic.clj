@@ -2,6 +2,8 @@
   "Ontology data, retrieval, classification and source transformations."
   (:require [ai.obney.orc.ontology.core.learning-ontology :as learning]
             [ai.obney.orc.orc-service.interface :as names]
+            [ai.obney.ontology.embed-djl :as embed-djl]
+            [ai.obney.ontology.embedder :as embedder]
             [ai.obney.ontology.interface :as ontology-lib]
             [ai.obney.ontology.late-interaction :as li]
             [ai.obney.grain.time.interface :as time]
@@ -16,9 +18,7 @@
             [clojure.set :as set]
             [clojure.string :as str]
             [com.brunobonacci.mulog :as u]
-            [malli.core :as m])
-  (:import ai.djl.huggingface.translator.TextEmbeddingTranslatorFactory
-           ai.djl.repository.zoo.Criteria))
+            [malli.core :as m]))
 
 ;; --- Static ontology ---
 
@@ -1249,127 +1249,57 @@
 
 ;; --- Embedding ---
 
-(def default-model-id
-  "Default embedding model - all-MiniLM-L6-v2 produces 384-dim embeddings."
-  "sentence-transformers/all-MiniLM-L6-v2")
-
-(defonce ^{:private true :doc "Map of model-id -> loaded DJL model. Thread-safe atom."}
-  embedding-models
+(defonce ^{:private true
+           :doc "model-id -> the library companion's embedder, one per model per process."}
+  companion-embedders
   (atom {}))
 
-(defn- load-embedding-model-internal
-  "Load a DJL embedding model by model-id.
-
-   Args:
-     model-id: HuggingFace model identifier (e.g., 'sentence-transformers/all-MiniLM-L6-v2')
-
-   Returns:
-     Loaded DJL ZooModel"
+(defn- companion-embedder
+  "The shared companion embedder for model-id, created on first request. Creating one loads
+   nothing; its model loads on its first embed and is never closed. The one stored in the atom
+   is returned, so a creation lost to a swap! retry is never handed out."
   [model-id]
-  (println "[DJL] Loading embedding model:" model-id)
-  (let [model-url (str "djl://ai.djl.huggingface.pytorch/" model-id)
-        criteria (-> (Criteria/builder)
-                     (.setTypes String (Class/forName "[F"))
-                     (.optModelUrls model-url)
-                     (.optEngine "PyTorch")
-                     (.optTranslatorFactory (TextEmbeddingTranslatorFactory.))
-                     (.build))
-        model (.loadModel criteria)]
-    (println "[DJL] Model loaded successfully:" model-id)
-    model))
+  (-> (swap! companion-embedders
+             (fn [m] (if (contains? m model-id)
+                       m
+                       (assoc m model-id (embed-djl/embedder {:model-id model-id})))))
+      (get model-id)))
 
-(defn embedding-get-embedding-model
-  "Get an embedding model by ID, loading it if necessary.
+(defn penalty-embedder
+  "The Embedder the domain penalty embeds with: the context's :domain-penalty-embedder when
+   present, else the library's sentence-transformer companion for the config's
+   :embedding-model (default: the companion's), shared by the process."
+  [ctx config]
+  (or (:domain-penalty-embedder ctx)
+      (companion-embedder (or (:embedding-model config) embed-djl/default-model-id))))
 
-   Thread-safe with double-checked locking pattern.
-
-   Args:
-     model-id: Optional model identifier (default: all-MiniLM-L6-v2)
-
-   Returns:
-     Loaded DJL ZooModel"
-  ([]
-   (embedding-get-embedding-model default-model-id))
-  ([model-id]
-   (if-let [model (get @embedding-models model-id)]
-     model
-     (locking embedding-models
-       (if-let [model (get @embedding-models model-id)]
-         model
-         (let [model (load-embedding-model-internal model-id)]
-           (swap! embedding-models assoc model-id model)
-           model))))))
+(defn- embed-one
+  "ORC's per-text embedding policy over an Embedder: a nil or blank text has no vector and
+   never reaches the embedder; one text per call; a failure is logged and the text has no
+   vector. Returns a vector of doubles, or nil."
+  [embedder text]
+  (when (and text (not (str/blank? text)))
+    (try
+      (mapv double (first (embedder/embed-texts embedder [text])))
+      (catch Exception e
+        (u/log :ai.obney.orc.ontology.core.domain-penalty/embedding-failed
+               :model-id (try (embedder/model-id embedder) (catch Exception _ nil))
+               :error (.getMessage e))
+        nil))))
 
 (defn embedding-embed-text
-  "Generate an embedding vector for text.
+  "Generate an embedding vector for text through the library's companion embedder.
 
    Args:
      text: String to embed
-     opts: Optional map with :model-id (default: all-MiniLM-L6-v2)
+     opts: Optional map with :model-id (default: the companion's default model)
 
    Returns:
-     Vector of doubles (384 dimensions for default model), or nil on error."
+     Vector of doubles, or nil for a blank text or when embedding fails."
   ([text]
    (embedding-embed-text text {}))
-  ([text {:keys [model-id] :or {model-id default-model-id}}]
-   (when (and text (not (str/blank? text)))
-     (try
-       (let [model (embedding-get-embedding-model model-id)]
-         (with-open [predictor (.newPredictor model)]
-           (mapv double (.predict predictor text))))
-       (catch Exception e
-         (println "[DJL] Error generating embedding:" (.getMessage e))
-         nil)))))
-
-;; --- Interface ---
-
-(defn interface-embed-text
-  "Generate an embedding vector for text.
-
-   Args:
-     text: String to embed
-     opts: {:model-id \"sentence-transformers/all-MiniLM-L6-v2\"}
-
-   Returns:
-     Vector of doubles (384 dimensions for default model), or nil on error."
-  [text & [opts]]
-  (embedding-embed-text text (or opts {})))
-
-;; --- Embedding ---
-
-(defn embedding-embed-texts-batch
-  "Generate embeddings for multiple texts.
-
-   Args:
-     texts: Collection of strings to embed
-     opts: Optional map with :model-id
-
-   Returns:
-     Vector of embedding vectors (same order as input)"
-  ([texts]
-   (embedding-embed-texts-batch texts {}))
-  ([texts opts]
-   (when (seq texts)
-     (println "[DJL] Generating embeddings for" (count texts) "texts")
-     (mapv #(embedding-embed-text % opts) texts))))
-
-;; --- Interface ---
-
-(defn interface-embed-texts-batch
-  "Generate embeddings for multiple texts.
-
-   Args:
-     texts: Collection of strings to embed
-     opts: {:model-id \"...\"}
-
-   Returns:
-     Vector of embedding vectors"
-  [texts & [opts]]
-  (embedding-embed-texts-batch texts (or opts {})))
-
-;; --- Embedding ---
-
-;; --- Interface ---
+  ([text {:keys [model-id]}]
+   (embed-one (penalty-embedder {} {:embedding-model model-id}) text)))
 
 ;; --- Field analyzer workflow ---
 
@@ -3948,43 +3878,18 @@ per input candidate."))
   [c]
   (some-> c :document-metadata :target-id coerce-to-uuid))
 
-(def ^:private rrf-k
-  "RRF constant, mirrored from graph/compute-rrf-scores (the fusion primitive
-   we mirror here rather than fork, to keep classify-task free of a graph dep)."
-  60)
-
-(defn- rrf-fuse
-  "Mirror of graph/compute-rrf-scores: Reciprocal Rank Fusion over several
-   ranked signal-batches. Each batch is a seq of [id score]; higher score =
-   better rank within its batch. Returns [[id fused-score] ...] sorted desc.
-   Used to FUSE the multi-signal candidate evidence (reranker fitness +
-   ColBERT semantic score) into one ranking — its correct role is fusion, NOT
-   an absolute-similarity gate (the bundle DECISION gates on absolute fitness,
-   see bundle-decision)."
-  [batches]
-  (let [ranked (for [batch batches]
-                 (->> batch
-                      (sort-by second >)
-                      (map-indexed (fn [rank [id _]] [id rank]))))
-        scores (reduce
-                 (fn [acc rl]
-                   (reduce (fn [a [id rank]]
-                             (update a id (fnil + 0.0) (/ 1.0 (+ rrf-k (inc rank)))))
-                           acc rl))
-                 {} ranked)]
-    (->> scores (sort-by val >) vec)))
-
 (defn bundle-decision
   "EL-1b Part 1. Given the retrieved candidates, decide whether a confident
    no-match (:novel) should BUNDLE onto an existing tree-class instead of
    scattering a fresh random-uuid.
 
-   Multi-signal: RRF-fuses the :tree-class candidates' reranker fitness
+   Multi-signal: rank-fuses (the ontology library's fusion) the :tree-class candidates' reranker fitness
    (intent fit, EL-2-grounded) with their ColBERT raw score (semantic /
    description match) to pick the single best :tree-class candidate, then
    gates that winner on ABSOLUTE fitness in the bundle band
-   [bundle-threshold, threshold). (RRF chooses; the absolute fitness gates —
-   pure rank-RRF cannot separate a variant from junk, a prototype finding.)
+   [bundle-threshold, threshold). (Fusion chooses; the absolute fitness gates —
+   pure rank fusion cannot separate a variant from junk, a prototype finding.)
+   A tie on the fused score goes to the better fit.
 
    Returns the existing class's id to bundle onto, or nil to mint fresh.
    Only :tree-class candidates are considered — convergence rides the
@@ -3997,11 +3902,18 @@ per input candidate."))
         sem-by-id (into {} (keep (fn [c] (when-let [id (candidate-class-id c)]
                                            [id (or (:score c) 0.0)]))
                                  tcs))
-        intent-batch (seq fit-by-id)
-        sem-batch    (seq sem-by-id)
-        batches (filterv seq [intent-batch sem-batch])
-        fused (when (seq batches) (rrf-fuse batches))
-        [top-id _] (first fused)
+        ranking (fn [by-id]
+                  (->> by-id (sort-by val >) (mapv (fn [[id _]] {:uri (str id)}))))
+        lists (into {} (filter (comp seq val))
+                    {:fitness (ranking fit-by-id) :match (ranking sem-by-id)})
+        fused (when (seq lists) (ontology-lib/fuse lists))
+        _ (when (:cognitect.anomalies/category fused)
+            (throw (ex-info "Rank fusion of the bundle candidates failed" {:anomaly fused})))
+        id-by-uri (into {} (map (fn [id] [(str id) id])) (keys fit-by-id))
+        top (->> fused
+                 (sort-by (juxt (comp - :score) #(get-in % [:ranks :fitness] Long/MAX_VALUE)))
+                 first)
+        top-id (some-> top :uri id-by-uri)
         fit (get fit-by-id top-id 0.0)]
     (when (and top-id
                (>= fit bundle-threshold)
@@ -5172,30 +5084,21 @@ per input candidate."))
 
 ;; --- Embedding ---
 
-(defn dot-product
-  "Compute dot product of two vectors."
+(defn- penalty-cosine
+  "Cosine of two vectors by the library's; vectors that cannot be compared give 0.0."
   [a b]
-  (reduce + (map * a b)))
-
-(defn magnitude
-  "Compute magnitude (L2 norm) of a vector."
-  [v]
-  (Math/sqrt (reduce + (map #(* % %) v))))
-
-(defn embedding-cosine-similarity
-  "Compute cosine similarity between two vectors.
-
-   Returns:
-     Similarity score in range [-1, 1], or 0.0 if either vector is zero."
-  [a b]
-  (let [dot (dot-product a b)
-        mag-a (magnitude a)
-        mag-b (magnitude b)]
-    (if (or (zero? mag-a) (zero? mag-b))
-      0.0
-      (/ dot (* mag-a mag-b)))))
+  (or (ontology-lib/cosine-similarity a b) 0.0))
 
 ;; --- Domain penalty ---
+
+(defn- penalty-embed-fn
+  "The embed function of the :embedding backend: the host's embedder (one text per call; opts
+   ignored, since the host's embedder is its own model) when the context has one, else the
+   default path, embedding-embed-text."
+  [ctx]
+  (if-let [host (:domain-penalty-embedder ctx)]
+    (fn ([s] (embed-one host s)) ([s _opts] (embed-one host s)))
+    embedding-embed-text))
 
 (defn- max-cos
   "MAX cosine of the task embedding against a collection of strings. Embeds each
@@ -5208,7 +5111,7 @@ per input candidate."))
                   (remove (fn [s] (or (nil? s) (str/blank? s))))
                   (keep (fn [s]
                           (when-let [e (embed-fn s)]
-                            (embedding-cosine-similarity task-embedding e)))))]
+                            (penalty-cosine task-embedding e)))))]
     (if (seq vals) (apply max vals) 0.0)))
 
 (defn embedding-scorer
@@ -5420,14 +5323,14 @@ per input candidate."))
    (EL-5.1 — one call for the whole batch)."
   [ctx {:keys [scorer] :or {scorer (:scorer default-penalty-config)} :as config}]
   (case scorer
-    :embedding (embedding-scorer config)
+    :embedding (embedding-scorer config (penalty-embed-fn ctx))
     :colbert   (colbert-backend-or-degrade ctx config
                                            #(colbert-scorer ctx config)
-                                           #(embedding-scorer config))
+                                           #(embedding-scorer config (penalty-embed-fn ctx)))
     (do (u/log :ai.obney.orc.ontology.core.domain-penalty/unknown-scorer :scorer scorer :falling-back-to :colbert)
         (colbert-backend-or-degrade ctx config
                                     #(colbert-scorer ctx config)
-                                    #(embedding-scorer config)))))
+                                    #(embedding-scorer config (penalty-embed-fn ctx))))))
 
 (defn- distinct-guards
   "All DISTINCT non-blank guard strings across the candidate set, split into the
@@ -5540,7 +5443,7 @@ per input candidate."))
                  score-map (into {}
                                  (keep (fn [s]
                                          (when-let [e (embed s)]
-                                           [s (embedding-cosine-similarity task-emb e)])))
+                                           [s (penalty-cosine task-emb e)])))
                                  docs)]
              (candidate-cosines-fn score-map config))))))))
 
@@ -5551,14 +5454,14 @@ per input candidate."))
    the deterministic stub rerank-fn / embed-fn). Mirrors make-scorer's selection."
   [ctx {:keys [scorer] :or {scorer (:scorer default-penalty-config)} :as config}]
   (case scorer
-    :embedding (batch-embedding-scorer config)
+    :embedding (batch-embedding-scorer config (penalty-embed-fn ctx))
     :colbert   (colbert-backend-or-degrade ctx config
                                            #(batch-colbert-scorer ctx config)
-                                           #(batch-embedding-scorer config))
+                                           #(batch-embedding-scorer config (penalty-embed-fn ctx)))
     (do (u/log :ai.obney.orc.ontology.core.domain-penalty/unknown-scorer :scorer scorer :falling-back-to :colbert)
         (colbert-backend-or-degrade ctx config
                                     #(batch-colbert-scorer ctx config)
-                                    #(batch-embedding-scorer config)))))
+                                    #(batch-embedding-scorer config (penalty-embed-fn ctx))))))
 
 (defn- variant-record
   "The {cos-avoid, cos-good, penalty} record for ONE shadowed positive-signal

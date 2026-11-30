@@ -6,9 +6,7 @@
  ;; the engine supplies the bricks this component calls; the :test alias lists them for
  ;; brick tests. The ontology library is not an ORC brick.
  :deps {ai.obney/ontology {:local/root "../../../ontology-orc-support"}
-        ai.djl/api {:mvn/version "0.31.1"}
-        ai.djl.huggingface/tokenizers {:mvn/version "0.31.1"}
-        ai.djl.pytorch/pytorch-engine {:mvn/version "0.31.1"}
+        ai.obney/ontology-embed-djl {:local/root "../../../ontology-orc-support/companions/embed-djl"}
         org.clojure/data.json {:mvn/version "2.5.0"}
         org.xerial/sqlite-jdbc {:mvn/version "3.47.0.0"}}
  :aliases {:test {:extra-paths ["test"]
