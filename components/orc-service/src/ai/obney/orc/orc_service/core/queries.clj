@@ -325,7 +325,14 @@
             completed (some #(when (and (= :sheet/node-execution-completed (:event/type %))
                                         (= execution-key (logic/execution-key %)))
                                %)
-                            tick-events)]
+                            tick-events)
+            ephemeral-step (some (fn [summary]
+                                   (when (= :sheet/ephemeral-evaluations-recorded
+                                            (:event/type summary))
+                                     (some #(when (= trace-instance-id (:trace-instance-id %)) %)
+                                           (:steps summary))))
+                                 tick-events)
+            failure-record (or completed ephemeral-step)]
         {:query/result
          (merge
          {:node-id node-id
@@ -344,6 +351,8 @@
                               (not-empty
                                (logic/rejected-writes-for tick-events completed)))
           :failure-kind (:failure-kind completed)
+          :error (:error failure-record)
+          :check-failure (:check-failure failure-record)
           :condition-answer (:condition-answer completed)
           :decision (:decision completed)
           :provider-evidence (:provider-evidence completed)}

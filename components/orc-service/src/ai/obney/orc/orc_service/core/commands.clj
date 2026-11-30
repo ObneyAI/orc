@@ -1064,6 +1064,8 @@
                               parent-started (assoc :parent-trace-instance-id (:event/id parent-started))
                               (some? node-duration) (assoc :duration-ms node-duration)
                               (:error completed) (assoc :error (:error completed))
+                              (:check-failure completed)
+                              (assoc :check-failure (:check-failure completed))
                               (:completion-id completed)
                               (assoc :delegate-child-tick-id (:completion-id completed)
                                      :delegate-child-status (:status completed)
@@ -1091,6 +1093,8 @@
                                   :started-at (str (:event/timestamp summary))
                                   :completed-at (str (:event/timestamp summary))
                                   :ephemeral? true}
+                           (:error step) (assoc :error (:error step))
+                           (:check-failure step) (assoc :check-failure (:check-failure step))
                            (:parent-id node) (assoc :parent-id (:parent-id node)))))
                      ephemeral-events))
             all-node-traces (concat durable-node-traces ephemeral-node-traces)
@@ -1826,28 +1830,6 @@
                          :writes (vec writes)}
                   (seq (:reads node)) (assoc :previous-reads (:reads node))
                   (seq (:writes node)) (assoc :previous-writes (:writes node)))})]})))
-
-(defcommand :sheet set-node-decorators
-  {:authorized? logic/commands-authenticated?}
-  "Set decorators for a node."
-  [{{:keys [sheet-id node-id decorators]} :command
-    :as ctx}]
-  (let [node (rm/get-node ctx sheet-id node-id)]
-    (cond
-      (not node)
-      {:cognitect.anomalies/category :cognitect.anomalies/not-found
-       :cognitect.anomalies/message "Node not found"}
-
-      :else
-      {:command-result/events
-       [(->event
-         {:type :sheet/node-decorators-set
-          :tags #{[:sheet sheet-id]
-                  [:node node-id]}
-          :body (cond-> {:sheet-id sheet-id
-                         :node-id node-id
-                         :decorators (vec decorators)}
-                  (seq (:decorators node)) (assoc :previous-decorators (:decorators node)))})]})))
 
 (defcommand :sheet set-node-check
   {:authorized? logic/commands-authenticated?}

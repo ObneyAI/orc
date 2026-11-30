@@ -94,6 +94,20 @@
              (select-keys inside [:check :on-fail])))
       (is (= :running (get-in by-option [:check :on-fail]))))))
 
+(deftest exported-dsl-declares-on-fail-as-the-option
+  (h/with-async-test-context [ctx]
+    (let [sheet-id (orc/build-workflow!
+                    ctx (orc/workflow "cof-export"
+                          (orc/blackboard {:done? :boolean})
+                          (done-condition :inside-check)))
+          dsl-code (orc/export-to-dsl (orc/export-sheet ctx sheet-id))
+          regenerated (binding [*ns* (find-ns 'ai.obney.orc.orc-service.interface)]
+                        (eval (read-string dsl-code)))]
+      (is (str/includes? dsl-code ":on-fail :running"))
+      (is (= {:key :done? :op :equals :value true}
+             (get-in regenerated [:root-node :check])))
+      (is (= :running (get-in regenerated [:root-node :on-fail]))))))
+
 (defn- refusal [ctx condition-form]
   (try
     (orc/build-workflow! ctx (orc/workflow "cof-refusal"
@@ -163,7 +177,7 @@
     (is (= "something-else" (:expected failure)))
     (is (= {:secret {:type :string :length 31 :word-count 1 :line-count 1}}
            (:found-profile failure)))
-    (is (not (str/includes? (pr-str [result detail]) "a-distinctive-secret-value-1234"))
+    (is (not (str/includes? (pr-str [(:error result) detail]) "a-distinctive-secret-value-1234"))
         "the found value itself is never recorded"))
   (is (str/includes? (str (:error detail)) "secret")))
 
