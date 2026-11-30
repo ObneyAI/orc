@@ -5,7 +5,19 @@
    - Preserves :description metadata for LLM prompt generation
    - Handles nested objects, arrays, and primitives
    - Marks optional fields appropriately
-   - Generates ORC blackboard-compatible schemas")
+   - Generates ORC blackboard-compatible schemas"
+  (:require [clojure.walk :as walk]))
+
+(defn- stringify-keys
+  "JSON Schema as MCP discovery returns it has keyword keys; the converter reads
+   string keys. Every map key becomes its string name."
+  [json-schema]
+  (walk/postwalk
+   (fn [value]
+     (if (map? value)
+       (into {} (map (fn [[k v]] [(if (keyword? k) (name k) k) v])) value)
+       value))
+   json-schema))
 
 (def json-type->malli
   "Map JSON Schema types to Malli types."
@@ -20,21 +32,33 @@
   (throw (ex-info (str message "; provide the most specific schema possible for the value's intent")
                   {:json-schema schema})))
 
+(defn- add-property
+  "Add a property to a Malli schema's properties map."
+  [malli-schema k v]
+  (if (vector? malli-schema)
+    (let [[type & rest] malli-schema]
+      (if (and (seq rest) (map? (first rest)))
+        (into [type (assoc (first rest) k v)] (clojure.core/rest rest))
+        (into [type {k v}] rest)))
+    [malli-schema {k v}]))
+
 (defn- add-description
   "Add description metadata to a Malli schema if present."
   [malli-schema description]
   (if (and description (string? description) (seq description))
-    (if (vector? malli-schema)
-      (let [[type & rest] malli-schema]
-        (if (and (seq rest) (map? (first rest)))
-          (into [type (assoc (first rest) :description description)] (rest rest))
-          (into [type {:description description}] rest)))
-      [malli-schema {:description description}])
+    (add-property malli-schema :description description)
+    malli-schema))
+
+(defn- add-default
+  "Add the JSON Schema default to a Malli schema when the schema declares one."
+  [malli-schema json-schema]
+  (if (contains? json-schema "default")
+    (add-property malli-schema :default (get json-schema "default"))
     malli-schema))
 
 (defn- convert-primitive
   "Convert a JSON Schema primitive type to Malli."
-  [{:strs [type description enum default]}]
+  [{:strs [type description enum]}]
   (let [base-schema (cond
                       enum [:enum (vec enum)]
                       :else (or (get json-type->malli type)
@@ -80,15 +104,17 @@
    - Required/optional fields"
   [{:strs [type] :as json-schema}]
   (when json-schema
-    (case type
-      "object" (convert-object convert-schema json-schema)
-      "array" (convert-array convert-schema json-schema)
-      ("string" "number" "integer" "boolean" "null") (convert-primitive json-schema)
-      (cond
-        (contains? json-schema "properties") (convert-object convert-schema json-schema)
-        (contains? json-schema "items") (convert-array convert-schema json-schema)
-        (contains? json-schema "enum") (convert-primitive json-schema)
-        :else (specificity-error "JSON Schema is structurally unconstrained" json-schema)))))
+    (add-default
+     (case type
+        "object" (convert-object convert-schema json-schema)
+        "array" (convert-array convert-schema json-schema)
+        ("string" "number" "integer" "boolean" "null") (convert-primitive json-schema)
+        (cond
+          (contains? json-schema "properties") (convert-object convert-schema json-schema)
+          (contains? json-schema "items") (convert-array convert-schema json-schema)
+          (contains? json-schema "enum") (convert-primitive json-schema)
+          :else (specificity-error "JSON Schema is structurally unconstrained" json-schema)))
+     json-schema)))
 
 (defn json-schema->malli
   "Convert JSON Schema to Malli schema, preserving descriptions.
@@ -106,43 +132,4 @@
     [:query [:string {:description \"Search query\"}]]
     [:limit {:optional true} :int]]"
   [json-schema]
-  (convert-schema json-schema))
-
-(defn tool-input-schema->malli
-  "Convert an MCP tool's inputSchema to Malli blackboard keys.
-
-   Returns a map of keyword->schema suitable for ORC blackboard."
-  [{:strs [properties required] :as input-schema}]
-  (let [required-set (set (or required []))]
-    (into {}
-          (for [[prop-name prop-schema] properties
-                :let [converted (convert-schema prop-schema)
-                      is-required (contains? required-set prop-name)]]
-            [(keyword prop-name)
-             (if is-required
-               converted
-               (if (vector? converted)
-                 (let [[type props & rest] converted]
-                   (if (map? props)
-                     (into [type (assoc props :optional true)] rest)
-                     (into [type {:optional true} props] rest)))
-                 [converted {:optional true}]))]))))
-
-(defn tools->blackboard-schema
-  "Generate a combined blackboard schema from multiple MCP tools.
-
-   Merges all tool input/output schemas into a single blackboard map."
-  [tools]
-  (reduce
-   (fn [acc {:keys [name inputSchema outputSchema]}]
-     (let [input-keys (tool-input-schema->malli inputSchema)
-           output-key (keyword (str name "-result"))]
-       (-> acc
-           (merge input-keys)
-           (assoc output-key
-                  (or (convert-schema outputSchema)
-                      (specificity-error
-                       (str "MCP tool " name " does not declare an output schema")
-                       outputSchema))))))
-   {}
-   tools))
+  (convert-schema (stringify-keys json-schema)))

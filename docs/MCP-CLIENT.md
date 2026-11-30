@@ -64,4 +64,4 @@ A `repl-researcher` node lists the tools it may call under `:mcp-tools`.
 
 ## Schemas
 
-`(mcp/json-schema->malli json-schema)` converts a tool's JSON Schema into a Malli schema, keeping descriptions and marking optional fields, for use as a blackboard schema.
+`(mcp/json-schema->malli json-schema)` converts a tool's JSON Schema into a Malli schema, keeping descriptions and defaults (as Malli `:description` and `:default` properties), nested objects and arrays, and marking optional fields, for use as a blackboard schema. It accepts the keyword-keyed schemas `list-tools` returns as well as string-keyed JSON Schema.
