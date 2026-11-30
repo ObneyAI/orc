@@ -332,6 +332,18 @@ contract DurableOptimizationLifecycle {
         -- never moved to a different example by position, and an edited
         -- workflow or metric reuses no scores from before the edit.
 
+    @invariant ContinuesFromEarlierRuntimeRuns
+        -- A run continues equally from an optimization recorded before GEPA
+        -- ran as workflows. It inherits that run's frontier, every candidate
+        -- with its ancestry, and its mutation and merge history as queryable
+        -- evidence. A recorded score is reused under the same rule as any
+        -- other: its example is identified from the run's stored datasets,
+        -- its metric from the recorded metric identity, and its workflow from
+        -- the execution that produced it; a score whose example, workflow or
+        -- metric cannot be identified is evaluated again. Such a run recorded
+        -- no seeded random stream, so the continuing run starts its stream
+        -- from its own seed.
+
     @invariant TerminalWinnerStable
         -- Completion waits for fully evaluated comparisons whose aggregates
         -- remain publishable. Terminal selection and aggregate publication
@@ -769,5 +781,3 @@ surface PromptOptimization {
         -- queryable, and a later run on the same workflow continues from them
         -- as ExactContinuation states.
 }
-
-open question "Completed and unfinished optimizations recorded before GEPA ran as workflows have a different event history. Should a new run continue from them, should they stay queryable only, or neither?"
