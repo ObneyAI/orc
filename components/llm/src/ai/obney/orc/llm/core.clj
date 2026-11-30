@@ -12,14 +12,24 @@
             [litellm.router :as router]
             [litellm.streaming :as streaming]
             [ai.obney.orc.llm.core.partial-json :as partial-json]
+            [ai.obney.orc.llm.core.scripted :as scripted]
             [malli.core :as m]
             [malli.transform :as mt]
             [sio.core :as sio]
             [sio.input-identity :as input-identity]
             [sio.structured-output :as structured-output]))
 
-(defn register-provider! [config-name provider-spec]
-  (router/register! config-name provider-spec))
+(defn register-provider!
+  "Register a provider under a keyword name. A spec of
+   {:provider :scripted :replies [{field value} ...]} registers a provider that
+   answers each request with its next reply and keeps the requests it receives."
+  [config-name provider-spec]
+  (router/register! config-name (scripted/resolve-spec provider-spec)))
+
+(defn scripted-provider-requests
+  "The requests the scripted provider registered under `config-name` has received."
+  [config-name]
+  (scripted/requests (router/get-config config-name)))
 
 (defn quick-setup! []
   (router/quick-setup!))
@@ -1408,8 +1418,12 @@
 (defn- caller-default-mode
   "The mode a caller used before strict mode became the default, for requests
    where strict does not apply. The ORC step runner and researcher name marker
-   through :orc/default-request-mode; a direct predict uses function calling
-   when the provider supports it. This is a default, never an explicit setting."
+   through :orc/default-request-mode. A direct predict asks the router whether
+   the name it was given supports function calling, and uses function calling
+   when it does, marker otherwise. A name registered through register-provider!
+   is a configuration alias, not a provider kind, so the router reports no
+   function calling for it and a direct predict on a registered alias uses
+   marker. This is a default, never an explicit setting."
   [provider options]
   (or (:orc/default-request-mode options)
       (if (try (router/supports-function-calling? provider) (catch Exception _ false))
