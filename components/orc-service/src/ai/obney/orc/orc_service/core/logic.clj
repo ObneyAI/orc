@@ -9800,7 +9800,7 @@
 (defn instruction-map-refusal
   "The reason a run's instruction map is refused, or nil when every entry names
    a model step, model decision or model-backed condition of the workflow and
-   carries non-blank text. The message names every bad entry."
+   carries text (empty text included). The message names every bad entry."
   [instructions nodes-by-id]
   (if-not (map? instructions)
     "Instruction map must be a map from model node name to instruction text"
@@ -9821,10 +9821,9 @@
                                      (str "entry " (pr-str node-name)
                                           " names no model step, model decision or model-backed condition of this workflow"))
 
-                                   (or (not (string? instruction))
-                                       (str/blank? instruction))
+                                   (not (string? instruction))
                                    (str "entry " (pr-str node-name)
-                                        " has no instruction text (it must be a non-blank string)"))))
+                                        " has no instruction text (it must be a string)"))))
                          (sort-by (comp pr-str key) instructions))]
       (when (seq problems)
         (str "Instruction map refused: " (str/join "; " problems))))))

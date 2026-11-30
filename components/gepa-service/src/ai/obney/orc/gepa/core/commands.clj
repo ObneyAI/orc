@@ -80,6 +80,14 @@
   [context optimization-id {:keys [round-index] :as settlement}]
   (tree-command! context :gepa/settle-tree-round optimization-id [round-index] settlement))
 
+(defn record-proposal!
+  "Record the reflection model call a round's proposal made, once, so its
+   tokens count against the reflection token budget."
+  [context optimization-id {:keys [round-index] :as call}]
+  (tree-command! context :gepa/record-proposer-call optimization-id [round-index]
+                 (assoc (dissoc call :round-index)
+                        :call-id (logic/stable-call-id :gepa/proposer optimization-id round-index))))
+
 (defn create-tree-candidate!
   "Create a candidate under a caller-chosen identity once."
   [context optimization-id {:keys [candidate-id] :as candidate}]
@@ -155,7 +163,8 @@
         valset (mapv logic/normalize-example valset)
         contract (logic/target-contract nodes (sheet/get-blackboard-for-sheet context sheet-id)
                                         (concat trainset valset))
-        refusal (logic/tree-refusal components trainset valset contract)]
+        refusal (or (logic/tree-refusal components trainset valset contract)
+                    (logic/invalid-reflection-template (:reflection-prompt-template config)))]
     (if refusal
       {::anom/category ::anom/incorrect ::anom/message refusal}
       (let [optimization-id (random-uuid)
@@ -169,7 +178,8 @@
                           round-id (sheet/build-workflow!
                                      context (logic/round-workflow
                                                {:evaluate-sheet-id evaluate-id :contract contract
-                                                :config merged}))]
+                                                :config merged
+                                                :components (mapv (comp str :name) components)}))]
                       (sheet/build-workflow!
                         context (logic/optimization-workflow
                                   {:evaluate-sheet-id evaluate-id :round-sheet-id round-id
