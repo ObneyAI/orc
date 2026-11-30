@@ -188,11 +188,14 @@
                                         (concat trainset valset))
         refusal (or judges-error
                     (logic/tree-refusal components trainset valset contract)
-                    (logic/invalid-reflection-template (:reflection-prompt-template config)))]
+                    (logic/invalid-reflection-template (:reflection-prompt-template config))
+                    (logic/invalid-merge-config config))]
     (if refusal
       {::anom/category ::anom/incorrect ::anom/message refusal}
       (let [optimization-id (random-uuid)
-            tree-config (merge {:seed 0 :use-merge false} config {:runtime :tree})
+            tree-config (merge {:seed 0 :use-merge false :max-merge-invocations 5
+                                :val-overlap-floor 5}
+                               config {:runtime :tree})
             merged (logic/merge-config tree-config)
             metric-descriptor (logic/prepare! context optimization-id opts)
             built (try
@@ -1577,7 +1580,9 @@
   "Record one round's choices: its parent, component, training minibatch and
    the random stream after them. A run has at most one undecided round, and
    recording a round that already exists records nothing."
-  [{{:keys [optimization-id round-index parent-id component minibatch random-state sampler]} :command
+  [{{:keys [optimization-id round-index parent-id component minibatch random-state sampler kind
+            parent-ids ancestor-id components subsample parent-subsample-scores
+            merge-attempted?]} :command
     :as ctx}]
   (let [state (rm/get-tree-state ctx optimization-id)
         open (logic/unsettled-round state)]
@@ -1598,12 +1603,20 @@
                   :tags #{[:optimization optimization-id]}
                   :body (cond-> {:optimization-id optimization-id
                                  :round-index round-index
-                                 :parent-id parent-id
-                                 :component component
-                                 :minibatch minibatch
                                  :random-state random-state
                                  :started-at (time/now)}
-                          sampler (assoc :sampler sampler))})]
+                          parent-id (assoc :parent-id parent-id)
+                          component (assoc :component component)
+                          minibatch (assoc :minibatch minibatch)
+                          sampler (assoc :sampler sampler)
+                          kind (assoc :kind kind)
+                          parent-ids (assoc :parent-ids parent-ids)
+                          ancestor-id (assoc :ancestor-id ancestor-id)
+                          components (assoc :components components)
+                          subsample (assoc :subsample subsample)
+                          parent-subsample-scores (assoc :parent-subsample-scores
+                                                         parent-subsample-scores)
+                          merge-attempted? (assoc :merge-attempted? true))})]
        :command-result/cas
        {:types #{:gepa/round-started :gepa/round-settled}
         :tags #{[:optimization optimization-id]}
@@ -1659,7 +1672,7 @@
   "Record how a round ended: accepted, rejected or skipped. Settling a round
    again records nothing."
   [{{:keys [optimization-id round-index outcome parent-id child-id perfect?
-            reached-reflection?]} :command
+            reached-reflection? kind parent-ids parent-sums merged-sum]} :command
     :as ctx}]
   (let [state (rm/get-tree-state ctx optimization-id)
         round (get-in state [:rounds round-index])]
@@ -1680,11 +1693,15 @@
                   :body (cond-> {:optimization-id optimization-id
                                  :round-index round-index
                                  :outcome outcome
-                                 :parent-id parent-id
                                  :perfect? perfect?
                                  :reached-reflection? reached-reflection?
                                  :settled-at (time/now)}
-                          child-id (assoc :child-id child-id))})]
+                          parent-id (assoc :parent-id parent-id)
+                          child-id (assoc :child-id child-id)
+                          kind (assoc :kind kind)
+                          parent-ids (assoc :parent-ids parent-ids)
+                          parent-sums (assoc :parent-sums parent-sums)
+                          merged-sum (assoc :merged-sum merged-sum))})]
        :command-result/cas
        {:types #{:gepa/round-settled}
         :tags #{[:optimization optimization-id]}

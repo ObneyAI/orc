@@ -348,33 +348,6 @@
   "Return index of maximum value. Matches Python's idxmax."
   logic/idxmax)
 
-(defn sample-and-attempt-merge
-  "Sample candidates and attempt merge via common ancestor.
-
-   EXACT match to Python's sample_and_attempt_merge_programs_by_common_predictors."
-  [agg-scores rng merge-candidates merges-performed program-candidates parent-list & opts]
-  (apply logic/sample-and-attempt-merge
-         agg-scores rng merge-candidates merges-performed program-candidates parent-list opts))
-
-(defn find-common-ancestor-pair
-  "Find a mergeable pair with common ancestor.
-
-   EXACT match to Python's find_common_ancestor_pair."
-  [rng parent-list program-indexes merges-performed agg-scores program-candidates & opts]
-  (apply logic/find-common-ancestor-pair
-         rng parent-list program-indexes merges-performed agg-scores program-candidates opts))
-
-(defn should-accept-merge?
-  "Check if merge should be accepted (>= max parent score).
-
-   EXACT match to Python's acceptance criterion."
-  [new-scores id1-scores id2-scores]
-  (logic/should-accept-merge? new-scores id1-scores id2-scores))
-
-(def empty-merge-state
-  "Create empty merge tracking state."
-  logic/empty-merge-state)
-
 ;; =============================================================================
 ;; Workflow Builders
 ;; =============================================================================

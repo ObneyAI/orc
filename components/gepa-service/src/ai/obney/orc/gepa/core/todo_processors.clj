@@ -1441,18 +1441,20 @@
 
 (defn tree-begin
   "Code step: start the next round, or take up the round a crash left undecided.
-   Choose its parent, component and training minibatch and record them."
-  [{:keys [inputs] :as ctx}]
+   Choose it as the library does, a merge when one is scheduled and found,
+   otherwise a reflective mutation, and record the choices."
+  [{:keys [inputs node] :as ctx}]
   (let [optimization-id (:gepa-optimization-id inputs)
         state (tree-state-of ctx)
         round (or (logic/unsettled-round state)
                   (let [index (count (:rounds state))
                         components (logic/model-components
                                      (sheet/get-nodes-for-sheet ctx (:sheet-id state)))
-                        choices (logic/choose-round
+                        choices (logic/choose-iteration
                                   {:state state
                                    :trainset-fingerprints (mapv logic/example-fingerprint
                                                                 (rm/get-trainset ctx optimization-id))
+                                   :valset-fingerprints (:valset-fingerprints state)
                                    :component-names (mapv :name components)
                                    :minibatch-size (get-in state [:config :reflection-minibatch-size])
                                    :round-index index
@@ -1460,10 +1462,17 @@
                         round (assoc choices :round-index index)]
                     (commands/start-round! ctx optimization-id round)
                     round))
-        parent (logic/tree-candidate state (:parent-id round))]
-    {:gepa-round-index (:round-index round)
-     :gepa-minibatch (mapv #(assoc % :scope "train") (:minibatch round))
-     :gepa-candidate-instructions (:instructions parent)}))
+        merge? (= :merge (:kind round))
+        parent (when-not merge? (logic/tree-candidate state (:parent-id round)))]
+    (cond-> {:gepa-round-index (:round-index round)
+             :gepa-minibatch (if merge?
+                               (mapv #(assoc % :scope "val") (:subsample round))
+                               (mapv #(assoc % :scope "train") (:minibatch round)))
+             :gepa-candidate-instructions (if merge?
+                                            (logic/merged-instructions state round)
+                                            (:instructions parent))}
+      (some #{:gepa-round-kind} (:writes node))
+      (assoc :gepa-round-kind (name (or (:kind round) :reflective))))))
 
 (defn tree-reflect
   "Code step: record the parent's scores on the minibatch, then build what the
@@ -1585,10 +1594,65 @@
     (commands/settle-round!
       ctx optimization-id {:round-index (:round-index round)
                            :outcome outcome
+                           :kind :reflective
                            :parent-id (:parent-id round)
                            :child-id (logic/candidate-identity optimization-id (:round-index round))
                            :perfect? false
                            :reached-reflection? true})
+    {:gepa-round-outcome (name outcome)}))
+
+(defn tree-merge-child
+  "Code step: create the merged candidate, its components taken from its two
+   parents as the round chose them."
+  [{:keys [inputs] :as ctx}]
+  (let [optimization-id (:gepa-optimization-id inputs)
+        state (tree-state-of ctx)
+        round (logic/round-of state inputs)
+        instructions (logic/merged-instructions state round)]
+    (commands/create-tree-candidate!
+      ctx optimization-id
+      {:candidate-id (logic/candidate-identity optimization-id (:round-index round))
+       :instructions instructions
+       :parent-ids (:parent-ids round)
+       :mutation-reason "Merge of two programs through their common ancestor"})
+    {:gepa-candidate-instructions instructions}))
+
+(defn tree-decide-merge
+  "Code step: record the merged candidate's scores on the validation subsample
+   and accept it when their sum reaches the better of its parents' sums there."
+  [{:keys [inputs] :as ctx}]
+  (let [optimization-id (:gepa-optimization-id inputs)
+        round (logic/round-of (tree-state-of ctx) inputs)
+        results (logic/graded-results "Merged candidate evaluation on the validation subsample"
+                                      (:gepa-child-results inputs))]
+    (commands/record-scores!
+      ctx optimization-id (assoc (logic/results->scores results)
+                                 :candidate-id (logic/candidate-identity optimization-id
+                                                                         (:round-index round))
+                                 :scope :subsample
+                                 :round-index (:round-index round)))
+    {:gepa-accepted? (logic/merge-accepted? (:parent-subsample-scores round)
+                                            (logic/result-scores results))}))
+
+(defn tree-settle-merge
+  "Code step: settle a merge round, accepted or rejected, with the sums the
+   decision compared."
+  [{:keys [inputs] :as ctx}]
+  (let [optimization-id (:gepa-optimization-id inputs)
+        round (logic/round-of (tree-state-of ctx) inputs)
+        outcome (if (:gepa-accepted? inputs) :accepted :rejected)
+        merged (logic/result-scores (logic/graded-results "Merged candidate evaluation on the validation subsample"
+                                                          (:gepa-child-results inputs)))]
+    (commands/settle-round!
+      ctx optimization-id {:round-index (:round-index round)
+                           :outcome outcome
+                           :kind :merge
+                           :parent-ids (:parent-ids round)
+                           :child-id (logic/candidate-identity optimization-id (:round-index round))
+                           :parent-sums (mapv logic/py-float-sum (:parent-subsample-scores round))
+                           :merged-sum (logic/py-float-sum merged)
+                           :perfect? false
+                           :reached-reflection? false})
     {:gepa-round-outcome (name outcome)}))
 
 (defn tree-settle-skip
@@ -1603,6 +1667,7 @@
     (commands/settle-round!
       ctx optimization-id {:round-index (:round-index round)
                            :outcome :skipped
+                           :kind :reflective
                            :parent-id (:parent-id round)
                            :perfect? perfect?
                            :reached-reflection? (not perfect-skip?)})

@@ -1230,270 +1230,6 @@ Provide the new instructions within ``` blocks.")
         max-val (apply max scores)]
     (first (first (filter #(= (second %) max-val) indexed)))))
 
-(defn does-triplet-have-desirable-predictors?
-  "Check if a triplet (ancestor, id1, id2) has predictors worth merging.
-
-   EXACT match to Python's does_triplet_have_desirable_predictors.
-
-   Returns true if there exists at least one predictor where:
-   - One descendant has the same instruction as ancestor
-   - The other descendant has a different instruction
-   - This indicates independent improvements on different predictors
-
-   Arguments:
-   - program-candidates: Sequence of candidate maps {predictor-name -> instruction}
-   - ancestor: Index of the ancestor candidate
-   - id1: Index of first descendant
-   - id2: Index of second descendant
-
-   Returns true if the triplet is desirable for merging."
-  [program-candidates ancestor id1 id2]
-  (let [pred-names (keys (nth program-candidates ancestor))
-        found-predictors
-        (for [pred-name pred-names
-              :let [pred-anc (get (nth program-candidates ancestor) pred-name)
-                    pred-id1 (get (nth program-candidates id1) pred-name)
-                    pred-id2 (get (nth program-candidates id2) pred-name)]
-              :when (and (or (= pred-anc pred-id1)
-                             (= pred-anc pred-id2))
-                         (not= pred-id1 pred-id2))]
-          pred-name)]
-    (pos? (count found-predictors))))
-
-(defn filter-ancestors
-  "Filter common ancestors to find valid merge candidates.
-
-   EXACT match to Python's filter_ancestors.
-
-   Filters out ancestors that:
-   - Have already been used in a merge with this pair
-   - Have higher score than either descendant (ancestor should be worse)
-   - Don't have desirable predictor patterns
-
-   Arguments:
-   - i, j: The descendant candidate indices
-   - common-ancestors: Set of potential ancestor indices
-   - merges-performed: {:ancestor-logs #{[i j ancestor] ...}}
-   - agg-scores: Sequence of aggregate scores
-   - program-candidates: Sequence of candidate instruction maps
-
-   Returns sequence of valid ancestor indices."
-  [i j common-ancestors merges-performed agg-scores program-candidates]
-  (->> common-ancestors
-       (filter
-         (fn [ancestor]
-           (and
-             (not (contains? (:ancestor-logs merges-performed) [i j ancestor]))
-
-             (<= (nth agg-scores ancestor) (nth agg-scores i))
-             (<= (nth agg-scores ancestor) (nth agg-scores j))
-
-             (does-triplet-have-desirable-predictors?
-               program-candidates ancestor i j))))
-       vec))
-
-(defn get-ancestors
-  "Get all ancestors of a node by traversing parent links.
-
-   Arguments:
-   - node: Index of the node
-   - parent-list: Sequence of [parent-idx ...] for each node
-   - ancestors-found: Accumulated set of ancestors
-
-   Returns set of all ancestor indices."
-  [node parent-list ancestors-found]
-  (reduce
-    (fn [found parent]
-      (if (or (nil? parent)
-              (contains? found parent))
-        found
-        (get-ancestors parent parent-list (conj found parent))))
-    ancestors-found
-    (nth parent-list node [])))
-
-(defn find-common-ancestor-pair
-  "Find a pair of candidates with a common ancestor suitable for merging.
-
-   EXACT match to Python's find_common_ancestor_pair.
-
-   Arguments:
-   - rng: Random number generator
-   - parent-list: Sequence of parent indices for each candidate
-   - program-indexes: Candidates to consider
-   - merges-performed: Previously performed merges
-   - agg-scores: Aggregate scores for weighting
-   - program-candidates: Candidate instruction maps
-   - max-attempts: Maximum sampling attempts
-
-   Returns [id1 id2 ancestor] or nil."
-  [rng parent-list program-indexes merges-performed agg-scores program-candidates
-   & {:keys [max-attempts] :or {max-attempts 10}}]
-
-  (loop [attempt 0]
-    (when (< attempt max-attempts)
-      (if (< (count program-indexes) 2)
-        nil
-
-        (let [
-              indexes (vec program-indexes)
-              sample-idx (fn [] (nth indexes (rng (count indexes))))
-              i (sample-idx)
-              j (loop [j' (sample-idx)]
-                  (if (= j' i)
-                    (recur (sample-idx))
-                    j'))
-
-              [i j] (if (< j i) [j i] [i j])
-
-              ancestors-i (get-ancestors i parent-list #{})
-              ancestors-j (get-ancestors j parent-list #{})]
-
-          (if (or (contains? ancestors-i j)
-                  (contains? ancestors-j i))
-            (recur (inc attempt))
-
-            (let [common-ancestors (set/intersection ancestors-i ancestors-j)
-                  filtered (filter-ancestors i j common-ancestors
-                                             merges-performed agg-scores
-                                             program-candidates)]
-              (if (empty? filtered)
-                (recur (inc attempt))
-
-                (let [weights (map #(nth agg-scores %) filtered)
-                      total-weight (reduce + weights)
-                      r (* (rng) total-weight)]
-                  (loop [remaining (map vector filtered weights)
-                         cumulative 0.0]
-                    (if-let [[anc w] (first remaining)]
-                      (let [new-cum (+ cumulative w)]
-                        (if (< r new-cum)
-                          [i j anc]
-                          (recur (rest remaining) new-cum)))
-                      [i j (first filtered)])))))))))))
-
-(defn sample-and-attempt-merge
-  "Sample candidates and attempt to merge them using common ancestor logic.
-
-   EXACT match to Python's sample_and_attempt_merge_programs_by_common_predictors.
-
-   Arguments:
-   - agg-scores: Aggregate scores for all candidates
-   - rng: Random number generator (fn that returns double in [0,1) or int in [0,n))
-   - merge-candidates: Indices of candidates to consider
-   - merges-performed: {:ancestor-logs #{...} :merge-descs #{...}}
-   - program-candidates: Sequence of candidate instruction maps
-   - parent-list: Parent indices for each candidate
-   - has-val-support-overlap?: Optional fn (id1 id2) -> bool
-   - max-attempts: Max attempts to find mergeable pair
-
-   Returns {:candidate new-instructions, :id1 i, :id2 j, :ancestor anc} or nil."
-  [agg-scores rng merge-candidates merges-performed program-candidates parent-list
-   & {:keys [has-val-support-overlap? max-attempts]
-      :or {max-attempts 10}}]
-
-  (when (and (>= (count merge-candidates) 2)
-             (>= (count parent-list) 3))
-
-    (loop [attempt 0]
-      (when (< attempt max-attempts)
-        (if-let [[id1 id2 ancestor]
-                 (find-common-ancestor-pair
-                   rng parent-list merge-candidates
-                   merges-performed agg-scores program-candidates
-                   :max-attempts max-attempts)]
-
-          (if (contains? (:ancestor-logs merges-performed) [id1 id2 ancestor])
-            (recur (inc attempt))
-
-            (do
-              (assert (<= (nth agg-scores ancestor) (nth agg-scores id1))
-                      "Ancestor should not be better than descendant 1")
-              (assert (<= (nth agg-scores ancestor) (nth agg-scores id2))
-                      "Ancestor should not be better than descendant 2")
-              (assert (not= id1 id2) "Cannot merge same program")
-
-              (let [pred-names (keys (nth program-candidates ancestor))
-                    {:keys [new-program merge-desc]}
-                    (reduce
-                      (fn [{:keys [new-program merge-desc]} pred-name]
-                        (let [pred-anc (get (nth program-candidates ancestor) pred-name)
-                              pred-id1 (get (nth program-candidates id1) pred-name)
-                              pred-id2 (get (nth program-candidates id2) pred-name)]
-                          (cond
-                            (and (or (= pred-anc pred-id1)
-                                     (= pred-anc pred-id2))
-                                 (not= pred-id1 pred-id2))
-                            (let [same-as-ancestor? (= pred-anc pred-id1)
-                                  new-value-idx (if same-as-ancestor? id2 id1)]
-                              {:new-program (assoc new-program pred-name
-                                              (get (nth program-candidates new-value-idx) pred-name))
-                               :merge-desc (conj merge-desc new-value-idx)})
-
-                            (and (not= pred-anc pred-id1)
-                                 (not= pred-anc pred-id2))
-                            (let [
-                                  source (cond
-                                           (> (nth agg-scores id1) (nth agg-scores id2)) id1
-                                           (> (nth agg-scores id2) (nth agg-scores id1)) id2
-                                           :else (if (< (rng) 0.5) id1 id2))]
-                              {:new-program (assoc new-program pred-name
-                                              (get (nth program-candidates source) pred-name))
-                               :merge-desc (conj merge-desc source)})
-
-                            :else
-                            {:new-program (assoc new-program pred-name
-                                            (get (nth program-candidates id1) pred-name))
-                             :merge-desc (conj merge-desc id1)})))
-                      {:new-program {}
-                       :merge-desc []}
-                      pred-names)]
-
-                (if (contains? (:merge-descs merges-performed) [id1 id2 merge-desc])
-                  (recur (inc attempt))
-
-                  (if (and has-val-support-overlap?
-                           (not (has-val-support-overlap? id1 id2)))
-                    (recur (inc attempt))
-
-                    {:candidate new-program
-                     :id1 id1
-                     :id2 id2
-                     :ancestor ancestor
-                     :merge-desc merge-desc})))))
-
-          (recur (inc attempt)))))))
-
-;; =============================================================================
-;; Merge Acceptance Check
-;; =============================================================================
-
-(defn should-accept-merge?
-  "Check if merged candidate should be accepted.
-
-   EXACT match to Python's acceptance criterion: >= max(parents).
-
-   Arguments:
-   - new-scores: Vector of scores for merged candidate
-   - id1-scores: Vector of scores for parent 1
-   - id2-scores: Vector of scores for parent 2
-
-   Returns true if merge should be accepted."
-  [new-scores id1-scores id2-scores]
-  (let [new-sum (reduce + new-scores)
-        parent-max (max (reduce + id1-scores)
-                        (reduce + id2-scores))]
-    (>= new-sum parent-max)))
-
-;; =============================================================================
-;; Merge State Management
-;; =============================================================================
-
-(defn empty-merge-state
-  "Create empty merge tracking state."
-  []
-  {:ancestor-logs #{}
-   :merge-descs #{}})
-
 ;; =============================================================================
 ;; ORC Workflow Definition - Single LLM Node
 ;; =============================================================================
@@ -1694,178 +1430,6 @@ Provide the new instructions within ``` blocks.")
                     {:kind :candidate :candidate-id (:candidate-id event)}
                     {:kind :subsample :parent-id (:parent-id event) :iteration (:iteration event)})))
       state)))
-
-(defn record-merge-attempt
-  "Record a merge attempt to prevent duplicates."
-  [state id1 id2 ancestor merge-desc]
-  (-> state
-      (update :ancestor-logs conj [id1 id2 ancestor])
-      (update :merge-descs conj [id1 id2 merge-desc])))
-
-;; =============================================================================
-;; Subsample Selection for Merged Candidates
-;; =============================================================================
-
-(defn select-merge-eval-subsample
-  "Select evaluation subsample that tests both parent's strengths.
-
-   EXACT match to Python's select_eval_subsample_for_merged_program.
-
-   Selects instances where:
-   - id1 beats id2 (p1)
-   - id2 beats id1 (p2)
-   - They tie (p3)
-
-   Arguments:
-   - scores1: Map of {instance-id -> score} for candidate 1
-   - scores2: Map of {instance-id -> score} for candidate 2
-   - num-samples: Target number of samples (default 5)
-   - rng: Random function
-
-   Returns vector of instance-ids."
-  [scores1 scores2 rng & {:keys [num-samples] :or {num-samples 5}}]
-  (let [common-ids (set/intersection (set (keys scores1)) (set (keys scores2)))
-        common-ids-vec (vec common-ids)
-
-        p1 (filterv #(> (get scores1 %) (get scores2 %)) common-ids-vec)
-        p2 (filterv #(> (get scores2 %) (get scores1 %)) common-ids-vec)
-        p3 (filterv #(and (not (contains? (set p1) %))
-                          (not (contains? (set p2) %)))
-                    common-ids-vec)
-
-        n-each (max 1 (int (Math/ceil (/ num-samples 3))))
-
-        sample-from-bucket
-        (fn [bucket n already-selected]
-          (let [available (remove #(contains? already-selected %) bucket)
-                take-n (min (count available) n)]
-            (if (zero? take-n)
-              []
-              (loop [selected []
-                     remaining (vec available)]
-                (if (or (>= (count selected) take-n)
-                        (empty? remaining))
-                  selected
-                  (let [idx (rng (count remaining))
-                        item (nth remaining idx)]
-                    (recur (conj selected item)
-                           (into (subvec remaining 0 idx)
-                                 (subvec remaining (inc idx))))))))))
-
-        selected1 (sample-from-bucket p1 n-each #{})
-        selected2 (sample-from-bucket p2 n-each (set selected1))
-        selected3 (sample-from-bucket p3 n-each (set/union (set selected1) (set selected2)))
-        selected (into [] cat [selected1 selected2 selected3])
-
-        remaining-count (- num-samples (count selected))
-        final-selected
-        (if (pos? remaining-count)
-          (let [unused (remove #(contains? (set selected) %) common-ids-vec)]
-            (if (>= (count unused) remaining-count)
-              (into selected (take remaining-count (shuffle unused)))
-              (into selected (take remaining-count (cycle common-ids-vec)))))
-          selected)]
-
-    (vec (take num-samples final-selected))))
-
-;; =============================================================================
-;; MergeProposer-style Interface
-;; =============================================================================
-
-(defn propose-merge
-  "Propose a merge between candidates.
-
-   This is the main entry point matching Python's MergeProposer.propose.
-
-   Arguments:
-   - state: GEPA optimization state with:
-     - :program-candidates - Sequence of candidate instruction maps
-     - :agg-scores - Aggregate scores
-     - :parent-list - Parent indices for each candidate
-     - :pareto-front-mapping - {instance-id -> #{candidate-ids}}
-     - :val-subscores - {candidate-id -> {instance-id -> score}}
-   - merge-state: Current merge tracking state
-   - rng: Random function
-   - config: {:val-overlap-floor min-overlap-instances}
-
-   Returns:
-   {:candidate merged-instructions
-    :parent-ids [id1 id2]
-    :ancestor ancestor
-    :merge-state updated-merge-state
-    :subsample-ids ids-to-evaluate}
-   or nil if no valid merge found."
-  [state merge-state rng config]
-  (u/log :ai.obney.orc.gepa.core.merge/propose-merge
-         :num-candidates (count (:program-candidates state)))
-
-  (let [{:keys [program-candidates agg-scores parent-list
-                pareto-front-mapping val-subscores]} state
-        val-overlap-floor (get config :val-overlap-floor 5)
-
-        dominators (find-dominator-programs pareto-front-mapping agg-scores)
-
-        has-val-support-overlap?
-        (fn [id1 id2]
-          (let [common (set/intersection
-                         (set (keys (get val-subscores id1 {})))
-                         (set (keys (get val-subscores id2 {}))))]
-            (>= (count common) val-overlap-floor)))]
-
-    (when-let [result (sample-and-attempt-merge
-                        agg-scores rng dominators
-                        merge-state program-candidates parent-list
-                        :has-val-support-overlap? has-val-support-overlap?)]
-      (let [{:keys [candidate id1 id2 ancestor merge-desc]} result
-
-            scores1 (get val-subscores id1 {})
-            scores2 (get val-subscores id2 {})
-
-            subsample-ids (when (and (seq scores1) (seq scores2))
-                            (select-merge-eval-subsample scores1 scores2 rng))]
-
-        (when (seq subsample-ids)
-          {:candidate candidate
-           :parent-ids [id1 id2]
-           :ancestor ancestor
-           :merge-state (record-merge-attempt merge-state id1 id2 ancestor merge-desc)
-           :subsample-ids subsample-ids})))))
-
-(defn uniform-crossover
-  "Perform simple uniform crossover (not the Python GEPA algorithm)."
-  [instructions1 instructions2]
-  (let [all-components (set (concat (keys instructions1) (keys instructions2)))]
-    (reduce
-      (fn [merged component]
-        (let [inst1 (get instructions1 component)
-              inst2 (get instructions2 component)
-              selected (cond
-                         (and inst1 inst2) (if (< (rand) 0.5) inst1 inst2)
-                         inst1 inst1
-                         inst2 inst2
-                         :else "")]
-          (assoc merged component selected)))
-      {}
-      all-components)))
-
-(defn weighted-crossover
-  "Perform weighted crossover based on scores (not the Python GEPA algorithm)."
-  [instructions1 score1 instructions2 score2]
-  (let [total-score (+ score1 score2)
-        prob1 (if (pos? total-score) (/ score1 total-score) 0.5)
-        all-components (set (concat (keys instructions1) (keys instructions2)))]
-    (reduce
-      (fn [merged component]
-        (let [inst1 (get instructions1 component)
-              inst2 (get instructions2 component)
-              selected (cond
-                         (and inst1 inst2) (if (< (rand) prob1) inst1 inst2)
-                         inst1 inst1
-                         inst2 inst2
-                         :else "")]
-          (assoc merged component selected)))
-      {}
-      all-components)))
 
 (defn unregister!
   "Remove a process-local binding without changing its durable descriptor."
@@ -3259,7 +2823,49 @@ Provide the new instructions within ``` blocks.")
 
 (defn- initial-tree-state []
   {:candidates [] :candidate-index {} :valset-scores {} :frontier {}
-   :metric-calls 0 :rounds {} :scored #{} :status :running})
+   :metric-calls 0 :rounds {} :scored #{} :status :running
+   :merges-due 0 :merges-tested 0 :last-iteration-found-new-program? false
+   :merges-performed {:ancestors [] :descriptions []}})
+
+(defn merge-enabled?
+  "Whether the run merges: the merge is opt-in."
+  [state]
+  (true? (get-in state [:config :use-merge])))
+
+(defn merge-scheduled?
+  "Whether the next iteration attempts a merge, as the library decides it: merging
+   is on, the last iteration found a new program and a merge is due."
+  [state]
+  (boolean (and (merge-enabled? state)
+                (:last-iteration-found-new-program? state)
+                (pos? (:merges-due state 0)))))
+
+(defn- component-count [state]
+  (max 1 (count (:instructions (first (:candidates state))))))
+
+(defn- remember-merge [state {:keys [parent-ids ancestor-id components]}]
+  (let [[first-id second-id] parent-ids]
+    (-> state
+        (update-in [:merges-performed :ancestors] conj [first-id second-id ancestor-id])
+        (update-in [:merges-performed :descriptions] conj
+                   [first-id second-id (mapv :candidate-id components)]))))
+
+(defn- settle-merge-counters
+  "The merge counters after a round settles, as the library moves them: an
+   accepted reflective candidate makes the next iteration eligible and, while
+   merges remain, one more merge due; an accepted merge uses one up; a rejected
+   merge changes nothing."
+  [state kind outcome]
+  (let [tested (:merges-tested state 0)
+        maximum (get-in state [:config :max-merge-invocations] 5)]
+    (cond
+      (not (merge-enabled? state)) state
+      (and (= :merge kind) (= :accepted outcome))
+      (-> state (update :merges-due dec) (update :merges-tested inc))
+      (and (not= :merge kind) (= :accepted outcome))
+      (cond-> (assoc state :last-iteration-found-new-program? true)
+        (< tested maximum) (update :merges-due inc))
+      :else state)))
 
 (defn scored-key
   "The identity of one recording of scores: candidate, scope and round."
@@ -3304,12 +2910,16 @@ Provide the new instructions within ``` blocks.")
         (if (contains? (:candidate-index state) candidate-id)
           state
           (let [reflecting-parent (:parent-id (unsettled-round state))
+                components (component-count state)
                 rotation (reduce max 0
                                  (keep (fn [parent-id]
                                          (some-> (get-in state [:candidate-index parent-id])
                                                  (->> (nth (:candidates state)))
                                                  :rotation
-                                                 (+ (if (= parent-id reflecting-parent) 1 0))))
+                                                 (as-> pointer
+                                                   (if (= parent-id reflecting-parent)
+                                                     (mod (inc pointer) components)
+                                                     pointer))))
                                        (:parent-ids event)))]
             (-> state
                 (assoc-in [:candidate-index candidate-id] (count (:candidates state)))
@@ -3331,19 +2941,30 @@ Provide the new instructions within ``` blocks.")
               (update :frontier merge-frontier candidate-id scores))))
 
       :gepa/round-started
-      (-> state
-          (assoc-in [:rounds (:round-index event)]
-                    (select-keys event [:round-index :parent-id :component :minibatch :random-state
-                                        :sampler]))
-          (assoc :random-state (:random-state event)
-                 :sampler (:sampler event)))
+      (cond-> (-> state
+                  (assoc-in [:rounds (:round-index event)]
+                            (select-keys event [:round-index :parent-id :component :minibatch
+                                                :random-state :sampler :kind :parent-ids
+                                                :ancestor-id :components :subsample
+                                                :parent-subsample-scores :merge-attempted?]))
+                  (assoc :random-state (:random-state event)))
+        (:sampler event) (assoc :sampler (:sampler event))
+        (merge-enabled? state) (assoc :last-iteration-found-new-program? false)
+        (= :merge (:kind event)) (remember-merge event))
 
       :gepa/round-settled
-      (let [parent-index (get-in state [:candidate-index (:parent-id event)])]
-        (cond-> (assoc-in state [:rounds (:round-index event) :settled]
-                          (select-keys event [:outcome :child-id :perfect? :reached-reflection?]))
+      (let [parent-index (get-in state [:candidate-index (:parent-id event)])
+            kind (or (:kind event) (get-in state [:rounds (:round-index event) :kind]) :reflective)
+            components (component-count state)]
+        (cond-> (-> state
+                    (assoc-in [:rounds (:round-index event) :settled]
+                              (select-keys event [:outcome :child-id :perfect? :reached-reflection?
+                                                  :kind :parent-sums :merged-sum]))
+                    (settle-merge-counters kind (:outcome event)))
           (and (:reached-reflection? event) parent-index)
-          (update :candidates #(assoc % parent-index (update (nth % parent-index) :rotation inc)))))
+          (update :candidates #(assoc % parent-index
+                                      (update (nth % parent-index) :rotation
+                                              (fn [pointer] (mod (inc pointer) components)))))))
 
       :gepa/optimization-completed
       (assoc state :status :completed
@@ -3545,6 +3166,17 @@ Provide the new instructions within ``` blocks.")
           {:order [] :counts {}}
           (mapcat py-set-elements fronts)))
 
+(defn- surviving-fronts
+  "remove_dominated_programs over the fronts: the frontier sets, one per
+   validation example in order, without the dominated programs."
+  [fronts scores]
+  (let [sets (mapv (comp py-set-copy py-set-of) fronts)
+        {:keys [order]} (first-appearance-counts sets)
+        programs (vec (sort-by #(nth scores %) order))
+        dominated (dominated-programs sets programs)
+        dominators (into #{} (remove dominated) programs)]
+    (mapv (fn [front] (py-set-of (filter dominators (py-set-elements front)))) sets)))
+
 (defn parent-selection-pool
   "The list the library draws a parent from. fronts holds, for each validation
    example in order, the program indices tied for its best score in the order
@@ -3552,16 +3184,17 @@ Provide the new instructions within ``` blocks.")
    programs are removed, then each remaining program appears once per example
    it is best on, in order of first appearance."
   [fronts scores]
-  (let [sets (mapv (comp py-set-copy py-set-of) fronts)
-        {:keys [order]} (first-appearance-counts sets)
-        programs (vec (sort-by #(nth scores %) order))
-        dominated (dominated-programs sets programs)
-        dominators (into #{} (remove dominated) programs)
-        kept (mapv (fn [front] (py-set-of (filter dominators (py-set-elements front)))) sets)
+  (let [kept (surviving-fronts fronts scores)
         {:keys [order counts]} (first-appearance-counts kept)]
     (when (empty? order)
       (throw (ex-info "No Pareto programs survived filtering" {})))
     (vec (mapcat #(repeat (get counts %) %) order))))
+
+(defn merge-candidates
+  "find_dominator_programs: the programs left on the fronts once the dominated
+   are removed, in the order the library's set of them iterates."
+  [fronts scores]
+  (py-set-elements (py-set-of (mapcat py-set-elements (surviving-fronts fronts scores)))))
 
 (defn select-parent
   "random.choice over the sampling list. Returns [program-index next-stream]."
@@ -3639,6 +3272,245 @@ Provide the new instructions within ``` blocks.")
                       ids)
      :random-state rng
      :sampler sampler}))
+
+(defn- py-set-has? [py-set key]
+  (boolean (some #(= key %) (py-set-elements py-set))))
+
+(defn- py-set-intersection
+  "a & b for two sets: the elements of the smaller operand, the right one when
+   the sizes are equal, that the other holds, added in that operand's order."
+  [a b]
+  (let [[larger smaller] (if (> (:used b) (:used a)) [b a] [a b])
+        held (set (py-set-elements larger))]
+    (py-set-of (filter held (py-set-elements smaller)))))
+
+(defn- add-ancestors [parent-lists found node]
+  (reduce (fn [found parent]
+            (if (and (some? parent) (not (py-set-has? found parent)))
+              (add-ancestors parent-lists (py-set-add found parent) parent)
+              found))
+          found
+          (nth parent-lists node)))
+
+(defn- ancestors-of [parent-lists node]
+  (py-set-elements (add-ancestors parent-lists (py-set-of []) node)))
+
+(defn- desirable-predictors? [instructions components ancestor id1 id2]
+  (boolean
+    (some (fn [component]
+            (let [anc (get-in instructions [ancestor component])
+                  first-text (get-in instructions [id1 component])
+                  second-text (get-in instructions [id2 component])]
+              (and (or (= anc first-text) (= anc second-text))
+                   (not= first-text second-text))))
+          components)))
+
+(defn- usable-ancestors [{:keys [performed agg-scores instructions components]} i j common]
+  (filterv (fn [ancestor]
+             (not (or (contains? (:ancestors performed) [i j ancestor])
+                      (> (nth agg-scores ancestor) (nth agg-scores i))
+                      (> (nth agg-scores ancestor) (nth agg-scores j))
+                      (not (desirable-predictors? instructions components ancestor i j)))))
+           common))
+
+(def ^:private merge-attempt-limit 10)
+
+(defn- find-ancestor-pair
+  "find_common_ancestor_pair: [[i j ancestor] stream], or [nil stream]."
+  [stream {:keys [parent-lists candidates agg-scores] :as merge-input}]
+  (loop [attempt 0 stream stream]
+    (if (or (= attempt merge-attempt-limit) (< (count candidates) 2))
+      [nil stream]
+      (let [[[drawn-first drawn-second] stream] (py-random-sample stream candidates 2)
+            [i j] (if (< drawn-second drawn-first) [drawn-second drawn-first] [drawn-first drawn-second])
+            ancestors-i (ancestors-of parent-lists i)
+            ancestors-j (ancestors-of parent-lists j)]
+        (if (or (some #{j} ancestors-i) (some #{i} ancestors-j))
+          (recur (inc attempt) stream)
+          (let [common (py-set-elements (py-set-intersection (py-set-of ancestors-i)
+                                                             (py-set-of ancestors-j)))
+                usable (usable-ancestors merge-input i j common)]
+            (if (seq usable)
+              (let [[[ancestor] stream] (py-random-choices stream usable 1
+                                                           (map #(nth agg-scores %) usable))]
+                [[i j ancestor] stream])
+              (recur (inc attempt) stream))))))))
+
+(defn- take-component
+  "The program a merged component is taken from, with the stream after any
+   draw: the one that changed it when the other still holds the ancestor's, the
+   better one when both changed it, either when they tie, the first when
+   neither changed it."
+  [{:keys [instructions agg-scores]} ancestor id1 id2 [taken stream] component]
+  (let [anc (get-in instructions [ancestor component])
+        first-text (get-in instructions [id1 component])
+        second-text (get-in instructions [id2 component])]
+    (cond
+      (and (or (= anc first-text) (= anc second-text)) (not= first-text second-text))
+      [(conj taken (if (= anc first-text) id2 id1)) stream]
+
+      (and (not= anc first-text) (not= anc second-text))
+      (let [first-score (nth agg-scores id1)
+            second-score (nth agg-scores id2)]
+        (cond
+          (> first-score second-score) [(conj taken id1) stream]
+          (> second-score first-score) [(conj taken id2) stream]
+          :else (let [[picked stream] (py-random-choice stream [id1 id2])]
+                  [(conj taken picked) stream])))
+
+      :else [(conj taken id1) stream])))
+
+(defn attempt-merge
+  "sample_and_attempt_merge_programs_by_common_predictors. Returns
+   [{:ids [id1 id2 ancestor] :taken [program-per-component]} stream], or
+   [nil stream]."
+  [stream {:keys [candidates parent-lists performed components overlapping?] :as merge-input}]
+  (if (or (< (count candidates) 2) (< (count parent-lists) 3))
+    [nil stream]
+    (loop [attempt 0 stream stream]
+      (if (= attempt merge-attempt-limit)
+        [nil stream]
+        (let [[triple stream] (find-ancestor-pair stream merge-input)]
+          (if (or (nil? triple) (contains? (:ancestors performed) triple))
+            (recur (inc attempt) stream)
+            (let [[id1 id2 ancestor] triple
+                  [taken stream] (reduce (partial take-component merge-input ancestor id1 id2)
+                                         [[] stream]
+                                         components)]
+              (if (or (contains? (:descriptions performed) [id1 id2 taken])
+                      (not (overlapping? id1 id2)))
+                (recur (inc attempt) stream)
+                [{:ids triple :taken taken} stream]))))))))
+
+(defn select-merge-subsample
+  "select_eval_subsample_for_merged_program: five validation examples drawn
+   from the ones both parents scored, parent one better first, then parent two
+   better, then the ties, topped up from the rest. scores1 and scores2 map a
+   validation index to a score. Returns [indices stream]."
+  [stream scores1 scores2]
+  (let [wanted 5
+        common (py-set-elements (py-set-intersection (py-set-of (sort (keys scores1)))
+                                                     (py-set-of (sort (keys scores2)))))
+        first-better (filterv #(> (get scores1 %) (get scores2 %)) common)
+        second-better (filterv #(> (get scores2 %) (get scores1 %)) common)
+        tied (filterv #(not (or (some #{%} first-better) (some #{%} second-better))) common)
+        per-bucket (max 1 (long (Math/ceil (/ wanted 3.0))))
+        [selected stream]
+        (reduce (fn [[selected stream] bucket]
+                  (if (>= (count selected) wanted)
+                    (reduced [selected stream])
+                    (let [chosen (set selected)
+                          available (vec (remove chosen bucket))
+                          take-count (min (count available) per-bucket (- wanted (count selected)))]
+                      (if (pos? take-count)
+                        (let [[picked stream] (py-random-sample stream available take-count)]
+                          [(into selected picked) stream])
+                        [selected stream]))))
+                [[] stream]
+                [first-better second-better tied])
+        remaining (- wanted (count selected))
+        [selected stream]
+        (if (pos? remaining)
+          (let [chosen (set selected)
+                unused (vec (remove chosen common))]
+            (cond
+              (>= (count unused) remaining)
+              (let [[picked stream] (py-random-sample stream unused remaining)]
+                [(into selected picked) stream])
+              (seq common)
+              (let [[picked stream] (py-random-choices stream common remaining nil)]
+                [(into selected picked) stream])
+              :else [selected stream]))
+          [selected stream])]
+    [(vec (take wanted selected)) stream]))
+
+(defn merge-accepted?
+  "The library's merge acceptance: the merged candidate's score sum on the
+   subsample reaches the better of its two parents' sums."
+  [[parent-scores-1 parent-scores-2] merged-scores]
+  (>= (py-float-sum merged-scores)
+      (max (py-float-sum parent-scores-1) (py-float-sum parent-scores-2))))
+
+(defn invalid-merge-config
+  "The reason a merge configuration is refused, or nil."
+  [config]
+  (when (and (true? (:use-merge config))
+             (some? (:val-overlap-floor config))
+             (not (pos? (:val-overlap-floor config))))
+    "val_overlap_floor should be a positive integer"))
+
+(defn choose-merge
+  "The library's merge attempt for one iteration, drawn from the stream:
+   {:random-state stream} when it finds no merge, otherwise {:random-state
+   stream :merge round} where round carries the pair, the ancestor, the program
+   each component is taken from, the validation subsample and the parents'
+   scores on it."
+  [{:keys [state stream component-names valset-fingerprints]}]
+  (let [{:keys [programs fronts scores]} (state-selection-input state)
+        index-of (into {} (map-indexed (fn [i c] [(:candidate-id c) i])) programs)
+        instructions (mapv :instructions programs)
+        val-scores (mapv #(get-in state [:valset-scores (:candidate-id %)]) programs)
+        floor (get-in state [:config :val-overlap-floor] 5)
+        performed (let [{:keys [ancestors descriptions]} (:merges-performed state)]
+                    {:ancestors (into #{} (map (fn [ids] (mapv index-of ids))) ancestors)
+                     :descriptions (into #{} (map (fn [[a b taken]]
+                                                    [(index-of a) (index-of b) (mapv index-of taken)]))
+                                         descriptions)})
+        merge-input {:candidates (merge-candidates fronts scores)
+                     :parent-lists (mapv (fn [program]
+                                           (mapv #(when % (get index-of %)) (:parent-ids program)))
+                                         programs)
+                     :performed performed
+                     :agg-scores scores
+                     :instructions instructions
+                     :components (filterv #(contains? (first instructions) %) component-names)
+                     :overlapping? (fn [id1 id2]
+                                     (>= (count (set/intersection (set (keys (nth val-scores id1)))
+                                                                  (set (keys (nth val-scores id2)))))
+                                         floor))}
+        [attempt stream] (attempt-merge stream merge-input)]
+    (if-not attempt
+      {:random-state stream}
+      (let [[id1 id2 ancestor] (:ids attempt)
+            scores1 (nth val-scores id1)
+            scores2 (nth val-scores id2)
+            [subsample stream] (select-merge-subsample stream scores1 scores2)]
+        {:random-state stream
+         :merge {:kind :merge
+                 :parent-ids [(:candidate-id (nth programs id1)) (:candidate-id (nth programs id2))]
+                 :ancestor-id (:candidate-id (nth programs ancestor))
+                 :components (mapv (fn [component from]
+                                     {:component component
+                                      :candidate-id (:candidate-id (nth programs from))})
+                                   (:components merge-input) (:taken attempt))
+                 :subsample (mapv (fn [index] {:index index :fingerprint (nth valset-fingerprints index)})
+                                  subsample)
+                 :parent-subsample-scores [(mapv #(double (get scores1 %)) subsample)
+                                           (mapv #(double (get scores2 %)) subsample)]
+                 :random-state stream}}))))
+
+(defn choose-iteration
+  "One library iteration's choices. When a merge is scheduled the library tries
+   it first, drawing from the stream; a merge it finds is the round, and when it
+   finds none the round is the reflective one, drawn from the stream after the
+   merge's draws."
+  [{:keys [state] :as input}]
+  (if-not (merge-scheduled? state)
+    (assoc (choose-round input) :kind :reflective)
+    (let [stream (or (:random-state state) (py-random-seed (:seed input)))
+          {:keys [merge random-state]} (choose-merge (assoc input :stream stream))]
+      (if merge
+        (cond-> merge (:sampler state) (assoc :sampler (:sampler state)))
+        (assoc (choose-round (assoc-in input [:state :random-state] random-state))
+               :kind :reflective :merge-attempted? true)))))
+
+(defn merged-instructions
+  "The instructions of a merge round's candidate: each component from the
+   program the round took it from."
+  [state {:keys [components]}]
+  (into {} (map (fn [{:keys [component candidate-id]}]
+                  [component (get-in (tree-candidate state candidate-id) [:instructions component])]))
+        components))
 
 (defn reflective-examples
   "The examples the proposer reflects on, as the library builds them: one per
@@ -3962,16 +3834,50 @@ Provide the new instructions within ``` blocks.")
                        :reads (into [:gepa-optimization-id :gepa-example] output-keys)
                        :writes [:gepa-grade])])))))
 
+(defn- merge-round-nodes
+  "The merge path of a round: create the merged candidate, evaluate it on the
+   validation subsample, accept it when it reaches its better parent, evaluate
+   an accepted merge on the whole validation set, settle the round."
+  [{:keys [evaluate-leaf parallel]}]
+  (sheet/sequence "merge-round"
+    (sheet/condition "is-merge" :check {:key :gepa-round-kind :op :equals :value "merge"})
+    (sheet/code "merge-child" :fn (step-fn "merge-child")
+                :reads [:gepa-optimization-id :gepa-round-index]
+                :writes [:gepa-candidate-instructions])
+    (sheet/map-each "evaluate-merge" :from :gepa-minibatch :as :gepa-example
+                    :into :gepa-child-results :parallel parallel :preserve-failures? true
+      (evaluate-leaf "evaluate-merge-example"))
+    (sheet/code "decide-merge" :fn (step-fn "decide-merge")
+                :reads [:gepa-optimization-id :gepa-round-index :gepa-child-results]
+                :writes [:gepa-accepted?])
+    (sheet/fallback "merge-full-evaluation"
+      (sheet/condition "merge-rejected" :check {:key :gepa-accepted? :op :equals :value false})
+      (sheet/sequence "merge-valset-evaluation"
+        (sheet/map-each "evaluate-merge-on-valset" :from :gepa-valset-items
+                        :as :gepa-example :into :gepa-valset-results
+                        :parallel parallel :preserve-failures? true
+          (evaluate-leaf "evaluate-merge-valset-example"))
+        (sheet/code "record-merge-valset" :fn (step-fn "record-valset")
+                    :reads [:gepa-optimization-id :gepa-round-index :gepa-valset-results]
+                    :writes [:gepa-valset-recorded?])))
+    (sheet/code "settle-merge" :fn (step-fn "settle-merge")
+                :reads [:gepa-optimization-id :gepa-round-index :gepa-accepted?
+                        :gepa-child-results]
+                :writes [:gepa-round-outcome])))
+
 (defn round-workflow
-  "One mutation round: choose and record the round, evaluate the parent on its
-   training minibatch, reflect, propose with a model step, evaluate the child on
-   the same minibatch, accept strictly, evaluate an accepted child on the
-   validation set, settle the round."
+  "One round: choose and record it. A merge round evaluates the merged candidate
+   on a validation subsample, accepts it when it reaches its better parent and
+   evaluates an accepted merge on the whole validation set. A reflective round
+   evaluates the parent on its training minibatch, reflects, proposes with a
+   model step, evaluates the child on the same minibatch, accepts strictly and
+   evaluates an accepted child on the validation set. Either settles the round."
   [{:keys [evaluate-sheet-id contract config components]}]
   (let [{:keys [output-keys schemas]} contract
         parallel (get config :parallel 4)
         template (:reflection-prompt-template config)
         per-component? (map? template)
+        use-merge? (true? (:use-merge config))
         results-schema [:vector (result-item-schema output-keys schemas)]
         evaluate-leaf (fn [leaf-name]
                         (sheet/delegate leaf-name :target-sheet-id evaluate-sheet-id
@@ -3982,86 +3888,98 @@ Provide the new instructions within ``` blocks.")
                                                       (:reflection-lm config)
                                                       (:reflection-options config)
                                                       template
-                                                      (when per-component? components)]))]
+                                                      (when per-component? components)
+                                                      use-merge?]))
+        reflective-nodes
+        [(sheet/map-each "evaluate-parent" :from :gepa-minibatch :as :gepa-example
+                         :into :gepa-parent-results :parallel parallel :preserve-failures? true
+           (evaluate-leaf "evaluate-parent-example"))
+         (sheet/code "reflect" :fn (step-fn "reflect")
+                     :reads [:gepa-optimization-id :gepa-round-index :gepa-parent-results]
+                     :writes [:gepa-perfect? :gepa-worth-proposing? :current-instruction
+                              :examples-with-feedback])
+         (sheet/fallback "propose-or-skip"
+           (apply sheet/sequence "propose-path"
+             (concat
+               [(sheet/condition "worth-proposing"
+                                 :check {:key :gepa-worth-proposing? :op :equals :value true})]
+               (when per-component?
+                 [(sheet/code "select-component" :fn (step-fn "select-component")
+                              :reads [:gepa-optimization-id :gepa-round-index]
+                              :writes [:gepa-component])])
+               (proposal-nodes {:template template :components components
+                                :model (:reflection-lm config)
+                                :options (:reflection-options config)})
+               [(sheet/code "mark-proposed" :fn (step-fn "mark-proposed")
+                            :reads [:gepa-optimization-id :gepa-round-index :new-instruction]
+                            :writes [:gepa-proposed?])]))
+           (sheet/code "mark-skipped" :fn (step-fn "mark-skipped")
+                       :reads [:gepa-optimization-id] :writes [:gepa-proposed?]))
+         (sheet/fallback "settle"
+           (sheet/sequence "skip-path"
+             (sheet/condition "skipped" :check {:key :gepa-proposed? :op :equals :value false})
+             (sheet/code "settle-skip" :fn (step-fn "settle-skip")
+                         :reads [:gepa-optimization-id :gepa-round-index :gepa-perfect?]
+                         :writes [:gepa-round-outcome]))
+           (sheet/sequence "attempt"
+             (sheet/code "child" :fn (step-fn "child")
+                         :reads [:gepa-optimization-id :gepa-round-index :new-instruction]
+                         :writes [:gepa-candidate-instructions])
+             (sheet/map-each "evaluate-child" :from :gepa-minibatch :as :gepa-example
+                             :into :gepa-child-results :parallel parallel :preserve-failures? true
+               (evaluate-leaf "evaluate-child-example"))
+             (sheet/code "decide" :fn (step-fn "decide")
+                         :reads [:gepa-optimization-id :gepa-round-index :gepa-parent-results
+                                 :gepa-child-results]
+                         :writes [:gepa-accepted?])
+             (sheet/fallback "full-evaluation"
+               (sheet/condition "rejected" :check {:key :gepa-accepted? :op :equals :value false})
+               (sheet/sequence "evaluate-on-valset"
+                 (sheet/map-each "evaluate-child-on-valset" :from :gepa-valset-items
+                                 :as :gepa-example :into :gepa-valset-results
+                                 :parallel parallel :preserve-failures? true
+                   (evaluate-leaf "evaluate-valset-example"))
+                 (sheet/code "record-valset" :fn (step-fn "record-valset")
+                             :reads [:gepa-optimization-id :gepa-round-index :gepa-valset-results]
+                             :writes [:gepa-valset-recorded?])))
+             (sheet/code "settle-attempt" :fn (step-fn "settle-attempt")
+                         :reads [:gepa-optimization-id :gepa-round-index :gepa-accepted?]
+                         :writes [:gepa-round-outcome])))]]
     (sheet/workflow workflow-name
       (sheet/blackboard
         (merge
-        (proposal-blackboard template)
-        {:gepa-optimization-id :uuid
-         :gepa-valset-items [:vector example-item-schema]
-         :gepa-example example-item-schema
-         :gepa-grade (grade-schema output-keys schemas)
-         :gepa-round-index :int
-         :gepa-component :string
-         :gepa-minibatch [:vector example-item-schema]
-         :gepa-candidate-instructions [:map-of :string :string]
-         :gepa-parent-results results-schema
-         :gepa-child-results results-schema
-         :gepa-valset-results results-schema
-         :gepa-perfect? :boolean
-         :gepa-worth-proposing? :boolean
-         :gepa-proposed? :boolean
-         :gepa-accepted? :boolean
-         :gepa-valset-recorded? :boolean
-         :gepa-round-outcome [:string {:description "How the round settled: accepted, rejected or skipped"}]}))
-      (sheet/sequence "round"
+          (proposal-blackboard template)
+          (when use-merge? {:gepa-round-kind :string})
+          {:gepa-optimization-id :uuid
+           :gepa-valset-items [:vector example-item-schema]
+           :gepa-example example-item-schema
+           :gepa-grade (grade-schema output-keys schemas)
+           :gepa-round-index :int
+           :gepa-component :string
+           :gepa-minibatch [:vector example-item-schema]
+           :gepa-candidate-instructions [:map-of :string :string]
+           :gepa-parent-results results-schema
+           :gepa-child-results results-schema
+           :gepa-valset-results results-schema
+           :gepa-perfect? :boolean
+           :gepa-worth-proposing? :boolean
+           :gepa-proposed? :boolean
+           :gepa-accepted? :boolean
+           :gepa-valset-recorded? :boolean
+           :gepa-round-outcome [:string {:description "How the round settled: accepted, rejected or skipped"}]}))
+      (apply sheet/sequence "round"
         (sheet/code "begin" :fn (step-fn "begin")
                     :reads [:gepa-optimization-id]
-                    :writes [:gepa-round-index :gepa-minibatch :gepa-candidate-instructions])
-        (sheet/map-each "evaluate-parent" :from :gepa-minibatch :as :gepa-example
-                        :into :gepa-parent-results :parallel parallel :preserve-failures? true
-          (evaluate-leaf "evaluate-parent-example"))
-        (sheet/code "reflect" :fn (step-fn "reflect")
-                    :reads [:gepa-optimization-id :gepa-round-index :gepa-parent-results]
-                    :writes [:gepa-perfect? :gepa-worth-proposing? :current-instruction
-                             :examples-with-feedback])
-        (sheet/fallback "propose-or-skip"
-          (apply sheet/sequence "propose-path"
-            (concat
-              [(sheet/condition "worth-proposing"
-                                :check {:key :gepa-worth-proposing? :op :equals :value true})]
-              (when per-component?
-                [(sheet/code "select-component" :fn (step-fn "select-component")
-                             :reads [:gepa-optimization-id :gepa-round-index]
-                             :writes [:gepa-component])])
-              (proposal-nodes {:template template :components components
-                               :model (:reflection-lm config)
-                               :options (:reflection-options config)})
-              [(sheet/code "mark-proposed" :fn (step-fn "mark-proposed")
-                           :reads [:gepa-optimization-id :gepa-round-index :new-instruction]
-                           :writes [:gepa-proposed?])]))
-          (sheet/code "mark-skipped" :fn (step-fn "mark-skipped")
-                      :reads [:gepa-optimization-id] :writes [:gepa-proposed?]))
-        (sheet/fallback "settle"
-          (sheet/sequence "skip-path"
-            (sheet/condition "skipped" :check {:key :gepa-proposed? :op :equals :value false})
-            (sheet/code "settle-skip" :fn (step-fn "settle-skip")
-                        :reads [:gepa-optimization-id :gepa-round-index :gepa-perfect?]
-                        :writes [:gepa-round-outcome]))
-          (sheet/sequence "attempt"
-            (sheet/code "child" :fn (step-fn "child")
-                        :reads [:gepa-optimization-id :gepa-round-index :new-instruction]
-                        :writes [:gepa-candidate-instructions])
-            (sheet/map-each "evaluate-child" :from :gepa-minibatch :as :gepa-example
-                            :into :gepa-child-results :parallel parallel :preserve-failures? true
-              (evaluate-leaf "evaluate-child-example"))
-            (sheet/code "decide" :fn (step-fn "decide")
-                        :reads [:gepa-optimization-id :gepa-round-index :gepa-parent-results
-                                :gepa-child-results]
-                        :writes [:gepa-accepted?])
-            (sheet/fallback "full-evaluation"
-              (sheet/condition "rejected" :check {:key :gepa-accepted? :op :equals :value false})
-              (sheet/sequence "evaluate-on-valset"
-                (sheet/map-each "evaluate-child-on-valset" :from :gepa-valset-items
-                                :as :gepa-example :into :gepa-valset-results
-                                :parallel parallel :preserve-failures? true
-                  (evaluate-leaf "evaluate-valset-example"))
-                (sheet/code "record-valset" :fn (step-fn "record-valset")
-                            :reads [:gepa-optimization-id :gepa-round-index :gepa-valset-results]
-                            :writes [:gepa-valset-recorded?])))
-            (sheet/code "settle-attempt" :fn (step-fn "settle-attempt")
-                        :reads [:gepa-optimization-id :gepa-round-index :gepa-accepted?]
-                        :writes [:gepa-round-outcome])))))))
+                    :writes (cond-> [:gepa-round-index :gepa-minibatch :gepa-candidate-instructions]
+                              use-merge? (conj :gepa-round-kind)))
+        (if use-merge?
+          [(sheet/fallback "round-kind"
+             (merge-round-nodes {:evaluate-leaf evaluate-leaf :parallel parallel})
+             (apply sheet/sequence "reflective-round"
+               (sheet/condition "is-reflective"
+                                :check {:key :gepa-round-kind :op :equals :value "reflective"})
+               reflective-nodes))]
+          reflective-nodes)))))
 
 (defn optimization-workflow
   "The root: seed once, then repeat a round until the metric budget is reached,
