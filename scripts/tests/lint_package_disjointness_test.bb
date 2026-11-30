@@ -34,7 +34,7 @@
       (is (= #{"colbert-service" "ontology-service"}
              (lint/add-on-components (str root))))))
   (is (= #{"colbert-service" "evaluation-service" "file-store-local" "file-store-s3"
-           "gepa-service" "mcp-sheet-builder" "ontology-service"}
+           "gepa-service" "mcp-client" "ontology-service"}
          (lint/add-on-components "."))
       "the real workspace derives exactly today's seven add-on components"))
 

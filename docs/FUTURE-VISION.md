@@ -53,7 +53,7 @@ This document captures the comprehensive vision for evolving ORC (behavior tree 
 1. Skill → Tree compiler
 2. MCP research integration (Tavily/Exa for documentation)
 3. Skill step → node type mapper
-4. **Dynamic executor generation** - Skills with custom code steps need runtime-generated executors (see MCP Sheet Builder pattern)
+4. **Dynamic executor generation** - Skills with custom code steps need runtime-generated executors
 
 ---
 
@@ -198,7 +198,7 @@ where one tree can execute another tree with its own isolated blackboard:
 5. Embedding-based tree retrieval
 6. RRF + graph traversal search
 7. Few-shot example selector
-8. **Dynamic executor generation** - Every tree builder must generate and persist executors for code nodes (foundational infrastructure from MCP Sheet Builder)
+8. **Dynamic executor generation** - Every tree builder must generate and persist executors for code nodes
 
 ---
 
@@ -445,8 +445,6 @@ The original plan assumed a Python subprocess bridge was unavoidable; that assum
 
 ## Part 4: Prioritized Feature Roadmap
 
-> **Foundational Infrastructure (Complete):** Dynamic executor generation is now implemented in MCP Sheet Builder. This capability - generating Clojure code at runtime, storing it in the event store, and loading it into isolated namespaces - is **essential for all tree builders**. Without it, trees can only reference pre-existing functions, severely limiting dynamic capabilities. See `docs/MCP-SHEET-BUILDER-GUIDE.md` Part 7 for details.
-
 ### Phase 1: GEPA Foundation (Critical Path)
 **Goal:** Connect evaluation to optimization
 
@@ -687,4 +685,3 @@ should be selected from the genuinely unshipped portions of the roadmap—such a
 conversational debugging, automated monitoring actions, and the experience layer—
 rather than restarting those completed phases.
 
-**Dynamic Executor Generation (Complete):** This foundational infrastructure is already implemented in MCP Sheet Builder. All tree builders (Skills→Trees, Ontology-enhanced, GEPA) will reuse this pattern for generating and persisting code node executors.

@@ -1884,9 +1884,9 @@
          vec)))
 
 (defn build-ontology-context
-  "Build comprehensive ontology context for MCP sheet builder integration.
+  "Build comprehensive ontology context for generating a behavior tree.
 
-   This provides all the information needed to guide tree generation:
+   The context holds the information a tree generator needs:
    - Few-shot examples (similar successful trees)
    - Success patterns to use
    - Failure patterns to avoid
