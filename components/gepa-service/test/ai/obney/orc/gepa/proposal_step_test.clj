@@ -202,7 +202,7 @@
     (is (some #(str/includes? % "```") extracted) "some extracted instructions hold fences of their own")
     (h/with-async-test-context [ctx {:context {:llm-provider provider}}]
       (let [sheet-id (sheet/build-workflow! ctx (target-workflow (str "gepa-shapes-target-" (random-uuid))))
-            cost (reduce + 1 (map #(if (blank? %) 1 2) texts))
+            cost (+ 1 (* 2 (count texts)))
             result (optimize! ctx sheet-id {:trainset [(row 1)] :valset [(row 1)]
                                             :config {:max-metric-calls cost
                                                      :reflection-minibatch-size 1}})
@@ -210,9 +210,36 @@
             created (gepa-events ctx optimization-id :gepa/candidate-created)
             settled (gepa-events ctx optimization-id :gepa/round-settled)]
         (is (= :completed (:status result)) (pr-str (dissoc result :best-candidate)))
-        (is (= (mapv #(if (blank? %) :skipped :rejected) texts) (mapv :outcome settled)))
-        (is (= (remove blank? texts) (mapv #(get-in % [:instructions "answer"]) (rest created)))
+        (is (every? #(= :rejected (:outcome %)) settled)
+            "an empty proposal is evaluated and rejected, as the library did")
+        (is (= texts (mapv #(get-in % [:instructions "answer"]) (rest created)))
             "a child carries exactly the text the model proposed, trimmed as the library trims its extraction")))))
+
+(deftest an-empty-proposal-is-evaluated-as-the-library-evaluated-it
+  (let [golden (-> (golden-run "a_defaults_seed0") (get "iterations") second)
+        library-calls (- (get golden "total_metric_calls_after") (get golden "total_metric_calls_before"))
+        provider (register-scripted!
+                   (keyword (str "gepa-empty-" (random-uuid)))
+                   (fn [request]
+                     (let [text (request-text request)]
+                       (if (proposal-request? text)
+                         {:reasoning "reasoned" :new-instruction "   \n  "}
+                         (answer-reply text)))))]
+    (is (= "reflective_rejected" (get golden "outcome")))
+    (is (= {"writer" ""} (get golden "proposed_instruction")))
+    (is (= 3 (count (get golden "minibatch_ids"))))
+    (h/with-async-test-context [ctx {:context {:llm-provider provider}}]
+      (let [sheet-id (sheet/build-workflow! ctx (target-workflow (str "gepa-empty-target-" (random-uuid))))
+            result (optimize! ctx sheet-id {:trainset (mapv row [1 2 3]) :valset (mapv row [4 5])
+                                            :config {:max-metric-calls 3 :reflection-minibatch-size 3}})
+            optimization-id (:optimization-id result)
+            created (gepa-events ctx optimization-id :gepa/candidate-created)
+            settled (gepa-events ctx optimization-id :gepa/round-settled)
+            spent (get-in (:query/result (gepa/get-progress ctx optimization-id)) [:metric-calls :used])]
+        (is (= :completed (:status result)) (pr-str (dissoc result :best-candidate)))
+        (is (= [:rejected] (mapv :outcome settled)))
+        (is (= {"answer" ""} (:instructions (second created))))
+        (is (= library-calls (- spent 2)) "the round spent the metric calls the library spent")))))
 
 (def ^:private http-provider :gepa-proposal-http)
 

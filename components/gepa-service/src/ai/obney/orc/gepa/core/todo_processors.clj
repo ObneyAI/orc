@@ -1469,9 +1469,8 @@
 
 (defn tree-mark-proposed
   "Code step: the round has a proposal. Record the reflection model call's
-   tokens, once, against the reflection token budget. A proposal with no
-   instruction fails the step, so the round settles as skipped: a run cannot
-   evaluate a node whose instruction is empty."
+   tokens, once, against the reflection token budget. An empty proposal is a
+   proposal: its child is evaluated, as the library evaluates it."
   [{:keys [inputs tick-id] :as ctx}]
   (let [optimization-id (:gepa-optimization-id inputs)
         state (tree-state-of ctx)
@@ -1491,8 +1490,6 @@
          :response response
          :prompt-sha256 (logic/sha256-string "")
          :response-sha256 (logic/sha256-string response)}))
-    (when (empty? (logic/proposed-instruction response))
-      (throw (ex-info "The proposal holds no instruction" {})))
     {:gepa-proposed? true}))
 
 (defn tree-child
