@@ -12,6 +12,7 @@
    tenant-poller path is exercised by the two-JVM harness."
   (:require [ai.obney.grain.event-store-v3.interface :as es]
             [ai.obney.grain.periodic-task.interface :as periodic]
+            [ai.obney.orc.gepa.core.commands :as commands]
             [ai.obney.orc.gepa.core.logic :as logic]
             [ai.obney.orc.gepa.core.read-models :as rm]
             [ai.obney.orc.gepa.core.todo-processors :as todo]
@@ -168,6 +169,13 @@
 (defn tick-starts [ctx]
   (count (filter #(= :sheet/tree-tick-started (:event/type %)) (h/read-all-events ctx))))
 
+(defn root-starts
+  "How many times the engine recorded the root execution's ticks starting."
+  [ctx optimization-id]
+  (count (filter #(and (= :sheet/tree-tick-started (:event/type %))
+                       (= (logic/root-tick-id optimization-id) (:tick-id %)))
+                 (h/read-all-events ctx))))
+
 (defn reference-run
   "The same run, uninterrupted."
   [extra]
@@ -182,7 +190,8 @@
          :target-calls @(:target-calls world)
          :proposals @(:proposals world)
          :metric-calls (reduce + (vals @(:metric-calls world)))
-         :tick-starts (tick-starts ctx)})
+         :tick-starts (tick-starts ctx)
+         :root-starts (root-starts ctx (:optimization-id result))})
       (finally (h/stop-async-context ctx)))))
 
 (defn start-recovery-scan!
@@ -448,3 +457,36 @@
         "nothing was scored with a substitute metric")
     (is (= 4 (:metric-calls result))
         "the original metric ran for the seed only")))
+
+(deftest resume-dispatches-a-root-that-was-never-started-and-the-run-completes-exactly
+  (let [reference (reference-run {})
+        world (new-world)
+        ctx (start-context world)]
+    (try
+      (let [sheet-id (sheet/build-workflow! ctx (target-workflow (str "recovery-undispatched-" (random-uuid))))
+            started (with-redefs [commands/dispatch-root! (fn [& _] nil)]
+                      (gepa/optimize! ctx (optimize-options world sheet-id {})))
+            optimization-id (:optimization-id started)
+            root-starts #(root-starts ctx optimization-id)]
+        (is (= :running (:status started)))
+        (is (zero? (root-starts)) "the crash left optimization-started without a root run")
+        (let [stop-scan (start-recovery-scan! ctx)]
+          (try
+            (Thread/sleep 3000)
+            (finally (stop-scan))))
+        (is (zero? (root-starts))
+            "neither ORC's recovery scan nor GEPA's can see a run whose root never started")
+        (let [resumed (gepa/resume! ctx optimization-id)]
+          (is (= :resumed (:status resumed)))
+          (is (= :root-dispatch (:boundary resumed))))
+        (is (= :completed (await-status ctx optimization-id #{:completed :failed} 60000)))
+        (is (= (:root-starts reference) (root-starts)) "the root was dispatched once: its ticks match the uninterrupted run")
+        (is (= (:signature reference) (run-signature ctx optimization-id)))
+        (is (= (:target-calls reference) @(:target-calls world)))
+        (is (= (:proposals reference) @(:proposals world)))
+        (is (= (:metric-calls reference) (reduce + (vals @(:metric-calls world)))))
+        (let [before (run-signature ctx optimization-id)]
+          (is (= :already-terminal (:status (gepa/resume! ctx optimization-id))))
+          (is (= before (run-signature ctx optimization-id)))
+          (is (= (:root-starts reference) (root-starts)))))
+      (finally (h/stop-async-context ctx)))))
