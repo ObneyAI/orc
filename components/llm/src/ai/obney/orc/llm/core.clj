@@ -1472,12 +1472,14 @@
                        paired-function? (compile-function-output provider spec options))
         function-calling? (= :function mode)
         response (try
-                   (router/completion
+                   (binding [scripted/*compiled* compiled
+                             scripted/*output-mapping* (scripted/output-mapping spec)]
+                    (router/completion
                     provider
                     (cond strict? (json-schema-request request-spec (:values view) options compiled)
                           paired-function? (paired-function-request request-spec (:values view) options compiled)
                           function-calling? (function-request request-spec (:values view) options)
-                          :else (marker-request request-spec (:values view) options)))
+                          :else (marker-request request-spec (:values view) options))))
                    (catch Exception e
                      (throw (call-failure provider e mode))))
         evidence (provider-evidence provider response)

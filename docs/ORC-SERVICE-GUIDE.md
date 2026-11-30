@@ -898,7 +898,7 @@ The scripted provider answers every model call a tree makes, in the order the ca
 - A `repl-researcher` iteration. Its reply is `{:reasoning "..." :code "(final! {:answer \"42\"})"}`.
 - An attached built-in judge. The host node's reply comes first and the judge's reply follows. A score-only judge's reply is its band as a string, such as `{:band "2"}`, and the assessment records that band.
 
-A reply may hold optional fields, vectors, closed maps and dictionaries; a contract shape that strict mode cannot compile uses marker mode, as it does for OpenRouter.
+A reply is keyed by the blackboard keys the step writes, and a written map holds its own keys. The provider renders it with the same plan that decodes the reply, so every contract shape strict mode compiles round-trips, including optional fields, unions, dictionaries with typed-literal keys and maps whose keys need aliases. A contract shape that strict mode cannot compile uses marker mode, as it does for OpenRouter.
 
 ---
 

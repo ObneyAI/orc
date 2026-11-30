@@ -13,6 +13,7 @@
   (:require [clojure.data.json :as json]
             [clojure.string :as str]
             [litellm.errors :as litellm-errors]
+            [malli.core :as m]
             [litellm.providers.core :as providers]))
 
 (defn provider-kind
@@ -78,54 +79,125 @@
 (defn- wire-name [x]
   (if (keyword? x) (subs (str x) 1) x))
 
+(def ^:dynamic *compiled*
+  "The compiled strict contract of the request being answered. The request path
+   binds it around the provider call for strict and paired requests, so the
+   provider renders the reply with the inverse of the plan that decodes it."
+  nil)
+
+(def ^:dynamic *output-mapping*
+  "The module's mapping from each flattened output field to the blackboard key
+   (and nested key) it came from. A scripted reply names the step's output
+   values by blackboard key; the provider flattens it to the fields the request
+   asks for."
+  nil)
+
+(defn output-mapping
+  "The flattened output fields of a module that came from a blackboard key,
+   keyed by field name, with the key and nested key each came from."
+  [spec]
+  (into {}
+        (comp (filter #(some? (:original-key %)))
+              (map (juxt :name #(select-keys % [:original-key :nested-key :original-nested-key]))))
+        (:outputs spec)))
+
 (defn- lookup [m k]
   (let [n (wire-name k)]
-    (cond (contains? m n) [true (get m n)]
+    (cond (contains? m k) [true (get m k)]
+          (contains? m n) [true (get m n)]
           (contains? m (keyword n)) [true (get m (keyword n))]
           :else [false nil])))
 
-(defn- null-branch? [branch] (= "null" (:type branch)))
+(defn- same-literal? [a b]
+  (if (and (number? a) (number? b))
+    (zero? (.compareTo (bigdec a) (bigdec b)))
+    (= a b)))
 
-(defn- presence-schema? [schema]
-  (and (= "object" (:type schema)) (contains? (:properties schema) "presence")))
+(defn- literal-type [value]
+  (cond (keyword? value) "keyword" (string? value) "string" (nil? value) "null"
+        (boolean? value) "boolean" (number? value) "number"))
 
-(defn- entries-schema? [schema]
-  (let [item (:items schema)]
-    (and (= "array" (:type schema))
-         (= #{"key" "value"} (set (keys (:properties item)))))))
+(defn- flatten-reply
+  "The reply keyed by the flattened output fields of the request. A field is
+   read from its blackboard key (and nested key) when the reply carries them,
+   otherwise from the field's own name."
+  [mapping reply]
+  (if (empty? mapping)
+    reply
+    (let [nested-parents (into #{} (comp (filter (comp some? :nested-key val))
+                                         (map (comp :original-key val)))
+                               mapping)
+          flat (into {}
+                     (for [[field {:keys [original-key nested-key original-nested-key]}] mapping
+                           :let [[found? value]
+                                 (if (some? nested-key)
+                                   (let [[parent? parent] (lookup reply original-key)]
+                                     (if (and parent? (map? parent))
+                                       (lookup parent (if (some? original-nested-key)
+                                                        original-nested-key
+                                                        nested-key))
+                                       [false nil]))
+                                   (lookup reply original-key))
+                                 [found? value] (if found? [found? value] (lookup reply field))]
+                           :when found?]
+                       [field value]))]
+      (merge (apply dissoc reply nested-parents) flat))))
+
+(defn- encode-node
+  "The wire form of `value` under one node of a compiled contract: the inverse
+   of the decoder applied to the provider's reply."
+  [node value]
+  (letfn [(walk [node v]
+            (case (:kind node)
+              :typed-dictionary-key
+              (or (some #(when (and (= (literal-type v) (get (:wire %) "type"))
+                                    (same-literal? (wire-name (:value %)) (wire-name v)))
+                           (:wire %))
+                        (:entries node))
+                  (throw (ex-info "The scripted reply has a dictionary key outside the contract"
+                                  {:key v})))
+              (:or :multi)
+              (let [branch (or (some #(when (m/validate (:original %) v) %) (:branches node))
+                               (first (:branches node)))]
+                (walk branch v))
+              :map
+              (into {}
+                    (for [{:keys [key wire-name optional node presence-encoding]} (:entries node)
+                          :let [[present? entry] (lookup (if (map? v) v {}) key)]]
+                      [wire-name (field node present? entry optional presence-encoding)]))
+              :map-of
+              (mapv (fn [[k val]]
+                      {"key" (walk (:key-node node) k)
+                       "value" (walk (:value-node node) val)})
+                    v)
+              :vector (mapv #(walk (:child node) %) v)
+              :maybe (when (some? v) (walk (:child node) v))
+              (:enum :=) (if (keyword? v) (wire-name v) v)
+              v))
+          (field [node present? v optional presence?]
+            (cond
+              presence? (if present?
+                          {"presence" "present" "value" (walk node v)}
+                          {"presence" "absent"})
+              (and optional (not present?)) nil
+              :else (walk node v)))]
+    (walk node value)))
 
 (defn- encode
-  "The reply value in the wire form a compiled strict schema describes."
-  [schema value]
-  (letfn [(property [property-schema [present? v]]
-            (if (presence-schema? property-schema)
-              (if present?
-                {"presence" "present" "value" (walk (get (:properties property-schema) "value") v)}
-                {"presence" "absent"})
-              (walk property-schema v)))
-          (walk [schema v]
-            (cond
-              (:anyOf schema)
-              (when (some? v)
-                (walk (first (remove null-branch? (:anyOf schema))) v))
-
-              (= "object" (:type schema))
-              (into {}
-                    (for [[name property-schema] (:properties schema)]
-                      [name (property property-schema (lookup (or v {}) name))]))
-
-              (and (entries-schema? schema) (map? v))
-              (mapv (fn [[k val]]
-                      {"key" (walk (get-in schema [:items :properties "key"]) k)
-                       "value" (walk (get-in schema [:items :properties "value"]) val)})
-                    v)
-
-              (= "array" (:type schema))
-              (mapv #(walk (:items schema) %) v)
-
-              (keyword? v) (wire-name v)
-              :else v))]
-    (walk schema value)))
+  "The wire object of a compiled contract for a reply map of output field to value."
+  [compiled reply]
+  (into {}
+        (for [{:keys [name wire-name node optional presence-encoding]} (:fields compiled)
+              :let [[present? value] (lookup reply name)]]
+          [wire-name (letfn [(encode-field []
+                               (cond
+                                 presence-encoding
+                                 (if present?
+                                   {"presence" "present" "value" (encode-node node value)}
+                                   {"presence" "absent"})
+                                 (and optional (not present?)) nil
+                                 :else (encode-node node value)))]
+                       (encode-field))])))
 
 (defn- strict-schema [request]
   (get-in request [:response-format :json_schema :schema]))
@@ -142,13 +214,17 @@
                  :function {:name "submit_response"
                             :arguments (json/write-str arguments)}}]})
 
+(defn- compiled-contract []
+  (or *compiled*
+      (throw (ex-info "A strict scripted reply needs the compiled contract of its request" {}))))
+
 (defn- message [request reply]
   (cond
     (strict-schema request)
-    {:role "assistant" :content (json/write-str (encode (strict-schema request) reply))}
+    {:role "assistant" :content (json/write-str (encode (compiled-contract) reply))}
 
     (paired-tool request)
-    (tool-message (encode (get-in (paired-tool request) [:function :parameters]) reply))
+    (tool-message (encode (compiled-contract) reply))
 
     (seq (:tools request)) (tool-message reply)
     :else {:role "assistant" :content (marker-content reply)}))
@@ -156,7 +232,8 @@
 (defmethod providers/transform-request :scripted [_ request _] request)
 
 (defmethod providers/make-request :scripted [_ request _ _ config]
-  (let [reply (take-reply! (:script config) request)]
+  (let [reply (some->> (take-reply! (:script config) request)
+                       (flatten-reply *output-mapping*))]
     (when (nil? reply)
       (throw (litellm-errors/provider-error "scripted" "The scripted provider has no reply left")))
     (future
