@@ -2,11 +2,13 @@
 -- gepa.allium
 --
 -- Scope: offline evolution of static ORC LLM-node instructions through
--- reflective mutation, Pareto selection, subsample gating, and crossover.
+-- reflective mutation, Pareto selection, subsample gating, and merge, with the
+-- behaviour of the gepa reference library (gepa-ai/gepa v0.1.4, commit
+-- 8b0ce6cd99a234f6b74daf37558a2ac0ce18f975), run as ORC workflows.
 -- Includes: event-sourced runs, persisted train/validation data, metric budget,
 -- score-plus-feedback evaluation, candidate ancestry, round-robin component
--- selection, per-example Pareto diversity, cross-run inheritance, and terminal
--- completion/failure.
+-- selection, per-example Pareto diversity, seeded choices, exact continuation
+-- across runs, and terminal completion/failure.
 -- Excludes: Grain processor mechanics, Clojure/Python representation details,
 -- model-provider transport mechanics, ORC execution internals, and
 -- ontology/RLM tree design. Durable model-call identity and usage are included.
@@ -47,9 +49,12 @@ value OptimizationConfiguration {
     reflection_options: Any?
     metric_max_attempts: Integer?
     metric_timeout_ms: Integer?
+    seed: Integer
     use_merge: Boolean
+    maximum_merge_invocations: Integer
     validation_overlap_floor: Integer
     skip_perfect_score: Boolean
+    perfect_score: Decimal
     inherit_from_previous: Boolean
     reflection_prompt_template: Any?
     maximum_reflection_tokens: Integer?
@@ -75,8 +80,8 @@ value CandidateEvaluation {
 }
 
 value InstructionProposal {
+    reasoning: String
     instruction: String
-    raw_response: String
 }
 
 ------------------------------------------------------------
@@ -99,9 +104,15 @@ contract CandidateMetric {
         -- When a metric supplies feedback, the exact diagnosis remains attached
         -- to that example through reflection and candidate evaluation.
 
+    @invariant BuiltInJudgesRunAsJudgeWorkflows
+        -- The built-in judge metric runs the built-in judge workflows it is
+        -- configured with (grounding, instruction following, reasoning,
+        -- completeness), weights their scores into one score and joins their
+        -- feedback from weakest score to strongest. A custom metric is any
+        -- function that returns a score and optional feedback.
+
     @guidance
-        -- Structural metrics may omit feedback; judge metrics should aggregate
-        -- dimension feedback from weakest score to strongest.
+        -- Structural metrics may omit feedback.
 }
 
 contract ReflectiveInstructionProposer {
@@ -124,17 +135,18 @@ contract ReflectiveInstructionProposer {
         -- feeds reflection. An example whose evaluation failed or is unknown
         -- is never a reflective example.
 
-    @invariant FailureFocusedReflection
-        -- Reflective examples preferentially expose the minibatch examples where
-        -- the parent scores below perfect, including inputs, outputs, and feedback.
+    @invariant ReflectiveExamplesFollowTheReference
+        -- Reflective examples follow the minibatch in order, as the reference
+        -- builds them. Each carries the example's inputs only, never its
+        -- expected answer, with the generated outputs and the feedback.
 
     @invariant OneComponentMutation
         -- A mutation changes the selected named instruction component while
         -- retaining all other candidate instructions.
 
     @invariant RoundRobinComponents
-        -- Each candidate rotates through its named instruction components in a
-        -- stable order. The rotation advances once for every round on that
+        -- Each candidate rotates through its named instruction components in
+        -- the order the workflow declares its model nodes. The rotation advances once for every round on that
         -- candidate that reaches reflection; a round skipped because the parent
         -- is perfect on its minibatch does not advance it, and a repeated
         -- request for the same round chooses the same component. A new
@@ -147,6 +159,24 @@ contract ReflectiveInstructionProposer {
         -- either is refused when the optimization starts, before any evaluation.
         -- The template survives restart and is used for every proposal for its
         -- component; a component without one uses the default template.
+
+    @invariant ProposalIsAModelStep
+        -- Each proposal is a model step in a workflow. Its instruction is the
+        -- reflection template's task text; its inputs are the current
+        -- instruction and the reflective examples rendered as the reference
+        -- renders them, each described by the template's own wording. It
+        -- writes its reasoning first and then the new instruction, and it is
+        -- traced like any model step.
+
+    @invariant FailedProposalSkipsTheRound
+        -- A proposal step that still fails after its retries and configured
+        -- backup models settles its round as skipped, with no candidate, and
+        -- the run continues, as the reference skips a failed reflection. The
+        -- failure's reason stays in the step's trace.
+
+    @invariant NoReflectiveExamplesSkipsTheRound
+        -- A round with no reflective examples for its component is skipped.
+        -- No instruction is invented for it.
 
     @invariant ReflectionBudgetCheckedBeforeEachProposal
         -- When a reflection token budget is set, no proposer call starts once
@@ -169,7 +199,21 @@ contract ParetoPopulationSelection {
 
     @invariant PerExampleDiversity
         -- The frontier retains every candidate tied for the best score on each
-        -- validation example, then removes programs dominated across examples.
+        -- validation example. A parent is drawn after removing programs
+        -- dominated across examples, weighted by the number of examples on
+        -- which it is among the best, as the reference draws it.
+
+    @invariant SeededChoicesMatchTheReference
+        -- With the same seed, data, workflow outputs and grades, a run makes
+        -- the same parent, component, minibatch and merge choices, in the same
+        -- order, as the reference library, and selects the same best
+        -- candidate, ties included. The seed defaults to 0.
+
+    @invariant OneMutationRoundAtATime
+        -- A run has at most one undecided round. A round is decided when its
+        -- proposal is rejected or skipped, its parent is skipped as perfect,
+        -- or its accepted candidate has a full validation evaluation. Work
+        -- within a round, such as evaluating its examples, may run in parallel.
 
     @invariant StrictMutationAcceptance
         -- A proposed mutation proceeds beyond its subsample only when its score
@@ -179,11 +223,18 @@ contract ParetoPopulationSelection {
 
     @invariant CommonAncestorCrossover
         -- Merge candidates share an ancestor and contribute different improved
-        -- components; an already-attempted pair is not retried.
+        -- components; an already-attempted pair is not retried. Merge is off
+        -- unless the run enables it, and follows the reference's schedule: it
+        -- is attempted at the start of the round after a round that produced
+        -- an accepted candidate, while accepted merges stay below the
+        -- configured limit, and a merge round takes the place of that round's
+        -- reflective mutation.
 
     @invariant MergeAcceptance
-        -- A merged candidate is accepted only when its validation performance is
-        -- at least as strong as the better parent under the merge criterion.
+        -- A merged candidate is accepted only when its score on its validation
+        -- subsample is at least the better parent's on the same examples, as
+        -- the reference accepts it. An accepted merge then has a full
+        -- validation evaluation.
 }
 
 contract DurableOptimizationLifecycle {
@@ -202,9 +253,9 @@ contract DurableOptimizationLifecycle {
         -- remaining metric budget, and is safe to request repeatedly.
 
     @invariant ExclusiveEvaluationOwnership
-        -- Concurrent deliveries of one evaluation share its task identities.
-        -- Only the current owner may execute or complete unfinished work;
-        -- losing ownership cannot authorize another tree or metric invocation.
+        -- Repeated or concurrent requests for one evaluation, and its recovery,
+        -- run its workflow and its grading at most once each. A process that
+        -- lost the work cannot start another workflow or grading call for it.
 
     @invariant RecoverOriginalExecution
         -- Task identity and its associated workflow execution are durable before
@@ -212,9 +263,9 @@ contract DurableOptimizationLifecycle {
         -- unfinished execution rather than starting a replacement tree.
 
     @invariant AutomaticTaskRecovery
-        -- Abandoned tasks are rediscovered periodically, including tasks whose
-        -- workflow completed before their metric or aggregate was recorded.
-        -- Healthy owners renew ownership; obsolete owners cannot finalize work.
+        -- An interrupted optimization is rediscovered and resumed
+        -- automatically, including one whose evaluation workflow completed
+        -- before its grade or aggregate was recorded.
 
     @invariant PreserveMetricIdentity
         -- Recovery uses the original metric identity, configuration and feedback
@@ -229,12 +280,29 @@ contract DurableOptimizationLifecycle {
         -- consumers may configure both. Built-in read-only judges are retry-safe.
 
     @invariant AttemptAccountingSurvivesRecovery
-        -- Capacity is reserved atomically before work. Each initial evaluation
-        -- and additional metric attempt is charged once before dispatch, including
-        -- attempts with unknown outcomes. Reuse and aggregate publication do not
-        -- charge again. Every public budget view agrees with durable accounting.
-        -- Accounting never creates an optimization view when no optimization exists
-        -- in the caller's tenant; absent views remain absent.
+        -- The metric-call count is the number of example evaluations graded,
+        -- counted as the reference counts them. Retrying one evaluation, reuse
+        -- after recovery and aggregate publication do not add to it. Every
+        -- public budget view agrees with the durable count. Accounting never
+        -- creates an optimization view when no optimization exists in the
+        -- caller's tenant; absent views remain absent.
+
+    @invariant BudgetIsAStoppingRule
+        -- The metric budget is checked before each round starts, as the
+        -- reference checks it. A round that starts finishes, so the count can
+        -- pass the budget by at most one round's evaluations.
+
+    @invariant EveryModelCallIsAWorkflowStep
+        -- Candidate evaluations, grading and proposals run as ORC workflow
+        -- steps and are traced like any other step. GEPA makes no model call
+        -- outside a workflow.
+
+    @invariant EvaluationEvidenceIsReferenced
+        -- An optimization's records hold its own facts: candidates, parents,
+        -- per-example scores, round outcomes and the frontier, with references
+        -- to the workflow runs that produced them. Generated outputs and
+        -- feedback stay in the runs' recorded values and are read through
+        -- those references.
 
     @invariant CompleteComparisonsOnly
         -- An evaluation aggregate contains all required task outcomes. Pending,
@@ -243,12 +311,26 @@ contract DurableOptimizationLifecycle {
         -- Once admitted work is finished, exhausted capacity selects an existing
         -- fully evaluated winner or records failure if no such candidate exists.
 
-    @invariant LegacyAccountingProvenance
-        -- Completed historical aggregates retain their recorded expenditure.
-        -- Unfinished historical tasks may be explicitly adopted with their source
-        -- evidence, without charging already-covered work again. Unattributable
-        -- history is reported rather than guessed; mixed runtime writers are not
-        -- permitted while an optimization crosses the accounting boundary.
+    @invariant ExactContinuation
+        -- A run on a workflow continues the latest completed run of that
+        -- workflow, unless it names another run to continue or turns
+        -- continuation off, however the caller passes the option. It carries
+        -- over that run's frontier, every candidate with its ancestry, the
+        -- minibatch schedule position, each candidate's rotation, the merge
+        -- counters and the position in the seeded random stream, so it makes
+        -- exactly the choices the earlier run would have made had it kept
+        -- going. A run that continues nothing starts from the seed.
+
+    @invariant InheritedScoresOnlyForTheSameEvidence
+        -- A carried-over candidate reuses a recorded per-example score only
+        -- for an example identical in content to the one scored, on the same
+        -- workflow content and the same metric. Every other example is
+        -- evaluated in this run and charged to its budget, and only those: a
+        -- validation set that gained or changed examples reuses the scores of
+        -- its unchanged examples and is charged one metric call per new or
+        -- changed example for each carried-over candidate. A reused score is
+        -- never moved to a different example by position, and an edited
+        -- workflow or metric reuses no scores from before the edit.
 
     @invariant TerminalWinnerStable
         -- Completion waits for fully evaluated comparisons whose aggregates
@@ -291,7 +373,7 @@ entity OptimizationRun {
     started_at: Timestamp
     completed_at: Timestamp?
     failure_reason: String?
-    inherited_from: OptimizationRun?
+    continues: OptimizationRun?
 
     transitions status {
         running -> completed
@@ -359,7 +441,7 @@ entity MergeAttempt {
 ------------------------------------------------------------
 
 rule StartOptimization {
-    when: StartOptimization(consumer, workflow, trainset, validation_set, configuration, inherited_from)
+    when: StartOptimization(consumer, workflow, trainset, validation_set, configuration, continues)
     requires: validation_set.count > 0
     requires: configuration.maximum_metric_calls > 0
 
@@ -374,7 +456,7 @@ rule StartOptimization {
         started_at: now,
         completed_at: null,
         failure_reason: null,
-        inherited_from: inherited_from
+        continues: continues
     )
 }
 
@@ -419,15 +501,11 @@ rule EvaluateCandidateFully {
     when: FullCandidateEvaluationCompleted(candidate, evaluation)
     requires: candidate.status = created
     requires: candidate.optimization.status = running
-    requires: accounted_metric_expenditure(candidate.optimization, evaluation)
-        <= candidate.optimization.configuration.maximum_metric_calls
 
     ensures: candidate.status = evaluated
     ensures: candidate.evaluation = evaluation
-    -- Managed attempts were charged before dispatch; historical aggregate-only
-    -- runs retain their recorded expenditure. Publication never charges twice.
     ensures: candidate.optimization.metric_calls_used =
-        accounted_metric_expenditure(candidate.optimization, evaluation)
+        candidate.optimization.metric_calls_used + evaluation.metric_calls
     ensures: UpdateParetoFrontier(candidate: candidate)
 }
 
@@ -457,10 +535,8 @@ rule EvaluateSubsampleWinnerFully {
 
     ensures: candidate.status = evaluated
     ensures: candidate.evaluation = evaluation
-    -- Managed attempts were charged before dispatch; historical aggregate-only
-    -- runs retain their recorded expenditure. Publication never charges twice.
     ensures: candidate.optimization.metric_calls_used =
-        accounted_metric_expenditure(candidate.optimization, evaluation)
+        candidate.optimization.metric_calls_used + evaluation.metric_calls
     ensures: UpdateParetoFrontier(candidate: candidate)
 }
 
@@ -484,7 +560,7 @@ rule ProposeReflectiveMutation {
 rule ReflectOnTheParentsMinibatch {
     when: ParentMinibatchEvaluated(optimization, parent, component, minibatch, parent_evaluation)
     requires: optimization.status = running
-    requires: not (optimization.configuration.skip_perfect_score and all_perfect(parent_evaluation))
+    requires: not (optimization.configuration.skip_perfect_score and all_perfect(parent_evaluation, optimization.configuration.perfect_score))
 
     ensures: ReflectiveMutationRequested(
         optimization: optimization,
@@ -503,12 +579,19 @@ rule SkipAParentPerfectOnItsMinibatch {
     when: ParentMinibatchEvaluated(optimization, parent, component, minibatch, parent_evaluation)
     requires: optimization.status = running
     requires: optimization.configuration.skip_perfect_score
-    requires: all_perfect(parent_evaluation)
+    requires: all_perfect(parent_evaluation, optimization.configuration.perfect_score)
 
     ensures: MutationRoundSkipped(optimization: optimization, parent: parent, minibatch: minibatch)
     @guidance
         -- No proposer call is made for the round; the skipped comparison is
         -- still recorded so completion is not blocked.
+}
+
+rule SkipAFailedProposal {
+    when: ReflectiveProposalFailed(optimization, parent, component, minibatch)
+    requires: optimization.status = running
+
+    ensures: MutationRoundSkipped(optimization: optimization, parent: parent, minibatch: minibatch)
 }
 
 rule RecordReflectiveMutation {
@@ -633,11 +716,6 @@ rule ApplyOptimizationWinner {
 -- Invariants
 ------------------------------------------------------------
 
-invariant MetricBudgetNotExceeded {
-    for optimization in OptimizationRuns:
-        optimization.metric_calls_used <= optimization.configuration.maximum_metric_calls
-}
-
 invariant CandidateScoresAreBounded {
     for candidate in InstructionCandidates:
         candidate.status = evaluated implies
@@ -665,7 +743,7 @@ surface PromptOptimization {
     facing consumer: OptimizationConsumer
 
     provides:
-        StartOptimization(consumer, workflow, trainset, validation_set, configuration, inherited_from)
+        StartOptimization(consumer, workflow, trainset, validation_set, configuration, continues)
         ResumeOptimization(consumer, optimization)
         ApplyOptimizationWinner(consumer, optimization, source_version)
 
@@ -687,6 +765,9 @@ surface PromptOptimization {
         -- workflow structure, blackboard contracts, or RLM tree design.
 
     @guarantee CrossRunMining
-        -- Completed Pareto candidates and their evaluation evidence remain
-        -- queryable as seed material for later runs on the same workflow.
+        -- Completed runs, their candidates and their evaluation evidence remain
+        -- queryable, and a later run on the same workflow continues from them
+        -- as ExactContinuation states.
 }
+
+open question "Completed and unfinished optimizations recorded before GEPA ran as workflows have a different event history. Should a new run continue from them, should they stay queryable only, or neither?"
