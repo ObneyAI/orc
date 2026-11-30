@@ -129,8 +129,8 @@
    deltas share one retry path."
   [context class-id build-deltas]
   (loop [attempt 0]
-    (let [claims (read-models/learning-claims context :tree-class class-id)
-          version (read-models/get-claim-set-version context :tree-class class-id)
+    (let [version (read-models/get-claim-set-version context :tree-class class-id)
+          claims (read-models/learning-claims context :tree-class class-id)
           deltas (build-deltas claims)]
       (when (seq deltas)
         (let [result (commands/run-command! context
@@ -875,18 +875,20 @@
     :else body))
 
 (defn- record-claim-deltas!
-  "Dispatch one batch of deltas against the target's CURRENT claim-set version.
+  "Dispatch one batch of deltas carrying `claim-set-version`, the version the
+   caller read before it read the claims the deltas are over.
 
-   The version is re-read immediately before the dispatch because a backfill
-   may have just advanced it, and because `record-claim-deltas` refuses a stale
-   batch rather than racing it.
+   The function does not read the version itself: a decision that lands while
+   the caller reasons must leave the carried version stale, so that
+   `record-claim-deltas` refuses the batch rather than accepting deltas over a
+   claim set the caller never saw.
 
    CC-31: `model-provenance` is the completion that PROPOSED the deltas
    (trace-id / model / usage), threaded exactly as the retained description
    path threads it. Nil for writers with no model — the legacy-body backfill
    converts authored prose, no LLM proposed it — and the command omits the
    field rather than sending nil."
-  [context target-type target-id deltas evidence-event-count model-provenance]
+  [context target-type target-id claim-set-version deltas evidence-event-count model-provenance]
   (cp/process-command
     (assoc context :command
            (cond-> {:command/name :living-description/record-claim-deltas
@@ -896,8 +898,7 @@
                     :target-identifier target-id
                     :deltas deltas
                     :evidence-event-count evidence-event-count
-                    :claim-set-version (read-models/get-claim-set-version
-                                         context target-type target-id)}
+                    :claim-set-version claim-set-version}
              (some? model-provenance)
              (assoc :model-provenance model-provenance)
              (some? (:consolidation-request-id context))
@@ -935,7 +936,8 @@
    just-in-time case at the consolidation boundary, and CC-12 should either
    reuse `legacy-body->claim-deltas` or supersede this."
   [context target-type target-id]
-  (let [body (read-models/learning-current-description context target-type target-id)
+  (let [version (read-models/get-claim-set-version context target-type target-id)
+        body (read-models/learning-current-description context target-type target-id)
         claims (read-models/learning-claims context target-type target-id)]
     (when (and body (empty? claims))
       (let [deltas (logic/legacy-body->claim-deltas body)]
@@ -945,7 +947,7 @@
                  :target-id target-id
                  :claim-count (count deltas))
           (record-claim-deltas! (dissoc context :consolidation-request-id)
-                                target-type target-id deltas 0 nil))))))
+                                target-type target-id version deltas 0 nil))))))
 
 (defn- consolidate-claims-once!
   "One attempt of CC-5's claim consolidation: read the target's claims and
@@ -956,7 +958,8 @@
    more; every other outcome is returned as the write recorded it."
   [context target-type target-id]
   (maybe-backfill-legacy-body! context target-type target-id)
-  (let [claims (read-models/learning-claims context target-type target-id)
+  (let [claim-set-version (read-models/get-claim-set-version context target-type target-id)
+        claims (read-models/learning-claims context target-type target-id)
         recent-events (gather-recent-events context target-type target-id)
         aggregate-metrics (gather-aggregate-metrics context target-type target-id)
         recent-vs-historical-delta (logic/compute-delta aggregate-metrics recent-events)
@@ -1021,7 +1024,7 @@
         (cond
           (seq deltas)
           (let [written (record-claim-deltas! context target-type target-id
-                                              deltas (count recent-events)
+                                              claim-set-version deltas (count recent-events)
                                               model-provenance)]
             (if (and (logic/claim-delta-write-lost-the-race? written)
                      (instance? clojure.lang.IObj written))

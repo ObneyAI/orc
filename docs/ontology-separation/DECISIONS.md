@@ -786,3 +786,13 @@ Two adversarial reviews of the consolidated plan, checked against the code, refi
 - **Split:**
   - **14a:** lossless export and round trip of what the library holds today
   - **14b:** language-tagged labels, annotations, header fields, Turtle prefixes
+
+## Consolidation intent (stated by the user; being designed in another lane)
+- **The user's intent:**
+  - A REPL researcher consolidates only when the learning setting is on.
+  - An ordinary ORC node consolidates only when it has judges AND the learning setting is on. The aim is to report how the node performs in general without reading every score and piece of feedback.
+- **The other lane** (GEPA work, off main) found that today the trigger counts every completed node of any kind and checks neither the setting, judges, the node kind, nor whether the run is GEPA's or a judge's. It recommends that GEPA and judge runs never count. That lane designs and lands the fix first.
+- **Carrying it to this branch:**
+  - Here the setting is the evaluation service's learning-judge switch (`:evaluation/learning-judges-enabled`, with the legacy name replayed). ontology-service does not link evaluation in its `:deps`, so the trigger reads the switch through ORC's integrations capability (`:evaluation`). When evaluation is not loaded, the setting reads as off.
+  - The spec's parked open question on `RequestThresholdConsolidation` (`policy.enabled`) and `ReadWriteOptInSeparation` is resolved by this intent. It is tended here when the fix is carried over, not before, so the spec follows the lane's final design.
+  - Slice 43a (the claim-set version read) changes how a consolidation's write is guarded, not when consolidation runs, so it does not conflict.

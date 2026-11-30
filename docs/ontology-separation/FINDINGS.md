@@ -1230,3 +1230,59 @@ Merged after slice 28's round 2: the lib suite passes (356 tests) and the ledger
 - **The survivor was "failed run treated as success".** A failed run's outputs are usually empty, so the judgment check backstopped it. `a-tree-that-fails-after-judging-fails-the-rerank` covers a tree that writes valid judgments and then fails, where only the status check stands.
 - **Spec:** a new guarantee, `AnyTreeCanRerank`, in ORC's spec.
 - **Skill:** `orc-ontology-graph` gains a tree-rerankers reference.
+
+## Slice 43: whole-spec weed of ORC (check mode), first pass
+A read-only review compared every recently changed construct of `specs/ontology.allium`, the learning-judge switch in `specs/evaluation.allium` and the classification commit in `specs/orc-service.allium` with the code. I re-checked each divergence in the code before acting.
+- **Code bug: StaleDecisionsAreRefused failed for consolidation.**
+  - **The cause:** `consolidate-claims-once!` read the claims before its model reflection, but `record-claim-deltas!` read the claim-set version at dispatch. A claim decision landing during the reflection was folded into the version, so stale deltas were accepted and the consolidation never ran once more. The late read predates the arc.
+  - **The red test:** `a-claim-decision-during-the-reflection-makes-the-consolidation-reflect-once-more`, where the reflection stub commits a decision while it thinks.
+  - **The fix:** slice 43a.
+- **Spec bug: DecisionAndKnowledgeCommitTogether over-claimed.** It said a minted family and its birth claims are always one decision. ORC's own spec keeps a researcher that opts out of checkpointing on separate, ordered dispatches (ExplicitOptOutPreservesCompatibility, ClassificationEffectsCommitAsOneBoundedSet). Behaviour preserved; the spec scopes the single decision to checkpointed campaigns.
+- **Spec bug: DomainFamilyMergeIsJudged's candidate count.** The judge sees at most `merge_candidate_count` families from the nearest entries of a bounded neighbourhood (four times the count), as before the arc. Behaviour preserved; the wording says so.
+- **Spec omission:** the researcher's classification thresholds (0.7 tree class, 0.6 behaviors, overridable per researcher) are now in the classifier config.
+- **Stale open question: ConsolidationPolicy.enabled.** Its explanation named the retired judge-runtime gate. It now says what is true: nothing reads the flag, retrieval is per researcher, and the evaluation switch gates only default judges' attachment. **Still open.** The user reports that another lane is aligning consolidation with its intent, which may settle this; this arc leaves the flag alone.
+- **Not a divergence:**
+  - The bundle winner under an exact tie on both fit and match depends on candidate identity; the spec does not cover full ties.
+  - The schemas `:ontology/mint-reindex-forced` and `:ontology/reindex-config-set` were kept on purpose in slice 31c, because stores hold such events.
+- **Not determined by this pass:** older claim-lifecycle, harvest and evidence rules. The final weed covers them.
+- **My mis-step:** I ran the red test while the library 14a agent's JVMs were running, against the one-JVM-at-a-time rule. I added an assertion that the concurrent decision landed, so a failed injection cannot fake the red. Re-run alone, the decision landed and the test was still red on the missing refusal and the missing second reflection.
+
+## Library slice 14a (lossless export and round trip)
+- **Result:** library merge `8e1a23c` (slice commit `c619336`): 479 tests, lint clean, ledger 225 mapped, spec 0 errors.
+- **The agent's first round was green, but my inspection found three defects against LosslessExport.** Each was confirmed red by a test I wrote, then fixed:
+  - **The import of an export was not atomic.** The schema was dispatched as separate commands before the data, so a refused contribution left classes and policies behind. A pinned `:expected-revision` was checked once up front and then dropped. The agent claimed atomicity needed a larger change; the library's own staging already batches schema and contributions. The fix: one `:ontology/import-export` command, giving one append, one guard and the caller's revision.
+  - **A concept with no entity type returned as "Concept".** The contribution default applied to exports too. The fix: an internal flag only the export path sets; foreign imports are unchanged.
+  - **Raw statements could be absorbed.** A statement the library did not understand, on a predicate under the base IRI or in the library namespace, came back as an attribute or a library field. The fix: the exporter writes such statements in a raw form on a content-derived IRI. Its rule is the reader's own definitions of what each kind of subject consumes, shared by reader and writer, so the next slice cannot make them drift.
+- **Spec tended:** LosslessExport now covers raw statements, and states that a statement is its parts, so an absent part and an empty part are the same statement. The library stores both shapes depending on the import path, and I kept that.
+- **Mutants:** 11 of 11 killed after one more test and a fuller fixture. Four survived at first because the fixture had no URI-stable class, no explicitly false rule and no value an export cannot write exactly.
+- **Process notes:** the agent did not work test by test in rounds 1 and 2. Three existing tests now compare exports without random identifiers, keeping the triple count.
+- **ORC:** E7 and the deterministic-ontology test pass against the merged library.
+
+## ORC slice 43a (a consolidation carries the claim-set version it reasoned over)
+- **The fix:**
+  - `record-claim-deltas!` takes the version from its caller and no longer reads it at dispatch.
+  - `consolidate-claims-once!` and the legacy-body backfill read the version before their claims.
+  - `record-claim-deltas-with-retry!` reads the version before the claims, too.
+- **Why the version is read first:** a decision landing between the two reads can only make the write stale. That errs toward a second reflection, never toward accepting deltas over a claim set the writer never saw.
+- **Mutant "version read at dispatch":** killed by `a-claim-decision-during-the-reflection-makes-the-consolidation-reflect-once-more`.
+- **Not testable by the test:** swapping the read order inside one attempt. The window is between two adjacent reads; the order is defensive.
+
+## Library slice 14b (labels and comments in other languages, annotations, header fields, prefixes, Turtle)
+- **Result:** library merge `83e8473` (slice commit `df95780`): 492 tests, lint clean, ledger 235 mapped, spec 0 errors.
+- **What it adds:**
+  - Concepts hold `:labels` and `:comments` (language tag to text), `:see-also` and `:is-defined-by`.
+  - Ontologies hold `:version`, `:license`, `:creator` and `:prefixes`.
+  - Compact names whose prefix is declared export in its namespace and read back compact. `dcterms` joins the standard prefixes.
+  - `export-turtle` renders the same statements as Turtle.
+  - Malformed tags and prefixes, and redeclared standard prefixes, are refused by name on every write path.
+- **Byte comparison:** the agent compared 14a's lossless fixture before and after. Its export is identical apart from the random identifiers, which differ per run.
+- **The agent added one rule, kept and tended into the spec:** an export that would write two names of one kind at one IRI (possible with overlapping namespaces) is refused, naming them. Before, the two would silently merge on import.
+- **Also tended:** changing the prefixes replaces the whole map.
+- **Mutants:** 12 of 12 killed (labels, comment tags, see-also order, prefix expansion, tag and prefix validation, license IRI, Turtle abbreviation and declarations, header prefixes, is-defined-by names, same-IRI refusal). Three are killed only by the agent's own edge tests, now mapped in the ledger.
+- **Projection generation:** not bumped. Only new events carry the new fields, so older cached projections stay correct.
+- **Process note:** the agent did not work test by test; the six tests went green together.
+- **Behaviour note:** statements a foreign import stored that the reader now consumes are written in the raw form, so they return as the same statements: annotations, tagged comments and header fields.
+
+## ORC slice 40b (E7's export half)
+- `the-landed-graph-returns-from-an-export-unchanged` checks that the builder's real landed graph (701 concepts, 992 relationships from three sources) exports with every value written exactly. Imported into a fresh ontology with the same header, it must reproduce every concept (identifier, entity type, attributes), every relationship (identifier and confidence class), the predicates and the classes, and a second export must be identical.
+- Result: green in the ORC gate (focus run 185 tests, 0 failures), against the library at `83e8473`.

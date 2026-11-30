@@ -9,8 +9,9 @@
    - concept and relationship identifiers are chosen by the caller from each URI and edge,
      so landing is deterministic;
    - each edge's confidence class is relationship metadata.
-   Re-landing keeps what is stored and reports what differed. Export fidelity is slice 14
-   and is not checked here."
+   Re-landing keeps what is stored and reports what differed. The landed graph exports
+   losslessly: importing the export into a fresh ontology with the same header reproduces it,
+   and a second export is identical."
   (:require [clojure.edn :as edn]
             [clojure.java.io :as io]
             [clojure.string :as str]
@@ -174,3 +175,25 @@
     (is (= :cognitect.anomalies/conflict
            (:cognitect.anomalies/category (lib-grain/prepare ctx [(import-operation graph (name-uuid "e7-contribution:again") :keep)])))
         "a retracted identifier is never reused, so re-landing the edge under it conflicts")))
+
+(deftest the-landed-graph-returns-from-an-export-unchanged
+  (let [graph @graph-b
+        a (context)
+        _ (land! a (first-pass graph) graph)
+        snapshot (lib/export-snapshot a ontology-id)
+        b (context)]
+    (is (string? (:ttl-output snapshot)) "every value the builder landed can be written exactly")
+    (lib/create-ontology! b {:ontology-id ontology-id :name "Graph B"})
+    (let [imported (lib/import-rdf! b ontology-id {:content (:ttl-output snapshot) :contribution-id (name-uuid "e7-reimport")
+                                                    :source {:source-id (name-uuid "e7-source:export") :content-hash "export"}})
+          concepts (fn [ctx] (into {} (map (juxt :uri #(dissoc % :created-at :updated-at :provenance :source-id :ontology-id)))
+                                   (lib/get-concepts ctx {:ontology-id ontology-id})))
+          stored (fn [ctx] (set (map #(select-keys % [:relationship-id :source-uri :predicate :target-uri :metadata])
+                                     (relationships ctx))))
+          schema (fn [ctx] (select-keys (lib/get-ontology ctx ontology-id) [:classes :predicate-policies]))]
+      (is (not (:cognitect.anomalies/category imported)) (pr-str imported))
+      (is (= (count (:concepts graph)) (count (concepts b))))
+      (is (= (concepts a) (concepts b)) "every concept returns with its identifier, entity type and attributes")
+      (is (= (stored a) (stored b)) "every relationship returns with its identifier and confidence class")
+      (is (= (schema a) (schema b)) "the model-authored predicates and the entity-type classes return")
+      (is (= (:ttl-output snapshot) (:ttl-output (lib/export-snapshot b ontology-id))) "a second export is identical"))))

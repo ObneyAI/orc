@@ -128,6 +128,44 @@
                                              :evidence-basis :classification-signature}]})))
       (real ctx))))
 
+(defn- reflection-with-a-concurrent-decision
+  "A reflection stub during which a concurrent claim decision lands on `target`, `races` times,
+   before it proposes one guard: the consolidation's claim set is stale by the time it writes."
+  [shown ctx target races]
+  (let [left (atom races)]
+    (fn [& args]
+      (swap! shown conj (pr-str args))
+      (when (pos? @left)
+        (swap! left dec)
+        (cp/process-command
+         (assoc ctx :command {:command/name :living-description/record-claim-deltas
+                              :command/id (random-uuid) :command/timestamp (time/now)
+                              :granularity :tree-class :target-identifier target :evidence-event-count 0
+                              :claim-set-version (ontology/get-claim-set-version ctx :tree-class target)
+                              :deltas [{:operation :add :kind :capability
+                                        :content "A claim decided during the reflection."
+                                        :context-guard nil :recommendation nil :episodes []
+                                        :from-legacy-corpus false
+                                        :evidence-basis :classification-signature}]})))
+      {:outputs {:operations [{:operation :add :kind :guard :content proposed}]}
+       :usage {:total-tokens 1} :model "stub"})))
+
+(deftest a-claim-decision-during-the-reflection-makes-the-consolidation-reflect-once-more
+  (with-ctx [ctx]
+    (let [target (random-uuid) shown (atom [])]
+      (claim! ctx target "Post supplier invoices to the ledger.")
+      (observe! ctx target)
+      (with-redefs [llm/predict (reflection-with-a-concurrent-decision shown ctx target 1)]
+        (processors/consolidate! ctx :tree-class target))
+      (is (some #{"A claim decided during the reflection."}
+                (map :content (ontology/get-claims ctx :tree-class target)))
+          "the concurrent decision landed")
+      (is (= 1 (count (read-models/get-claim-delta-refusals ctx :tree-class target)))
+          "deltas reasoned over the claim set before the concurrent decision are refused")
+      (is (= 2 (count @shown)) "the consolidation reflected once more")
+      (is (str/includes? (second @shown) "A claim decided during the reflection.")
+          "over the claim set the concurrent decision left"))))
+
 (deftest a-consolidation-reflects-over-the-claim-set-the-history-built
   (with-ctx [ctx]
     (let [target (random-uuid) shown (atom [])]

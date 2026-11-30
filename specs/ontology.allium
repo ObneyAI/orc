@@ -316,8 +316,10 @@ contract TaskClassification {
 
     @invariant DomainFamilyMergeIsJudged
         -- A classification that would mint a domain family first retrieves the
-        -- nearest existing families BY RANK (merge_candidate_count of them, no
-        -- similarity cutoff; an empty neighbourhood is "new" without a call) and
+        -- nearest existing families BY RANK (at most merge_candidate_count of
+        -- them, taken from the nearest entries of its bounded neighbourhood of
+        -- classes, no similarity cutoff; an empty neighbourhood is "new" without
+        -- a call) and
         -- asks one discrete question with their full descriptions in view: same
         -- family as one of these (named), a new family, or unknown — reason
         -- before verdict. Same lands on that family, new mints, unknown defers on
@@ -507,8 +509,13 @@ contract LearningOntology {
     @invariant DecisionAndKnowledgeCommitTogether
         -- Every learning decision commits atomically: ORC's record of the
         -- decision, the resulting changes to the learning ontology and the
-        -- re-derived Living Description appear together or not at all. A minted
-        -- domain family and its birth claims are one such decision.
+        -- re-derived Living Description appear together or not at all. In a
+        -- checkpointed campaign a minted domain family and its birth claims are
+        -- one such decision (ClassificationEffectsCommitAsOneBoundedSet). A
+        -- researcher that opts out of checkpointing keeps its existing
+        -- behaviour: the mint, the birth claims and the assignment are separate
+        -- decisions, each atomic, dispatched in that order so none references
+        -- what has not landed (ExplicitOptOutPreservesCompatibility).
 
     @invariant StaleDecisionsAreRefused
         -- A decision based on a claim set that has changed since it was read is
@@ -758,6 +765,11 @@ config {
     -- merge judge is shown (a rank bound, never a similarity cutoff);
     -- family_label_list_bound bounds the tenant-wide label list the reranker is
     -- shown (most recently minted first).
+    -- A researcher's classification is confident at auto_classify_threshold
+    -- (its tree class) and auto_classify_behavioral_threshold (its behaviors);
+    -- the researcher's own configuration may set either.
+    auto_classify_threshold: Decimal = 0.7
+    auto_classify_behavioral_threshold: Decimal = 0.6
     specificity_threshold: Decimal = 0.9
     bundle_threshold: Decimal = 0.6
     retrieval_gate: Integer = 3
@@ -1017,9 +1029,10 @@ rule RequestThresholdConsolidation {
     -- a budget-exceeded log). The event stream is wider than this rule;
     -- the effect is the same.
     requires: recent_consolidations(target_type) < policy.hourly_budget
-    -- CC-15 weed (OPEN QUESTION, HITL): policy.enabled is consumed today by
-    -- the JUDGE-ATTACHMENT gate (judge_runtime), not by this trigger or the
-    -- consolidator — the writing side fires regardless of the flag. Either
+    -- CC-15 weed (OPEN QUESTION, HITL): nothing reads policy.enabled. The
+    -- trigger and the consolidator fire regardless of it; retrieval is enabled
+    -- per researcher (auto-classify), and the evaluation service's
+    -- learning-judge switch gates only the default judges' attachment. Either
     -- the trigger should check it, or this rule's precondition should be
     -- re-scoped to the read/judge side that actually implements
     -- ReadWriteOptInSeparation. Not silently resolved; parked for decision.
