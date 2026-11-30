@@ -1573,10 +1573,11 @@
        :command/result {:round-index round-index}})))
 
 (defcommand :gepa record-candidate-scores
-  "Record one candidate's per-example scores, keyed by example fingerprint, with
-   the workflow runs that produced them. Outputs and feedback stay in those
+  "Record one candidate's per-example scores, keyed by dataset index, with the
+   content fingerprint of each example and the workflow runs that produced them. Outputs and feedback stay in those
    runs. Recording the same candidate, scope and round again records nothing."
-  [{{:keys [optimization-id candidate-id scope round-index scores run-ids metric-calls]} :command
+  [{{:keys [optimization-id candidate-id scope round-index scores run-ids fingerprints
+            metric-calls]} :command
     :as ctx}]
   (let [state (rm/get-tree-state ctx optimization-id)
         key (logic/scored-key candidate-id scope round-index)]
@@ -1599,6 +1600,7 @@
                                  :scope scope
                                  :scores scores
                                  :run-ids run-ids
+                                 :fingerprints fingerprints
                                  :metric-calls metric-calls
                                  :scored-at (time/now)}
                           round-index (assoc :round-index round-index))})]

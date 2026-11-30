@@ -376,8 +376,9 @@
     [:candidate-id :uuid]
     [:scope [:enum :valset :minibatch]]
     [:round-index {:optional true} :int]
-    [:scores [:map-of :string :double]]
-    [:run-ids [:map-of :string :uuid]]
+    [:scores [:map-of :int :double]]
+    [:run-ids [:map-of :int :uuid]]
+    [:fingerprints [:map-of :int :string]]
     [:metric-calls :int]
     [:scored-at :gepa/timestamp]]
 
@@ -436,8 +437,9 @@
     [:candidate-id :uuid]
     [:scope [:enum :valset :minibatch]]
     [:round-index {:optional true} :int]
-    [:scores [:map-of :string :double]]
-    [:run-ids [:map-of :string :uuid]]
+    [:scores [:map-of :int :double]]
+    [:run-ids [:map-of :int :uuid]]
+    [:fingerprints [:map-of :int :string]]
     [:metric-calls :int]]
 
    :gepa/settle-tree-round

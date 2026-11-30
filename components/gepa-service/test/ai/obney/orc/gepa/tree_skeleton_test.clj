@@ -325,7 +325,7 @@
                                               :command/name :gepa/start-tree-round)))
                    (redeliver! ctx (-> child-scores
                                        (select-keys [:optimization-id :candidate-id :scope :round-index
-                                                     :scores :run-ids :metric-calls])
+                                                     :scores :run-ids :fingerprints :metric-calls])
                                        (assoc :command/id (random-uuid)
                                               :command/name :gepa/record-candidate-scores)))
                    (redeliver! ctx (-> settled

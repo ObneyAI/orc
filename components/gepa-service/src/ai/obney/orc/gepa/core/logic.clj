@@ -3251,12 +3251,12 @@ Provide the new instructions within ``` blocks.")
 
 (defn- merge-frontier [frontier candidate-id scores]
   (reduce-kv
-    (fn [frontier fingerprint score]
-      (let [best (get frontier fingerprint)]
+    (fn [frontier index score]
+      (let [best (get frontier index)]
         (cond
-          (nil? best) (assoc frontier fingerprint {:score score :candidate-ids [candidate-id]})
-          (> score (:score best)) (assoc frontier fingerprint {:score score :candidate-ids [candidate-id]})
-          (= score (:score best)) (assoc-in frontier [fingerprint :candidate-ids]
+          (nil? best) (assoc frontier index {:score score :candidate-ids [candidate-id]})
+          (> score (:score best)) (assoc frontier index {:score score :candidate-ids [candidate-id]})
+          (= score (:score best)) (assoc-in frontier [index :candidate-ids]
                                             (conj (vec (:candidate-ids best)) candidate-id))
           :else frontier)))
     frontier
@@ -3383,10 +3383,7 @@ Provide the new instructions within ``` blocks.")
             (map-indexed vector programs))))
 
 (defn- ordered-valset-scores [state candidate-id]
-  (let [scores (get-in state [:valset-scores candidate-id])]
-    (if-let [order (seq (:valset-fingerprints state))]
-      (into [] (keep #(get scores %)) order)
-      (vec (vals scores)))))
+  (vec (vals (into (sorted-map) (get-in state [:valset-scores candidate-id])))))
 
 (defn candidate-aggregate
   "The mean validation score of an evaluated candidate, else nil. The scores
@@ -3439,7 +3436,7 @@ Provide the new instructions within ``` blocks.")
      :best-candidate-id best-id}))
 
 (defn tree-frontier-view
-  "The frontier of a tree run: for each validation example fingerprint, its best
+  "The frontier of a tree run: for each validation example index, its best
    score and every candidate tied for it."
   [state]
   {:max-scores (into {} (map (fn [[fp {:keys [score]}]] [fp score])) (:frontier state))
@@ -3589,9 +3586,9 @@ Provide the new instructions within ``` blocks.")
 (defn- state-selection-input [state]
   (let [programs (evaluated-candidates state)
         index-of (into {} (map-indexed (fn [i c] [(:candidate-id c) i])) programs)
-        fronts (mapv (fn [fingerprint]
-                       (into [] (keep index-of) (get-in state [:frontier fingerprint :candidate-ids])))
-                     (:valset-fingerprints state))]
+        fronts (mapv (fn [index]
+                       (into [] (keep index-of) (get-in state [:frontier index :candidate-ids])))
+                     (sort (keys (:frontier state))))]
     {:programs programs
      :fronts fronts
      :scores (mapv #(library-average (ordered-valset-scores state (:candidate-id %))) programs)}))
@@ -3667,11 +3664,12 @@ Provide the new instructions within ``` blocks.")
     (vec results)))
 
 (defn results->scores
-  "Per-example scores and run references of graded results, keyed by the
-   example fingerprint."
+  "Per-example scores, run references and content fingerprints of graded
+   results, keyed by dataset index."
   [results]
-  {:scores (into {} (map (fn [r] [(:fingerprint r) (double (get-in r [:gepa-grade :score]))])) results)
-   :run-ids (into {} (map (fn [r] [(:fingerprint r) (get-in r [:gepa-grade :run-id])])) results)
+  {:scores (into {} (map (fn [r] [(:index r) (double (get-in r [:gepa-grade :score]))])) results)
+   :run-ids (into {} (map (fn [r] [(:index r) (get-in r [:gepa-grade :run-id])])) results)
+   :fingerprints (into {} (map (fn [r] [(:index r) (:fingerprint r)])) results)
    :metric-calls (count results)})
 
 (defn result-scores [results]
