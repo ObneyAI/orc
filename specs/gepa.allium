@@ -169,10 +169,11 @@ contract ReflectiveInstructionProposer {
         -- traced like any model step.
 
     @invariant FailedProposalSkipsTheRound
-        -- A proposal step that still fails after its retries and configured
-        -- backup models settles its round as skipped, with no candidate, and
-        -- the run continues, as the reference skips a failed reflection. The
-        -- failure's reason stays in the step's trace.
+        -- A proposal that fails with a temporary provider failure is attempted
+        -- exactly once more, as the reference retries a failed reflection once.
+        -- A permanent refusal is not sent again. A proposal that still fails
+        -- settles its round as skipped, with no candidate, and the run
+        -- continues. The failure's reason stays in the step's trace.
 
     @invariant NoReflectiveExamplesSkipsTheRound
         -- A round with no reflective examples for its component is skipped.
