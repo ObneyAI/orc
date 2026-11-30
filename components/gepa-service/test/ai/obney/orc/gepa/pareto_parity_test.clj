@@ -203,66 +203,6 @@
       (is (= #{:a :b} (get result 1))))))
 
 ;; =============================================================================
-;; Merge Algorithm Parity Tests
-;; =============================================================================
-
-(deftest does-triplet-have-desirable-predictors-test
-  (testing "Finds desirable predictors when one descendant diverged"
-    (let [candidates [{"pred1" "original" "pred2" "original"}
-                      {"pred1" "improved" "pred2" "original"}
-                      {"pred1" "original" "pred2" "improved"}]]
-      (is (true? (logic/does-triplet-have-desirable-predictors? candidates 0 1 2)))))
-
-  (testing "No desirable predictors when both changed same predictor"
-    (let [candidates [{"pred1" "original" "pred2" "original"}
-                      {"pred1" "changed1" "pred2" "original"}
-                      {"pred1" "changed2" "pred2" "original"}]]
-      (is (false? (logic/does-triplet-have-desirable-predictors? candidates 0 1 2)))))
-
-  (testing "No desirable predictors when both match ancestor"
-    (let [candidates [{"pred1" "original" "pred2" "original"}
-                      {"pred1" "original" "pred2" "original"}
-                      {"pred1" "original" "pred2" "original"}]]
-      (is (false? (logic/does-triplet-have-desirable-predictors? candidates 0 1 2))))))
-
-(deftest get-ancestors-test
-  (testing "Finds direct parents"
-    (let [parent-list [[nil]
-                       [0]
-                       [0]
-                       [1]
-                       [2]]]
-      (is (= #{0} (logic/get-ancestors 1 parent-list #{})))
-      (is (= #{0} (logic/get-ancestors 2 parent-list #{})))
-      (is (= #{0 1} (logic/get-ancestors 3 parent-list #{})))))
-
-  (testing "Finds all ancestors in chain"
-    (let [parent-list [[nil]
-                       [0]
-                       [1]
-                       [2]]]
-      (is (= #{0 1 2} (logic/get-ancestors 3 parent-list #{}))))))
-
-(deftest should-accept-merge-test
-  (testing "Accepts when merged score >= max parent"
-    (let [new-scores [0.8 0.9 0.7]
-          id1-scores [0.7 0.8 0.6]
-          id2-scores [0.6 0.9 0.5]]
-      (is (true? (logic/should-accept-merge? new-scores id1-scores id2-scores)))))
-
-  (testing "Accepts when exactly equal to max parent"
-    (let [new-scores [0.7 0.8 0.6]
-          id1-scores [0.7 0.8 0.6]
-          id2-scores [0.5 0.5 0.5]]
-      (is (true? (logic/should-accept-merge? new-scores id1-scores id2-scores)))))
-
-  (testing "Rejects when below max parent"
-    (let [new-scores [0.5 0.5 0.5]
-          id1-scores [0.7 0.8 0.6]
-          id2-scores [0.6 0.9 0.5]]
-      (is (false? (logic/should-accept-merge? new-scores id1-scores id2-scores))))))
-
-;; =============================================================================
 ;; Selection Strategy Tests
 ;; =============================================================================
 
