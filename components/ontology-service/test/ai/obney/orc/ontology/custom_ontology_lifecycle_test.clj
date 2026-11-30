@@ -22,7 +22,7 @@
               :predicate-policies {"skos:broader" {:hierarchical? true :inverse "skos:narrower"}
                                    "skos:narrower" {:inverse "skos:broader"}
                                    "skos:related" {:symmetric? true}
-                                   "owl:sameAs" {:symmetric? true}
+                                   "owl:sameAs" {:symmetric? true :transitive? true}
                                    "rdfs:subClassOf" {:hierarchical? true}}
               :scope :custom
               :description "Persistent principal concepts"

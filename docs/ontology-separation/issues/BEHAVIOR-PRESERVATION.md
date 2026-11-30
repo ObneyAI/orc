@@ -62,3 +62,4 @@ These changes are visible to other users of the library and are agreed in Step 0
 - unknown keys are rejected
 - import options are added, with the defaults keeping today's stored outcomes; every import result now reports conflicts, deleted URIs and redirects
 - a re-import of a renamed or merged URI lands on the surviving concept, instead of creating a duplicate at the old URI (D3)
+- `owl:sameAs`'s default policy is symmetric and transitive (it was symmetric only), so every graph, including one recorded earlier, can read its same-as closure; a read of an ontology's policies shows `:transitive? true` for it, and a class declaration shows `:equivalent-to` (slice 09b). ORC's one test that pinned the old default was updated to the new one.

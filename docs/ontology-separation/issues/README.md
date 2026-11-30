@@ -113,4 +113,10 @@ S0 and E1–E21 are defined in the PRD and the plan. Each slice's acceptance cri
 
 ## Follow-ups found during the build
 - **Lint: library calls banned in `logic.clj`.** Turn on the ban once slice 23, the managed-graph retirement and O3 have deleted the managed-graph, embedding and hybrid-search code that still calls the library from ORC's `logic.clj`. Then move the survivors to their orchestration files. The orchestration-side rule landed in slice 28.
+  - **Scope measured after slices 23 and 23b, now slice 23c.** Eleven `logic.clj` functions call an effectful library read directly:
+    - `learning-families`, `learning-family-target`, `learning-parent-family-concepts`, `learning-incoming-source-ids`, `learning-behavior-parent-id`, `learning-concept-exists?`
+    - `family-index-similar` (`search`), `nearest-families` (`expand`)
+    - the re-exports `get-concepts`, `get-concept-by-uri`, `get-concept-map`
+  - Their callers reach some of them as injected defaults (`default-domain-family-parent-fn` and the others).
+  - Slice 23b also put the companion embedder's shared state in `logic.clj`. It is model state, not an event-store read, but it belongs with the effects.
 

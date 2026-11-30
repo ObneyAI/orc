@@ -673,3 +673,10 @@ Two adversarial reviews of the consolidated plan, checked against the code, refi
   - throw, as now
   - defer as uncertain, recording the failed signal on the classified event
   - take a partial search, which finds nothing and would then mint a fresh class while the model is broken
+
+## Planning library slice 09b: equivalences
+- **Equivalence follows OWL.** Equivalent classes have the same instances, and equivalent properties the same relationships, for every read and every rule. A read-only equivalence was rejected: it would make "an instance of C" mean one thing to reads and another to rules.
+- **One mechanism.** The library's two closure walks (a class's superclasses; a property's generalisations, from which refinements derive) follow equivalence both ways. Every read and rule built on them inherits it, and the existing cycle checks are untouched.
+- **Checked like any other schema change.** Declaring an equivalence that the existing graph breaks, or that contradicts a disjointness, is rejected with the violations listed. Registering a property gains this check, because its rules now bind its equivalent's relationships.
+- **`owl:sameAs` is symmetric and transitive by default,** so its closure can be read. It never merges, renames or changes the concepts it links.
+- **For slice 14:** RDF export and import of `owl:equivalentClass` and `owl:equivalentProperty`.

@@ -1027,3 +1027,31 @@ Merged after slice 28's round 2: the lib suite passes (356 tests) and the ledger
    - **Tests that read the docs:** 19 tests, 0 failures (RR-25 documentation truth, RR-29, RR-32 and the OOD stress test); the service-components lint test passes.
    - **Full gate, identical counts:** focus 120 tests, wide, port, goldens, the learning runner, main's changed namespaces, load, lint, poly check, pre-commit 30 of 30, spec 0 errors.
 4. **Left as history:** ADR bodies, PRDs, issues, the build timeline, `docs/archived/` and `docs/FUTURE-VISION.md`.
+
+## Library slice 09b (equivalences), merged
+1. **What it adds.**
+   - Equivalent classes and properties: the same instances and relationships for every read and every rule. The two closure walks follow equivalence both ways.
+   - Declarations the graph or the schema contradicts are rejected.
+   - `owl:sameAs` is transitive by default and never merges.
+2. **A gap in my brief, found by the agent.** Default predicate policies are merged in on every replay, so every recorded graph, not only new ones, reads `owl:sameAs` as transitive, and old class declarations read back `:equivalent-to []`.
+   - Reducer output for existing history changed, so I raised `projection-generation` to 5 and pinned it in a test. A persistent read cache an earlier library wrote would otherwise disagree with a fresh replay.
+   - The change only shapes reads: a transitive same-as read becomes allowed.
+3. **Inspection.**
+   - **Library:** 455 tests, 0 failures; lint; ledger 223.
+   - **Mutants:** 9 of 9 killed, after one test was added.
+     - The survivor was "the whole-graph check skipped on a class declaration". The existing declaration check looks only up the new class's superclasses.
+     - The missed case: `Tome` equivalent to `Book` and disjoint with `Novel`, a subclass of `Book`, would put every novel in two disjoint classes. That case is now tested.
+   - **The agent's concurrency test:** two writers of equivalent functional properties, on the memory and SQLite stores, in both write orders. It kills both footprint mutants (refinements, generalisations).
+   - **Existing tests:** the agent added only the new key to five exact expectations: `:equivalent-to []`, and `owl:sameAs`'s `:transitive? true`.
+4. **Process.** The agent wrote the design in one pass, between an all-red and an all-green run, and said so.
+5. **Cost note.** The equivalence step scans every declaration, so `refinements` is quadratic in registered properties. That is acceptable at schema sizes; a reverse index is the fix if it matters.
+
+## Library slice 12b (recipes), merged
+- **Recipes in place of new search API.** Multi-ontology search needs no new search surface: `fuse` identifies items by graph and URI, so a host searches each graph and fuses. The usage guide gains four recipes:
+  - several graphs at once
+  - graph context for a model, from a search plus `subgraph`
+  - a host ranking blended into a search
+  - explaining a hit, by signal scores and `paths`
+- **The promoted helpers** this slice also named (`fuse`, `bm25-scores`, `cosine-similarity`) landed in 12a, and ORC uses them since 23b.
+- **The test runs every recipe block as written.** It was red without the section and green with it; I first saw the red after writing the docs. Its one failure on the first run was my own expectation, nested one level too shallow.
+- **Library:** 456 tests, 0 failures.
