@@ -58,6 +58,10 @@
   :gepa
   {'ai.obney.orc.gepa.core.todo-processors/tree-unpack #'todo/tree-unpack
    'ai.obney.orc.gepa.core.todo-processors/tree-grade #'todo/tree-grade
+   'ai.obney.orc.gepa.core.todo-processors/tree-judge-evidence #'todo/tree-judge-evidence
+   'ai.obney.orc.gepa.core.todo-processors/tree-judge-rubric #'todo/tree-judge-rubric
+   'ai.obney.orc.gepa.core.todo-processors/tree-judge-score #'todo/tree-judge-score
+   'ai.obney.orc.gepa.core.todo-processors/tree-judge-grade #'todo/tree-judge-grade
    'ai.obney.orc.gepa.core.todo-processors/tree-record-seed #'todo/tree-record-seed
    'ai.obney.orc.gepa.core.todo-processors/tree-account #'todo/tree-account
    'ai.obney.orc.gepa.core.todo-processors/tree-complete #'todo/tree-complete
@@ -129,7 +133,7 @@
   (logic/make-contains-metric output-key))
 
 (defn make-judge-metric
-  "Create a metric function from orc-service judges.
+  "Create a metric function that grades with the built-in judge workflows.
 
    Usage:
    (make-judge-metric {:grounding 0.35
@@ -137,9 +141,13 @@
                        :instruction-following 0.25
                        :reasoning 0.15})
 
-   Note: Judges are run on the execution trace, not direct comparison."
-  [judge-weights]
-  (logic/make-judge-metric judge-weights))
+   Passed as :metric-fn, the optimization runs the judge workflows. With a
+   context first, (make-judge-metric ctx weights) returns a function of
+   [input output] that runs them directly and returns {:score :feedback}."
+  ([judge-weights]
+   (logic/make-judge-metric judge-weights))
+  ([context judge-weights]
+   (logic/make-judge-metric context judge-weights)))
 
 ;; =============================================================================
 ;; High-Level API

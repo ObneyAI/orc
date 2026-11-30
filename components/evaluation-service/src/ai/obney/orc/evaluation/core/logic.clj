@@ -2299,6 +2299,17 @@ Fill each of these fields with a value:
   (locking build-lock
     (orc/build-workflow! ctx (behaviour judge-type form opts))))
 
+(defn build-judge-workflow!
+  "Build (idempotently, by content) the built-in judge of `judge-type` with its
+   default rubric and the runtime's configured model, and return its sheet id
+   with its declared blackboard (key -> schema) so a host workflow can run it as
+   a delegate step."
+  [ctx judge-type]
+  (let [form (grading-form (default-rubric judge-type))
+        sheet-id (build-behaviour! ctx judge-type form {})]
+    {:sheet-id sheet-id
+     :blackboard (into {} (map (juxt :key :schema)) (orc/get-blackboard-for-sheet ctx sheet-id))}))
+
 (defn execution-family
   "The complete execution family beneath the assessed node: every node execution
    under it, following delegates and generated child runs, verbatim and

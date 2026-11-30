@@ -128,12 +128,15 @@
       (is (= 4 (count judge-requests)) "two judges for each of two examples, each a provider request of a workflow step")
       (doseq [run-id (vals (:run-ids event))]
         (let [family (sheet/get-execution-family ctx run-id)
-              grading (filterv #(= "grade" (:node-name %)) family)]
+              judge-steps (filterv #(= "judge" (:node-name %)) family)]
           (is (= #{"grounding-judge" "completeness-judge"}
-                 (into #{} (comp (filter #(= :delegate (:node-type %))) (map :node-name)) family))
+                 (into #{} (comp (filter #(= :delegate (:node-type %)))
+                                 (map :node-name)
+                                 (filter #(str/ends-with? % "-judge")))
+                       family))
               "each judge is a delegate step of the evaluation workflow")
-          (is (= 2 (count grading)) "each judge's own workflow ran its grading step in a child run")
-          (is (every? #(= :success (:status %)) grading))))
+          (is (= 2 (count judge-steps)) "each judge's own workflow ran as a delegated child run")
+          (is (every? #(= :success (:status %)) judge-steps))))
       (doseq [dead ['grounding-judge 'instruction-following-judge 'reasoning-judge
                     'completeness-judge 'call-grounding-judge-llm 'call-tier1-judge-llm]]
         (is (nil? (ns-resolve 'ai.obney.orc.evaluation.core.logic dead))
@@ -171,7 +174,8 @@
 (deftest the-built-in-judges-option-defaults-to-the-four-judges
   (with-world [ctx sheet-id provider] {:bands {:grounding 5 :instruction-following 5
                                                :reasoning 5 :completeness 5}
-                                       :feedbacks {}}
+                                       :feedbacks {:grounding "g" :instruction-following "i"
+                                                           :reasoning "r" :completeness "c"}}
     (let [result (optimize! ctx sheet-id true {:max-metric-calls 2})
           [started] (gepa-events ctx (:optimization-id result) :gepa/optimization-started)]
       (is (= :completed (:status result)) (pr-str (dissoc result :best-candidate)))

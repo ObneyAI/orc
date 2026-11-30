@@ -207,30 +207,23 @@ Provide the new instructions within ``` blocks.")
                          (when rs (str " [reasoning: " rs "]"))))))
            (str/join "\n")))))
 
-(def ^:private dimension->judge
-  {:grounding             {:fn evaluation/grounding-judge             :result-key :grounding-result}
-   :instruction-following {:fn evaluation/instruction-following-judge :result-key :instruction-result}
-   :reasoning             {:fn evaluation/reasoning-judge             :result-key :reasoning-result}
-   :completeness          {:fn evaluation/completeness-judge          :result-key :completeness-result}})
-
 (defn- run-judge-dimension
-  "Run a single tier-1 judge on the trace-data and extract its score + feedback.
-   Returns {:dim :score :feedback :reasoning :weight}. A failed judge is an
-   evaluation failure, never a fabricated zero grade."
-  [dim weight trace-data]
-  (let [{:keys [fn result-key]} (dimension->judge dim)]
-    (try
-      (let [result (-> (fn {:inputs {:trace-data trace-data}})
-                       (get result-key))]
-        {:dim dim
-         :weight weight
-         :score (double (:score result))
-         :feedback (str (or (:feedback result) ""))
-         :reasoning (str (or (:reasoning result) ""))})
-      (catch Exception t
-        (u/log :ai.obney.orc.gepa.core.metrics/judge-dimension-error :dim dim :error (.getMessage t))
-        (throw (ex-info "Judge dimension did not produce a grade"
-                        {:reason :judge-dimension-failed :dimension dim} t))))))
+  "Run one built-in judge workflow on the evidence and extract its score and
+   feedback. A judge that does not produce a grade is an evaluation failure,
+   never a fabricated zero."
+  [context dim weight evidence]
+  (let [outcome (evaluation/run-judge context {:type dim} evidence)]
+    (if (= :scored (:status outcome))
+      {:dim dim
+       :weight weight
+       :score (double (:score outcome))
+       :feedback (str (or (:feedback outcome) ""))
+       :reasoning ""}
+      (do (u/log :ai.obney.orc.gepa.core.metrics/judge-dimension-error
+                 :dim dim :reason (:reason outcome) :message (:message outcome))
+          (throw (ex-info "Judge dimension did not produce a grade"
+                          {:reason :judge-dimension-failed :dimension dim
+                           :outcome (select-keys outcome [:status :reason :message])}))))))
 
 (def default-judge-task
   "Default STABLE grading task the judges score the response against.
@@ -284,13 +277,12 @@ Provide the new instructions within ``` blocks.")
           (pr-str output)))
     :else (str output)))
 
-(defn- ->trace-data
-  "Build the judges' trace-data map from a GEPA (input, output) pair plus the
-   STABLE grading task. The four tier-1 judges read :response, :inputs, and
-   :instruction (the grading task — NOT the candidate instruction)."
+(defn- judge-evidence
+  "The evidence a judge workflow grades: the example's inputs, the producer's
+   response, and the STABLE grading task (NOT the candidate instruction)."
   [input output task]
-  {:response (str (extract-response input output))
-   :inputs (if (map? input) (dissoc input "answer" "expected" "label") input)
+  {:inputs (if (map? input) (dissoc input "answer" "expected" "label") input)
+   :outputs {:response (str (extract-response input output))}
    :instruction (or task default-judge-task)})
 
 (def default-judge-weights
@@ -317,45 +309,54 @@ Provide the new instructions within ``` blocks.")
                       (or (set? judges) (sequential? judges))
                       (select-keys default-judge-weights judges)
                       :else default-judge-weights)
-        weights (if (seq raw-weights) raw-weights default-judge-weights)]
+        weights (if (seq raw-weights) raw-weights default-judge-weights)
+        unknown (remove evaluation/judge-types (keys weights))]
+    (when (seq unknown)
+      (throw (ex-info (str "Unknown judge dimension " (pr-str (vec unknown))
+                           "; the built-in judges are " (pr-str (vec (sort evaluation/judge-types))))
+                      {:reason :invalid-judges-config :unknown (vec unknown)})))
+    (when-not (and (every? #(and (number? %) (not (neg? %))) (vals weights))
+                   (pos? (reduce + 0.0 (vals weights))))
+      (throw (ex-info "Judge weights must be non-negative numbers with a positive sum"
+                      {:reason :invalid-judges-config :weights weights})))
     {:weights weights
      :task (or explicit-task default-judge-task)}))
 
 (defn make-judge-metric
-  "Create a real GEPA metric backed by the orc tier-1 evaluation judges.
+  "Create a GEPA metric that grades with the built-in judge workflows.
 
-   `judges` is the optimization's :judges config — see normalize-judge-config:
-   a weight map {:grounding w :instruction-following w :reasoning w
-   :completeness w} (any subset; weights normalized), or
-   {:weights {..} :task \"...\"} to also set the STABLE grading task. The judges
-   grade the response against that task — NOT the candidate instruction (see
-   default-judge-task for why).
+   `judges` is the optimization's :judges config (see normalize-judge-config).
+   With a `context`, the returned fn has signature (fn [input output] -> {:score
+   :feedback}): it runs each weighted judge workflow, IN PARALLEL, through
+   `context`, then returns the weight-normalized [0,1] :score and a weakest-first
+   :feedback string joining every judge's feedback. A judge that does not grade
+   fails the metric.
 
-   The returned fn has signature (fn [input output] -> {:score :feedback}):
-   - runs each weighted judge dimension IN PARALLEL (futures — sequential judge
-     calls timed out GEPA budgets), then
-   - returns the weight-normalized [0,1] :score AND a weakest-first :feedback
-     string aggregating every dimension's :feedback/:reasoning.
-
-   GEPA's execute-workflow path accepts either a bare number or this
-   {:score :feedback} map (see todo-processors/score+feedback-of), and threads
-   the :feedback into the reflective dataset."
-  [judges]
-  (let [{:keys [weights task]} (normalize-judge-config judges)]
-    (with-meta (fn judge-metric
-      [input output]
-      (let [trace-data (->trace-data input output task)
-            futs (mapv (fn [[dim weight]]
-                         [dim (future (run-judge-dimension dim weight trace-data))])
-                       weights)]
-        (try
-          (let [dimension-results (mapv (fn [[_dim fut]] @fut) futs)]
-            {:score (weighted-combine dimension-results)
-             :feedback (format-judge-feedback dimension-results)})
-          (finally
-            (doseq [[_dim fut] futs]
-              (when-not (realized? fut) (future-cancel fut)))))))
-      {:ai.obney.orc.gepa.core.metrics/descriptor {:kind :judges :configuration {:weights weights :task task}}})))
+   Without a `context` the result only names the grading configuration: pass it
+   as :metric-fn and the optimization supplies the context its judge workflows
+   run in."
+  ([judges]
+   (let [{:keys [weights task]} (normalize-judge-config judges)]
+     (with-meta (fn [_input _output]
+                  (throw (ex-info "A judge metric made without a context grades only inside an optimization; pass a context to make-judge-metric to call it directly"
+                                  {:reason :judge-metric-needs-context})))
+       {:ai.obney.orc.gepa.core.metrics/descriptor {:kind :judges :configuration {:weights weights :task task}}})))
+  ([context judges]
+   (let [{:keys [weights task]} (normalize-judge-config judges)]
+     (with-meta (fn judge-metric
+       [input output]
+       (let [evidence (judge-evidence input output task)
+             futs (mapv (fn [[dim weight]]
+                          [dim (future (run-judge-dimension context dim weight evidence))])
+                        weights)]
+         (try
+           (let [dimension-results (mapv (fn [[_dim fut]] @fut) futs)]
+             {:score (weighted-combine dimension-results)
+              :feedback (format-judge-feedback dimension-results)})
+           (finally
+             (doseq [[_dim fut] futs]
+               (when-not (realized? fut) (future-cancel fut)))))))
+       {:ai.obney.orc.gepa.core.metrics/descriptor {:kind :judges :configuration {:weights weights :task task}}}))))
 
 (def default-max-attempts 3)
 
@@ -402,9 +403,8 @@ Provide the new instructions within ``` blocks.")
                                  (str "orc/" (name kind)))
                     :revision (str (or metric-revision "1"))
                     :configuration (if (= kind :judges)
-                                     (assoc (or (:configuration factory)
-                                                (normalize-judge-config judges))
-                                            :judge-config (evaluation/current-judge-config))
+                                     (or (:configuration factory)
+                                         (normalize-judge-config judges))
                                      (or (:configuration factory) {}))
                     :retry-safe? (if (= kind :custom) (true? metric-retry-safe?) true)
                     :max-attempts max-attempts
@@ -481,13 +481,8 @@ Provide the new instructions within ``` blocks.")
      :metric-fn (make-contains-metric
                   (get-in descriptor [:configuration :output-key]))}
     :judges
-    (let [configuration (:configuration descriptor)
-          metric (make-judge-metric configuration)]
-      {:status :ready
-       :metric-fn (fn [input output]
-                    (evaluation/call-with-judge-config
-                      (:judge-config configuration)
-                      #(metric input output)))})
+    {:status :ready
+     :metric-fn (make-judge-metric context (:configuration descriptor))}
     :default
     {:status :ready
      :metric-fn default-metric-fn}
@@ -3515,28 +3510,92 @@ Provide the new instructions within ``` blocks.")
 (defn- short-hash [value]
   (subs (sha256-string (pr-str (canonical-value value))) 0 12))
 
+(def ^:private judge-evidence-keys
+  [:host-instruction :host-inputs :host-outputs :original-task])
+
+(defn judge-result-key
+  "The blackboard key holding one built-in judge's grade in an evaluation."
+  [dim]
+  (keyword (str "gepa-judge-" (name dim))))
+
+(def ^:private judge-result-schema
+  [:map [:score :double] [:feedback :string] [:reasoning :string]])
+
+(defn judge-evidence-schemas
+  "The blackboard entries a judge reads as evidence, taken from a built judge's
+   declared blackboard."
+  [blackboard]
+  (select-keys blackboard judge-evidence-keys))
+
+(defn judge-key-collisions
+  "The keys a target workflow shares with the evidence keys the judges read."
+  [contract]
+  (vec (filter (set judge-evidence-keys)
+               (concat (:input-keys contract) (:output-keys contract)))))
+
+(defn judge-adapter-workflow
+  "The workflow that grades one example with one built-in judge: write the
+   judge's rubric, run the judge's own workflow as a delegate step, and turn the
+   bands it wrote into a score and feedback. The judge's blackboard keys stay
+   inside this workflow, so they never meet the target's keys."
+  [{:keys [dim judge-sheet-id blackboard]}]
+  (let [judge-reads (conj judge-evidence-keys :rubric)
+        judge-writes (vec (sort (remove (set judge-reads) (keys blackboard))))
+        dim-name (name dim)]
+    (sheet/workflow (str "gepa-judge-" dim-name "-" (short-hash [judge-sheet-id blackboard]))
+      (sheet/blackboard (assoc blackboard (judge-result-key dim) judge-result-schema))
+      (sheet/sequence (str dim-name "-grading")
+        (sheet/code (str dim-name "-rubric") :fn (step-fn "judge-rubric")
+                    :reads judge-evidence-keys :writes [:rubric])
+        (sheet/delegate "judge" :target-sheet-id judge-sheet-id
+                        :reads judge-reads :writes judge-writes)
+        (sheet/code (str dim-name "-score") :fn (step-fn "judge-score")
+                    :reads judge-writes :writes [(judge-result-key dim)])))))
+
 (defn evaluate-example-workflow
   "One example, one candidate: unpack the example into the target's inputs, run
-   the target workflow with the candidate's instruction map, grade its outputs."
-  [{:keys [target-sheet-id contract]}]
+   the target workflow with the candidate's instruction map, grade its outputs.
+
+   `judges` ({:weights {dim weight} :adapters {dim sheet-id} :evidence-schemas
+   {key schema}}) grades with the built-in judge workflows: one delegate step per
+   judge, then a step that weights their scores and joins their feedback."
+  [{:keys [target-sheet-id contract judges]}]
   (let [{:keys [input-keys output-keys schemas]} contract
-        workflow-name (str "gepa-evaluate-" (short-hash [target-sheet-id contract]))]
+        dims (vec (sort (keys (:weights judges))))
+        workflow-name (str "gepa-evaluate-" (short-hash [target-sheet-id contract judges]))]
     (sheet/workflow workflow-name
       (sheet/blackboard
         (merge schemas
+               (:evidence-schemas judges)
+               (into {} (map (fn [dim] [(judge-result-key dim) judge-result-schema])) dims)
                {:gepa-optimization-id :uuid
                 :gepa-example example-item-schema
                 :gepa-candidate-instructions [:map-of :string :string]
                 :gepa-grade (grade-schema output-keys schemas)}))
-      (sheet/sequence "evaluate"
+      (apply sheet/sequence "evaluate"
         (sheet/code "unpack" :fn (step-fn "unpack")
                     :reads [:gepa-optimization-id :gepa-example] :writes input-keys)
         (sheet/delegate "run-target" :target-sheet-id target-sheet-id
                         :reads input-keys :writes output-keys
                         :instructions-from :gepa-candidate-instructions)
-        (sheet/code "grade" :fn (step-fn "grade")
-                    :reads (into [:gepa-optimization-id :gepa-example] output-keys)
-                    :writes [:gepa-grade])))))
+        (if judges
+          (concat
+            [(sheet/code "judge-evidence" :fn (step-fn "judge-evidence")
+                         :reads (into [:gepa-optimization-id :gepa-example] output-keys)
+                         :writes judge-evidence-keys)]
+            (map (fn [dim]
+                   (sheet/delegate (str (name dim) "-judge")
+                                   :target-sheet-id (get-in judges [:adapters dim])
+                                   :reads judge-evidence-keys :writes [(judge-result-key dim)]))
+                 dims)
+            [(sheet/code "grade" :fn (step-fn "judge-grade")
+                         :reads (-> [:gepa-optimization-id]
+                                    (into output-keys)
+                                    (into (map judge-result-key) dims))
+                         :writes [:gepa-grade])])
+          [(sheet/code "grade" :fn (step-fn "grade")
+                       :reads (into [:gepa-optimization-id :gepa-example] output-keys)
+                       :writes [:gepa-grade])])))))
 
 (defn round-workflow
   "One mutation round: choose and record the round, evaluate the parent on its

@@ -12,6 +12,7 @@
   (:require [ai.obney.grain.command-processor-v2.interface :as command-processor :refer [defcommand]]
             [ai.obney.grain.event-store-v3.interface :as event-store :refer [->event]]
             [ai.obney.grain.time.interface :as time]
+            [ai.obney.orc.evaluation.interface :as evaluation]
             [ai.obney.orc.gepa.core.logic :as logic]
             [ai.obney.orc.gepa.core.read-models :as rm]
             [ai.obney.orc.gepa.interface.schemas]
@@ -141,6 +142,27 @@
          :error message
          :duration-ms (- (System/currentTimeMillis) start-time)}))))
 
+(defn- judge-grading
+  "Build the built-in judge workflows a :judges metric grades with, and the
+   adapter workflow that runs each one on an evaluated example."
+  [context contract {:keys [weights]}]
+  (when-let [collisions (seq (logic/judge-key-collisions contract))]
+    (throw (ex-info (str "The target workflow uses the keys " (pr-str (vec collisions))
+                         ", which the judges read as evidence")
+                    {:keys (vec collisions)})))
+  (let [judges (into {} (map (fn [dim] [dim (evaluation/build-judge-workflow! context dim)]))
+                     (keys weights))
+        adapters (into {}
+                       (map (fn [[dim {:keys [sheet-id blackboard]}]]
+                              [dim (sheet/build-workflow!
+                                     context (logic/judge-adapter-workflow
+                                               {:dim dim :judge-sheet-id sheet-id
+                                                :blackboard blackboard}))]))
+                       judges)]
+    {:weights weights
+     :adapters adapters
+     :evidence-schemas (logic/judge-evidence-schemas (:blackboard (val (first judges))))}))
+
 (defn- optimize-tree!
   "Run an optimization as workflows: refuse a workflow with nothing to
    optimize, record the start, build the evaluation, round and optimization
@@ -163,9 +185,12 @@
             merged (logic/merge-config tree-config)
             metric-descriptor (logic/prepare! context optimization-id opts)
             built (try
-                    (let [evaluate-id (sheet/build-workflow!
+                    (let [judges (when (= :judges (:kind metric-descriptor))
+                                   (judge-grading context contract (:configuration metric-descriptor)))
+                          evaluate-id (sheet/build-workflow!
                                         context (logic/evaluate-example-workflow
-                                                  {:target-sheet-id sheet-id :contract contract}))
+                                                  {:target-sheet-id sheet-id :contract contract
+                                                   :judges judges}))
                           round-id (sheet/build-workflow!
                                      context (logic/round-workflow
                                                {:evaluate-sheet-id evaluate-id :contract contract
@@ -269,7 +294,7 @@
 
         effective-metric-fn (cond
                               metric-fn metric-fn
-                              judges (logic/make-judge-metric judges)
+                              judges (logic/make-judge-metric context judges)
                               :else nil)
 
         ctx-with-metric (if effective-metric-fn

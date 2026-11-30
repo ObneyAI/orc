@@ -32,10 +32,12 @@
             [ai.obney.grain.event-store-v3.interface :as event-store]
             [ai.obney.grain.time.interface :as time]
             [ai.obney.grain.todo-processor-v2.interface :refer [defprocessor]]
+            [ai.obney.orc.evaluation.interface :as evaluation]
             [ai.obney.orc.gepa.core.commands :as commands]
             [ai.obney.orc.gepa.core.logic :as logic]
             [ai.obney.orc.gepa.core.read-models :as rm]
             [ai.obney.orc.orc-service.interface :as sheet]
+            [clojure.string :as str]
             [com.brunobonacci.mulog :as u])
   (:import [java.util.concurrent Executors ThreadFactory TimeUnit]))
 
@@ -1378,6 +1380,56 @@
                            (when-let [message (get-in outcome [:error :message])]
                              (str ": " message)))
                       {:outcome outcome})))))
+
+(defn tree-judge-evidence
+  "Code step: lay out what the built-in judges grade: the stable grading task,
+   the example's inputs and the target's outputs."
+  [{:keys [inputs node] :as ctx}]
+  (let [row (tree-example-row ctx (:gepa-example inputs))
+        task (get-in (tree-state-of ctx) [:metric-descriptor :configuration :task])
+        output (select-keys inputs (logic/grading-output-keys (:reads node)))]
+    {:host-instruction task
+     :host-inputs (evaluation/host-value (dissoc row "answer" "expected" "label"))
+     :host-outputs (evaluation/host-value output)
+     :original-task {}}))
+
+(defn- judge-dimension-of [node suffix]
+  (let [node-name (:name node)]
+    (keyword (subs node-name 0 (- (count node-name) (count suffix))))))
+
+(defn tree-judge-rubric
+  "Code step: write the default rubric of the judge this step belongs to."
+  [{:keys [node]}]
+  {:rubric (evaluation/rubric-value
+             (evaluation/default-rubric (judge-dimension-of node "-rubric")))})
+
+(defn tree-judge-score
+  "Code step: derive a judge's score from the band it chose. A judge that wrote
+   no valid band, or no feedback, fails the step; no score is invented."
+  [{:keys [inputs node]}]
+  (let [dim (judge-dimension-of node "-score")
+        outcome (evaluation/rubric-outcome dim (evaluation/default-rubric dim) inputs)]
+    (if (= :scored (:status outcome))
+      {(logic/judge-result-key dim) {:score (double (:score outcome))
+                                     :feedback (str (:feedback outcome))
+                                     :reasoning (str (:reasoning inputs))}}
+      (throw (ex-info (str "The " (name dim) " judge produced no grade: " (:message outcome))
+                      {:reason (:reason outcome) :dimension dim})))))
+
+(defn tree-judge-grade
+  "Code step: weight the judges' scores into one score and join their feedback
+   from the weakest score to the strongest."
+  [{:keys [inputs node tick-id] :as ctx}]
+  (let [weights (get-in (tree-state-of ctx) [:metric-descriptor :configuration :weights])
+        results (mapv (fn [[dim weight]]
+                        (assoc (get inputs (logic/judge-result-key dim)) :dim dim :weight weight))
+                      (sort-by key weights))
+        output (select-keys inputs (logic/grading-output-keys
+                                     (remove #(str/starts-with? (name %) "gepa-judge-") (:reads node))))]
+    {:gepa-grade {:score (logic/weighted-combine results)
+                  :feedback (logic/format-judge-feedback results)
+                  :run-id tick-id
+                  :output output}}))
 
 (defn tree-record-seed
   "Code step: create the seed candidate and record its scores on the validation set."

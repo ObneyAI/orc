@@ -26,7 +26,7 @@
             [ai.obney.orc.evaluation.core.logic :as logic]
             [ai.obney.orc.evaluation.core.queries :as queries]
             [ai.obney.orc.evaluation.core.read-models]
-            [ai.obney.orc.evaluation.core.todo-processors]
+            [ai.obney.orc.evaluation.core.todo-processors :as todo-processors]
             [ai.obney.orc.evaluation.interface.schemas]
             [ai.obney.orc.integrations.interface :as integrations]))
 
@@ -216,6 +216,39 @@
 (def completeness-judge-sheet
   "Single completeness judge sheet."
   logic/completeness-judge-sheet)
+
+(def judge-types
+  "The built-in judge types: :grounding, :instruction-following, :reasoning, :completeness."
+  logic/builtin-types)
+
+(def default-rubric
+  "The default rubric of a built-in judge type: criterion, stance, described bands
+   and a required-feedback mode."
+  logic/default-rubric)
+
+(def rubric-value
+  "A rubric as the blackboard value a judge workflow reads."
+  logic/rubric-value)
+
+(def rubric-outcome
+  "The outcome of a judge that grades by a rubric, from the outputs its workflow
+   wrote: {:status :scored :band :score :dimensions :feedback} or
+   {:status :failed :reason :message}. The score is derived from the band."
+  logic/rubric-outcome)
+
+(def host-value
+  "Coerce an evidence value into the value domain a judge workflow's blackboard accepts."
+  logic/host-value)
+
+(def build-judge-workflow!
+  "Build (idempotently, by content) a built-in judge's workflow and return
+   {:sheet-id :blackboard}. A host workflow runs it as a delegate step."
+  logic/build-judge-workflow!)
+
+(def run-judge
+  "Run one judge against evidence `{:inputs :outputs :instruction}` and return its
+   outcome (never throws). `judge-config` is `{:type :grounding}` and similar."
+  todo-processors/run-judge)
 
 (integrations/register-code-functions!
   :evaluation
