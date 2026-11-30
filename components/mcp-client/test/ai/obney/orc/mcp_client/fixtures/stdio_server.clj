@@ -44,7 +44,11 @@
                                             {:name "echo"
                                              :description "Echo arguments"
                                              :inputSchema {:type "object"}}]
-                                     (some #{"rich-schema"} literal-args) (conj rich-tool))}})
+                                     (some #{"rich-schema"} literal-args) (conj rich-tool)
+                                     (some #{"duplicate-tools"} literal-args)
+                                     (conj {:name "echo"
+                                            :description "Echo arguments again"
+                                            :inputSchema {:type "object"}}))}})
 
         "tools/call"
         (respond! {:jsonrpc "2.0" :id id

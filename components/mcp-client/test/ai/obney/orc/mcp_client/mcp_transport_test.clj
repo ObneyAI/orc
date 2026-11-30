@@ -34,7 +34,11 @@
 (defn- url [^HttpServer server]
   (str "http://127.0.0.1:" (.getPort (.getAddress server)) "/mcp"))
 
-(defn- rpc-handler [requests]
+(def ^:private echo-tools [{:name "echo" :inputSchema {:type "object"}}])
+
+(defn- rpc-handler
+  ([requests] (rpc-handler requests echo-tools))
+  ([requests tools]
   (fn [^HttpExchange exchange]
     (let [method (.getRequestMethod exchange)
           body (slurp (.getRequestBody exchange))
@@ -57,13 +61,13 @@
                                  "Mcp-Session-Id" "session-2"}
                    (str "event: message\ndata: "
                         (json/generate-string {:jsonrpc "2.0" :id (:id request)
-                                               :result {:tools [{:name "echo" :inputSchema {:type "object"}}]}})
+                                               :result {:tools tools}})
                         "\n\n"))
         (= "tools/call" (:method request))
         (response! exchange 200 {"Content-Type" "application/json"}
                    (json/generate-string {:jsonrpc "2.0" :id (:id request)
                                           :result {:content [{:type "text" :text "ok"}]}}))
-        :else (response! exchange 400 {} "bad request")))))
+        :else (response! exchange 400 {} "bad request"))))))
 
 (deftest real-stdio-lifecycle-and-literal-arguments
   (let [trace (mcp/create-trace-context)
@@ -87,6 +91,49 @@
                   :tool-invocation-completed :connection-closed :process-exited}))
     (is (not (.exists (io/file "/tmp/orc-mcp-must-not-exist"))))
     (is (not (re-find #"never-trace-this" (pr-str (mcp/trace-activities trace)))))))
+
+(defn- duplicate-names-failure [f]
+  (try (f) ::returned
+       (catch clojure.lang.ExceptionInfo e
+         {:data (ex-data e) :message (ex-message e)})))
+
+(defn- is-duplicate-names-failure [outcome server-id]
+  (is (not= ::returned outcome) "duplicate tool names are never listed")
+  (is (= :mcp/duplicate-tool-names (get-in outcome [:data :orc/error])))
+  (is (= server-id (get-in outcome [:data :mcp/server-id])))
+  (is (= ["dup"] (vec (get-in outcome [:data :mcp/duplicate-names]))))
+  (is (re-find #"dup" (str (:message outcome)))))
+
+(deftest static-connection-with-duplicate-tool-names-fails-at-connect
+  (let [tool (fn [d] {:name "dup" :description d :inputSchema {:type "object"}})]
+    (is-duplicate-names-failure
+     (duplicate-names-failure
+      #(mcp/connect-static {:type :static :name "static-dups"
+                            :tools [(tool "first") (tool "second") {:name "ok"}]}))
+     "static-dups")))
+
+(deftest stdio-connection-with-duplicate-tool-names-fails-to-list
+  (let [conn (mcp/connect (stdio-config "duplicate-tools"))]
+    (try
+      (is-duplicate-names-failure (duplicate-names-failure #(mcp/list-tools conn))
+                                  "stdio-fixture")
+      (finally (mcp/close conn)))))
+
+(deftest registry-over-a-connection-with-duplicate-tool-names-fails
+  (let [conn (mcp/connect (stdio-config "duplicate-tools"))]
+    (try
+      (is-duplicate-names-failure
+       (duplicate-names-failure #(mcp/create-registry {"fixture" conn}))
+       "stdio-fixture")
+      (finally (mcp/close conn)))))
+
+(deftest streamable-http-connection-with-duplicate-tool-names-fails-to-list
+  (let [server (start-server (rpc-handler (atom []) [{:name "dup"} {:name "dup"}]))
+        conn (mcp/connect {:type :streamable-http :server-id "http-dups" :url (url server)})]
+    (try
+      (is-duplicate-names-failure (duplicate-names-failure #(mcp/list-tools conn))
+                                  "http-dups")
+      (finally (mcp/close conn) (.stop server 0)))))
 
 (defn- connection-phases [trace]
   (frequencies (map :phase (mcp/trace-activities trace))))
