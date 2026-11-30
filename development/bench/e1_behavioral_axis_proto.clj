@@ -14,7 +14,6 @@
    NO engine source change. This file is scratch/prototype."
   (:require [runner]
             [ai.obney.orc.ontology.interface :as ont]
-            [ai.obney.orc.colbert.interface :as colbert]
             [clojure.string :as str]
             [ai.obney.orc.ontology.core.logic :as ontology-logic]))
 
@@ -120,5 +119,4 @@
         (.printStackTrace t))
       (finally
         (try (runner/stop!) (catch Throwable _ nil))
-        (try (colbert/stop-bridge!) (catch Throwable _ nil))
         (shutdown-agents)))))

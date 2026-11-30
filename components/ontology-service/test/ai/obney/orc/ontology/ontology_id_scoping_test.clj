@@ -101,8 +101,7 @@
                                       :query/id (random-uuid) :query/timestamp (time/now)))))
           vectors {:embedding [1.0 0.0] :embedding-model logic/default-model-id}
           opts {:ontology-id a :query-text "shared" :seed-uris ["urn:parent"]
-                :signals #{:graph :embedding :colbert} :colbert-index-id (random-uuid)}
-          index-hits [{:uri "urn:shared" :score 0.9} {:uri "urn:foreign" :score 0.8}]]
+                :signals #{:graph :embedding}}]
       (g/concept! ctx a "urn:parent" "Parent")
       (g/concept! ctx a "urn:shared" "Alpha" (assoc vectors :broader ["urn:parent"]))
       (g/concept! ctx b "urn:shared" "Beta" vectors)
@@ -117,15 +116,13 @@
       (is (= :cognitect.anomalies/not-found
              (:cognitect.anomalies/category (query :ontology/get-concept {:uri "failure:Hallucination"}))))
       (is (= a (:ontology-id (orc/get-concept-embedding ctx a "urn:shared"))))
-      (with-redefs [logic/embedding-embed-text (constantly [1.0 0.0])
-                    logic/colbert-search-concepts (constantly index-hits)
-                    logic/colbert-search-concepts-batch (constantly [index-hits])]
+      (with-redefs [logic/embedding-embed-text (constantly [1.0 0.0])]
         (is (= ["Alpha"] (mapv :label (orc/semantic-search-concepts ctx "shared" :ontology-id a))))
         (let [result (orc/hybrid-search ctx opts)
               shared (first (filter #(= "urn:shared" (:uri %)) (:results result)))]
           (is (= #{"Alpha" "Parent"} (set (map :label (:results result)))))
           (is (= a (:ontology-id shared)))
-          (is (every? pos-int? ((juxt :graph-rank :embedding-rank :colbert-rank) shared)))
+          (is (every? pos-int? ((juxt :graph-rank :embedding-rank) shared)))
           (is (= result (first (orc/hybrid-search-batch ctx (assoc opts :query-texts ["shared"]))))))
         (let [result (orc/hybrid-search ctx {:ontology-ids [a b] :query-text "shared" :signals #{:embedding}})]
           (is (= #{[a "Alpha"] [b "Beta"]} (set (map (juxt :ontology-id :label) (:results result))))))))))

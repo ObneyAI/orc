@@ -16,8 +16,8 @@
         ;;   orc-service → the engine its discovery/builder sheets run on
         ;;   langfuse    → orc-service's tracing layer
         ;; NO colbert, NO Python. Retrieval runs on graph BFS + DJL embeddings.
-        ;; ColBERT (Layer 5) is resolved lazily — add the orc-colbert package
-        ;; to light up the third retrieval signal.
+        ;; ColBERT is the ontology library's companion: a host adds it and
+        ;; declares its indexes.
         orc/llm         {:local/root "../../components/llm"}
         orc/ontology-service    {:local/root "../../components/ontology-service"}
         orc/orc-service {:local/root "../../components/orc-service"}

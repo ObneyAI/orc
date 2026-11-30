@@ -19,7 +19,6 @@
   (:require [runner]
             [clojure.string :as str]
             [ai.obney.orc.orc-service.core.todo-processors :as tp]
-            [ai.obney.orc.colbert.interface :as colbert]
             [ai.obney.orc.ontology.interface :as ont]))
 
 (def coding-task
@@ -100,5 +99,4 @@
       (.printStackTrace t))
     (finally
       (try (runner/stop!) (catch Throwable _ nil))
-      (try (colbert/stop-bridge!) (catch Throwable _ nil))
       (shutdown-agents))))

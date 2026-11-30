@@ -69,10 +69,10 @@ class PreCommitTest(unittest.TestCase):
         self.assertIn("staged index must include scripts/lint.sh", self.commit(succeeds=False))
 
     def test_renamed_service_keeps_its_public_namespace_and_layout_gate(self):
-        root = "components/colbert-service/src/ai/obney/orc/colbert/"
+        root = "components/gepa-service/src/ai/obney/orc/gepa/"
         self.write(root + "interface/schemas.clj", "(ns fixture.schemas)")
         self.write(root + "core/helper.clj", "(defn misplaced [] 1)")
-        self.run_command("git", "add", "components/colbert-service")
+        self.run_command("git", "add", "components/gepa-service")
         self.assertIn("Backend function misplaced", self.commit(succeeds=False))
 
     def test_unsuffixed_brick_cannot_own_grain_declarations(self):

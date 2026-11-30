@@ -833,8 +833,9 @@ rule SeedBaselineDescriptions {
 -- carrying it — or null (the ranking never holds a family: C5');
 -- shape_has_families(shape_class) is true when the shape already has domain
 -- families of its own (its narrower agent-authored concepts);
--- nearest_families(proposed, signature, reasoning, ranking) is the hybrid
--- search's ranked neighbourhood bounded by merge_candidate_count, with the
+-- nearest_families(proposed, signature, reasoning, ranking) is the family
+-- index's ranked neighbourhood (a late-interaction search of the families'
+-- full descriptions) bounded by merge_candidate_count, with the
 -- proposed family always included when not null; merge_verdict(...) is the
 -- judge's discrete answer over those families' full descriptions (a named
 -- family, new, or unknown); domain_child_identity(shape_class, canonical_label)

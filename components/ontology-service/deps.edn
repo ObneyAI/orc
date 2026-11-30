@@ -17,26 +17,17 @@
                   ;; runs discovery/builder sheets and the consolidator
                   ;; through it).
                   ;;
-                  ;; TEST-ONLY: the shipped ontology component has NO ColBERT
-                  ;; dependency — the reindex/rerank paths resolve ColBERT
-                  ;; lazily (optional Layer-5 retrieval upgrade), so ontology
-                  ;; ships and runs Python-free on graph + DJL-embedding signals
-                  ;; (see PACKAGES.md / orc-ontology). The reindex_processor,
-                  ;; reranker, and rerank_failure_surfacing tests are ontology×
-                  ;; ColBERT INTEGRATION tests that stub colbert-ops/create-index!
-                  ;; and exercise the real reindex trigger, so the *test*
-                  ;; classpath needs colbert. Likewise the consolidator test
-                  ;; exercises the evaluation judges the self-improving loop
-                  ;; uses, so the *test* classpath needs evaluation. Neither
-                  ;; changes what consumers of orc-ontology pull in (`:deps`):
-                  ;; the shipped component resolves both lazily.
+                  ;; TEST-ONLY: the consolidator test exercises the evaluation
+                  ;; judges the self-improving loop uses, so the *test*
+                  ;; classpath needs evaluation. That does not change what
+                  ;; consumers of orc-ontology pull in (`:deps`): the shipped
+                  ;; component resolves it lazily.
                   ;; TEST-ONLY: the library's ColBERT companion, the model of the
                   ;; description index the description-search tests build. The shipped
                   ;; component reaches a model only through the index definition.
                   :extra-deps {ai.obney/ontology-colbert {:local/root "../../../ontology-orc-support/companions/colbert"}
                                orc/integrations {:local/root "../integrations"}
                                orc/orc-service {:local/root "../orc-service"}
-                               orc/colbert-service {:local/root "../colbert-service"}
                                orc/evaluation-service {:local/root "../evaluation-service"}
                                obneyai/grain-event-store-sqlite-v3
                                {:git/url "https://github.com/ObneyAI/grain.git"

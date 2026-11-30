@@ -48,7 +48,6 @@
                               orc/orc-service       {:local/root "components/orc-service"}
                               orc/gepa-service              {:local/root "components/gepa-service"}
                               orc/evaluation-service        {:local/root "components/evaluation-service"}
-                              orc/colbert-service           {:local/root "components/colbert-service"}
                               orc/ontology-service          {:local/root "components/ontology-service"}
                               orc/mcp-sheet-builder {:local/root "components/mcp-sheet-builder"}
                               orc/langfuse          {:local/root "components/langfuse"}
@@ -65,7 +64,6 @@
                                 "components/llm/test"
                                 "components/orc-service/test"
                                 "components/gepa-service/test"
-                                "components/colbert-service/test"
                                 "components/evaluation-service/test"
                                 "components/ontology-service/test"
                                 "components/mcp-sheet-builder/test"

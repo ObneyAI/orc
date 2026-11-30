@@ -18,7 +18,6 @@
        -M:dev -m el2-grounded-rank-proto"
   (:require [runner]
             [ai.obney.orc.ontology.interface :as ont]
-            [ai.obney.orc.colbert.interface :as colbert]
             [clojure.string :as str]
             [clojure.pprint :as pp]
             [ai.obney.orc.ontology.core.logic :as ontology-logic]))
@@ -279,5 +278,4 @@ Raw JSON only, starting with [ and ending with ]. Return ALL candidates.")
       (.printStackTrace t))
     (finally
       (try (runner/stop!) (catch Throwable _ nil))
-      (try (colbert/stop-bridge!) (catch Throwable _ nil))
       (shutdown-agents))))

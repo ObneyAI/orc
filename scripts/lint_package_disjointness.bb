@@ -6,8 +6,9 @@
    tools.deps checks every Git coordinate out under its own library name, so a
    brick reached from two packages resolves to two directories and the
    application's `clojure -Stree` fails with `No known ancestor relationship
-   between local versions`. An add-on package (today `orc-colbert`) must
-   therefore have a transitive closure of ORC bricks, taken from the `:deps` of
+   between local versions`. An add-on package (none today: `orc-colbert`, the
+   last one, was retired when ColBERT became a companion of the ontology
+   library) must therefore have a transitive closure of ORC bricks, taken from the `:deps` of
    its project and component deps.edn files (aliases are not part of a package),
    that is disjoint from the closure of every other package except the
    aggregate ones.
@@ -22,8 +23,10 @@
             [clojure.string :as str]))
 
 (def add-on-packages
-  "Packages that must stay disjoint from every non-aggregate package."
-  #{"orc-colbert"})
+  "Packages that must stay disjoint from every non-aggregate package. None today:
+   `orc-colbert`, the last one, was retired when ColBERT became a companion of the
+   ontology library. The overlap check stays for the next add-on."
+  #{})
 
 (def aggregate-packages
   "Packages that deliberately contain every brick; users pick one of these
@@ -120,7 +123,7 @@
             (println (format "components/%s: error: :deps links %s" component (str/join ", " links))))
           (println "An application that lists the engine package and add-ons as Git dependencies fails with")
           (println "`No known ancestor relationship between local versions`.")
-          (println "REQUIRED: remove the link from :deps (test-alias :extra-deps are fine; declare data the other package reads, as colbert's integration-capabilities does).")
+          (println "REQUIRED: remove the link from :deps (test-alias :extra-deps are fine; declare an `integration-capabilities` map the integrations brick registers).")
           (println (format "FAIL: %d add-on packaging violation(s)." total))
           1)
         (do (println "OK: add-on packages and components share no ORC brick links.") 0)))

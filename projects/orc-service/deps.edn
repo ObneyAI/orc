@@ -27,7 +27,6 @@
                   :extra-deps {orc/evaluation-service {:local/root "../../components/evaluation-service"}
                                orc/gepa-service {:local/root "../../components/gepa-service"}
                                orc/ontology-service {:local/root "../../components/ontology-service"}
-                               orc/colbert-service {:local/root "../../components/colbert-service"}
                                orc/mcp-sheet-builder {:local/root "../../components/mcp-sheet-builder"}
                                orc/predict-rlm-pdf {:local/root "../../components/predict-rlm-pdf"}
                                orc/predict-rlm-redaction-tools {:local/root "../../components/predict-rlm-redaction-tools"}

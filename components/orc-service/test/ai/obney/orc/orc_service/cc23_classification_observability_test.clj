@@ -16,7 +16,7 @@
    never description content) plus the explicit :assigned-via provenance.
 
    All assertions read the EVENT STORE back — never a return value. The
-   rerank seam is stubbed deterministically (colbert/search + reranker
+   rerank seam is stubbed deterministically (queries/recall-descriptions + reranker
    rerank!): no LLM calls, no store stubbing."
   (:require [ai.obney.orc.ontology.core.queries :as queries]
             [clojure.test :refer [deftest testing is]]
@@ -24,7 +24,6 @@
             [ai.obney.orc.ontology.interface :as ontology]
             [ai.obney.orc.ontology.core.commands]
             [ai.obney.orc.ontology.core.read-models]
-            [ai.obney.orc.colbert.interface :as colbert]
             [ai.obney.grain.command-processor-v2.interface :as cp]
             [ai.obney.grain.event-store-v3.interface :as es]
             [ai.obney.grain.event-store-v3.interface.schemas]

@@ -20,7 +20,6 @@
             [runner]
             [ai.obney.orc.ontology.interface :as ont]
             [ai.obney.orc.orc-service.core.todo-processors :as otp]
-            [ai.obney.orc.colbert.interface :as colbert]
             [clojure.string :as str]
             [ai.obney.orc.ontology.core.logic :as ontology-logic]
             [ai.obney.orc.ontology.core.learning-ontology :as learning]
@@ -101,8 +100,9 @@
     (let [ctx (runner/current-context)]
 
       (println "\n--- HARNESS SANITY ---")
-      (let [idxs (filter #(= "ontology-descriptions" (:index-name %)) (colbert/list-indexes ctx))]
-        (println "ontology-descriptions indexes built:" (count idxs)))
+      (println "descriptions in the description index:"
+               (:indexed (ontology-lib/index-status ctx learning/learning-ontology-id
+                                                     ont/description-index-id)))
 
       (println "\n--- READ-MODEL: children landed at stable derived ids + parent edge ---")
       (doseq [[name parent] children]
@@ -178,5 +178,4 @@
       (.printStackTrace t))
     (finally
       (try (runner/stop!) (catch Throwable _ nil))
-      (try (colbert/stop-bridge!) (catch Throwable _ nil))
       (shutdown-agents))))
