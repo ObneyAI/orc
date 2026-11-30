@@ -1,5 +1,6 @@
 (ns ai.obney.orc.mcp-client.mcp-transport-test
   (:require [ai.obney.orc.mcp-client.interface :as mcp]
+            [malli.core]
             [cheshire.core :as json]
             [clojure.java.io :as io]
             [clojure.test :refer [deftest is testing]])
@@ -86,6 +87,76 @@
                   :tool-invocation-completed :connection-closed :process-exited}))
     (is (not (.exists (io/file "/tmp/orc-mcp-must-not-exist"))))
     (is (not (re-find #"never-trace-this" (pr-str (mcp/trace-activities trace)))))))
+
+(defn- connection-phases [trace]
+  (frequencies (map :phase (mcp/trace-activities trace))))
+
+(deftest closed-stdio-connection-rejects-calls-and-never-reopens
+  (let [trace (mcp/create-trace-context)
+        conn (mcp/connect (stdio-config) trace)
+        _ (mcp/list-tools conn)
+        _ (mcp/close conn)
+        _ (Thread/sleep 200)
+        phases-after-close (connection-phases trace)
+        rejected (fn [f]
+                   (try (f) ::returned
+                        (catch clojure.lang.ExceptionInfo e (ex-data e))))]
+    (doseq [[label call] [["list-tools" #(mcp/list-tools conn)]
+                          ["call-tool" #(mcp/call-tool conn "echo" {:value 1})]
+                          ["list-tools again" #(mcp/list-tools conn)]
+                          ["call-tool again" #(mcp/call-tool conn "echo" {:value 2})]]]
+      (testing label
+        (let [data (rejected call)]
+          (is (not= ::returned data) "a closed connection never answers")
+          (is (= :mcp/connection-closed (:orc/error data)))
+          (is (= "stdio-fixture" (:mcp/server-id data))))))
+    (let [phases (connection-phases trace)]
+      (doseq [phase [:connection-requested :transport-contacted
+                     :initialization-requested :initialization-completed]]
+        (is (= (get phases-after-close phase) (get phases phase))
+            (str "no new " phase " after close")))
+      (is (= 1 (get phases :connection-closed))))
+    (is (nil? (mcp/close conn)) "closing again is harmless")))
+
+(def ^:private discovered-input-schema
+  (delay
+    (let [conn (mcp/connect (stdio-config "rich-schema"))]
+      (try (->> (mcp/list-tools conn)
+                (some #(when (= "search_docs" (:name %)) %))
+                :inputSchema)
+           (finally (mcp/close conn))))))
+
+(deftest discovered-keyword-keyed-schema-converts-faithfully
+  (let [schema @discovered-input-schema
+        malli (mcp/json-schema->malli schema)
+        valid? #(malli.core/validate malli %)
+        field (fn [k] (->> (malli.core/children (malli.core/schema malli))
+                           (some (fn [[child-key props child]]
+                                   (when (= k child-key)
+                                     {:entry-props props :schema child})))))]
+    (is (keyword? (first (keys (:properties schema)))) "list-tools returns keyword keys")
+    (testing "required and optional fields"
+      (is (nil? (:optional (:entry-props (field :query)))))
+      (is (true? (:optional (:entry-props (field :limit)))))
+      (is (true? (:optional (:entry-props (field :tags))))))
+    (testing "descriptions survive"
+      (is (= "Search query" (:description (malli.core/properties (:schema (field :query))))))
+      (is (= "Maximum hits" (:description (malli.core/properties (:schema (field :limit))))))
+      (is (= "Result filters" (:description (malli.core/properties (:schema (field :filters)))))))
+    (testing "defaults survive"
+      (is (= 10 (:default (malli.core/properties (:schema (field :limit)))))))
+    (testing "conforming arguments"
+      (is (valid? {:query "q"}))
+      (is (valid? {:query "q" :limit 5 :tags ["a" "b"]
+                   :filters {:kind "pdf" :since 2020}})))
+    (testing "non-conforming arguments"
+      (is (not (valid? {})) "missing required field")
+      (is (not (valid? {:query 1})) "wrong primitive type")
+      (is (not (valid? {:query "q" :limit "ten"})))
+      (is (not (valid? {:query "q" :tags "a"})) "array expected")
+      (is (not (valid? {:query "q" :tags [1]})) "array items typed")
+      (is (not (valid? {:query "q" :filters {:since 1}})) "nested required field")
+      (is (not (valid? {:query "q" :filters {:kind 2}})) "nested field type"))))
 
 (deftest streamable-http-lifecycle-headers-session-and-sse
   (let [requests (atom [])

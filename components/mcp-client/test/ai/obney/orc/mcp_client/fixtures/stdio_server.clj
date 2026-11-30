@@ -6,6 +6,22 @@
   (println (json/generate-string message))
   (flush))
 
+(def ^:private rich-tool
+  {:name "search_docs"
+   :description "Search documents"
+   :inputSchema {:type "object"
+                 :properties {:query {:type "string" :description "Search query"}
+                              :limit {:type "integer" :default 10 :description "Maximum hits"}
+                              :filters {:type "object"
+                                        :description "Result filters"
+                                        :properties {:kind {:type "string"}
+                                                     :since {:type "integer"}}
+                                        :required ["kind"]}
+                              :tags {:type "array"
+                                     :description "Tags to match"
+                                     :items {:type "string"}}}
+                 :required ["query"]}})
+
 (defn -main [& literal-args]
   (dotimes [i 200]
     (binding [*out* *err*] (println "fixture diagnostic" i)))
@@ -22,12 +38,13 @@
 
         "tools/list"
         (respond! {:jsonrpc "2.0" :id id
-                   :result {:tools [{:name "literal_args"
-                                     :description "Returns literal process arguments"
-                                     :inputSchema {:type "object" :properties {}}}
-                                    {:name "echo"
-                                     :description "Echo arguments"
-                                     :inputSchema {:type "object"}}]}})
+                   :result {:tools (cond-> [{:name "literal_args"
+                                             :description "Returns literal process arguments"
+                                             :inputSchema {:type "object" :properties {}}}
+                                            {:name "echo"
+                                             :description "Echo arguments"
+                                             :inputSchema {:type "object"}}]
+                                     (some #{"rich-schema"} literal-args) (conj rich-tool))}})
 
         "tools/call"
         (respond! {:jsonrpc "2.0" :id id
