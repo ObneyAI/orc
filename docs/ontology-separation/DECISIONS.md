@@ -614,3 +614,20 @@ Two adversarial reviews of the consolidated plan, checked against the code, refi
 - **Development benches deleted.** `cc16_shadow_rate`, `cc17_costs`, `cc17_query_lengths` and `cc17_search_latency` measured `colbert-service`'s own encoder, index store and penalty internals. Their results stay in the build-timeline records. Tools that only scored texts with ColBERT now use `penalty-model-rerank`, which reproduces the old `rerank`.
 - **Kept: two general mechanisms with no user today.** `orc-colbert` was the only add-on package. The package-overlap half of `lint_package_disjointness.bb` and the integrations brick's loading of a declared `integration-capabilities` map are general and fixture-tested, so they stay, with an empty add-on set.
   - **For the end-of-arc grill.** Keep them for a future add-on package, or delete them as unused?
+
+## Found while planning slice 32: how ORC merges and deletes its own targets
+- **Nothing merges or deletes a target today.** Slice 32 adds ORC's own two decisions, `:living-description/merge-targets` and `:living-description/delete-target`, as PRD story 45 requires. Each is one commit: ORC's decision event, the library's own `:merge-concepts` or `:delete-concept`, and the claims it moves or removes.
+- **The library already prevents orphans.** Its `:exactly-once` restriction on claims is checked on every write, so a plain library delete of a target that holds claims is rejected. A plain library merge keeps the survivor's fields and redirects every edge, which leaves the survivor's Living Description stale and the two claim orders colliding. ORC's merge decision exists to re-derive both.
+- **Policies chosen (new behaviour, no precedent to preserve):**
+  - **Claim order:** the survivor's claims first, then the merged target's, each in its own order. Retired claims follow the same rule.
+  - **Description:**
+    - Claim-backed (either side): the survivor's description is re-assembled with today's `assemble-body`, keeping the survivor's graph fields and its last consolidation's evidence count. A merge consumes no evidence.
+    - Otherwise: the survivor keeps its whole body.
+  - **Granularity:** a merge has one granularity by the command's shape, so a cross-granularity merge cannot be asked for.
+  - **Versions:** the claim-set version counts merges and deletions as well as claim deltas, so a decision based on either claim set is refused and a re-described identifier starts at a version the store agrees with.
+  - **History:** append-only. The survivor gains the re-assembled version; a merged or deleted target's history is kept.
+  - **The decision event carries the merged target's value**, so a later fold of the survivor's events alone reproduces the merge.
+  - **Delete order:** claims first, then the target, so no step leaves a claim without its target.
+- **Rename is not an ORC decision.** ORC addresses a target by its granularity and identifier. A library rename of a learning target keeps its claims and description, but takes it out of ORC's addressing.
+  - The library's `:identity-stable?` would forbid rename, but it also forbids merge and delete, which ORC needs.
+  - **For the end-of-arc grill.** Should the library let a class forbid rename alone, for hosts whose URIs encode identity?

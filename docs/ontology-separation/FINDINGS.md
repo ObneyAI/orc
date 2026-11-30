@@ -831,3 +831,25 @@ Merged after slice 28's round 2: the lib suite passes (356 tests) and the ledger
    - The agent's first sed edit silently did nothing (a BSD sed pattern); it found that and redid it.
    - It ran only the one pre-commit test it changed, so it did not see the suite's pre-existing failures.
    - It re-pointed `pre_commit_test`'s renamed-service fixture from `colbert-service` to `gepa-service`, which keeps the intent.
+
+## Slice 32 (ORC merges and deletes its own description targets), merged
+
+1. **What was built.**
+   - Two learning decisions: `:living-description/merge-targets` and `:living-description/delete-target`. Each is one commit: ORC's decision event, the library's own `:merge-concepts` or `:delete-concept`, and the claims moved or removed.
+   - The claim-set version now counts merges and deletions, so a decision based on either claim set is refused.
+   - The fold reads both events, and a merge is selected for either of its two targets.
+2. **Found live: a target named in two forms forked its description.**
+   - A UUID tree class named by the UUID's text has the same URI and event tags, but a different fold key. A merge so named "succeeded" and corrupted the survivor: claims in the wrong order, description not re-assembled, versions disagreeing with the store.
+   - Fixed: a merge or deletion must name each target as its history names it, and is otherwise refused.
+   - `record-claim-deltas` has accepted both forms since CC-1 and is refused there only by accident, because the fold reads version 0 while the store counts more. Left as it is: it fails safe.
+3. **Inspection.**
+   - **Gate:** wide 0 failures (96 namespaces), port 0, oracle and goldens 246, learning runner 138, main's changed namespaces 0, load 0 of 375, lint, poly check, pre-commit 30 of 30. The spec has 11 files: 0 errors, 34 warnings, 109 info.
+   - **Live on the real checkpoint:** after a merge, the merged target's words find the survivor and never the merged target. A deletion leaves no claim concept. The string-named merge is refused.
+   - **Mutants:** 11 of 13 killed by the first tests.
+     - The survivor **N9**, retired claims of the merged target dropped from ORC's fold, was a real gap: the library still held them, so the read API could not tell. A new test asserts the fold agrees with the library after a merge with retired claims on both sides, and N9 is now killed.
+     - **N6**, claims deleted after the target, is equivalent: the library checks exactly-once restrictions once per prepared batch, so operation order inside a batch cannot matter.
+     - The identifier check's mutant is killed.
+4. **For slice 33.** The replay's `description-steps` does not read merge and delete events. They can only follow the learning ontology's creation, so a cutover that replays the history recorded before that creation never meets them.
+5. **Process.**
+   - The agent wrote the whole design before its first run, not one test at a time, and said so. It found its own missed `target-deleted` selection on that run.
+   - It overwrote the orchestrator's scratchpad load script with a narrower one; that was restored.
