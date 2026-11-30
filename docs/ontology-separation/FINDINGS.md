@@ -1055,3 +1055,19 @@ Merged after slice 28's round 2: the lib suite passes (356 tests) and the ledger
 - **The promoted helpers** this slice also named (`fuse`, `bm25-scores`, `cosine-similarity`) landed in 12a, and ORC uses them since 23b.
 - **The test runs every recipe block as written.** It was red without the section and green with it; I first saw the red after writing the docs. Its one failure on the first run was my own expectation, nested one level too shallow.
 - **Library:** 456 tests, 0 failures.
+
+## ORC slice 40a (E7 without export), merged
+- **What E7 lands.** The evolutionary builder's real landed graph B (701 concepts and 992 relationships from three sources; the builder branch's `EB12` artifact, fixture `components/ontology-service/test/e7/`) lands through the library's public API:
+  - in one prepared batch with its model-authored predicates and entity-type classes
+  - with the builder's host event in the same append, under the batch's guard
+  - a pass whose guard is stale (a concurrent writer changed an imported concept) lands nothing
+  - caller-chosen identifiers make two tenants' landings identical, export checksum included
+  - re-landing with `:keep` keeps the stored labels, and the conflict report names exactly the five relabelled concepts
+  - `:fail` refuses and names them
+  - relationship metadata updates in place, and a retracted identifier is never reused
+- **Shape adaptations the host makes,** recorded for the dossier:
+  - **Parents:** the builder holds `:broader` as a set, and the library takes a vector of parents.
+  - **Entity type:** the landed graph carries no entity type, so the harness reads it from the canonical URI's first segment.
+  - **Confidence class:** an edge's confidence class goes into relationship metadata.
+  - **Nil attributes:** the library accepts nil attribute values (395 in the graph).
+- **Not covered here:** export fidelity, slice 14.
