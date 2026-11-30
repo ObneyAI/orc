@@ -308,8 +308,9 @@
     (is (= :owned (:status (commands/claim! ctx owner))))
     (is (= :dispatched (:status (commands/dispatch! ctx (assoc owner :attempt-kind :evaluation)))))
     (is (nil? (:cognitect.anomalies/category
-                (tu/process-command! (assoc ctx :gepa/patched-instructions instructions)
-                  {:command/name :sheet/tick-tree :sheet-id sheet-id :tick-id trace-id :inputs input}))))
+                (tu/process-command! ctx
+                  {:command/name :sheet/tick-tree :sheet-id sheet-id :tick-id trace-id :inputs input
+                   :instructions instructions}))))
     (is (= {:retained "retained:running"} (deref running-entered 10000 ::timeout))
         "The second real code function entered, rather than merely being queued")
     (let [nodes (into {} (map (juxt :name :id)) (sheet/get-nodes-for-sheet ctx sheet-id))

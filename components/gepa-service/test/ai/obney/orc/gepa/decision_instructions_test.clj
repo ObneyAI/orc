@@ -48,8 +48,8 @@
     (let [instructions (atom [])
           sheet-id (sheet/build-workflow! ctx (decision-workflow "gepa-decision-patch"))]
       (with-redefs [llm/predict (capturing-predict instructions "lookup")]
-        (sheet/execute (assoc ctx :gepa/patched-instructions {"route" "PATCHED decision instruction"})
-                       sheet-id {:request "q"} :timeout-ms 10000))
+        (sheet/execute ctx sheet-id {:request "q"} :timeout-ms 10000
+                       :instructions {"route" "PATCHED decision instruction"}))
       (is (some #(str/includes? (str %) "PATCHED decision instruction") @instructions)
           (pr-str @instructions))
       (is (not-any? #(str/includes? (str %) "ORIGINAL decision instruction") @instructions)))))
@@ -59,7 +59,7 @@
     (let [instructions (atom [])
           sheet-id (sheet/build-workflow! ctx (condition-workflow "gepa-condition-patch"))]
       (with-redefs [llm/predict (capturing-predict instructions true)]
-        (sheet/execute (assoc ctx :gepa/patched-instructions {"holds" "PATCHED condition instruction"})
-                       sheet-id {:request "q"} :timeout-ms 10000))
+        (sheet/execute ctx sheet-id {:request "q"} :timeout-ms 10000
+                       :instructions {"holds" "PATCHED condition instruction"}))
       (is (some #(str/includes? (str %) "PATCHED condition instruction") @instructions)
           (pr-str @instructions)))))
