@@ -202,6 +202,7 @@
    :empty-provider-response :provider-finish-error :reply-truncated
    :provider-not-configured
    :budget-history-unavailable
+   :observation-persistence-failed
    :model-plan-incompatible
    :undecided])
 

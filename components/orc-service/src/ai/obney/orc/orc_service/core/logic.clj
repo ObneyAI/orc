@@ -917,10 +917,23 @@
                   :options (merge options (:options candidate))}))
           (:fallback-models node))))
 
+(defn accounting-usage
+  "Project reported numeric request metrics without changing provider observations.
+   Missing coordinates stay missing; canonical spellings take precedence."
+  [usage]
+  (when (map? usage)
+    (reduce (fn [metrics [canonical legacy]]
+              (let [value (if (contains? usage canonical)
+                            (get usage canonical) (get usage legacy))]
+                (cond-> metrics (number? value) (assoc canonical value))))
+            {} [[:prompt-tokens :prompt_tokens]
+                [:completion-tokens :completion_tokens]
+                [:total-tokens :total_tokens] [:cost :cost]])))
+
 (defn durable-outcome [outcome]
   (cond-> (select-keys outcome [:status :outputs :usage :model :resolved-model :error
                                 :failure-kind :provider-evidence :decisions :retryable?
-                                :model-fallback :timeout-kind :output-exposed?])
+                                :model-fallback :timeout-kind :output-exposed? :provider-observations])
     (:result outcome) (assoc :result (select-keys (:result outcome)
                                   [:outputs :code :usage :model :decisions :provider-evidence
                                    :provider-observations]))))
