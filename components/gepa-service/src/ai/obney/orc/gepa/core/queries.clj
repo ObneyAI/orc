@@ -6,6 +6,7 @@
   (:require [ai.obney.grain.query-processor.interface :as query-processor :refer [defquery]]
             [ai.obney.grain.read-model-processor-v2.interface :as rmp]
             [ai.obney.grain.time.interface :as time]
+            [ai.obney.orc.gepa.core.logic :as logic]
             [ai.obney.orc.gepa.core.read-models :as rm]
             [cognitect.anomalies :as anom]))
 
@@ -153,6 +154,15 @@
 (defquery :gepa get-pareto-frontier
   "Get the current Pareto frontier for an optimization."
   [{{:keys [optimization-id]} :query :as ctx}]
+  (if (rm/tree-run? ctx optimization-id)
+    (let [state (rm/get-tree-state ctx optimization-id)
+          view (logic/tree-frontier-view state)
+          member-ids (into #{} (mapcat identity) (vals (:best-at view)))]
+      {:query/result {:optimization-id optimization-id
+                      :frontier-size (count member-ids)
+                      :members (vec (keep #(logic/tree-candidate state %) member-ids))
+                      :max-scores (:max-scores view)
+                      :best-at (:best-at view)}})
   (let [frontier (rm/get-pareto-frontier-state ctx optimization-id)
         pop-state (rm/get-population-state ctx optimization-id)]
     (if (:optimization-id frontier)
@@ -164,7 +174,7 @@
                         :max-scores (:max-scores frontier)
                         :best-at (:best-at frontier)}})
       {::anom/category ::anom/not-found
-       ::anom/message "Optimization not found"})))
+       ::anom/message "Optimization not found"}))))
 
 ;; =============================================================================
 ;; Get Best Candidate
@@ -200,6 +210,8 @@
 (defquery :gepa get-optimization-progress
   "Get detailed progress metrics for an optimization."
   [{{:keys [optimization-id]} :query :as ctx}]
+  (if (rm/tree-run? ctx optimization-id)
+    {:query/result (logic/tree-progress (rm/get-tree-state ctx optimization-id))}
   (let [opt-state (rm/get-optimization-summary ctx optimization-id)
         pop-state (rm/get-population-state ctx optimization-id)
         frontier (rm/get-pareto-frontier-state ctx optimization-id)]
@@ -225,7 +237,7 @@
                         :best-score (:best-score opt-state)
                         :best-candidate-id (:best-candidate-id opt-state)}})
       {::anom/category ::anom/not-found
-       ::anom/message "Optimization not found"})))
+       ::anom/message "Optimization not found"}))))
 
 ;; =============================================================================
 ;; Get Candidate Lineage

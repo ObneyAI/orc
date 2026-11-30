@@ -22,6 +22,16 @@
     (rmp/project context :gepa/task-ledger {:tags #{[:optimization optimization-id]}})
     {::anom/category ::anom/incorrect ::anom/message "A tenant UUID is required"}))
 
+(defn get-tree-state
+  "The state of a tree run, folded from its GEPA events."
+  [context optimization-id]
+  (rmp/project context :gepa/tree-state {:tags #{[:optimization optimization-id]}}))
+
+(defn tree-run?
+  "Whether the optimization runs as workflows (the tree runtime)."
+  [context optimization-id]
+  (= :tree (get-in (get-tree-state context optimization-id) [:config :runtime])))
+
 (defn get-accounting [context optimization-id]
   (let [state (get-state context optimization-id)]
     (if (::anom/category state) state (logic/accounting state))))
@@ -63,10 +73,12 @@
 (defn get-best-candidate
   "Get the current best candidate (highest aggregate score)."
   [ctx optimization-id]
-  (let [opt-state (get-optimization-summary ctx optimization-id)
-        candidate-id (:best-candidate-id opt-state)]
-    (when candidate-id
-      (get-candidate ctx optimization-id candidate-id))))
+  (if (tree-run? ctx optimization-id)
+    (logic/tree-best-candidate (get-tree-state ctx optimization-id))
+    (let [opt-state (get-optimization-summary ctx optimization-id)
+          candidate-id (:best-candidate-id opt-state)]
+      (when candidate-id
+        (get-candidate ctx optimization-id candidate-id)))))
 
 (defn get-datasets
   "Get the trainset and valset for an optimization.
@@ -233,6 +245,10 @@
 (defreadmodel :gepa datasets
   {:events logic/datasets-event-types :version 1}
   [state event] (logic/datasets state [event]))
+
+(defreadmodel :gepa tree-state
+  {:events logic/tree-event-types :version 1}
+  [state event] (logic/tree-state state event))
 
 (defreadmodel :gepa optimization-list
   {:events logic/optimization-list-event-types :version 1}

@@ -17,6 +17,7 @@
             [ai.obney.orc.gepa.interface.schemas]
             [ai.obney.orc.orc-service.interface :as sheet]
             [cognitect.anomalies :as anom]
+            [clojure.string :as str]
             [malli.core :as m])
   (:import [java.time Instant]))
 
@@ -40,6 +41,177 @@
     (if (::anom/category result)
       result
       (:command/result result))))
+
+;; =============================================================================
+;; Tree Runtime
+;; =============================================================================
+
+(defn- tree-command!
+  "Dispatch one GEPA command whose id derives from the optimization and the
+   identity of the fact, so dispatching it again records nothing twice. An
+   anomaly is thrown, never returned, so a failed code step fails its node."
+  [context command-name optimization-id identity-parts data]
+  (let [result (command-processor/process-command
+                 (assoc context :command
+                        (merge {:command/id (apply logic/stable-call-id command-name optimization-id
+                                                   identity-parts)
+                                :command/timestamp (time/now)
+                                :command/name command-name
+                                :optimization-id optimization-id}
+                               data)))]
+    (if (::anom/category result)
+      (throw (ex-info (str "GEPA command " command-name " failed: " (::anom/message result))
+                      {:command command-name :anomaly result}))
+      (:command/result result))))
+
+(defn start-round!
+  "Record the choices of round-index once."
+  [context optimization-id {:keys [round-index] :as round}]
+  (tree-command! context :gepa/start-tree-round optimization-id [round-index] round))
+
+(defn record-scores!
+  "Record one candidate's per-example scores for a scope once."
+  [context optimization-id {:keys [candidate-id scope round-index] :as scores}]
+  (tree-command! context :gepa/record-candidate-scores optimization-id
+                 [candidate-id scope round-index] scores))
+
+(defn settle-round!
+  "Record the outcome of round-index once."
+  [context optimization-id {:keys [round-index] :as settlement}]
+  (tree-command! context :gepa/settle-tree-round optimization-id [round-index] settlement))
+
+(defn create-tree-candidate!
+  "Create a candidate under a caller-chosen identity once."
+  [context optimization-id {:keys [candidate-id] :as candidate}]
+  (tree-command! context :gepa/create-candidate optimization-id [candidate-id] candidate))
+
+(defn complete-tree!
+  "Complete the tree run with its best candidate once."
+  [context optimization-id]
+  (tree-command! context :gepa/complete-tree-optimization optimization-id [] {}))
+
+(defn- tree-result
+  [context optimization-id start-time]
+  (let [state (rm/get-tree-state context optimization-id)
+        best (logic/tree-best-candidate state)]
+    {:optimization-id optimization-id
+     :status (:status state)
+     :best-candidate (when best
+                       {:instructions (:instructions best)
+                        :score (:aggregate-score best)
+                        :candidate-id (:candidate-id best)})
+     :best-score (:aggregate-score best)
+     :improvement (when best
+                    (- (:aggregate-score best)
+                       (or (some->> (first (:candidates state))
+                                    :candidate-id
+                                    (logic/candidate-aggregate state))
+                           0.0)))
+     :duration-ms (- (System/currentTimeMillis) start-time)}))
+
+(defn- run-tree!
+  [context optimization-id root-sheet-id inputs config timeout-ms start-time]
+  (let [result (try
+                 (sheet/execute context root-sheet-id inputs
+                                :timeout-ms timeout-ms
+                                :max-ticks (+ 2 (:max-metric-calls config)))
+                 (catch Exception e
+                   {:status :failure :error (or (ex-message e) (str (class e)))}))]
+    (if (= :success (:status result))
+      (tree-result context optimization-id start-time)
+      (let [reasons (when (:trace-id result)
+                      (->> (sheet/get-execution-family context (:trace-id result))
+                           (remove #(= :condition (:node-type %)))
+                           (keep #(get-in % [:failure :message]))
+                           distinct))
+            message (str "The optimization workflow ended " (name (or (:status result) :unknown))
+                         (cond
+                           (seq reasons) (str ": " (str/join "; " reasons))
+                           (:error result) (str ": " (:error result))))
+            state (rm/get-tree-state context optimization-id)]
+        (when (= :running (:status state))
+          (process-command!
+            (assoc context :command {:command/id (random-uuid)
+                                     :command/timestamp (time/now)
+                                     :command/name :gepa/fail-optimization
+                                     :optimization-id optimization-id
+                                     :error-message message})))
+        {:optimization-id optimization-id
+         :status (if (= :timeout (:status result)) :timeout :failed)
+         :error message
+         :duration-ms (- (System/currentTimeMillis) start-time)}))))
+
+(defn- optimize-tree!
+  "Run an optimization as workflows: refuse a workflow with nothing to
+   optimize, record the start, build the evaluation, round and optimization
+   workflows for the target, and run the optimization workflow."
+  [context {:keys [sheet-id trainset valset config block? timeout-ms]
+            :or {block? false timeout-ms 300000}
+            :as opts}]
+  (let [start-time (System/currentTimeMillis)
+        nodes (sheet/get-nodes-for-sheet context sheet-id)
+        components (logic/model-components nodes)
+        trainset (mapv logic/normalize-example trainset)
+        valset (mapv logic/normalize-example valset)
+        contract (logic/target-contract nodes (sheet/get-blackboard-for-sheet context sheet-id)
+                                        (concat trainset valset))
+        refusal (logic/tree-refusal components trainset valset contract)]
+    (if refusal
+      {::anom/category ::anom/incorrect ::anom/message refusal}
+      (let [optimization-id (random-uuid)
+            tree-config (merge {:seed 0 :use-merge false} config {:runtime :tree})
+            merged (logic/merge-config tree-config)
+            metric-descriptor (logic/prepare! context optimization-id opts)
+            built (try
+                    (let [evaluate-id (sheet/build-workflow!
+                                        context (logic/evaluate-example-workflow
+                                                  {:target-sheet-id sheet-id :contract contract}))
+                          round-id (sheet/build-workflow!
+                                     context (logic/round-workflow
+                                               {:evaluate-sheet-id evaluate-id :contract contract
+                                                :config merged}))]
+                      (sheet/build-workflow!
+                        context (logic/optimization-workflow
+                                  {:evaluate-sheet-id evaluate-id :round-sheet-id round-id
+                                   :contract contract :config merged})))
+                    (catch Exception e
+                      {::anom/category ::anom/incorrect
+                       ::anom/message (str "The evaluation workflows could not be built: "
+                                           (ex-message e))}))]
+        (if (::anom/category built)
+          built
+          (let [started (process-command!
+                          (assoc context
+                                 :command {:command/id (random-uuid)
+                                           :command/timestamp (time/now)
+                                           :command/name :gepa/start-optimization
+                                           :optimization-id optimization-id
+                                           :metric-descriptor metric-descriptor
+                                           :sheet-id sheet-id
+                                           :trainset trainset
+                                           :valset valset
+                                           :config tree-config
+                                           :inherit-from-previous false}))]
+            (if (::anom/category started)
+              started
+              (let [inputs {:gepa-optimization-id optimization-id
+                            :gepa-seeded? false
+                            :gepa-finished? false
+                            :gepa-valset-items (into []
+                                                     (map-indexed
+                                                       (fn [index example]
+                                                         {:scope "val" :index index
+                                                          :fingerprint (logic/example-fingerprint example)}))
+                                                     valset)
+                            :gepa-candidate-instructions (into {} (map (juxt :name :instruction))
+                                                               components)}]
+                (if block?
+                  (run-tree! context optimization-id built inputs merged timeout-ms start-time)
+                  (do (future (run-tree! context optimization-id built inputs merged timeout-ms
+                                         start-time))
+                      {:optimization-id optimization-id
+                       :status :running
+                       :config merged}))))))))))
 
 ;; =============================================================================
 ;; Main Optimization Entry Point
@@ -89,6 +261,8 @@
                    inherit-from-previous inherit-from block? timeout-ms]
             :or {inherit-from-previous true block? false timeout-ms 300000}
             :as opts}]
+  (if (= :tree (:runtime opts))
+    (optimize-tree! context opts)
   (let [optimization-id (random-uuid)
         start-time (System/currentTimeMillis)
         metric-descriptor (logic/prepare! context optimization-id opts)
@@ -143,7 +317,7 @@
 
         {:optimization-id optimization-id
          :status :running
-         :config (merge {:max-metric-calls 50} config)}))))
+         :config (merge {:max-metric-calls 50} config)})))))
 
 (defn apply-winner!
   "Apply a completed optimization winner to the workflow draft and publish a
@@ -370,8 +544,17 @@
   [{{:keys [optimization-id instructions parent-ids mutation-reason
             source-optimization-id historical-val-subscores]} :command
     :keys [event-store] :as ctx}]
-  (let [opt-state (rm/get-optimization-summary ctx optimization-id)]
+  (let [opt-state (rm/get-optimization-summary ctx optimization-id)
+        stable-id (:candidate-id (:command ctx))
+        existing (when stable-id
+                   (logic/tree-candidate (rm/get-tree-state ctx optimization-id) stable-id))]
     (cond
+      existing
+      {:command-result/events []
+       :command/result {:candidate-id stable-id
+                        :generation (:generation existing)
+                        :reused? true}}
+
       (nil? (:optimization-id opt-state))
       {::anom/category ::anom/not-found
        ::anom/message "Optimization not found"}
@@ -381,8 +564,11 @@
        ::anom/message "Optimization already completed"}
 
       :else
-      (let [candidate-id (random-uuid)
-            pop-state (rm/get-population-state ctx optimization-id)
+      (let [candidate-id (or stable-id (random-uuid))
+            pop-state (if stable-id
+                        {:candidates (into {} (map (juxt :candidate-id identity))
+                                           (:candidates (rm/get-tree-state ctx optimization-id)))}
+                        (rm/get-population-state ctx optimization-id))
             generation (if (some some? parent-ids)
                          (let [parent-gens (->> parent-ids
                                                 (filter some?)
@@ -391,6 +577,7 @@
                              (inc (apply max parent-gens))
                              0))
                          0)]
+        (cond->
         {:command-result/events
          [(->event {:type :gepa/candidate-created
                     :tags #{[:optimization optimization-id]
@@ -405,7 +592,12 @@
                            :historical-val-subscores historical-val-subscores
                            :created-at (time/now)}})]
          :command/result {:candidate-id candidate-id
-                          :generation generation}}))))
+                          :generation generation}}
+          stable-id
+          (assoc :command-result/cas
+                 {:types #{:gepa/candidate-created}
+                  :tags #{[:candidate candidate-id]}
+                  :predicate-fn (fn [current] (empty? (into [] current)))}))))))
 
 ;; =============================================================================
 ;; Evaluate Candidate
@@ -1333,3 +1525,161 @@
                            [(logic/event :gepa/task-recovery-required optimization-id
                                    (select-keys command [:boundary-id :call-id :owner-id :epoch :reason]))]
                            {:status :recovery-required})))))))
+
+;; =============================================================================
+;; Tree Runtime Commands
+;; =============================================================================
+
+(defcommand :gepa start-tree-round
+  "Record one round's choices: its parent, component, training minibatch and
+   the random stream after them. A run has at most one undecided round, and
+   recording a round that already exists records nothing."
+  [{{:keys [optimization-id round-index parent-id component minibatch random-state]} :command
+    :as ctx}]
+  (let [state (rm/get-tree-state ctx optimization-id)
+        open (logic/unsettled-round state)]
+    (cond
+      (contains? (:rounds state) round-index)
+      {:command-result/events []
+       :command/result {:round-index round-index :reused? true}}
+
+      (logic/tree-run-problem state) (logic/tree-run-problem state)
+
+      open
+      {::anom/category ::anom/conflict
+       ::anom/message (str "Round " (:round-index open) " is undecided")}
+
+      :else
+      {:command-result/events
+       [(->event {:type :gepa/round-started
+                  :tags #{[:optimization optimization-id]}
+                  :body {:optimization-id optimization-id
+                         :round-index round-index
+                         :parent-id parent-id
+                         :component component
+                         :minibatch minibatch
+                         :random-state random-state
+                         :started-at (time/now)}})]
+       :command-result/cas
+       {:types #{:gepa/round-started :gepa/round-settled}
+        :tags #{[:optimization optimization-id]}
+        :predicate-fn (fn [current]
+                        (let [facts (into [] current)
+                              started (filter #(= :gepa/round-started (:event/type %)) facts)
+                              settled (filter #(= :gepa/round-settled (:event/type %)) facts)]
+                          (and (not-any? #(= round-index (:round-index %)) started)
+                               (= (count started) (count settled)))))}
+       :command/result {:round-index round-index}})))
+
+(defcommand :gepa record-candidate-scores
+  "Record one candidate's per-example scores, keyed by example fingerprint, with
+   the workflow runs that produced them. Outputs and feedback stay in those
+   runs. Recording the same candidate, scope and round again records nothing."
+  [{{:keys [optimization-id candidate-id scope round-index scores run-ids metric-calls]} :command
+    :as ctx}]
+  (let [state (rm/get-tree-state ctx optimization-id)
+        key (logic/scored-key candidate-id scope round-index)]
+    (cond
+      (contains? (:scored state) key)
+      {:command-result/events []
+       :command/result {:candidate-id candidate-id :scope scope :reused? true}}
+
+      (logic/tree-run-problem state) (logic/tree-run-problem state)
+
+      (nil? (logic/tree-candidate state candidate-id))
+      {::anom/category ::anom/not-found ::anom/message "Candidate not found"}
+
+      :else
+      {:command-result/events
+       [(->event {:type :gepa/candidate-scored
+                  :tags #{[:optimization optimization-id] [:candidate candidate-id]}
+                  :body (cond-> {:optimization-id optimization-id
+                                 :candidate-id candidate-id
+                                 :scope scope
+                                 :scores scores
+                                 :run-ids run-ids
+                                 :metric-calls metric-calls
+                                 :scored-at (time/now)}
+                          round-index (assoc :round-index round-index))})]
+       :command-result/cas
+       {:types #{:gepa/candidate-scored}
+        :tags #{[:optimization optimization-id] [:candidate candidate-id]}
+        :predicate-fn (fn [current]
+                        (not-any? #(and (= scope (:scope %)) (= round-index (:round-index %)))
+                                  (into [] current)))}
+       :command/result {:candidate-id candidate-id :scope scope}})))
+
+(defcommand :gepa settle-tree-round
+  "Record how a round ended: accepted, rejected or skipped. Settling a round
+   again records nothing."
+  [{{:keys [optimization-id round-index outcome parent-id child-id perfect?
+            reached-reflection?]} :command
+    :as ctx}]
+  (let [state (rm/get-tree-state ctx optimization-id)
+        round (get-in state [:rounds round-index])]
+    (cond
+      (:settled round)
+      {:command-result/events []
+       :command/result {:round-index round-index :reused? true}}
+
+      (logic/tree-run-problem state) (logic/tree-run-problem state)
+
+      (nil? round)
+      {::anom/category ::anom/not-found ::anom/message "Round not found"}
+
+      :else
+      {:command-result/events
+       [(->event {:type :gepa/round-settled
+                  :tags #{[:optimization optimization-id]}
+                  :body (cond-> {:optimization-id optimization-id
+                                 :round-index round-index
+                                 :outcome outcome
+                                 :parent-id parent-id
+                                 :perfect? perfect?
+                                 :reached-reflection? reached-reflection?
+                                 :settled-at (time/now)}
+                          child-id (assoc :child-id child-id))})]
+       :command-result/cas
+       {:types #{:gepa/round-settled}
+        :tags #{[:optimization optimization-id]}
+        :predicate-fn (fn [current]
+                        (not-any? #(= round-index (:round-index %)) (into [] current)))}
+       :command/result {:round-index round-index :outcome outcome}})))
+
+(defcommand :gepa complete-tree-optimization
+  "Complete a tree run with its best evaluated candidate: the highest mean
+   validation score, the earliest created on a tie. Completing again records
+   nothing."
+  [{{:keys [optimization-id]} :command :as ctx}]
+  (let [state (rm/get-tree-state ctx optimization-id)
+        best-id (logic/tree-best-candidate-id state)]
+    (cond
+      (= :completed (:status state))
+      {:command-result/events []
+       :command/result {:best-candidate-id (:best-candidate-id state) :reused? true}}
+
+      (logic/tree-run-problem state) (logic/tree-run-problem state)
+
+      (nil? best-id)
+      {::anom/category ::anom/incorrect ::anom/message "No candidates evaluated"}
+
+      :else
+      (let [final-score (logic/candidate-aggregate state best-id)
+            seed-id (:candidate-id (first (:candidates state)))
+            initial-score (or (logic/candidate-aggregate state seed-id) 0.0)]
+        {:command-result/events
+         [(->event {:type :gepa/optimization-completed
+                    :tags #{[:optimization optimization-id] [:sheet (:sheet-id state)]}
+                    :body {:optimization-id optimization-id
+                           :sheet-id (:sheet-id state)
+                           :best-candidate-id best-id
+                           :final-score final-score
+                           :total-metric-calls (:metric-calls state)
+                           :num-candidates (count (:candidates state))
+                           :improvement (- final-score initial-score)
+                           :completed-at (time/now)}})]
+         :command-result/cas
+         {:types #{:gepa/optimization-completed :gepa/optimization-failed}
+          :tags #{[:optimization optimization-id]}
+          :predicate-fn (fn [current] (empty? (into [] current)))}
+         :command/result {:best-candidate-id best-id :final-score final-score}}))))
