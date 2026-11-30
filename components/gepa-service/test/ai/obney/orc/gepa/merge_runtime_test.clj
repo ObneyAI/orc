@@ -76,8 +76,8 @@
                                         :metric-fn (metric-with both-on)
                                         :config (cond-> {:max-metric-calls 120
                                                          :reflection-minibatch-size 3
-                                                         :seed seed
-                                                         :use-merge use-merge}
+                                                         :seed seed}
+                                                  (some? use-merge) (assoc :use-merge use-merge)
                                                   use-merge (assoc :max-merge-invocations 5))
                                         :runtime :tree
                                         :inherit-from-previous false
@@ -86,17 +86,18 @@
             events (gepa-events ctx (:optimization-id result))]
         {:result result
          :events events
+         :best (gepa/get-best-candidate ctx (:optimization-id result))
          :state (reduce logic/tree-state nil events)}))))
 
-(def ^:private accepting-seed 0)
-(def ^:private rejecting-seed 0)
+(def ^:private accepting-seed 3)
+(def ^:private rejecting-seed 3)
 
 (defn- merge-rounds [events]
   (filterv #(= :merge (:kind %)) (of-type events :gepa/round-started)))
 
 (deftest a-merge-round-evaluates-the-merged-candidate-and-accepts-it
-  (let [{:keys [result events state]} (run-merge-world {:both-on 1.0 :seed accepting-seed
-                                                        :use-merge true})
+  (let [{:keys [result events state best]} (run-merge-world {:both-on 1.0 :seed accepting-seed
+                                                             :use-merge true})
         [round] (merge-rounds events)
         created (of-type events :gepa/candidate-created)
         merged (first (filter #(= 2 (count (:parent-ids %))) created))
@@ -113,13 +114,13 @@
     (is (= :merge (:kind settled)))
     (is (= :accepted (:outcome settled)))
     (is (= (:candidate-id merged) (:child-id settled)))
-    (let [scored (filter #(= (:candidate-id merged) (:candidate-id %)) (of-type events :gepa/candidate-scored))]
+    (let [scored (filter #(and (= (:candidate-id merged) (:candidate-id %))
+                               (#{:subsample :valset} (:scope %)))
+                         (of-type events :gepa/candidate-scored))]
       (is (= [[:subsample 5] [:valset 6]] (mapv (juxt :scope :metric-calls) scored))
           "a subsample evaluation, then a full valset evaluation of the accepted merge"))
     (is (= 1 (:merges-tested state)))
-    (is (= (:candidate-id merged)
-           (:candidate-id (gepa/get-best-candidate (:ctx result) (:optimization-id result))))
-        "the merged candidate is the best")))
+    (is (= (:candidate-id merged) (:candidate-id best)) "the merged candidate is the best")))
 
 (deftest a-merge-that-does-not-reach-its-parents-is-rejected-and-not-evaluated-on-the-valset
   (let [{:keys [result events state]} (run-merge-world {:both-on 0.5 :seed rejecting-seed

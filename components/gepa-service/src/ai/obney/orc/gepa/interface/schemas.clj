@@ -37,6 +37,12 @@
    :gepa/sampler-state
    [:map [:epoch :int] [:shuffled [:vector :int]] [:size :int]]
 
+   :gepa/round-kind
+   [:enum :reflective :merge]
+
+   :gepa/merge-component
+   [:map [:component :string] [:candidate-id :uuid]]
+
    :gepa/example-value
    [:or :nil :boolean :string char? :keyword :symbol number? :uuid inst?
     :time/offset-date-time
@@ -91,6 +97,7 @@
     [:reflection-prompt-template {:optional true} [:or :string [:map-of :string :string]]]
     [:max-reflection-tokens {:optional true} [:maybe :int]]
     [:use-merge {:default true} :boolean]
+    [:max-merge-invocations {:optional true :default 5} :int]
     [:crossover-rate {:default 0.3} :double]
     [:val-overlap-floor {:default 5} :int]
     [:skip-perfect-score {:default true} :boolean]
@@ -128,6 +135,7 @@
               [:reflection-prompt-template {:optional true} [:or :string [:map-of :string :string]]]
               [:max-reflection-tokens {:optional true} [:maybe :int]]
               [:use-merge :boolean]
+              [:max-merge-invocations {:optional true} :int]
               [:crossover-rate :double]
               [:val-overlap-floor {:optional true} :int]
               [:skip-perfect-score {:optional true} :boolean]
@@ -363,9 +371,16 @@
    [:map
     [:optimization-id :uuid]
     [:round-index :int]
-    [:parent-id :uuid]
-    [:component :string]
-    [:minibatch [:vector :gepa/minibatch-entry]]
+    [:kind {:optional true} :gepa/round-kind]
+    [:parent-id {:optional true} :uuid]
+    [:component {:optional true} :string]
+    [:minibatch {:optional true} [:vector :gepa/minibatch-entry]]
+    [:merge-attempted? {:optional true} :boolean]
+    [:parent-ids {:optional true} [:vector :uuid]]
+    [:ancestor-id {:optional true} :uuid]
+    [:components {:optional true} [:vector :gepa/merge-component]]
+    [:subsample {:optional true} [:vector :gepa/minibatch-entry]]
+    [:parent-subsample-scores {:optional true} [:vector [:vector :double]]]
     [:random-state :gepa/random-state]
     [:sampler {:optional true} :gepa/sampler-state]
     [:started-at :gepa/timestamp]]
@@ -374,7 +389,7 @@
    [:map
     [:optimization-id :uuid]
     [:candidate-id :uuid]
-    [:scope [:enum :valset :minibatch]]
+    [:scope [:enum :valset :minibatch :subsample]]
     [:round-index {:optional true} :int]
     [:scores [:map-of :int :double]]
     [:run-ids [:map-of :int :uuid]]
@@ -387,8 +402,12 @@
     [:optimization-id :uuid]
     [:round-index :int]
     [:outcome [:enum :accepted :rejected :skipped]]
-    [:parent-id :uuid]
+    [:kind {:optional true} :gepa/round-kind]
+    [:parent-id {:optional true} :uuid]
+    [:parent-ids {:optional true} [:vector :uuid]]
     [:child-id {:optional true} :uuid]
+    [:parent-sums {:optional true} [:vector :double]]
+    [:merged-sum {:optional true} :double]
     [:perfect? :boolean]
     [:reached-reflection? :boolean]
     [:settled-at :gepa/timestamp]]})
@@ -414,6 +433,7 @@
               [:reflection-prompt-template {:optional true} [:or :string [:map-of :string :string]]]
               [:max-reflection-tokens {:optional true} [:maybe :int]]
               [:use-merge {:optional true :default true} :boolean]
+              [:max-merge-invocations {:optional true :default 5} :int]
               [:crossover-rate {:optional true :default 0.3} :double]
               [:val-overlap-floor {:optional true :default 5} :int]
               [:skip-perfect-score {:optional true :default true} :boolean]
@@ -425,9 +445,16 @@
    [:map
     [:optimization-id :uuid]
     [:round-index :int]
-    [:parent-id :uuid]
-    [:component :string]
-    [:minibatch [:vector :gepa/minibatch-entry]]
+    [:kind {:optional true} :gepa/round-kind]
+    [:parent-id {:optional true} :uuid]
+    [:component {:optional true} :string]
+    [:minibatch {:optional true} [:vector :gepa/minibatch-entry]]
+    [:merge-attempted? {:optional true} :boolean]
+    [:parent-ids {:optional true} [:vector :uuid]]
+    [:ancestor-id {:optional true} :uuid]
+    [:components {:optional true} [:vector :gepa/merge-component]]
+    [:subsample {:optional true} [:vector :gepa/minibatch-entry]]
+    [:parent-subsample-scores {:optional true} [:vector [:vector :double]]]
     [:random-state :gepa/random-state]
     [:sampler {:optional true} :gepa/sampler-state]]
 
@@ -435,7 +462,7 @@
    [:map
     [:optimization-id :uuid]
     [:candidate-id :uuid]
-    [:scope [:enum :valset :minibatch]]
+    [:scope [:enum :valset :minibatch :subsample]]
     [:round-index {:optional true} :int]
     [:scores [:map-of :int :double]]
     [:run-ids [:map-of :int :uuid]]
@@ -447,8 +474,12 @@
     [:optimization-id :uuid]
     [:round-index :int]
     [:outcome [:enum :accepted :rejected :skipped]]
-    [:parent-id :uuid]
+    [:kind {:optional true} :gepa/round-kind]
+    [:parent-id {:optional true} :uuid]
+    [:parent-ids {:optional true} [:vector :uuid]]
     [:child-id {:optional true} :uuid]
+    [:parent-sums {:optional true} [:vector :double]]
+    [:merged-sum {:optional true} :double]
     [:perfect? :boolean]
     [:reached-reflection? :boolean]]
 
