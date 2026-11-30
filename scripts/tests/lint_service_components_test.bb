@@ -12,7 +12,7 @@
     (try (f root) (finally (fs/delete-tree root)))))
 
 (deftest exact-allowlist
-  (is (= #{"colbert-service" "evaluation-service" "gepa-service" "ontology-service" "orc-service"}
+  (is (= #{"evaluation-service" "gepa-service" "ontology-service" "orc-service"}
          lint/allowed-services))
   (with-components
     (fn [root]

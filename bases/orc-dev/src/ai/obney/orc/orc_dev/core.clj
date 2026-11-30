@@ -7,6 +7,12 @@
    - Control plane (pull-based todo processors)
    - Periodic task triggers
    - All ORC component registrations
+   - The ontology library's derived indexes (`::ontology-indexes`): a store id names one
+     event store, and this system's event store is in memory, so every start is a new store.
+     It gets a new store id and a directory of its own for the indexes, removed when it
+     stops. Configure `:ontology-store-id` (a UUID string) and an index root (the
+     `ontology.index.root` system property, or `:ontology-index-root`) only for a durable
+     store; a configured root is used and kept.
 
    Usage:
      (def service (start))
@@ -29,8 +35,6 @@
             [ai.obney.orc.gepa.interface.schemas]
             [ai.obney.orc.evaluation.interface]
             [ai.obney.orc.evaluation.interface.schemas]
-            [ai.obney.orc.colbert.interface]
-            [ai.obney.orc.colbert.interface.schemas]
             [ai.obney.orc.ontology.interface :as ontology]
             [ai.obney.orc.ontology.interface.schemas]
             [ai.obney.orc.mcp-sheet-builder.interface]
@@ -50,31 +54,25 @@
 
 (def system-tenant-id #uuid "00000000-0000-0000-0000-000000000000")
 
-(def default-ontology-store-id
-  "The stable identifier of this development event store for the ontology library's derived
-   indexes. Override it with `:ontology-store-id` in the configuration (a UUID string); every
-   process that shares one event store must use the same value."
-  #uuid "6f1b7a3e-0c52-4d8e-9a41-5b2d7c0e9f13")
+(defn- configured-ontology-store-id
+  "The `:ontology-store-id` of the configuration (a UUID string), or nil."
+  []
+  (when-let [id (:ontology-store-id env)]
+    (java.util.UUID/fromString (str id))))
 
-(def default-ontology-index-root
-  "The directory of the ontology library's derived indexes. Override it with the
-   `ontology.index.root` system property or `:ontology-index-root` in the configuration."
-  ".orc-ontology-indexes")
-
-(defn- ontology-store-id []
-  (if-let [id (:ontology-store-id env)]
-    (java.util.UUID/fromString (str id))
-    default-ontology-store-id))
-
-(defn- ontology-index-root []
+(defn- configured-ontology-index-root
+  "The directory of the ontology library's derived indexes named by the `ontology.index.root`
+   system property or `:ontology-index-root` in the configuration, or nil."
+  []
   (or (System/getProperty "ontology.index.root")
-      (:ontology-index-root env)
-      default-ontology-index-root))
+      (:ontology-index-root env)))
 
 (def system
   {::logger {}
 
    ::description-encoder {}
+
+   ::ontology-indexes {}
 
    ::event-store {:logger (ig/ref ::logger)
                   :event-pubsub (ig/ref ::event-pubsub)
@@ -99,6 +97,7 @@
               :cache (ig/ref ::cache)
               :event-pubsub (ig/ref ::event-pubsub)
               :description-encoder (ig/ref ::description-encoder)
+              :ontology-indexes (ig/ref ::ontology-indexes)
               :command-registry (cp/global-command-registry)
               :query-registry (qp/global-query-registry)
               :llm-provider (when-let [p (:llm-provider env)]
@@ -164,11 +163,40 @@
     {:cache-dir (io/file (System/getProperty "user.home") ".cache" "orc" "colbert"
                          "answerai-colbert-small-v1")}))
 
-(defmethod ig/init-key ::description-encoder [_ _]
+(defn description-encoder
+  "The ColBERT companion's encoder, on the checkpoint of `description-encoder-options`. It is
+   AutoCloseable and does no IO until first used: close it when its context stops."
+  []
   (colbert/encoder (description-encoder-options)))
+
+(defmethod ig/init-key ::description-encoder [_ _]
+  (description-encoder))
 
 (defmethod ig/halt-key! ::description-encoder [_ encoder]
   (.close ^java.lang.AutoCloseable encoder))
+
+(defn- delete-tree!
+  "Delete `root` and everything under it."
+  [^java.io.File root]
+  (doseq [^java.io.File f (reverse (file-seq root))]
+    (.delete f)))
+
+(defmethod ig/init-key ::ontology-indexes [_ _]
+  (let [store-id (or (configured-ontology-store-id) (random-uuid))
+        configured-root (configured-ontology-index-root)
+        root (if configured-root
+               (io/file configured-root)
+               (.toFile (java.nio.file.Files/createTempDirectory
+                         "orc-dev-ontology-indexes-"
+                         (make-array java.nio.file.attribute.FileAttribute 0))))]
+    (with-meta {:store-id store-id
+                :index-store (index-store/directory-index-store root)
+                :root root}
+      {::owned-root? (nil? configured-root)})))
+
+(defmethod ig/halt-key! ::ontology-indexes [_ indexes]
+  (when (::owned-root? (meta indexes))
+    (delete-tree! (:root indexes))))
 
 (defn- with-query-row-override
   "`settings` with the operator's `-Dcolbert.query.max-tokens` as the query rows, when set: the
@@ -179,23 +207,33 @@
     (assoc settings :maximum-query-tokens (Long/parseLong rows))
     settings))
 
-(defmethod ig/init-key ::context [_ {:keys [description-encoder] :as context}]
-  (let [description-model (colbert/model description-encoder
+(defn ontology-host-context
+  "What the ontology library needs of its host, as context keys: the store id, the index store,
+   ORC's family and description indexes on the companion's description model, the domain-penalty
+   model and the query-length check. `encoder` is the companion's encoder (`description-encoder`),
+   `store-id` names the event store the indexes derive from, and `index-store` holds their
+   snapshots. One function builds it for orc-dev and for the bench runner."
+  [{:keys [encoder store-id index-store]}]
+  (let [description-model (colbert/model encoder
                                          (with-query-row-override ontology/description-model-settings))]
-    (-> context
-        (dissoc :description-encoder)
-        (assoc :ontology/store-id (ontology-store-id)
-               :ontology/index-store (index-store/directory-index-store
-                                      (java.io.File. ^String (ontology-index-root)))
-               :ontology/indexes {ontology/family-index-id
-                                  (ontology/family-index-definition description-model)
-                                  ontology/description-index-id
-                                  (ontology/description-index-definition description-model)}
-               :domain-penalty-model (colbert/model description-encoder
-                                                    (with-query-row-override
-                                                      ontology/domain-penalty-model-settings))
-               :description-query-truncation (fn [text]
-                                               (colbert/query-truncation description-model text))))))
+    {:ontology/store-id store-id
+     :ontology/index-store index-store
+     :ontology/indexes {ontology/family-index-id
+                        (ontology/family-index-definition description-model)
+                        ontology/description-index-id
+                        (ontology/description-index-definition description-model)}
+     :domain-penalty-model (colbert/model encoder
+                                          (with-query-row-override
+                                            ontology/domain-penalty-model-settings))
+     :description-query-truncation (fn [text]
+                                     (colbert/query-truncation description-model text))}))
+
+(defmethod ig/init-key ::context [_ {:keys [description-encoder ontology-indexes] :as context}]
+  (-> context
+      (dissoc :description-encoder :ontology-indexes)
+      (merge (ontology-host-context {:encoder description-encoder
+                                     :store-id (:store-id ontology-indexes)
+                                     :index-store (:index-store ontology-indexes)}))))
 
 ;; =============================================================================
 ;; Public API

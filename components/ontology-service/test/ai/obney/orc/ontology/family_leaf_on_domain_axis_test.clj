@@ -4,7 +4,7 @@
 
    Companion to reranker_test.clj's generic `:exclude?` mechanism tests: this
    file proves classify-task's OWN wiring of that mechanism end to end —
-   through the REAL `search-descriptions` (colbert/search + reranker/rerank!
+   through the REAL `search-descriptions` (queries/recall-descriptions + reranker/rerank!
    stubbed, everything in between real) — so a family present in the
    underlying ColBERT index never becomes top-1 or a ranked candidate, and
    the over-fetch classify-task relies on actually gets an in-domain seed
@@ -17,8 +17,6 @@
             [clojure.test :refer [deftest testing is]]
             [ai.obney.orc.ontology.interface :as ontology]
             [ai.obney.orc.ontology.interface.schemas]
-            [ai.obney.orc.colbert.interface :as colbert]
-            [ai.obney.orc.colbert.interface.schemas]
             [ai.obney.grain.event-store-v3.interface :as es]
             [ai.obney.grain.event-store-v3.interface.schemas]
             [ai.obney.grain.command-processor-v2.interface :as cp]

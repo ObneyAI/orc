@@ -27,7 +27,7 @@
    what a human decides; `freeze!` computes `corpus-sha256` over the
    ACCEPTED set only."
   (:require [ai.obney.orc.llm.interface :as llm]
-            [ai.obney.orc.colbert.interface :as colbert]
+            [ai.obney.orc.ontology.core.logic :as ontology-logic]
             [ai.obney.orc.ontology.test-support.c2d-ood-stress-test :as ood]
             [clojure.data.json :as json]
             [clojure.edn :as edn]
@@ -357,7 +357,7 @@
   [ctx]
   (fn [text own-group candidates]
     (when (seq candidates)
-      (let [results (colbert/rerank ctx {:query text :documents (mapv :text candidates) :k 1})
+      (let [results (ontology-logic/penalty-model-rerank ctx {:query text :documents (mapv :text candidates) :k 1})
             top (first results)
             group-of (into {} (map (juxt :text :group)) candidates)
             neighbour-group (get group-of (:content top))]

@@ -18,7 +18,7 @@
    records at birth (the verdict's reasoning, the birth signature, the birth
    shape) — the shape C2 makes durable. Nothing in components/ is modified."
   (:require [time-literals.read-write]
-            [ai.obney.orc.colbert.interface :as colbert]
+            [ai.obney.orc.ontology.core.logic :as ontology-logic]
             [ai.obney.orc.llm.interface :as llm]
             [ai.obney.orc.ontology.test-support.c2d-ood-stress-test :as ood]
             [clojure.data.json :as json]
@@ -116,7 +116,7 @@
 (defn- neighbourhood [ctx task families arm]
   (when (seq families)
     (let [docs (mapv (if (= arm :rich) :description :label) families)
-          results (colbert/rerank ctx {:query task :documents docs :k (min merge-candidate-count (count docs))})
+          results (ontology-logic/penalty-model-rerank ctx {:query task :documents docs :k (min merge-candidate-count (count docs))})
           by-doc (into {} (map (juxt (if (= arm :rich) :description :label) identity)) families)]
       (vec (keep #(get by-doc (:content %)) results)))))
 

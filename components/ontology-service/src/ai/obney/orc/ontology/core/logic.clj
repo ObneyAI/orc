@@ -2724,87 +2724,18 @@ whose grounding cannot be established must not become a durable claim.")
              (str ", " episode-count " episodes"))
            ")"))))
 
-(defn resolve-colbert-search-fn
-  "Dynamically resolve the ColBERT search-for-rrf function if available.
-
-   Returns the function or nil if ColBERT component is not loaded."
-  []
-  (integrations/capability :colbert :search-for-rrf))
-
-(defn colbert-search-concepts
-  "Search concepts using ColBERT late-interaction retrieval.
-
-   This function provides ColBERT search results formatted for RRF fusion
-   with graph and embedding signals. Requires the ColBERT component to be
-   available and an index to be created.
-
-   Args:
-     ctx - Context map containing :event-store
-     query-text - Natural language search query
-     opts:
-       :colbert-index-id - ColBERT index UUID (required)
-       :limit - Maximum results (default 20)
-       :weight - Score weight for RRF (default 1.0)
-
-   Returns:
-     Vector of {:uri :score} or nil if ColBERT not available"
-  [ctx query-text & {:keys [colbert-index-id limit weight]
-                      :or {limit 20 weight 1.0}}]
-  (when-let [search-fn (resolve-colbert-search-fn)]
-    (when colbert-index-id
-      (try
-        (search-fn ctx {:query query-text
-                        :index-id colbert-index-id
-                        :k limit
-                        :normalize? true
-                        :weight weight})
-        (catch Exception e
-          (println "ColBERT search failed:" (.getMessage e))
-          nil)))))
-
-(defn- resolve-colbert-search-batch-fn
-  "Dynamically resolve the ColBERT search-for-rrf-batch function if available."
-  []
-  (integrations/capability :colbert :search-for-rrf-batch))
-
-(defn colbert-search-concepts-batch
-  "Batched `colbert-search-concepts`: ONE index load + ONE bridge round-trip for ALL
-   queries. Returns a vector aligned to `query-texts`, each a vector of {:uri :score}
-   for RRF fusion — or nil when ColBERT is unavailable.
-
-   Args:
-     ctx - Context map containing :event-store
-     query-texts - Vector of natural-language search queries
-     opts:
-       :colbert-index-id - ColBERT index UUID (required)
-       :limit - Maximum results per query (default 20)
-       :weight - Score weight for RRF (default 1.0)"
-  [ctx query-texts & {:keys [colbert-index-id limit weight]
-                      :or {limit 20 weight 1.0}}]
-  (when-let [search-fn (resolve-colbert-search-batch-fn)]
-    (when (and colbert-index-id (seq query-texts))
-      (try
-        (search-fn ctx {:queries (vec query-texts)
-                        :index-id colbert-index-id
-                        :k limit
-                        :normalize? true
-                        :weight weight})
-        (catch Exception e
-          (println "ColBERT batch search failed:" (.getMessage e))
-          nil)))))
-
 (defn- hit-key [{:keys [ontology-id uri]}]
   (if ontology-id [ontology-id uri] uri))
 
 (defn- fuse-and-enrich
-  "Fuse graph/embedding/colbert result-lists via RRF and enrich the top `limit` with
+  "Fuse graph/embedding result-lists via RRF and enrich the top `limit` with
    concept metadata + per-signal ranks. The shared fusion core of hybrid-search (one
    query) and hybrid-search-batch (per query). Input result maps carry their native
-   score keys: graph/colbert use :score, embedding uses :similarity."
-  [{:keys [graph-results embedding-results colbert-results weights limit signals]
-    :or {weights {:graph 1.0 :embedding 1.0 :colbert 1.0} limit 10}}]
+   score keys: graph uses :score, embedding uses :similarity."
+  [{:keys [graph-results embedding-results weights limit signals]
+    :or {weights {:graph 1.0 :embedding 1.0} limit 10}}]
   (let [
-        records (into {} (map (juxt hit-key identity)) (concat colbert-results embedding-results graph-results))
+        records (into {} (map (juxt hit-key identity)) (concat embedding-results graph-results))
         graph-batch (when (seq graph-results)
                       (mapv (fn [{:keys [score] :as hit}]
                               {:uri (hit-key hit) :score (* (:graph weights 1.0) score)})
@@ -2813,16 +2744,13 @@ whose grounding cannot be established must not become a durable claim.")
                           (mapv (fn [{:keys [similarity] :as hit}]
                                   {:uri (hit-key hit) :score (* (:embedding weights 1.0) similarity)})
                                 embedding-results))
-        colbert-batch (mapv #(assoc % :uri (hit-key %)) colbert-results)
-        batches (filterv seq [graph-batch embedding-batch colbert-batch])
+        batches (filterv seq [graph-batch embedding-batch])
         merged (when (seq batches)
                  (graph/merge-batches batches :method "rrf"))
         graph-ranks (when graph-batch
                       (into {} (map-indexed (fn [i {:keys [uri]}] [uri (inc i)]) graph-batch)))
         embedding-ranks (when embedding-batch
                           (into {} (map-indexed (fn [i {:keys [uri]}] [uri (inc i)]) embedding-batch)))
-        colbert-ranks (when colbert-batch
-                        (into {} (map-indexed (fn [i {:keys [uri]}] [uri (inc i)]) colbert-batch)))
         enriched-results (->> merged
                               (take limit)
                               (mapv (fn [{:keys [uri score]}]
@@ -2831,20 +2759,17 @@ whose grounding cannot be established must not become a durable claim.")
                                         (merge {:uri (:uri hit) :score score
                                                 :graph-rank (get graph-ranks uri)
                                                 :embedding-rank (get embedding-ranks uri)
-                                                :colbert-rank (get colbert-ranks uri)
                                                 :label (:label concept) :description (:description concept)
                                                 :scope (:scope concept)}
                                                (select-keys hit [:ontology-id :concept-id]))))))]
     {:results enriched-results
      :graph-results (vec graph-results)
      :embedding-results (vec embedding-results)
-     :colbert-results (vec colbert-results)
      :method "rrf"
      :signals-enabled signals
      :batches-used (cond-> []
                      (seq graph-batch) (conj :graph)
-                     (seq embedding-batch) (conj :embedding)
-                     (seq colbert-batch) (conj :colbert))}))
+                     (seq embedding-batch) (conj :embedding))}))
 
 (defn format-context-for-llm
   "Format ontology context for injection into LLM prompts.
@@ -9606,38 +9531,29 @@ per input candidate."))
          (sort-by (juxt (comp - :score) :uri :ontology-id))
          (take (* 2 limit)) vec)))
 
-(defn- qualify-index-hits [hits by-uri scoped?]
-  (keep (fn [{:keys [uri ontology-id] :as hit}]
-          (let [candidates (cond->> (get by-uri uri)
-                             ontology-id (filter #(= ontology-id (:ontology-id %))))]
-            (cond
-              (= 1 (count candidates))
-              (merge hit (select-keys (first candidates) [:ontology-id :concept-id :label :description :scope]))
-              (and (empty? candidates) (not scoped?) (nil? ontology-id)) hit)))
-        hits))
-
 (defn- retrieval-concepts [ctx opts]
   (when (:event-store ctx)
     (let [filters (into {} (remove (comp nil? val)) (select-keys opts [:ontology-id :ontology-ids :scope]))]
       (checked-graph-result (get-concepts ctx filters)))))
 
 (defn hybrid-search
-  "Hybrid search combining graph-based BFS, embedding similarity, and ColBERT via RRF.
+  "Hybrid search combining graph-based BFS and embedding similarity via RRF.
 
-   This is the primary search function that leverages up to three signals:
+   This is the primary search function. It leverages two signals:
    1. Graph structure - BFS spreading activation from seed concepts
    2. Semantic similarity - Embedding-based similarity to query text
-   3. ColBERT late-interaction - Token-level retrieval (when index provided)
 
-   RRF (Reciprocal Rank Fusion) merges all ranked lists to produce
-   results that capture structural relationships, semantic meaning,
-   AND token-level precision.
+   RRF (Reciprocal Rank Fusion) merges the ranked lists to produce
+   results that capture structural relationships and semantic meaning.
+   A request that names a `:colbert` signal, index or weight is ignored: the
+   description search is the late-interaction retrieval, on the ontology
+   library's indexes.
 
    Args:
-     event-store: Grain event store (also passed as ctx for ColBERT)
+     ctx: Context map containing :event-store
      opts:
        :seed-uris - Collection of starting concept URIs for graph expansion
-       :query-text - Natural language query for embedding/ColBERT search
+       :query-text - Natural language query for embedding search
        :scope - Filter to specific ontology scope
        :ontology-id - Filter by single ontology-id
        :ontology-ids - Filter by multiple ontology-ids (returns union)
@@ -9645,30 +9561,27 @@ per input candidate."))
        :min-similarity - Minimum embedding similarity (default 0.3)
        :max-depth - BFS expansion depth (default 2)
        :decay - BFS decay factor (default 0.6)
-       :colbert-index-id - UUID of ColBERT index (required for ColBERT signal)
-       :weights - {:graph N :embedding N :colbert N} weights for RRF
-                  (default {:graph 1.0 :embedding 1.0 :colbert 1.0})
-       :signals - Set of enabled signals #{:graph :embedding :colbert}
-                  (default: all signals enabled)
+       :weights - {:graph N :embedding N} weights for RRF
+                  (default {:graph 1.0 :embedding 1.0})
+       :signals - Set of enabled signals #{:graph :embedding}
+                  (default: both signals enabled)
 
    Returns:
-     {:results [{:uri :score :graph-rank :embedding-rank :colbert-rank :label :description}]
+     {:results [{:uri :score :graph-rank :embedding-rank :label :description}]
       :graph-results [...]
       :embedding-results [...]
-      :colbert-results [...]
       :method \"rrf\"
-      :batches-used [:graph :embedding :colbert]}"
+      :batches-used [:graph :embedding]}"
   [ctx {:keys [seed-uris query-text scope ontology-id ontology-ids limit min-similarity max-depth decay
-                       colbert-index-id weights signals]
-                :or {limit 10 min-similarity 0.3 max-depth 2 decay 0.6
-                     weights {:graph 1.0 :embedding 1.0 :colbert 1.0}
-                     signals #{:graph :embedding :colbert}} :as opts}]
+               weights signals]
+        :or {limit 10 min-similarity 0.3 max-depth 2 decay 0.6
+             weights {:graph 1.0 :embedding 1.0}
+             signals #{:graph :embedding}} :as opts}]
   (let [
         graph-enabled? (contains? signals :graph)
         embedding-enabled? (contains? signals :embedding)
-        colbert-enabled? (contains? signals :colbert)
 
-        concepts (when (or (and graph-enabled? (seq seed-uris)) (and colbert-enabled? colbert-index-id))
+        concepts (when (and graph-enabled? (seq seed-uris))
                    (retrieval-concepts ctx opts))
         graph-results (when (and graph-enabled? (seq seed-uris)) (graph-hits concepts opts))
 
@@ -9679,23 +9592,16 @@ per input candidate."))
                                                        :ontology-ids ontology-ids
                                                        :model-id (:model-id opts)
                                                        :limit (* 2 limit)
-                                                       :min-similarity min-similarity))
-
-        colbert-results (when (and colbert-enabled? query-text colbert-index-id)
-                          (colbert-search-concepts ctx query-text
-                                                    :colbert-index-id colbert-index-id
-                                                    :limit (* 2 limit)
-                                                    :weight (:colbert weights 1.0)))]
+                                                       :min-similarity min-similarity))]
 
     (fuse-and-enrich {:graph-results graph-results
                       :embedding-results embedding-results
-                      :colbert-results (qualify-index-hits colbert-results (group-by :uri concepts) (or ontology-id ontology-ids))
                       :weights weights
                       :limit limit
                       :signals signals})))
 
 (defn retrieval-hybrid-search-failures
-  "Search failure concepts using hybrid graph + embedding + ColBERT search.
+  "Search failure concepts using hybrid graph + embedding search.
 
    Specialized search for finding relevant failure types.
 
@@ -9704,15 +9610,14 @@ per input candidate."))
      query-text: Description of the failure to find
      opts:
        :seed-failure-uri - Optional seed failure URI for graph expansion
-       :colbert-index-id - Optional ColBERT index for enhanced retrieval
-       :signals - Set of enabled signals #{:graph :embedding :colbert} (default: all)
+       :signals - Set of enabled signals #{:graph :embedding} (default: both)
        :limit - Maximum results (default 5)
 
    Returns:
      Vector of failure concepts with scores"
-  [ctx query-text & {:keys [seed-failure-uri colbert-index-id signals limit]
+  [ctx query-text & {:keys [seed-failure-uri signals limit]
                               :or {limit 5
-                                   signals #{:graph :embedding :colbert}}}]
+                                   signals #{:graph :embedding}}}]
   (let [seed-uris (if seed-failure-uri
                     [seed-failure-uri]
                     ["failure:Root"])
@@ -9721,7 +9626,6 @@ per input candidate."))
                                           {:seed-uris seed-uris
                                            :query-text query-text
                                            :scope :failure
-                                           :colbert-index-id colbert-index-id
                                            :signals signals
                                            :limit limit
                                            :min-similarity 0.3})]
@@ -9748,7 +9652,7 @@ per input candidate."))
                                      :limit limit))
 
 (defn retrieval-hybrid-search-patterns
-  "Search success patterns using hybrid graph + embedding + ColBERT search.
+  "Search success patterns using hybrid graph + embedding search.
 
    Specialized search for finding relevant success patterns.
 
@@ -9757,15 +9661,14 @@ per input candidate."))
      query-text: Description of the pattern to find
      opts:
        :seed-pattern-uri - Optional seed pattern URI for graph expansion
-       :colbert-index-id - Optional ColBERT index for enhanced retrieval
-       :signals - Set of enabled signals #{:graph :embedding :colbert} (default: all)
+       :signals - Set of enabled signals #{:graph :embedding} (default: both)
        :limit - Maximum results (default 5)
 
    Returns:
      Vector of success pattern concepts with scores"
-  [ctx query-text & {:keys [seed-pattern-uri colbert-index-id signals limit]
+  [ctx query-text & {:keys [seed-pattern-uri signals limit]
                               :or {limit 5
-                                   signals #{:graph :embedding :colbert}}}]
+                                   signals #{:graph :embedding}}}]
   (let [seed-uris (if seed-pattern-uri
                     [seed-pattern-uri]
                     ["success:Root"])
@@ -9774,7 +9677,6 @@ per input candidate."))
                                           {:seed-uris seed-uris
                                            :query-text query-text
                                            :scope :success
-                                           :colbert-index-id colbert-index-id
                                            :signals signals
                                            :limit limit
                                            :min-similarity 0.3})]
@@ -9825,15 +9727,13 @@ per input candidate."))
     (graph/concepts->graph concepts)))
 
 (defn hybrid-search-batch
-  "Batched hybrid-search over MANY query-texts. The ColBERT signal is computed in ONE
-   batched pass (index loaded ONCE, one bridge round-trip); embedding + graph stay
-   per-query (in-JVM, no subprocess). Returns a vector of per-query result-maps, each
-   shaped EXACTLY like hybrid-search's output, aligned to `:query-texts`.
+  "Batched hybrid-search over MANY query-texts. The graph signal is computed ONCE (the
+   seeds are shared); the embedding signal runs per query. Returns a vector of per-query
+   result-maps, each shaped EXACTLY like hybrid-search's output, aligned to `:query-texts`.
 
-   Use this instead of mapping hybrid-search per query over a whole transcript: it
-   collapses N ColBERT round-trips (and N index loads) into one, with no per-search
-   reload, while keeping the embedding+ColBERT RRF fusion substance-identical to the
-   single-query path.
+   Use this instead of mapping hybrid-search per query over a whole transcript: the
+   concepts are read and the graph is expanded once, and the fusion is
+   substance-identical to the single-query path.
 
    Args:
      ctx - Context map containing :event-store
@@ -9841,24 +9741,17 @@ per input candidate."))
        :query-texts - Vector of natural-language queries (instead of :query-text)
        :seed-uris   - shared graph seeds applied to every query (usually nil)"
   [ctx {:keys [query-texts seed-uris scope ontology-id ontology-ids limit min-similarity
-               max-depth decay colbert-index-id weights signals]
+               max-depth decay weights signals]
         :or {limit 10 min-similarity 0.3 max-depth 2 decay 0.6
-             weights {:graph 1.0 :embedding 1.0 :colbert 1.0}
-             signals #{:graph :embedding :colbert}} :as opts}]
+             weights {:graph 1.0 :embedding 1.0}
+             signals #{:graph :embedding}} :as opts}]
   (let [graph-enabled? (contains? signals :graph)
         embedding-enabled? (contains? signals :embedding)
-        colbert-enabled? (contains? signals :colbert)
         query-texts (vec query-texts)
-        concepts (when (or (and graph-enabled? (seq seed-uris)) (and colbert-enabled? colbert-index-id))
+        concepts (when (and graph-enabled? (seq seed-uris))
                    (retrieval-concepts ctx opts))
-        by-uri (group-by :uri concepts)
-        graph-results (when (and graph-enabled? (seq seed-uris)) (graph-hits concepts opts))
-        colbert-batches (when (and colbert-enabled? (seq query-texts) colbert-index-id)
-                          (colbert-search-concepts-batch ctx query-texts
-                                                         :colbert-index-id colbert-index-id
-                                                         :limit (* 2 limit)
-                                                         :weight (:colbert weights 1.0)))]
-    (mapv (fn [i query-text]
+        graph-results (when (and graph-enabled? (seq seed-uris)) (graph-hits concepts opts))]
+    (mapv (fn [query-text]
             (let [embedding-results (when (and embedding-enabled? query-text)
                                       (retrieval-semantic-search-concepts ctx query-text
                                                                  :scope scope
@@ -9866,15 +9759,12 @@ per input candidate."))
                                                                  :ontology-ids ontology-ids
                                                                  :model-id (:model-id opts)
                                                                  :limit (* 2 limit)
-                                                                 :min-similarity min-similarity))
-                  colbert-results (when colbert-batches (nth colbert-batches i nil))]
+                                                                 :min-similarity min-similarity))]
               (fuse-and-enrich {:graph-results graph-results
                                 :embedding-results embedding-results
-                                :colbert-results (qualify-index-hits colbert-results by-uri (or ontology-id ontology-ids))
                                 :weights weights
                                 :limit limit
                                 :signals signals})))
-          (range)
           query-texts)))
 
 (defn- domain-label-for

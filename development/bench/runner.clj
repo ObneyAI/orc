@@ -24,8 +24,8 @@
             [ai.obney.orc.ontology.core.commands]
             [ai.obney.orc.ontology.core.read-models]
             [model-registry :as mr]
-            [ai.obney.orc.colbert.interface :as colbert]
-            [ai.obney.orc.colbert.interface.schemas]
+            [ai.obney.orc.orc-dev.core :as dev]
+            [ai.obney.ontology.index-store :as index-store]
             [ai.obney.grain.event-store-v3.interface :as es]
             [ai.obney.grain.event-store-v3.interface.schemas]
             [ai.obney.grain.event-store-postgres-v3.interface]
@@ -135,6 +135,10 @@
                           macOS's cleaner reaps unaccessed /tmp files after a
                           few days, which gutted a worktree before; see
                           `feedback_never_keep_worktrees_in_tmp`)
+   The library's host context is the one orc-dev builds (`dev/ontology-host-context`): this
+   store is its own store (a fresh store id) and its derived indexes live in
+   `<cache-dir>/ontology-indexes`. `stop-context` closes the encoder and deletes the whole
+   cache directory, nested index directories included.
    Every existing zero-arg caller keeps working unchanged."
   ([] (create-context {}))
   ([{:keys [event-store-conn tenant-id cache-dir]
@@ -145,15 +149,22 @@
         cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "bench"
                                                :map-size bench-cache-map-size}))
         tenant-id (or tenant-id (random-uuid))
-        base-ctx {:event-store event-store
-                  :cache cache
-                  :tenant-id tenant-id
-                  :command-registry (cp/global-command-registry)
-                  :query-registry (qp/global-query-registry)
-                  :llm-provider :openrouter
-                  :ontology-reranker-model (:reranker-model config)
-                  :injection-capture-rendered-block? true
-                  ::cache-dir cache-dir}
+        encoder (dev/description-encoder)
+        base-ctx (merge {:event-store event-store
+                         :cache cache
+                         :tenant-id tenant-id
+                         :command-registry (cp/global-command-registry)
+                         :query-registry (qp/global-query-registry)
+                         :llm-provider :openrouter
+                         :ontology-reranker-model (:reranker-model config)
+                         :injection-capture-rendered-block? true
+                         ::cache-dir cache-dir
+                         ::encoder encoder}
+                        (dev/ontology-host-context
+                         {:encoder encoder
+                          :store-id (random-uuid)
+                          :index-store (index-store/directory-index-store
+                                        (io/file cache-dir "ontology-indexes"))}))
         processors (reduce-kv
                     (fn [acc proc-name {:keys [handler-fn topics]}]
                       (assoc acc proc-name
@@ -170,11 +181,10 @@
   (when-let [ps (:event-pubsub ctx)] (pubsub/stop ps))
   (when-let [cache (:cache ctx)] (kv/stop cache))
   (when-let [event-store (:event-store ctx)] (es/stop event-store))
+  (when-let [encoder (::encoder ctx)] (.close ^java.lang.AutoCloseable encoder))
   (when-let [dir (::cache-dir ctx)]
-    (let [f (java.io.File. dir)]
-      (when (.exists f)
-        (doseq [child (.listFiles f)] (.delete child))
-        (.delete f)))))
+    (doseq [^java.io.File f (reverse (file-seq (java.io.File. ^String dir)))]
+      (.delete f))))
 
 ;; =============================================================================
 ;; Document Loading

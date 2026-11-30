@@ -960,15 +960,13 @@
   (logic/hybrid-search event-store opts))
 
 (defn hybrid-search-batch
-  "Batched hybrid-search over MANY query-texts. The ColBERT signal runs in ONE
-   batched pass (index loaded ONCE, one bridge round-trip); embedding + graph stay
-   per-query (in-JVM). Returns a vector of per-query result-maps, each shaped exactly
-   like hybrid-search's output, aligned to `:query-texts`.
+  "Batched hybrid-search over MANY query-texts. The graph signal is computed once (the
+   seeds are shared); the embedding signal runs per query. Returns a vector of per-query
+   result-maps, each shaped exactly like hybrid-search's output, aligned to `:query-texts`.
 
-   Use over a whole transcript instead of mapping hybrid-search per line: collapses N
-   ColBERT round-trips (and N index loads) into one, no per-search reload, while
-   keeping the embedding+ColBERT RRF fusion substance-identical to the single-query
-   path.
+   Use over a whole transcript instead of mapping hybrid-search per line: the concepts
+   are read and the graph is expanded once, and the fusion is substance-identical to the
+   single-query path.
 
    Args:
      event-store: Grain event store

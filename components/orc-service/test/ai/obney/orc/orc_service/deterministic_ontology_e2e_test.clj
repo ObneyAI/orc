@@ -15,8 +15,6 @@
             [ai.obney.orc.ontology.core.read-models]
             [ai.obney.orc.ontology.core.todo-processors :as ontology-processors]
             [ai.obney.orc.ontology.core.queries]
-            [ai.obney.orc.colbert.interface]
-            [ai.obney.orc.colbert.interface.schemas]
             [ai.obney.orc.evaluation.interface.schemas]
             [ai.obney.orc.evaluation.core.commands]
             [ai.obney.orc.orc-service.test-helpers :as h]))

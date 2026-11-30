@@ -18,7 +18,6 @@
   (:require [runner]
             [ai.obney.orc.ontology.interface :as ont]
             [ai.obney.orc.orc-service.core.todo-processors :as otp]
-            [ai.obney.orc.colbert.interface :as colbert]
             [ai.obney.grain.event-store-v3.interface :as es]
             [ai.obney.orc.ontology.core.logic :as ontology-logic]))
 
@@ -101,5 +100,4 @@
       (println "ERROR:" (.getMessage t)) (.printStackTrace t))
     (finally
       (try (runner/stop!) (catch Throwable _ nil))
-      (try (colbert/stop-bridge!) (catch Throwable _ nil))
       (shutdown-agents))))

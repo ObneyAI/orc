@@ -115,7 +115,6 @@ are represented in a checked Allium specification.
 
 | Component | Domain | Spec | Status |
 |---|---|---|---|
-| `colbert-service` | Late-interaction indexing and retrieval | `colbert.allium` | Distilled and checked |
 | `evaluation-service` | Rubrics, judges, scoring, and feedback | `evaluation.allium` | Distilled and checked |
 | `file-store` | Storage contract | `file-storage.allium` | Distilled and checked |
 | `file-store-local` | Local implementation of storage contract | `file-storage.allium` | Distilled and checked as adapter |
@@ -258,15 +257,15 @@ full live-portability obligations remain separate. Structural/process analysis
 remains at 39 warnings/114 information diagnostics, not a clean baseline.
 
 The pre-extraction audit enumerated every Clojure namespace under each component's
-`src/` tree. With agent-browser retired with its brick, the eleven specifications cover
-143 product namespaces across the 15
-non-empty product components. The one additional namespace belongs to
+`src/` tree. With agent-browser and colbert-service retired with their bricks, the ten
+specifications cover 132 product namespaces across the 14
+non-empty product components. ColBERT is now a companion of the ontology library, whose
+specification covers it (`ColbertCompanion`). The one additional namespace belongs to
 `grain-test-utils`, whose public purpose is test-fixture construction and is
 explicitly excluded above.
 
 | Specification | Source namespaces represented |
 |---|---:|
-| `colbert.allium` | 11 |
 | `evaluation.allium` | 11 |
 | `file-storage.allium` | 6 across contract, local, and S3 components |
 | `gepa.allium` | 13 |
@@ -287,19 +286,20 @@ and zero process findings under Allium language version 3.
 
 ## Current diagnostic baseline
 
-The merged ORC and pinned graph specifications cover 13 modules. Allium 3.5.0
-reports 241 structural diagnostics, comprising 203 informational messages and
-38 warnings, with zero errors and zero process findings. Check exits 1 and
-analyse exits 0. Diagnostic codes, severities and messages match the extraction
-branch baseline, including after the durable value specification change. Refresh
-the pinned graph spec when reproducing this result. [Combined verification](#ontology-extraction-ownership-18-september-2026)
+The merged ORC and pinned graph specifications cover 11 modules.
+`allium check --format json specs target/ontology-spec` reports 143 structural
+diagnostics, comprising 109 informational messages and 34 warnings, with zero
+errors; `allium analyse` reports zero process findings. Check exits 1 and analyse
+exits 0. Retiring `colbert.allium` with its brick removed one warning, the
+missing source hint of its retrieval consumer. Refresh the pinned graph spec when
+reproducing this result. [Combined verification](#ontology-extraction-ownership-18-september-2026)
 
 | Diagnostic | Count | Interpretation |
 |---|---:|---|
 | `allium.rule.unreachableTrigger` | 71 | Internal event-processor callbacks modeled as domain triggers; intentionally not exposed as local surface operations. The RR-12 map-each recovery, RR-13 blocked-child callback, RR-14 resume-persistence, GEPA parent-minibatch evaluation and GEPA reflection-budget triggers are such startup/internal callbacks. |
-| `allium.field.unused` | 132 | Distilled public/domain state not yet referenced by a modeled rule or surface; retained as coverage, but should be reduced when the model can express its use |
-| `allium.externalEntity.missingSourceHint` | 16 | External system or consumer boundaries without an imported governing specification; accepted pending stable cross-repository coordinates |
-| `allium.definition.unused` | 18 | Distilled boundary value shapes not yet referenced by a modeled surface or rule; candidates for connection or removal during tending |
+| `allium.field.unused` | 38 | Distilled public/domain state not yet referenced by a modeled rule or surface; retained as coverage, but should be reduced when the model can express its use |
+| `allium.externalEntity.missingSourceHint` | 14 | External system or consumer boundaries without an imported governing specification; accepted pending stable cross-repository coordinates |
+| `allium.definition.unused` | 16 | Distilled boundary value shapes not yet referenced by a modeled surface or rule; candidates for connection or removal during tending |
 | `allium.entity.unused` | 2 | Distilled entities not yet connected to the process model; candidates for connection or removal during tending |
 | `allium.surface.unusedBinding` | 2 | Surface bindings not yet referenced by the surface body; candidates for connection or removal during tending |
 

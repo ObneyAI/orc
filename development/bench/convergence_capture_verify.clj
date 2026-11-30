@@ -37,7 +37,6 @@
             [ai.obney.orc.ontology.core.read-models :as rm]
             [ai.obney.orc.orc-service.core.todo-processors :as svc-tp]
             [ai.obney.grain.event-store-v3.interface :as es]
-            [ai.obney.orc.colbert.interface :as colbert]
             [ai.obney.orc.ontology.core.logic :as ontology-logic]
             [ai.obney.orc.ontology.core.queries :as ontology-queries]))
 
@@ -196,5 +195,4 @@
         (throw t))
       (finally
         (#'runner/stop-context ctx)
-        (try (colbert/stop-bridge!) (catch Throwable _ nil))
         (shutdown-agents)))))
