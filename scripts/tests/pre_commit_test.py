@@ -45,7 +45,11 @@ class PreCommitTest(unittest.TestCase):
             "scripts/lint_grain_logic.bb",
             "scripts/lint_read_model_versions.bb",
             "scripts/lint_no_any_schemas.bb",
+            "scripts/lint_legacy_ontology_names.bb",
+            "scripts/lint_package_disjointness.bb",
+            "components/orc-service/src/ai/obney/orc/orc_service/core/names.clj",
         ):
+            (self.repo / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / name, self.repo / name)
         self.run_command("git", "init", "--quiet")
         self.run_command("git", "config", "user.name", "Hook Test")
