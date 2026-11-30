@@ -46,3 +46,8 @@ These are the Core disciplines from the global CLAUDE.md, copied verbatim:
 **Behaviour preservation.** Behaviour stays identical except for the decided changes listed in `BEHAVIOR-PRESERVATION.md`. Any other observed change is a defect.
 
 **Generality (lib slices).** Tests use a non-ORC domain fixture. No ORC vocabulary or assumption enters the lib (P2).
+
+## Found in library slice 19a: companion coordinate names
+- **The mismatch.** The library's README and the companions' READMEs name the companions `ai.obney/embed-djl` and `ai.obney/colbert`. ORC's deps (`components/ontology-service/deps.edn`, the root `deps.edn`) use `ai.obney/ontology-embed-djl` and `ai.obney/ontology-colbert`.
+- **Why it matters.** tools.deps treats different names as different libraries, so a consumer mixing both would put two copies on the classpath.
+- **The fix.** When this slice switches ORC from `:local/root` to the merged library's Git SHA, use the documented names. orc-sessions' companion dependency (slice 39) uses them too.

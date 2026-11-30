@@ -24,6 +24,7 @@ No tool-specific installation is required to read these files. Each folder conta
 | [orc-tools](orc-tools/SKILL.md) | Describe, select and invoke tools with typed arguments and explicit effect boundaries. |
 | [orc-repl-researcher](orc-repl-researcher/SKILL.md) | Add adaptive recursive research when the strategy or tree shape must be discovered at runtime. |
 | [orc-researcher-pattern-reuse](orc-researcher-pattern-reuse/SKILL.md) | Give researchers relevant prior patterns through described catalogs, retrieval and R-inject. |
+| [orc-ontology-graph](orc-ontology-graph/SKILL.md) | Give a node graph context: a code node searches a custom graph with the ontology library (traversal over any predicate, lexical and embedding search, fusion) and writes its own key for an LLM node to read. |
 | [orc-observe-debug](orc-observe-debug/SKILL.md) | Trace durable execution, exact node inputs/outputs and provider attempts to diagnose failures. |
 | [orc-judges](orc-judges/SKILL.md) | Design quality rubrics and custom judge trees; calibrate assessments and report their evidence. |
 | [orc-prompt-caching](orc-prompt-caching/SKILL.md) | Configure and measure reusable provider prompt prefixes across nodes, delegates, models and concurrent users. |
@@ -31,6 +32,7 @@ No tool-specific installation is required to read these files. Each folder conta
 ## Common starting points
 
 - **Build a new project:** start with tree design, blackboard contracts and runtime bootstrap. Add Grain application guidance when domain state or effects must persist.
+- **Give a node graph context:** use the ontology graph skill, then testing guidance in its references; read blackboard contracts for the keys the code node writes.
 - **Extend a complex tree:** use specialist composition and tools; consult decisions for finite routing and researchers only where adaptive exploration is needed.
 - **Diagnose a failure:** start with observation/debugging, then model/SIO for provider or contract problems and contracts for missing or misowned context.
 - **Improve quality or performance:** use judges for quality assessment, prompt caching for prefix reuse, and runtime bootstrap for many-user serving. Cache hits and valid schemas do not establish content correctness.

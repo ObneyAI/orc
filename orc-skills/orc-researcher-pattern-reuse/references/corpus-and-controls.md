@@ -4,13 +4,13 @@
 
 The controls below describe ORC's `components/ontology-service`. Recheck the installed revision before relying on a processor gate or option. A live paired probe established retrieval, semantic reranking, injection and recursive execution. Reflection and harvest details are source-verified here, not demonstrated by that pair.
 
-## Explicit catalogs and contexts
+## Explicit catalogs
 
 The researcher can receive a string catalog in `:rlm {:available-code-nodes "..."}`. This becomes a researcher input and can inform generated `[:code {:fn "registered-function-name" ...}]` choices. It describes host functions; it does not register or load them. Load/register the actual functions through the runtime's code-node mechanism before use, and declare compatible reads/writes/schemas. Keep the catalog's documented contract equal to the real function's `{:inputs ...}` contract. Bound tools use their separately described tool configuration and argument schemas. Describe purpose, valid arguments, outputs, effects and success/failure behavior; a useful description tells the model when the capability fits, not merely its name.
 
-Researcher tree-detail/trajectory/failure and node-output/input-profile primitives inspect the current campaign's recorded tree results. They do not automatically search every past event in the application. Expose older material intentionally through a catalog, explicit context or ontology retrieval.
+Researcher tree-detail/trajectory/failure and node-output/input-profile primitives inspect the current campaign's recorded tree results. They do not automatically search every past event in the application. Expose older material intentionally through a catalog, a declared input or ontology retrieval.
 
-Automatic classification runs only when the node has a map RLM configuration with `:auto-classify? true` and no existing `:context`. A supplied context suppresses that automatic path. Leave the node context absent when testing R-Inject; do not accidentally provide an empty context map. Explicit context and automatic classification are different choices.
+Automatic classification runs only when the node has a map RLM configuration with `:auto-classify? true`. Nothing reads a `:context` written on a node, so it neither supplies advice nor switches classification off. To steer what the model retrieves, shape what the system learns.
 
 ## Establish a searchable corpus
 
@@ -94,23 +94,23 @@ The separate `:claim-holdout` context control suppresses claim-derived weakness 
 
 Pass context controls through the actual Grain poller/execution runtime. A dynamic binding in the caller's REPL thread can miss the renderer's worker thread. Verify persisted arm and actual request on every run.
 
-## Separate flag, registration and effects
+## Separate switch, registration and effects
 
-At the source boundary above, `living-description-enabled?` defaults false but is not a universal switch for ontology activity.
+At the source boundary above, the learning-judges switch (`:evaluation/set-learning-judges-enabled`, read by `get-learning-judges-enabled?`) defaults false but is not a universal switch for ontology activity.
 
 | Path | Current gate |
 | --- | --- |
-| Classification and injection | Researcher config/context; no Living Description flag check at this seam. |
-| Automatic attached judge execution | Completion handler requires the Living Description flag. |
-| Explicit configured judge selection | Resolver can return attachments while the flag is false; this does not prove automatic execution. |
+| Classification and injection | Researcher `:rlm` config; no learning-judges switch check at this seam. |
+| Automatic attached judge execution | Completion handler requires the learning-judges switch. |
+| Explicit configured judge selection | Resolver can return attachments while the switch is off; this does not prove automatic execution. |
 | Default researcher judges | Unconfigured researcher receives five defaults when enabled; an explicit empty projected judge attachment suppresses defaults. Use the consuming revision's attachment API, not an assumed researcher constructor option. |
-| Automatic generated-tree structural judging | Handler requires the flag. |
-| Classified terminal occurrence recording | Qualified researcher verdict and matching assignment; no flag gate. |
-| Emitted-shape enrichment | Qualified bookend/source/fingerprint/claim context; no flag gate. |
-| Consolidation request/check/handler | Counters, request CAS, registered consolidator, provider and budgets; no flag gate. |
-| Harvest | Recurrence, score evidence, description, parent linkage and one-time guard; no flag gate. |
+| Automatic generated-tree structural judging | Handler requires the learning-judges switch. |
+| Classified terminal occurrence recording | Qualified researcher verdict and matching assignment; no switch gate. |
+| Emitted-shape enrichment | Qualified bookend/source/fingerprint/claim context; no switch gate. |
+| Consolidation request/check/handler | Counters, request CAS, registered consolidator, provider and budgets; no switch gate. |
+| Harvest | Recurrence, score evidence, description, parent linkage and one-time guard; no switch gate. |
 
-The ontology public interface loads the ontology processors, including harvest and the consolidation handler (`consolidate-on-request` in the ontology brick's `core/todo_processors.clj`), so Living Description consolidation runs in every application that includes the ontology package; it is not a separate opt-in namespace. On first start it answers pending consolidation requests, about one reflection call per pending target; raise the thresholds first with `:living-description/set-consolidation-threshold` to defer that spend. Inspect the actual registry and started processor topology. To freeze an experiment or prevent paid reflection, use explicit topology and provider/budget controls; turning this flag off is insufficient proof.
+The ontology public interface loads the ontology processors, including harvest and the consolidation handler (`consolidate-on-request` in the ontology brick's `core/todo_processors.clj`), so Living Description consolidation runs in every application that includes the ontology package; it is not a separate opt-in namespace. On first start it answers pending consolidation requests, about one reflection call per pending target; raise the thresholds first with `:living-description/set-consolidation-threshold` to defer that spend. Inspect the actual registry and started processor topology. To freeze an experiment or prevent paid reflection, use explicit topology and provider/budget controls; turning the learning-judges switch off is insufficient proof.
 
 Judge behavior and attribution are evolving interfaces. Verify the installed revision's handler behavior and correctly attributed scores before activating a learning loop. Do not implement judge repairs as a side effect of setting up researcher reuse.
 

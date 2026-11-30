@@ -1,0 +1,85 @@
+# Code-node search, end to end
+
+The executable example is `components/ontology-service/test/ai/obney/orc/ontology/e4_code_node_graph_search_test.clj` (experiment E4). It answers one question: does a concept that only a custom predicate reaches arrive at the model?
+
+## The graph
+
+A workshop graph with two custom predicates:
+
+- `shop:partOf`, refined by `shop:fastenedTo`.
+- `shop:compatibleWith`, registered with `{:symmetric? true}`.
+
+```clojure
+(ontology/create-ontology! ctx {:name "Workshop" :ontology-id "e4-workshop"})
+(ontology/register-predicate! ctx "e4-workshop" {:predicate "shop:partOf" :policy {}})
+(ontology/register-predicate! ctx "e4-workshop" {:predicate "shop:fastenedTo"
+                                                 :policy {:refines ["shop:partOf"]}})
+(ontology/register-predicate! ctx "e4-workshop" {:predicate "shop:compatibleWith"
+                                                 :policy {:symmetric? true}})
+```
+
+Concepts are the bandsaw, a worktable, a trunnion, a riser block and an unrelated sourdough loaf. The relationships are:
+
+- the trunnion `shop:fastenedTo` the worktable
+- the worktable `shop:partOf` the bandsaw
+- the riser block `shop:compatibleWith` the bandsaw
+
+The question is "Which fittings suit bandsaw?". The riser block's text shares no word with it. Lexical search finds the bandsaw. The embedding signal gives the riser block a score of zero. Only `shop:compatibleWith` connects it to the answer.
+
+## The code node
+
+Four steps: search, walk, fuse, render.
+
+```clojure
+(defn graph-context [context on-signal-failure]
+  (let [question (get-in context [:inputs :question])
+        result (unwrap! (ontology/search context graph-id
+                                         {:query-text question
+                                          :signals #{:lexical :embedding}
+                                          :limit 1
+                                          :on-signal-failure on-signal-failure}))
+        hits (if (map? result) (:results result) result)
+        signals (when (map? result) (:signals result))
+        {:keys [concepts relationships]}
+        (when (seq hits)
+          (unwrap! (ontology/subgraph context graph-id
+                                      {:seeds (mapv :uri hits)
+                                       :properties ["shop:partOf" "shop:compatibleWith"]
+                                       :max-depth 2
+                                       :max-concepts 10})))
+        reached (remove #(zero? (:depth %)) concepts)
+        fused (ontology/fuse {:search hits :graph reached})]
+    (render-context context (take 6 fused) relationships signals)))
+```
+
+`unwrap!` throws an `ex-info` carrying the anomaly when a result has `:cognitect.anomalies/category`, and returns the result otherwise.
+
+1. **Search.** `search` with `:signals #{:lexical :embedding}` fuses the two signals. `:limit 1` keeps the best hit as the seed.
+2. **Walk.** `subgraph` follows the custom predicates from the seeds to depth 2. It reaches the worktable and the riser block at depth 1, and the trunnion at depth 2 through the refinement `shop:fastenedTo`. `subgraph` returns the concepts with `:depth`, so the seeds (depth 0) separate from what the walk reached.
+3. **Fuse.** `fuse` takes a map of list name to ranked items. An item needs `:uri` and may carry `:ontology-id`. It returns each item with `:score` and `:ranks`, best first.
+4. **Render.** `get-concept-map` returns concepts keyed by `[ontology-id uri]`. The node renders one line per concept and one per relationship, and returns `{:graph-context text}`.
+
+Use `neighbours` instead of `subgraph` when one hop is enough. Use `expand` when you want activation scores that decay with distance. Use `paths` to show why a concept was included.
+
+## The sheet
+
+```clojure
+(sheet/workflow "e4-main"
+  (sheet/blackboard {:question :string :graph-context :string :answer :string})
+  (sheet/sequence "main"
+    (sheet/code "graph-context" :fn "my.ns/graph-context-node"
+                :reads [:question] :writes [:graph-context])
+    (sheet/llm "answer" :instruction "Answer the question from the graph context."
+               :reads [:question :graph-context] :writes [:answer])))
+```
+
+The code node declares exactly the key it writes. The LLM node reads that key and the question.
+
+## What the test asserts
+
+- The recorded prompt contains the best lexical match and the custom-predicate-only concept.
+- The code node's write is on the blackboard, and the answer is the LLM node's write.
+- A node whose embedding signal has no index fails and names the signal. The LLM node never runs.
+- With `:on-signal-failure :partial`, the node succeeds and its context records the failed signal's status.
+
+Read [testing](testing.md) for how the test runs the sheet.

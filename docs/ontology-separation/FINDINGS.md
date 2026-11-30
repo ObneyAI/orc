@@ -1094,3 +1094,38 @@ Merged after slice 28's round 2: the lib suite passes (356 tests) and the ledger
   - no ontology header fields (version, licence, creator)
   - no per-signal cap in search
 - **Correction.** My research notes listed one legacy-builder test as a Turtle round-trip test; the dossier corrected it.
+
+## Library slice 19a (PR readiness, before export fidelity), merged
+- **`verify-tests.sh` passes end to end,** re-run independently:
+  - ledger 223
+  - the coverage checker's five regressions detected
+  - Allium 0 errors and 0 findings
+  - 456 library tests; the companions' 31 and 15
+  - the 500-trial property campaign
+  - mutation audit 12 of 12
+- **The four new mutants,** each killed by an existing test:
+  - a footprint guard that sees no overlap
+  - a guard merge that keeps one guard
+  - a write-once rule that never binds
+  - an index checkpoint that moves backwards
+- **Three latent faults the full verification exposed:**
+  1. **The documented audit command no longer loaded** the tests it audits, because the SQLite store is only in the test alias. It now runs through an `:audit` alias.
+  2. **The coverage checker's regression copy omitted the companions' tests,** which the ledger maps.
+  3. **The 500-trial property campaign failed.** Its independent model predated the import-redirect rule (slice 07, D3): an import naming a renamed URI lands on the survivor. The model now follows the documented redirects; its comparison with the library is unchanged.
+- **`neighbours` now rejects a missing concept,** as its docstring always said. ORC never calls it.
+- **Usage guide:** sections on prepared batches and merged guards, import options, search signals, indexes and the companions. Every example ran except the two companion ones, which download models.
+- **Companion coordinates:** the library documents `ai.obney/embed-djl` and `ai.obney/colbert`. ORC's deps use other names; the release slice aligns them (issue 44).
+
+## ORC slice 42a (E4 and the orc-ontology-graph skill), merged
+- **E4 runs a real sheet through ORC's full path** (`sheet/build-workflow!`, `sheet/execute`), with the model faked at the router: a code node searches a custom workshop graph and an LLM node answers.
+  - The code node combines lexical and embedding search with traversal over `shop:partOf` (refined by `shop:fastenedTo`) and the symmetric `shop:compatibleWith`, fused with `fuse`.
+  - The concept reachable only through `shop:compatibleWith` (the riser block) reaches the model's prompt.
+  - A missing index fails the node naming the embedding signal; a partial search succeeds and records the failed signal.
+  - Mutants: walking `skos:broader` instead of the custom predicates (5 failures), swallowing the anomaly (4), failing instead of partial (4 and 3).
+- **Live QA** (`ORC_OPENROUTER_E2E_TESTS=true`, the real `embed-djl` embedder, OpenRouter): the real model answered from the context and named the riser block; live provenance asserted; 5 tests and 42 assertions passed.
+- **A code node's context carries the host's keys** (`:ontology/store-id`, `:ontology/index-store`, `:ontology/indexes`, `:event-store`, `:tenant-id`); a test pins it. It was green before implementation, as expected for existing behaviour.
+- **Library behaviour worth knowing,** now in the skill:
+  - The embedding signal ranks every index entry, zero similarity included, so a fused search fills `:limit` with filler. Nodes take a small limit or filter by `:signal-scores`.
+  - The overlap lexical scorer counts stopwords.
+- **The skill:** `SKILL.md` plus four references (code-node search, indexes and embedders, learning consumers, testing). I corrected one sentence that said the library has a single public namespace.
+- **Refreshed skills:** pattern reuse and the REPL researcher no longer treat an authored `:context` as configuration, and use the learning-judges switch's current name.

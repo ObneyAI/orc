@@ -19,7 +19,7 @@ Use a recursive, checkpointed researcher explicitly:
       :auto-classify-behavioral-threshold 0.6}
 ```
 
-Add task-appropriate provider, classification, iteration and campaign deadlines, generation limits and call budgets. The threshold values above are source defaults, not calibrated accuracy guarantees. Omit `:auto-classify?` when supplying an explicit context or using only a described catalog.
+Add task-appropriate provider, classification, iteration and campaign deadlines, generation limits and call budgets. The threshold values above are source defaults, not calibrated accuracy guarantees. Omit `:auto-classify?` when using only a described catalog.
 
 ## Choose the reuse mechanism
 
@@ -27,7 +27,7 @@ Add task-appropriate provider, classification, iteration and campaign deadlines,
 | --- | --- |
 | Give the researcher known deterministic capabilities | Describe available code nodes and bound tools, including arguments, outputs, effects and failure semantics. |
 | Reuse a verified callable specialist | Register an authored subtree and compose it through `:delegate` with explicit reads/writes. |
-| Supply selected design advice | Provide explicit context through the node's supported context interface. |
+| Supply selected design advice | Put it in the node's `:instruction` or a declared input. A `:context` written on a node has no effect. |
 | Find relevant stored patterns before design | Configure ontology classification and R-Inject with a ready corpus/index. |
 | Improve advice from repeated executions | Deliberately configure occurrence capture, judging, consolidation and refresh; verify the complete evidence chain. |
 
