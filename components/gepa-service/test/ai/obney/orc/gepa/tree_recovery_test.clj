@@ -100,13 +100,14 @@
 
 (defn later-clock [] #(.plusSeconds (java.time.Instant/now) 3600))
 
-(defn- start-context [world]
+(defn- start-context [world & [extra]]
   (let [provider (keyword (str "gepa-recovery-" (random-uuid)))]
     (sheet/register-provider! provider {:provider :scripted :reply-fn (world-reply world)})
     (h/create-async-test-context
-      {:context {:llm-provider provider
-                 :orc/instance-id (random-uuid)
-                 :orc/execution-lease-ms 400}})))
+      {:context (merge {:llm-provider provider
+                        :orc/instance-id (random-uuid)
+                        :orc/execution-lease-ms 400}
+                       extra)})))
 
 (defn- forget-process-work!
   "A thread cannot be killed in-process, so the parked work is forgotten the way
@@ -489,4 +490,71 @@
           (is (= :already-terminal (:status (gepa/resume! ctx optimization-id))))
           (is (= before (run-signature ctx optimization-id)))
           (is (= (:root-starts reference) (root-starts)))))
+      (finally (h/stop-async-context ctx)))))
+
+(defn- gepa-scan-beat!
+  "One scheduler beat of GEPA's registered periodic recovery, as Grain performs it."
+  [ctx]
+  (let [handler (:handler-fn (get @periodic/periodic-trigger-registry* :gepa/recover-evaluations))
+        result (handler (:tenant-id ctx) (java.time.Instant/now))]
+    (when-let [events (:result/events result)]
+      (es/append (:event-store ctx) {:tenant-id (:tenant-id ctx) :events events}))
+    result))
+
+(deftest gepas-periodic-recovery-dispatches-a-root-that-was-never-started
+  (let [reference (reference-run {})
+        world (new-world)
+        ctx (start-context world {:gepa/root-dispatch-grace-ms 1500})]
+    (try
+      (let [sheet-id (sheet/build-workflow! ctx (target-workflow (str "recovery-scan-" (random-uuid))))
+            started (with-redefs [commands/dispatch-root! (fn [& _] nil)]
+                      (gepa/optimize! ctx (optimize-options world sheet-id {})))
+            optimization-id (:optimization-id started)
+            starts #(root-starts ctx optimization-id)]
+        (gepa-scan-beat! ctx)
+        (Thread/sleep 300)
+        (is (zero? (starts)) "a run that is only now starting is left to its starter")
+        (Thread/sleep 1500)
+        (run! deref (mapv (fn [_] (future (gepa-scan-beat! ctx))) (range 3)))
+        (is (= :completed (await-status ctx optimization-id #{:completed :failed} 60000)))
+        (is (= (:root-starts reference) (starts))
+            "scans racing each other dispatched the root once")
+        (is (= (:signature reference) (run-signature ctx optimization-id)))
+        (is (= (:target-calls reference) @(:target-calls world)))
+        (is (= (:proposals reference) @(:proposals world)))
+        (is (= (:metric-calls reference) (reduce + (vals @(:metric-calls world)))))
+        (gepa-scan-beat! ctx)
+        (Thread/sleep 500)
+        (is (= (:counts (:signature reference)) (:counts (run-signature ctx optimization-id)))
+            "a scan of a finished run records nothing")
+        (is (= :already-terminal (:status (gepa/resume! ctx optimization-id)))))
+      (finally (h/stop-async-context ctx)))))
+
+(deftest a-duplicate-dispatch-by-scans-and-resume-is-harmless
+  (let [reference (reference-run {})
+        world (new-world)
+        ctx (start-context world {:gepa/root-dispatch-grace-ms 200})]
+    (try
+      (let [sheet-id (sheet/build-workflow! ctx (target-workflow (str "recovery-scan-" (random-uuid))))
+            started (with-redefs [commands/dispatch-root! (fn [& _] nil)]
+                      (gepa/optimize! ctx (optimize-options world sheet-id {})))
+            optimization-id (:optimization-id started)
+            starts #(root-starts ctx optimization-id)]
+        (Thread/sleep 400)
+        (let [beats (mapv (fn [_] (future (gepa-scan-beat! ctx))) (range 3))
+              resume (future (gepa/resume! ctx optimization-id))]
+          (run! deref beats)
+          (deref resume))
+        (is (= :completed (await-status ctx optimization-id #{:completed :failed} 60000)))
+        (is (= (:root-starts reference) (starts))
+            "scans racing each other and resume! dispatched the root once")
+        (is (= (:signature reference) (run-signature ctx optimization-id)))
+        (is (= (:target-calls reference) @(:target-calls world)))
+        (is (= (:proposals reference) @(:proposals world)))
+        (is (= (:metric-calls reference) (reduce + (vals @(:metric-calls world)))))
+        (gepa-scan-beat! ctx)
+        (Thread/sleep 500)
+        (is (= (:counts (:signature reference)) (:counts (run-signature ctx optimization-id)))
+            "a scan of a finished run records nothing")
+        (is (= :already-terminal (:status (gepa/resume! ctx optimization-id)))))
       (finally (h/stop-async-context ctx)))))
