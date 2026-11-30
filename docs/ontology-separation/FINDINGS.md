@@ -805,3 +805,29 @@ Merged after slice 28's round 2: the lib suite passes (356 tests) and the ledger
 4. **Main's 67 changed test namespaces:** 1 failure, in `unfinished_node_trace_test` `a-cut-off-node-reports-the-budget-left-at-the-cut-off`.
    - It asserts that a starting allowance is strictly greater than the budget remaining, in milliseconds. Under load both read 59998.
    - The test passes alone, on main and on the merge, 4 of 4 each. It is a timing race in main's test, not a merge regression, and the arc does not touch trace code.
+
+## Slice 24 (ORC's ColBERT service removed; the library's companion serves every use), merged
+
+1. **What went.**
+   - The `colbert-service` brick, the `orc-colbert` package, the `:colbert` provider, the CI step that ran the brick in its own JVM, and `specs/colbert.allium`. The library's `ColbertCompanion` specifies the companion.
+   - Hybrid search's ColBERT signal, which had no production caller. A request that names ColBERT gets what it got whenever the service was absent.
+   - Four development benches that measured the service's own internals.
+2. **Found while planning, fixed here.**
+   - **orc-dev's store id.** orc-dev's event store is in memory, but every start used one fixed store id and one persistent index directory.
+     - Reproduced with two starts: the second run's search returned only its own description. A fresh store always declares the learning ontology, and that rebuilds every index, which masks the fault.
+     - Fixed: each start gets its own store id and index directory, removed at stop. A configured store id or index root is used and kept.
+   - **The bench runner had no index context** (the slice 36 note). It now builds orc-dev's host context through the same function, with its indexes in its own cache directory.
+3. **Inspection.**
+   - **Gate:** wide 0 failures (96 namespaces: the deleted seam test is gone), port 0, oracle and goldens 246, learning runner 138, main's changed namespaces 0 (65), load 0, lint, poly check, the two bb lint tests. The spec has 11 files: 0 errors, 34 warnings, 109 info.
+   - **Live, on the real checkpoint:**
+     - orc-dev twice: recall, the domain-penalty rerank and the query check work; the index directory is removed at stop; the second start has a new store id and finds only its own description.
+     - The bench runner seeds the corpus, recalls the extraction seeds for an invoice-extraction query, and leaves nothing behind.
+     - `projects/orc` resolves with no ColBERT artifact; a poly test run works on the new workspace configuration.
+   - **All 10 mutants were killed:** the provider kept, the ColBERT signal kept, a `:colbert-results` key kept, the fixed store id, an owned root kept, a configured root deleted, the runner without the host context, the runner's cache directory deleted one level deep, a fixed runner store id, and runner indexes outside its cache directory.
+4. **Found by the gate: the pre-commit hook suite fails on main and on the arc** (19 of 30, unrelated to this slice).
+   - Its fixture repository copies a fixed list of lint scripts. Main's PR 59/60 added `lint_package_disjointness.bb` to `lint.sh` but not to the list; the arc's `lint_legacy_ontology_names.bb` (slice 22) and the alias table it reads were missing too.
+   - Fixed on the arc in its own commit: the fixture copies all three. 30 of 30 pass. Main has the same failure.
+5. **Process.**
+   - The agent's first sed edit silently did nothing (a BSD sed pattern); it found that and redid it.
+   - It ran only the one pre-commit test it changed, so it did not see the suite's pre-existing failures.
+   - It re-pointed `pre_commit_test`'s renamed-service fixture from `colbert-service` to `gepa-service`, which keeps the intent.

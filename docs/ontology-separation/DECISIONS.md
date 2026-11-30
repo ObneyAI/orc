@@ -603,3 +603,14 @@ Two adversarial reviews of the consolidated plan, checked against the code, refi
   - **Matched passage.** ORC's search returns each hit's best-scoring passage as `:content`, not the whole summary, and the reranker, R-Inject and the domain penalty read it. Lib slice 18d makes the late-interaction signal name each result's best passage and its text, so `:content` is preserved exactly.
   - **Dead code.** `hybrid-search`'s ColBERT signal has no production caller, so it goes with the dead groups (slice 36).
   - **Query truncation.** The consolidator's `query-truncation` budget is reachable only for tree-fingerprint claims, which no writer records. It moves to the companion's `query-truncation` unchanged.
+
+## Found while planning slice 24: what goes with `colbert-service`
+- **Hybrid search's ColBERT signal goes now, not in slice 36.** Slice 24 removes the `:colbert` provider, and that signal was its last caller. Hybrid search keeps the graph and embedding signals. A request that names ColBERT gets what it got whenever the service was absent. Recorded in BEHAVIOR-PRESERVATION.
+- **orc-dev's store id.** orc-dev keeps its events in memory but gave the library one fixed store id and a persistent index directory, so each start was a new store under an old id.
+  - This breaks the library's rule that a store id names one event store.
+  - Reproduced: the fault is not visible, because every fresh store declares the learning ontology before anything else, and that schema change rebuilds every index from the graph.
+  - **Decision:** each start gets a new store id and an index directory of its own, removed when it stops. A configured store id or index root is used and kept, for a durable store.
+  - The bench runner builds the same host context through the same orc-dev function: its indexes live in its cache directory and go with it. This also resolves the slice 36 note that bench searches found nothing.
+- **Development benches deleted.** `cc16_shadow_rate`, `cc17_costs`, `cc17_query_lengths` and `cc17_search_latency` measured `colbert-service`'s own encoder, index store and penalty internals. Their results stay in the build-timeline records. Tools that only scored texts with ColBERT now use `penalty-model-rerank`, which reproduces the old `rerank`.
+- **Kept: two general mechanisms with no user today.** `orc-colbert` was the only add-on package. The package-overlap half of `lint_package_disjointness.bb` and the integrations brick's loading of a declared `integration-capabilities` map are general and fixture-tested, so they stay, with an empty add-on set.
+  - **For the end-of-arc grill.** Keep them for a future add-on package, or delete them as unused?

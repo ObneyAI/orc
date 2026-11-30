@@ -64,4 +64,4 @@ These are the Core disciplines from the global CLAUDE.md, copied verbatim:
 
 ## Found in slice 31c: leftovers in development tooling
 - `development/src/rs7_traffic_sweep.clj` still computes and prints `newborn-in-index-rate`. The sweep no longer records `:newborn-in-index?`, because a search catches the index up, so the rate is always 0.0. `development/test/rs7_traffic_sweep_test.clj` asserts it from synthetic records. Remove the metric and its assertion.
-- `development/bench/runner.clj` builds a context with no `:ontology/store-id`, index store or `:ontology/indexes`, so bench searches find nothing. Give it the same index context orc-dev builds.
+- `development/bench/runner.clj` builds a context with no `:ontology/store-id`, index store or `:ontology/indexes`, so bench searches find nothing. Give it the same index context orc-dev builds. **Moved to slice 24**, which gives the runner orc-dev's host context.

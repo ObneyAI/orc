@@ -55,3 +55,12 @@ These are the Core disciplines from the global CLAUDE.md, copied verbatim:
 - `development/bench/SETUP.md` (line 158): `seed-corpus-and-build-index!` is now `seed-corpus!`.
 - `components/ontology-service/deps.edn`: comments on lines 17 to 23 about the reindex paths and the deleted `reindex_processor` test.
 - These are history, kept as written: the ADRs, PRDs, issues and build-timeline records that mention the reindex.
+
+## Found in slice 24: docs that still describe `colbert-service` or the `orc-colbert` package
+- `docs/COLBERT-INTEGRATION.md`: the whole guide describes the retired service (creating an index, `:colbert-index-id`, three-signal hybrid search). Rewrite it for the library companion: a host declares the description and family indexes on the companion's model.
+- `docs/PACKAGES.md`, `docs/COMPONENT-MAP.md`, `docs/ARCHITECTURE.md`, `docs/GETTING-STARTED.md` (hybrid search around line 1092) and `README.md`: the `orc-colbert` package, the `colbert-service` brick and the third retrieval signal.
+- `docs/adr/0002-pure-jvm-colbert-signal.md`: history, kept as written, with a status line naming its successor (the library's ColBERT companion, decision D1).
+- `orc-skills/orc-runtime-bootstrap/SKILL.md` and `references/runtime.md`, `orc-skills/SOURCE-STATUS.md`, `orc-skills/orc-researcher-pattern-reuse/references/corpus-and-controls.md`: the service and its package.
+- `.claude/skills/grain-command-handler/SKILL.md` and `.claude/skills/grain-service/SKILL.md`: examples that use `colbert-service` as the sample component.
+- `development/bench/SETUP.md`: the ColBERT setup steps.
+- These are history, kept as written: the build-timeline records, handoffs, issues and the LMDB crash dossier.
