@@ -6,6 +6,7 @@
             [ai.obney.ontology.embedder :as embedder]
             [ai.obney.ontology.interface :as ontology-lib]
             [ai.obney.ontology.late-interaction :as li]
+            [ai.obney.ontology.reranker :as ontology-reranker]
             [ai.obney.grain.time.interface :as time]
             [ai.obney.orc.integrations.interface :as integrations]
             [ai.obney.orc.ontology.interface.schemas :as schemas]
@@ -9046,3 +9047,112 @@ per input candidate."))
                        points targets))
           {}
           steps))
+
+;; --- Tree reranker ---
+
+(def ^:private tr-numeric-types
+  #{:int :double :float :number :pos-int :neg-int :nat-int :pos? :neg? :zero})
+
+(defn- tr-fail [message data]
+  (throw (ex-info (str "tree-reranker: " message) (assoc data :type :tree-reranker/contract-mismatch))))
+
+(defn- tr-schema-of [declared key role]
+  (when-not (contains? declared key)
+    (tr-fail (str role " pointer " (pr-str key) " is not a key the tree declares on its blackboard")
+          {:role role :key key :declared (set (keys declared))}))
+  (try (m/deref (m/schema (get declared key)))
+       (catch Throwable t
+         (tr-fail (str role " " (pr-str key) " has a schema malli cannot read")
+               {:role role :key key :cause (ex-message t)}))))
+
+(defn- tr-map-fields
+  "The fields of a declared vector-of-maps, `{field {:schema s :optional? b}}`, or a thrown
+   mismatch naming the role and key."
+  [declared key role]
+  (let [s (tr-schema-of declared key role)
+        item (when (= :vector (m/type s)) (some-> (first (m/children s)) m/deref))]
+    (when-not (and item (= :map (m/type item)))
+      (tr-fail (str role " " (pr-str key) " is not declared as a vector of maps") {:role role :key key}))
+    (into {} (map (fn [[k props child]] [k {:schema (m/deref child) :optional? (boolean (:optional props))}]))
+          (m/children item))))
+
+(defn- tr-field-type [fields field role key]
+  (some-> (get-in fields [field :schema]) m/type))
+
+(defn- tr-require-field! [fields field expected? what role key]
+  (when-not (contains? fields field)
+    (tr-fail (str role " " (pr-str key) " declares no " (pr-str field) " field") {:role role :key key :field field}))
+  (when-not (expected? (tr-field-type fields field role key))
+    (tr-fail (str "the " (pr-str field) " field of " role " " (pr-str key) " is not " what)
+          {:role role :key key :field field :declared (m/form (get-in fields [field :schema]))})))
+
+(defn- tr-check-contract!
+  "Throws an ex-info naming the first mismatch between the pointers and the declared blackboard."
+  [declared {:keys [query candidates ranked score exclude]}]
+  (let [query-schema (tr-schema-of declared query ":query")]
+    (when-not (= :string (m/type query-schema))
+      (tr-fail (str ":query " (pr-str query) " is not declared as a string") {:key query})))
+  (let [cand-fields (tr-map-fields declared candidates ":candidates")]
+    (tr-require-field! cand-fields :uri #{:string} "a string" ":candidates" candidates)
+    (let [ranked-fields (tr-map-fields declared ranked ":ranked")]
+      (tr-require-field! ranked-fields :uri #{:string} "a string" ":ranked" ranked)
+      (tr-require-field! ranked-fields score tr-numeric-types "a number" ":ranked" ranked)
+      (when exclude
+        (tr-require-field! ranked-fields exclude #{:boolean} "a boolean" ":ranked" ranked))
+      {:candidate-fields (vec (keys cand-fields))
+       :annotation-fields (vec (remove (set [:uri score exclude]) (keys ranked-fields)))})))
+
+(defn- tr-failed [message] {:status :failed :message message})
+
+(defn- tr-read-judgments
+  "Validates the tree's judgments against the pointers. Returns `{:judgments [...]}` or a failed answer."
+  [judgments candidates {:keys [score exclude]}]
+  (let [known (set (map :uri candidates))]
+    (cond
+      (not (sequential? judgments))
+      (tr-failed (str "the tree wrote no judgments (got " (pr-str judgments) ")"))
+
+      :else
+      (loop [[j & more] judgments seen #{}]
+        (cond
+          (nil? j) {:judgments (vec judgments)}
+          (not (map? j)) (tr-failed (str "a judgment is not a map: " (pr-str j)))
+          (not (string? (:uri j))) (tr-failed (str "a judgment has no string :uri: " (pr-str j)))
+          (not (contains? known (:uri j))) (tr-failed (str "a judgment names " (:uri j) ", which is not a candidate"))
+          (contains? seen (:uri j)) (tr-failed (str "two judgments name " (:uri j)))
+          (not (and (number? (get j score)) (not (Double/isNaN (double (get j score))))))
+          (tr-failed (str "the judgment of " (:uri j) " has no numeric " (pr-str score)))
+          (and exclude (not (boolean? (get j exclude))))
+          (tr-failed (str "the judgment of " (:uri j) " has no boolean " (pr-str exclude)))
+          :else (recur more (conj seen (:uri j))))))))
+
+(defn- tr-rank [judgments {:keys [score exclude]} annotation-fields]
+  (let [{excluded true kept false} (group-by #(boolean (and exclude (get % exclude))) judgments)]
+    {:status :ok
+     :ranked (mapv (fn [j]
+                     (let [annotations (select-keys j annotation-fields)]
+                       (cond-> {:uri (:uri j) :score (double (get j score))}
+                         (seq annotations) (assoc :annotations annotations))))
+                   (sort-by #(- (double (get % score))) kept))
+     :excluded (mapv :uri excluded)}))
+
+(defn tree-reranker
+  "A library reranker from a tree and pointers into its declared blackboard. See
+   `ai.obney.orc.ontology.interface/tree-reranker`."
+  [ctx {:keys [id tree query candidates ranked] :as pointers}]
+  (when-not (and (string? id) (map? tree))
+    (tr-fail ":id must be a string and :tree a sheet definition" {:id id}))
+  (let [{:keys [candidate-fields annotation-fields]} (tr-check-contract! (:blackboard-schema tree) pointers)
+        sheet-id (orc/build-workflow! ctx tree)]
+    (reify ontology-reranker/Reranker
+      (reranker-id [_] id)
+      (rerank [_ query-text records]
+        (let [cands (mapv #(select-keys % candidate-fields) records)
+              result (orc/execute ctx sheet-id {query query-text candidates cands})]
+          (if (not= :success (:status result))
+            (tr-failed (str "the tree did not succeed (" (name (or (:status result) :unknown))
+                         (when-let [e (:error result)] (str ": " e)) ")"))
+            (let [read (tr-read-judgments (get-in result [:outputs ranked]) cands pointers)]
+              (if (:status read)
+                read
+                (tr-rank (:judgments read) pointers annotation-fields)))))))))

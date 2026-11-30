@@ -748,3 +748,25 @@
    no ORC decision events. Returns `{:batches n}`, or the anomaly that stopped the replay."
   [ctx events]
   (commands/learning-replay! ctx events))
+
+(defn tree-reranker
+  "Turn any ORC tree (a decision model, an LLM judge, a cross-encoder behaviour tree) into an
+   ontology-library reranker, from explicit pointers into the tree's declared blackboard
+   contract. Register the result in the context under `:ontology/rerankers`, keyed by `:id`,
+   and name it in a search's `:rerank`.
+
+   `:id` the reranker's id; `:tree` a sheet definition as `workflow` builds it; `:query` the
+   blackboard key (a string) the search's query text goes to; `:candidates` the key (a vector
+   of maps with `:uri`) the candidates go to, each carrying only the fields that map declares;
+   `:ranked` the key (a vector of maps with a `:uri` string) the tree writes its per-candidate
+   judgments to; `:score` the numeric judgment field that is the score; `:exclude` optionally
+   the boolean judgment field that drops a candidate.
+
+   Throws an ex-info naming the mismatch when the declared contract does not fit the pointers
+   or a pointer names an undeclared key. Builds the tree once, here. On each rerank it runs
+   the tree, orders the judgments by score (highest first, the tree's order on ties), drops
+   the excluded ones and returns every other declared judgment field as the result's
+   `:rerank-annotations`. A tree that does not succeed, or a judgment that breaks the declared
+   contract, fails the rerank."
+  [ctx pointers]
+  (logic/tree-reranker ctx pointers))

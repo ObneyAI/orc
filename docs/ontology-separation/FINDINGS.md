@@ -1219,3 +1219,14 @@ Merged after slice 28's round 2: the lib suite passes (356 tests) and the ledger
     - The invariant (one occurrence) always held; the test's contention proof did not.
   - **The fix:** intercept any read whose types include `:classification/task-classified`. Then 10 of 10 runs pass, with the compare-and-set rejecting exactly one contender.
   - The other exact type-set interceptions in the suite use event types the rename did not touch.
+
+## ORC slice 42c (`tree-reranker`)
+- **What it does.** `ai.obney.orc.ontology.interface/tree-reranker` turns any ORC tree into a library reranker, from explicit pointers into the tree's declared blackboard contract.
+  - At construction it reads the declared Malli schemas and refuses a mismatch, naming the role, key and field.
+  - On a rerank it runs the tree through the engine path ontology-service already uses for its own sheets.
+  - The judgments are ranked by score (ties keep the tree's order). Unfit candidates are excluded, and the other declared judgment fields return as annotations.
+  - A run that does not succeed, or a judgment that breaks the contract, is a failed rerank.
+- **Mutants:** 6 of 6 killed after one test was added (exclusion ignored, annotations dropped, score type unchecked, exclusion type unchecked, lowest score first, failed run treated as success).
+- **The survivor was "failed run treated as success".** A failed run's outputs are usually empty, so the judgment check backstopped it. `a-tree-that-fails-after-judging-fails-the-rerank` covers a tree that writes valid judgments and then fails, where only the status check stands.
+- **Spec:** a new guarantee, `AnyTreeCanRerank`, in ORC's spec.
+- **Skill:** `orc-ontology-graph` gains a tree-rerankers reference.

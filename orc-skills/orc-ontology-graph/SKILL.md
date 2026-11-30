@@ -108,6 +108,7 @@ All functions are in `ai.obney.ontology.interface`. Each takes the context, then
 ## References
 
 - [Code-node search](references/code-node-search.md): the pattern end to end, with the E4 code node.
+- [Tree rerankers](references/tree-rerankers.md): turn any ORC tree into a reranker for a library search.
 - [Indexes and embedders](references/indexes-and-embedders.md): vector and late-interaction indexes, the host context keys, catch-up, the companions, loud failure and partial search.
 - [Learning consumers](references/learning-consumers.md): how ORC's own learning system uses the same library.
 - [Testing](references/testing.md): fake embedders, running a sheet with a fake provider, asserting on the prompt.
