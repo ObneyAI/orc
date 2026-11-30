@@ -1,0 +1,771 @@
+{
+ "task_name": "keyword-coverage",
+ "vocabulary": [
+  "verify",
+  "cite",
+  "units",
+  "round",
+  "sign",
+  "order"
+ ],
+ "seed_candidate": {
+  "planner": "Plan the steps and verify the result.",
+  "writer": "Write the final answer."
+ },
+ "trainset": [
+  {
+   "split": "train",
+   "index": 0,
+   "input": "Task train0: prepare the invoice total for a customer.",
+   "needs": {
+    "planner": [
+     "verify",
+     "units"
+    ],
+    "writer": [
+     "round",
+     "sign"
+    ]
+   }
+  },
+  {
+   "split": "train",
+   "index": 1,
+   "input": "Task train1: prepare the dosage chart for a customer.",
+   "needs": {
+    "planner": [
+     "verify",
+     "cite",
+     "order"
+    ],
+    "writer": [
+     "units"
+    ]
+   }
+  },
+  {
+   "split": "train",
+   "index": 2,
+   "input": "Task train2: prepare the loan schedule for a customer.",
+   "needs": {
+    "planner": [
+     "cite"
+    ],
+    "writer": [
+     "verify",
+     "round",
+     "order"
+    ]
+   }
+  },
+  {
+   "split": "train",
+   "index": 3,
+   "input": "Task train3: prepare the shipping manifest for a customer.",
+   "needs": {
+    "planner": [
+     "units",
+     "round"
+    ],
+    "writer": [
+     "cite",
+     "sign"
+    ]
+   }
+  },
+  {
+   "split": "train",
+   "index": 4,
+   "input": "Task train4: prepare the tax summary for a customer.",
+   "needs": {
+    "planner": [
+     "sign",
+     "order"
+    ],
+    "writer": [
+     "verify",
+     "cite"
+    ]
+   }
+  },
+  {
+   "split": "train",
+   "index": 5,
+   "input": "Task train5: prepare the recipe scaling for a customer.",
+   "needs": {
+    "planner": [
+     "verify",
+     "round"
+    ],
+    "writer": [
+     "units",
+     "order"
+    ]
+   }
+  },
+  {
+   "split": "train",
+   "index": 6,
+   "input": "Task train6: prepare the budget report for a customer.",
+   "needs": {
+    "planner": [
+     "cite",
+     "units",
+     "sign"
+    ],
+    "writer": [
+     "order"
+    ]
+   }
+  },
+  {
+   "split": "train",
+   "index": 7,
+   "input": "Task train7: prepare the grade sheet for a customer.",
+   "needs": {
+    "planner": [
+     "order"
+    ],
+    "writer": [
+     "verify",
+     "units",
+     "round"
+    ]
+   }
+  },
+  {
+   "split": "train",
+   "index": 8,
+   "input": "Task train8: prepare the fuel log for a customer.",
+   "needs": {
+    "planner": [
+     "verify",
+     "cite"
+    ],
+    "writer": [
+     "sign",
+     "round"
+    ]
+   }
+  },
+  {
+   "split": "train",
+   "index": 9,
+   "input": "Task train9: prepare the tide table for a customer.",
+   "needs": {
+    "planner": [
+     "units",
+     "order"
+    ],
+    "writer": [
+     "verify",
+     "sign"
+    ]
+   }
+  }
+ ],
+ "valset": [
+  {
+   "split": "val",
+   "index": 0,
+   "input": "Task val0: prepare the invoice total for a customer.",
+   "needs": {
+    "planner": [
+     "verify",
+     "units"
+    ],
+    "writer": [
+     "cite",
+     "order"
+    ]
+   }
+  },
+  {
+   "split": "val",
+   "index": 1,
+   "input": "Task val1: prepare the dosage chart for a customer.",
+   "needs": {
+    "planner": [
+     "cite",
+     "round"
+    ],
+    "writer": [
+     "verify",
+     "sign"
+    ]
+   }
+  },
+  {
+   "split": "val",
+   "index": 2,
+   "input": "Task val2: prepare the loan schedule for a customer.",
+   "needs": {
+    "planner": [
+     "verify",
+     "sign",
+     "order"
+    ],
+    "writer": [
+     "units"
+    ]
+   }
+  },
+  {
+   "split": "val",
+   "index": 3,
+   "input": "Task val3: prepare the shipping manifest for a customer.",
+   "needs": {
+    "planner": [
+     "units"
+    ],
+    "writer": [
+     "verify",
+     "round",
+     "cite"
+    ]
+   }
+  },
+  {
+   "split": "val",
+   "index": 4,
+   "input": "Task val4: prepare the tax summary for a customer.",
+   "needs": {
+    "planner": [
+     "round",
+     "sign"
+    ],
+    "writer": [
+     "cite",
+     "units"
+    ]
+   }
+  },
+  {
+   "split": "val",
+   "index": 5,
+   "input": "Task val5: prepare the recipe scaling for a customer.",
+   "needs": {
+    "planner": [
+     "verify",
+     "cite",
+     "units"
+    ],
+    "writer": [
+     "round"
+    ]
+   }
+  },
+  {
+   "split": "val",
+   "index": 6,
+   "input": "Task val6: prepare the budget report for a customer.",
+   "needs": {
+    "planner": [
+     "order",
+     "round"
+    ],
+    "writer": [
+     "sign",
+     "verify"
+    ]
+   }
+  },
+  {
+   "split": "val",
+   "index": 7,
+   "input": "Task val7: prepare the grade sheet for a customer.",
+   "needs": {
+    "planner": [
+     "cite",
+     "sign"
+    ],
+    "writer": [
+     "units",
+     "order"
+    ]
+   }
+  }
+ ],
+ "scripted_reflection_responses": [
+  {
+   "index": 0,
+   "kind": "response",
+   "label": "double",
+   "text": "```\nVerify every figure. preserve the original order. cite the source. keep the sign. state the units.\n```\nAlternatively:\n```\nCite the source. keep the sign.\n```"
+  },
+  {
+   "index": 1,
+   "kind": "response",
+   "label": "whitespace",
+   "text": "   \n  "
+  },
+  {
+   "index": 2,
+   "kind": "response",
+   "label": "fenced",
+   "text": "Here is a revised instruction:\n```\nCite the source. state the units. keep the sign. preserve the original order.\n```\nThis should address the feedback."
+  },
+  {
+   "index": 3,
+   "kind": "response",
+   "label": "fenced",
+   "text": "Here is a revised instruction:\n```\nState the units. cite the source.\n```\nThis should address the feedback."
+  },
+  {
+   "index": 4,
+   "kind": "response",
+   "label": "open",
+   "text": "```\nState the units. cite the source. round to two decimals."
+  },
+  {
+   "index": 5,
+   "kind": "response",
+   "label": "plain",
+   "text": "State the units. verify every figure. round to two decimals. preserve the original order. keep the sign."
+  },
+  {
+   "index": 6,
+   "kind": "raise",
+   "label": "raise",
+   "message": "scripted reflection failure at call 6"
+  },
+  {
+   "index": 7,
+   "kind": "raise",
+   "label": "raise",
+   "message": "scripted reflection failure at call 7"
+  },
+  {
+   "index": 8,
+   "kind": "response",
+   "label": "fenced",
+   "text": "Here is a revised instruction:\n```\nVerify every figure. cite the source. round to two decimals. state the units. preserve the original order.\n```\nThis should address the feedback."
+  },
+  {
+   "index": 9,
+   "kind": "response",
+   "label": "plain",
+   "text": "Cite the source. state the units. keep the sign. verify every figure."
+  },
+  {
+   "index": 10,
+   "kind": "response",
+   "label": "lang",
+   "text": "```text\nVerify every figure. keep the sign. preserve the original order. round to two decimals.\n```"
+  },
+  {
+   "index": 11,
+   "kind": "response",
+   "label": "fenced",
+   "text": "Here is a revised instruction:\n```\nRound to two decimals. preserve the original order. verify every figure.\n```\nThis should address the feedback."
+  },
+  {
+   "index": 12,
+   "kind": "response",
+   "label": "lang",
+   "text": "```text\nKeep the sign. cite the source.\n```"
+  },
+  {
+   "index": 13,
+   "kind": "response",
+   "label": "fenced",
+   "text": "Here is a revised instruction:\n```\nVerify every figure. keep the sign. state the units.\n```\nThis should address the feedback."
+  },
+  {
+   "index": 14,
+   "kind": "response",
+   "label": "lang",
+   "text": "```text\nCite the source. preserve the original order. state the units. verify every figure.\n```"
+  },
+  {
+   "index": 15,
+   "kind": "response",
+   "label": "closeonly",
+   "text": "Cite the source. verify every figure. state the units.\n```"
+  },
+  {
+   "index": 16,
+   "kind": "response",
+   "label": "fenced",
+   "text": "Here is a revised instruction:\n```\nPreserve the original order. verify every figure. keep the sign. cite the source.\n```\nThis should address the feedback."
+  },
+  {
+   "index": 17,
+   "kind": "response",
+   "label": "double",
+   "text": "```\nVerify every figure. round to two decimals. preserve the original order.\n```\nAlternatively:\n```\nPreserve the original order. cite the source.\n```"
+  },
+  {
+   "index": 18,
+   "kind": "response",
+   "label": "lang",
+   "text": "```text\nState the units. keep the sign.\n```"
+  },
+  {
+   "index": 19,
+   "kind": "response",
+   "label": "fenced",
+   "text": "Here is a revised instruction:\n```\nRound to two decimals. keep the sign. verify every figure.\n```\nThis should address the feedback."
+  },
+  {
+   "index": 20,
+   "kind": "raise",
+   "label": "raise",
+   "message": "scripted reflection failure at call 20"
+  },
+  {
+   "index": 21,
+   "kind": "response",
+   "label": "empty",
+   "text": ""
+  },
+  {
+   "index": 22,
+   "kind": "response",
+   "label": "closeonly",
+   "text": "Cite the source. preserve the original order. round to two decimals. state the units. keep the sign.\n```"
+  },
+  {
+   "index": 23,
+   "kind": "response",
+   "label": "lang",
+   "text": "```text\nVerify every figure. keep the sign. round to two decimals. state the units. preserve the original order.\n```"
+  },
+  {
+   "index": 24,
+   "kind": "response",
+   "label": "fenced",
+   "text": "Here is a revised instruction:\n```\nVerify every figure. state the units. round to two decimals.\n```\nThis should address the feedback."
+  },
+  {
+   "index": 25,
+   "kind": "response",
+   "label": "fenced",
+   "text": "Here is a revised instruction:\n```\nCite the source. preserve the original order. round to two decimals. state the units. verify every figure.\n```\nThis should address the feedback."
+  },
+  {
+   "index": 26,
+   "kind": "response",
+   "label": "plain",
+   "text": "State the units. cite the source. preserve the original order."
+  },
+  {
+   "index": 27,
+   "kind": "response",
+   "label": "fenced",
+   "text": "Here is a revised instruction:\n```\nPreserve the original order. cite the source. state the units. verify every figure. round to two decimals.\n```\nThis should address the feedback."
+  },
+  {
+   "index": 28,
+   "kind": "response",
+   "label": "lang",
+   "text": "```text\nKeep the sign. verify every figure. state the units.\n```"
+  },
+  {
+   "index": 29,
+   "kind": "response",
+   "label": "fenced",
+   "text": "Here is a revised instruction:\n```\nPreserve the original order. keep the sign. verify every figure.\n```\nThis should address the feedback."
+  },
+  {
+   "index": 30,
+   "kind": "response",
+   "label": "fenced",
+   "text": "Here is a revised instruction:\n```\nVerify every figure. cite the source. round to two decimals.\n```\nThis should address the feedback."
+  },
+  {
+   "index": 31,
+   "kind": "response",
+   "label": "plain",
+   "text": "Cite the source. keep the sign. round to two decimals. state the units."
+  },
+  {
+   "index": 32,
+   "kind": "response",
+   "label": "fenced",
+   "text": "Here is a revised instruction:\n```\nKeep the sign. preserve the original order. verify every figure. cite the source.\n```\nThis should address the feedback."
+  },
+  {
+   "index": 33,
+   "kind": "response",
+   "label": "fenced",
+   "text": "Here is a revised instruction:\n```\nState the units. cite the source. preserve the original order.\n```\nThis should address the feedback."
+  },
+  {
+   "index": 34,
+   "kind": "response",
+   "label": "open",
+   "text": "```\nRound to two decimals. keep the sign. cite the source."
+  },
+  {
+   "index": 35,
+   "kind": "response",
+   "label": "plain",
+   "text": "State the units. round to two decimals. keep the sign. preserve the original order. verify every figure."
+  },
+  {
+   "index": 36,
+   "kind": "response",
+   "label": "fenced",
+   "text": "Here is a revised instruction:\n```\nRound to two decimals. verify every figure. keep the sign. cite the source.\n```\nThis should address the feedback."
+  },
+  {
+   "index": 37,
+   "kind": "response",
+   "label": "fenced",
+   "text": "Here is a revised instruction:\n```\nState the units. keep the sign. cite the source. verify every figure.\n```\nThis should address the feedback."
+  },
+  {
+   "index": 38,
+   "kind": "response",
+   "label": "whitespace",
+   "text": "   \n  "
+  },
+  {
+   "index": 39,
+   "kind": "response",
+   "label": "closeonly",
+   "text": "Verify every figure. keep the sign. state the units. preserve the original order. cite the source.\n```"
+  },
+  {
+   "index": 40,
+   "kind": "response",
+   "label": "fenced",
+   "text": "Here is a revised instruction:\n```\nVerify every figure. round to two decimals. state the units. cite the source.\n```\nThis should address the feedback."
+  },
+  {
+   "index": 41,
+   "kind": "response",
+   "label": "open",
+   "text": "```\nVerify every figure. state the units. round to two decimals. keep the sign."
+  },
+  {
+   "index": 42,
+   "kind": "response",
+   "label": "empty",
+   "text": ""
+  },
+  {
+   "index": 43,
+   "kind": "response",
+   "label": "fenced",
+   "text": "Here is a revised instruction:\n```\nState the units. keep the sign. verify every figure. cite the source.\n```\nThis should address the feedback."
+  },
+  {
+   "index": 44,
+   "kind": "response",
+   "label": "fenced",
+   "text": "Here is a revised instruction:\n```\nCite the source. keep the sign. verify every figure.\n```\nThis should address the feedback."
+  },
+  {
+   "index": 45,
+   "kind": "response",
+   "label": "plain",
+   "text": "Keep the sign. round to two decimals. preserve the original order. cite the source. state the units."
+  },
+  {
+   "index": 46,
+   "kind": "response",
+   "label": "fenced",
+   "text": "Here is a revised instruction:\n```\nRound to two decimals. keep the sign. state the units. preserve the original order. verify every figure.\n```\nThis should address the feedback."
+  },
+  {
+   "index": 47,
+   "kind": "response",
+   "label": "whitespace",
+   "text": "   \n  "
+  },
+  {
+   "index": 48,
+   "kind": "response",
+   "label": "fenced",
+   "text": "Here is a revised instruction:\n```\nCite the source. keep the sign. state the units. preserve the original order. round to two decimals.\n```\nThis should address the feedback."
+  },
+  {
+   "index": 49,
+   "kind": "response",
+   "label": "whitespace",
+   "text": "   \n  "
+  },
+  {
+   "index": 50,
+   "kind": "response",
+   "label": "empty",
+   "text": ""
+  },
+  {
+   "index": 51,
+   "kind": "response",
+   "label": "open",
+   "text": "```\nVerify every figure. preserve the original order. cite the source. round to two decimals. state the units."
+  },
+  {
+   "index": 52,
+   "kind": "response",
+   "label": "empty",
+   "text": ""
+  },
+  {
+   "index": 53,
+   "kind": "response",
+   "label": "fenced",
+   "text": "Here is a revised instruction:\n```\nRound to two decimals. verify every figure. cite the source. keep the sign. state the units.\n```\nThis should address the feedback."
+  },
+  {
+   "index": 54,
+   "kind": "response",
+   "label": "fenced",
+   "text": "Here is a revised instruction:\n```\nKeep the sign. round to two decimals. state the units.\n```\nThis should address the feedback."
+  },
+  {
+   "index": 55,
+   "kind": "response",
+   "label": "whitespace",
+   "text": "   \n  "
+  },
+  {
+   "index": 56,
+   "kind": "response",
+   "label": "fenced",
+   "text": "Here is a revised instruction:\n```\nState the units. round to two decimals. preserve the original order. keep the sign.\n```\nThis should address the feedback."
+  },
+  {
+   "index": 57,
+   "kind": "response",
+   "label": "fenced",
+   "text": "Here is a revised instruction:\n```\nKeep the sign. state the units. preserve the original order.\n```\nThis should address the feedback."
+  },
+  {
+   "index": 58,
+   "kind": "response",
+   "label": "empty",
+   "text": ""
+  },
+  {
+   "index": 59,
+   "kind": "response",
+   "label": "closeonly",
+   "text": "Verify every figure. preserve the original order. keep the sign.\n```"
+  },
+  {
+   "index": 60,
+   "kind": "response",
+   "label": "whitespace",
+   "text": "   \n  "
+  },
+  {
+   "index": 61,
+   "kind": "response",
+   "label": "plain",
+   "text": "State the units. round to two decimals. keep the sign."
+  },
+  {
+   "index": 62,
+   "kind": "response",
+   "label": "fenced",
+   "text": "Here is a revised instruction:\n```\nState the units. preserve the original order. cite the source.\n```\nThis should address the feedback."
+  },
+  {
+   "index": 63,
+   "kind": "response",
+   "label": "empty",
+   "text": ""
+  },
+  {
+   "index": 64,
+   "kind": "response",
+   "label": "fenced",
+   "text": "Here is a revised instruction:\n```\nPreserve the original order. verify every figure.\n```\nThis should address the feedback."
+  },
+  {
+   "index": 65,
+   "kind": "response",
+   "label": "fenced",
+   "text": "Here is a revised instruction:\n```\nVerify every figure. preserve the original order. state the units. keep the sign. round to two decimals.\n```\nThis should address the feedback."
+  },
+  {
+   "index": 66,
+   "kind": "response",
+   "label": "fenced",
+   "text": "Here is a revised instruction:\n```\nKeep the sign. verify every figure. preserve the original order.\n```\nThis should address the feedback."
+  },
+  {
+   "index": 67,
+   "kind": "response",
+   "label": "fenced",
+   "text": "Here is a revised instruction:\n```\nCite the source. round to two decimals.\n```\nThis should address the feedback."
+  },
+  {
+   "index": 68,
+   "kind": "response",
+   "label": "empty",
+   "text": ""
+  },
+  {
+   "index": 69,
+   "kind": "response",
+   "label": "plain",
+   "text": "Round to two decimals. preserve the original order. verify every figure. state the units."
+  },
+  {
+   "index": 70,
+   "kind": "response",
+   "label": "fenced",
+   "text": "Here is a revised instruction:\n```\nState the units. verify every figure. keep the sign. round to two decimals.\n```\nThis should address the feedback."
+  },
+  {
+   "index": 71,
+   "kind": "response",
+   "label": "plain",
+   "text": "Keep the sign. preserve the original order. state the units. cite the source."
+  },
+  {
+   "index": 72,
+   "kind": "response",
+   "label": "fenced",
+   "text": "Here is a revised instruction:\n```\nKeep the sign. round to two decimals.\n```\nThis should address the feedback."
+  },
+  {
+   "index": 73,
+   "kind": "response",
+   "label": "plain",
+   "text": "Keep the sign. round to two decimals. verify every figure. cite the source. state the units."
+  },
+  {
+   "index": 74,
+   "kind": "response",
+   "label": "fenced",
+   "text": "Here is a revised instruction:\n```\nCite the source. keep the sign. verify every figure. preserve the original order. round to two decimals.\n```\nThis should address the feedback."
+  },
+  {
+   "index": 75,
+   "kind": "response",
+   "label": "lang",
+   "text": "```text\nRound to two decimals. state the units.\n```"
+  },
+  {
+   "index": 76,
+   "kind": "response",
+   "label": "closeonly",
+   "text": "State the units. preserve the original order. keep the sign. cite the source.\n```"
+  },
+  {
+   "index": 77,
+   "kind": "response",
+   "label": "fenced",
+   "text": "Here is a revised instruction:\n```\nState the units. round to two decimals. cite the source.\n```\nThis should address the feedback."
+  },
+  {
+   "index": 78,
+   "kind": "response",
+   "label": "fenced",
+   "text": "Here is a revised instruction:\n```\nKeep the sign. preserve the original order.\n```\nThis should address the feedback."
+  },
+  {
+   "index": 79,
+   "kind": "response",
+   "label": "whitespace",
+   "text": "   \n  "
+  }
+ ]
+}
