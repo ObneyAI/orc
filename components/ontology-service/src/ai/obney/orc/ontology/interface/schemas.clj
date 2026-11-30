@@ -564,14 +564,6 @@
     [:execution-count :int]
     [:updated-at :string]]
 
-   :ontology/tree-profile-embedded
-   [:map
-    [:tree-id :uuid]
-    [:text-embedded :string]
-    [:embedding [:vector :double]]
-    [:model-id :string]
-    [:embedded-at :string]]
-
    ;; -------------------------------------------------------------------------
    ;; Rule Extraction Events
    ;; -------------------------------------------------------------------------
@@ -927,35 +919,6 @@
     [:discovered-at :string]
     [:status [:enum :proposed :approved :rejected]]]
 
-   :ontology/embedding-model-configured
-   [:map
-    [:ontology-id :uuid]
-    [:scope [:enum :failure :success :problem :node-type :custom :all]]
-    [:model-id :string]
-    [:dimensions :int]
-    [:configured-at :string]]
-
-   :ontology/concept-embedded
-   [:map
-    [:uri :string]
-    [:ontology-id {:optional true} :uuid]
-    [:concept-id {:optional true} :uuid]
-    [:text-embedded :string]
-    [:field-source :string]
-    [:embedding [:vector :double]]
-    [:model-id :string]
-    [:embedded-at :string]]
-
-   :ontology/evaluation-embedded
-   [:map
-    [:trace-id :uuid]
-    [:dimension :string]
-    [:feedback :string]
-    [:embedding [:vector :double]]
-    [:failure-uri {:optional true} :string]
-    [:model-id :string]
-    [:embedded-at :string]]
-
    :site/registered
    [:map
     [:site-id :uuid]
@@ -1176,27 +1139,7 @@
     [:predicted-prompt-tokens :int]
     [:oldest-excluded-at [:maybe :string]]
     [:newest-excluded-at [:maybe :string]]
-    [:request-id {:optional true} :uuid]]
-
-   :ontology/configure-embedding-model
-   [:map
-    [:scope [:enum :failure :success :problem :node-type :custom :all]]
-    [:model-id :string]
-    [:dimensions {:optional true} :int]]
-
-   :ontology/embed-concept
-   [:map
-    [:ontology-id {:optional true} :uuid]
-    [:uri :string]
-    [:fields {:optional true} [:set [:enum :label :description :indicators :triggers]]]]
-
-   :ontology/embed-concepts-batch
-   [:map
-    [:ontology-id {:optional true} :uuid]
-    [:ontology-ids {:optional true} [:or [:sequential :uuid] [:set :uuid]]]
-    [:scope {:optional true} ontology-scope]
-    [:uris {:optional true} [:vector :string]]
-    [:fields {:optional true} [:set [:enum :label :description :indicators :triggers]]]]}))
+    [:request-id {:optional true} :uuid]]}))
 
 ;; =============================================================================
 ;; Query Schemas
@@ -1214,25 +1157,6 @@
    :ontology/get-concept
    [:map
     [:ontology-id {:optional true} [:or :uuid :string]]
-    [:uri :string]]
-
-   :ontology/semantic-search
-   [:map
-    [:query :string]
-    [:scope {:optional true} ontology-scope]
-    [:limit {:optional true} :int]
-    [:min-similarity {:optional true} :double]]
-
-   :ontology/hybrid-search
-   [:map
-    [:query :string]
-    [:seed-uris {:optional true} [:vector :string]]
-    [:scope {:optional true} ontology-scope]
-    [:limit {:optional true} :int]]
-
-   :ontology/get-concept-embedding
-   [:map
-    [:ontology-id {:optional true} :uuid]
     [:uri :string]]})
 
 ;; =============================================================================
@@ -1372,23 +1296,6 @@
     [:ontology-id :uuid]
     [:index-id :uuid]
     [:added-document-count {:optional true} :int]
-    [:updated-at :string]]
-
-   :evolutionary/concepts-embedded
-   [:map
-    [:ontology-id :uuid]
-    [:build-id :uuid]
-    [:embedded-count :int]
-    [:embedding-fields [:vector :keyword]]
-    [:model-id :string]
-    [:embedded-at :string]]
-
-   :evolutionary/concepts-embedding-updated
-   [:map
-    [:ontology-id :uuid]
-    [:new-embedded-count :int]
-    [:total-embedded-count :int]
-    [:embedding-fields [:vector :keyword]]
     [:updated-at :string]]})
 
 ;; =============================================================================
@@ -1406,11 +1313,4 @@
 
    :living-description/claim claim
 
-   :living-description/claim-retirement claim-retirement
-
-   :ontology/embedding-config
-   [:map-of ontology-scope
-    [:map
-     [:model-id :string]
-     [:dimensions :int]
-     [:configured-at :string]]]}))
+   :living-description/claim-retirement claim-retirement}))

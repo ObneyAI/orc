@@ -29,15 +29,6 @@
       (is (= 2 (count (logic/get-concepts ctx {:ontology-id a :scope :person}))))
       (is (= 3 (count (logic/get-concepts ctx)))))))
 
-(deftest concept-embeddings-preserve-ontology-id
-  (g/with-context [ctx]
-    (let [a (g/ontology! ctx "Embeddings")]
-      (g/concept! ctx a "person:alice" "Alice"
-                  {:embedding [0.1 0.2 0.3] :embedding-model "fixture-model"})
-      (let [embedding (graph/get-concept-by-uri ctx a "person:alice")]
-        (is (some? (:embedding embedding)))
-        (is (= a (:ontology-id embedding)))))))
-
 (deftest feature-completeness-summary
   (testing "Graph access is a consumer of the standalone public API"
     (g/with-context [ctx]

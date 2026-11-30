@@ -1,7 +1,6 @@
 (ns ai.obney.orc.ontology.core.queries
   "Ontology queries and the services that read projected state."
   (:require [ai.obney.orc.orc-service.interface :as names]
-            [ai.obney.ontology.core.graph :as graph]
             [ai.obney.ontology.interface :as ontology-lib]
             [ai.obney.orc.ontology.core.learning-ontology :as learning]
             [ai.obney.grain.command-processor-v2.interface :as cp]

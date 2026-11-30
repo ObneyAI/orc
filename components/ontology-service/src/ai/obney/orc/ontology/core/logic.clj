@@ -4,8 +4,6 @@
             [ai.obney.orc.orc-service.interface :as names]
             [ai.obney.ontology.interface :as ontology-lib]
             [ai.obney.ontology.late-interaction :as li]
-            [ai.obney.ontology.core.graph :as graph]
-            [ai.obney.ontology.core.entity-resolver :as entity-resolver]
             [ai.obney.grain.time.interface :as time]
             [ai.obney.orc.integrations.interface :as integrations]
             [ai.obney.orc.ontology.interface.schemas :as schemas]
@@ -34,7 +32,6 @@
      :description "Root concept for all failure types"
      :scope :failure}
 
-
     {:uri "failure:Grounding"
      :label "Grounding Failure"
      :description "Output not supported by input context - claims without evidence"
@@ -58,7 +55,6 @@
      :description "Missing required content or aspects - entities, details, or coverage"
      :scope :failure
      :broader ["failure:Root"]}
-
 
     {:uri "failure:Hallucination"
      :label "Hallucination"
@@ -95,7 +91,6 @@
      :broader ["failure:Grounding"]
      :indicators ["wrong source" "misattributed" "credited to wrong"]}
 
-
     {:uri "failure:FormatViolation"
      :label "Format Violation"
      :description "Output in wrong format - JSON instead of markdown, etc."
@@ -124,7 +119,6 @@
      :broader ["failure:InstructionFollowing"]
      :indicators ["out of scope" "beyond request" "unasked for"]}
 
-
     {:uri "failure:LogicalGap"
      :label "Logical Gap"
      :description "Missing reasoning step - conclusion doesn't follow from premises"
@@ -152,7 +146,6 @@
      :scope :failure
      :broader ["failure:Reasoning"]
      :indicators ["false equivalence" "not comparable" "unlike comparison"]}
-
 
     {:uri "failure:MissingEntity"
      :label "Missing Entity"
@@ -1206,97 +1199,13 @@
 
 ;; --- Interface ---
 
-(defn interface-bfs-spreading-activation
-  "BFS traversal with exponential decay activation scores.
-
-   Algorithm:
-   1. Initialize seeds with activation 1.0
-   2. Process nodes level by level (BFS)
-   3. For each node, propagate to neighbors:
-      neighbor_activation = current_activation × edge_weight × decay^depth
-   4. Stop when activation < min_activation or depth > max_depth
-   5. Return all visited nodes sorted by activation score
-
-   Args:
-     graph: Graph map with :nodes and :edges (or concept map to convert)
-     seed-uris: Collection of starting URIs
-     config: {:max-depth N :decay N :min-activation N :max-results N}
-
-   Returns:
-     Vector of {:uri :score :path :depth :source-seed :edge-type}"
-  [graph-or-concepts seed-uris & [config]]
-  (let [g (if (contains? graph-or-concepts :edges)
-            graph-or-concepts
-            (graph/concepts->graph graph-or-concepts))]
-    (graph/bfs-spreading-activation g seed-uris config)))
+;; --- Interface ---
 
 ;; --- Interface ---
 
-(defn interface-link-expansion
-  "Fast 2-3 hop expansion for real-time suggestions.
-
-   Use for: autocomplete, quick suggestions, low-latency scenarios
-
-   Args:
-     graph: Graph map with :nodes and :edges (or concept map)
-     seed-uris: Collection of starting URIs
-     opts: {:hops N} - Number of expansion hops (1-3)
-
-   Returns:
-     Vector of {:uri :score :path :depth}"
-  [graph-or-concepts seed-uris & {:keys [hops] :or {hops 2}}]
-  (let [g (if (contains? graph-or-concepts :edges)
-            graph-or-concepts
-            (graph/concepts->graph graph-or-concepts))]
-    (graph/link-expansion g seed-uris :hops hops)))
-
 ;; --- Interface ---
 
-(defn interface-compute-rrf-scores
-  "Reciprocal Rank Fusion for merging multiple ranked result lists.
-
-   Formula: score(d) = sum(1 / (k + rank_i))
-   where k = 60 (per original RRF paper)
-
-   Args:
-     batches: Vector of result batches, each batch is vector of {:uri :score}
-     opts: {:k N} - RRF constant (default 60)
-
-   Returns:
-     Vector of [uri fused-score] sorted by fused score descending"
-  [batches & {:keys [k] :or {k 60}}]
-  (graph/compute-rrf-scores batches :k k))
-
 ;; --- Interface ---
-
-(defn interface-merge-batches
-  "Merge multiple search batches using RRF or weighted-sum fusion.
-
-   Args:
-     batches: Vector of result batches
-     opts: {:method \"rrf\"/\"weighted-sum\" :weights [...]}
-
-   Returns:
-     Vector of {:uri :score :sources}"
-  [batches & {:keys [method weights] :or {method "rrf"}}]
-  (graph/merge-batches batches :method method :weights weights))
-
-;; --- Interface ---
-
-(defn interface-quick-search
-  "Quick graph search without full ORC workflow.
-
-   Args:
-     graph: Graph map or concept map
-     seed-uris: Vector of seed URIs
-     opts: {:strategy \"bfs\"/\"link_expansion\" :max-depth N :decay N :hops N}
-
-   Returns:
-     Vector of {:uri :score :path :depth}"
-  [graph seed-uris & {:keys [strategy max-depth decay hops]
-                      :or {strategy "bfs" max-depth 3 decay 0.5 hops 2}}]
-  (graph/quick-search graph seed-uris
-                      :strategy strategy :max-depth max-depth :decay decay :hops hops))
 
 ;; --- Static ontology ---
 
@@ -1309,78 +1218,7 @@
 
 ;; --- Retrieval ---
 
-(defn build-static-concept-graph
-  "Build concept graph from static ontology only (no event store required)."
-  []
-  (let [all-concepts (get-all-static-concepts)
-        all-relationships (get-all-static-relationships)
-
-        concept-map (reduce (fn [acc c]
-                              (assoc acc (:uri c)
-                                     {:uri (:uri c)
-                                      :label (:label c)
-                                      :scope (:scope c)
-                                      :broader (set (or (:broader c) []))
-                                      :narrower #{}
-                                      :related #{}}))
-                            {}
-                            all-concepts)
-
-        concept-map (reduce (fn [acc c]
-                              (reduce (fn [a broader-uri]
-                                        (update-in a [broader-uri :narrower]
-                                                   (fnil conj #{}) (:uri c)))
-                                      acc
-                                      (or (:broader c) [])))
-                            concept-map
-                            all-concepts)
-
-        concept-map (reduce (fn [acc {:keys [source target predicate]}]
-                              (case predicate
-                                "skos:related"
-                                (-> acc
-                                    (update-in [source :related] (fnil conj #{}) target)
-                                    (update-in [target :related] (fnil conj #{}) source))
-                                acc))
-                            concept-map
-                            all-relationships)]
-
-    (graph/concepts->graph concept-map)))
-
-(defn retrieval-expand-concept-neighborhood
-  "Expand from seed concept URIs using BFS spreading activation.
-
-   Args:
-     seed-uris: Collection of starting concept URIs
-     opts: {:max-depth N :decay N :graph graph} - optional graph, otherwise uses static
-
-   Returns:
-     Vector of {:uri :score :path :depth} sorted by score"
-  [seed-uris & {:keys [max-depth decay graph]
-                :or {max-depth 2 decay 0.6}}]
-  (let [g (or graph (build-static-concept-graph))]
-    (graph/bfs-spreading-activation g seed-uris
-                                    {:max-depth max-depth
-                                     :decay decay
-                                     :min-activation 0.01})))
-
 ;; --- Interface ---
-
-(defn interface-expand-concept-neighborhood
-  "Expand from seed concept URIs using BFS spreading activation.
-
-   Args:
-     seed-uris: Collection of starting concept URIs
-     opts: {:max-depth N :decay N :graph graph}
-
-   Returns:
-     Vector of {:uri :score :path :depth} sorted by score"
-  [seed-uris & {:keys [max-depth decay graph]
-                :or {max-depth 2 decay 0.6}}]
-  (retrieval-expand-concept-neighborhood seed-uris
-                                         :max-depth max-depth
-                                         :decay decay
-                                         :graph graph))
 
 ;; --- Interface ---
 
@@ -1407,16 +1245,7 @@
 
 ;; --- Read models ---
 
-(def read-models-embedding-events
-  "Events that affect embedding read models"
-  #{:ontology/evaluation-embedded
-    :ontology/embedding-model-configured})
-
 ;; --- Interface ---
-
-(def interface-embedding-events
-  "Event types that affect embedding read models."
-  read-models-embedding-events)
 
 ;; --- Embedding ---
 
@@ -1540,63 +1369,7 @@
 
 ;; --- Embedding ---
 
-(defn embedding-concept->embedding-text
-  "Convert a concept to text suitable for embedding.
-
-   Combines specified fields into a single text string.
-
-   Args:
-     concept: Concept map with :label, :description, :indicators, etc.
-     fields: Set of field keywords to include (default: #{:label :description})
-
-   Returns:
-     Combined text string for embedding"
-  ([concept]
-   (embedding-concept->embedding-text concept #{:label :description}))
-  ([concept fields]
-   (let [parts (remove str/blank?
-                       [(when (contains? fields :label)
-                          (:label concept))
-                        (when (contains? fields :description)
-                          (:description concept))
-                        (when (and (contains? fields :indicators)
-                                   (seq (:indicators concept)))
-                          (str "Indicators: " (str/join ", " (:indicators concept))))
-                        (when (and (contains? fields :triggers)
-                                   (seq (:triggers concept)))
-                          (str "Triggers: " (str/join ", " (:triggers concept))))])]
-     (str/join ". " parts))))
-
 ;; --- Interface ---
-
-(defn interface-concept->embedding-text
-  "Convert a concept to text suitable for embedding.
-
-   Combines specified fields into a single text string.
-
-   Args:
-     concept: Concept map with :label, :description, :indicators, etc.
-     fields: Set of field keywords to include (default: #{:label :description})
-
-   Returns:
-     Combined text string for embedding"
-  [concept & [fields]]
-  (embedding-concept->embedding-text concept (or fields #{:label :description})))
-
-(defn interface-get-embedding-model
-  "Get an embedding model by ID, loading it if necessary.
-
-   Thread-safe with double-checked locking pattern.
-
-   Args:
-     model-id: Optional model identifier (default: all-MiniLM-L6-v2)
-
-   Returns:
-     Loaded DJL ZooModel"
-  [& [model-id]]
-  (if model-id
-    (embedding-get-embedding-model model-id)
-    (embedding-get-embedding-model)))
 
 ;; --- Field analyzer workflow ---
 
@@ -1758,41 +1531,6 @@ Return your assessment as a JSON object with a 'fields' array containing one ass
 
 ;; --- Interface ---
 
-(defn analyze-fields-for-embedding
-  "Explicitly analyze schema to determine embeddable fields using LLM.
-
-   Unlike detect-embeddable-fields (heuristic-based), this uses an LLM
-   to examine actual data samples and determine which fields contain
-   semantic content worth embedding for similarity search.
-
-   This is an EXPLICIT step - call it BEFORE embedding to get recommendations.
-   Results can be reviewed, cached, or modified before use.
-
-   Workflow:
-   1. Call this function with schema + sample data
-   2. Review the recommended fields and reasoning
-   3. Optionally modify the field list
-   4. Use embed-with-fields to embed data
-
-   Args:
-     ctx: Application context with sheet service
-     schema: Malli [:map ...] schema to analyze
-     opts:
-       :sample-data - Sample records matching schema (recommended: 3-5)
-       :confidence-threshold - Min confidence to include (default: 0.7)
-       :sheet-id - Pre-built workflow sheet ID (optional, for reuse)
-
-   Returns:
-     {:embeddable-fields [:field1 :field2 ...]
-      :confidence-scores {:field1 0.92 :field2 0.85}
-      :reasoning {:field1 \"Contains natural language...\" ...}
-      :method :llm
-      :trace-id #uuid \"...\"}"
-  [ctx schema & {:keys [sample-data confidence-threshold sheet-id]
-                 :or {confidence-threshold 0.7}}]
-  (analyze-schema ctx sheet-id schema (or sample-data [])
-                               :confidence-threshold confidence-threshold))
-
 ;; --- Field analyzer ---
 
 (defn- get-type-name
@@ -1887,195 +1625,11 @@ Return your assessment as a JSON object with a 'fields' array containing one ass
                         :value-stats stats})))
             entries))))
 
-(def ^:private likely-semantic-patterns
-  "Regex patterns that suggest semantic content in field names."
-  [#"(?i).*description.*"
-   #"(?i).*summary.*"
-   #"(?i).*content.*"
-   #"(?i).*text.*"
-   #"(?i).*message.*"
-   #"(?i).*note.*"
-   #"(?i).*comment.*"
-   #"(?i).*feedback.*"
-   #"(?i).*explanation.*"
-   #"(?i).*reasoning.*"
-   #"(?i).*narrative.*"
-   #"(?i).*instruction.*"])
-
-(def ^:private likely-non-semantic-patterns
-  "Regex patterns that suggest non-semantic content."
-  [#"(?i).*[-_]?id$"
-   #"(?i).*[-_]?uuid$"
-   #"(?i).*[-_]?at$"
-   #"(?i).*[-_]?date$"
-   #"(?i).*[-_]?time$"
-   #"(?i).*[-_]?url$"
-   #"(?i).*[-_]?uri$"
-   #"(?i).*[-_]?email$"
-   #"(?i).*[-_]?phone$"
-   #"(?i)^status$"
-   #"(?i)^type$"
-   #"(?i)^version$"])
-
-(defn heuristic-embeddable?
-  "Apply heuristics to determine if a field is likely embeddable.
-   Used as fallback when LLM unavailable."
-  [{:keys [field-name field-type sample-values value-stats]}]
-  (let [name-str (name field-name)]
-    (cond
-      (some #(re-matches % name-str) likely-non-semantic-patterns)
-      {:should-embed false
-       :confidence 0.8
-       :reasoning "Field name matches non-semantic pattern"}
-
-      (some #(re-matches % name-str) likely-semantic-patterns)
-      {:should-embed true
-       :confidence 0.8
-       :reasoning "Field name matches semantic pattern"}
-
-      (and (= field-type "string")
-           (:avg-length value-stats)
-           (> (:avg-length value-stats) 50))
-      {:should-embed true
-       :confidence 0.7
-       :reasoning "String field with substantial average length"}
-
-      (str/starts-with? (or field-type "") "vector<string>")
-      {:should-embed true
-       :confidence 0.6
-       :reasoning "Vector of strings likely contains semantic content"}
-
-      (not (or (= field-type "string")
-               (str/starts-with? (or field-type "") "vector<string>")))
-      {:should-embed false
-       :confidence 0.9
-       :reasoning "Non-string type not suitable for embedding"}
-
-      :else
-      {:should-embed false
-       :confidence 0.3
-       :reasoning "Unable to determine from heuristics alone"})))
-
-(defn field-analyzer-detect-embeddable-fields-heuristic
-  "Schema + data heuristic detection (no LLM).
-   Fallback when LLM analysis is unavailable."
-  [schema sample-data & {:keys [threshold] :or {threshold 0.6}}]
-  (let [field-candidates (analyze-schema-fields schema sample-data)
-        assessments (mapv (fn [fc]
-                            (merge fc (heuristic-embeddable? fc)))
-                          field-candidates)
-        embeddable (->> assessments
-                        (filter :should-embed)
-                        (filter #(>= (:confidence %) threshold))
-                        (sort-by :confidence >))]
-    {:embeddable-fields (mapv :field-name embeddable)
-     :confidence-scores (into {} (map (juxt :field-name :confidence) assessments))
-     :reasoning (into {} (map (juxt :field-name :reasoning) assessments))
-     :method :heuristic}))
-
 ;; --- Interface ---
-
-(defn interface-detect-embeddable-fields-heuristic
-  "Schema + data heuristic detection (no LLM).
-
-   Use this when:
-   - LLM analysis is not needed (simple/known schemas)
-   - LLM is unavailable or too slow
-   - Testing or development
-
-   Args:
-     schema: Malli schema to analyze
-     sample-data: Optional sample records
-     opts:
-       :threshold - Min confidence (default: 0.6)
-
-   Returns:
-     {:embeddable-fields [...]
-      :confidence-scores {...}
-      :reasoning {...}
-      :method :heuristic}"
-  [schema & [sample-data opts]]
-  (field-analyzer-detect-embeddable-fields-heuristic
-   schema (or sample-data [])
-   :threshold (or (:threshold opts) 0.6)))
 
 ;; --- Field analyzer ---
 
-(defn combine-fields-for-embedding
-  "Combine specified fields from a record into text for embedding.
-
-   Args:
-     record: Data record
-     fields: Collection of field names (keywords) to include
-
-   Returns:
-     Combined text string suitable for embedding"
-  [record fields]
-  (->> fields
-       (map (fn [field]
-              (let [v (get record field)]
-                (cond
-                  (nil? v) nil
-                  (string? v) v
-                  (sequential? v) (str/join ", " v)
-                  :else (pr-str v)))))
-       (remove str/blank?)
-       (str/join ". ")))
-
 ;; --- Interface ---
-
-(defn embed-with-fields
-  "Embed data using specified fields.
-
-   Combines the values of specified fields into text and generates an embedding.
-
-   Args:
-     data: Record to embed
-     fields: Collection of field names to include
-     opts: {:model-id \"...\"}
-
-   Returns:
-     Embedding vector (384 dimensions for default model)"
-  [data fields & {:keys [model-id] :as opts}]
-  (let [text (combine-fields-for-embedding data fields)]
-    (embedding-embed-text text (or opts {}))))
-
-(defn analyze-and-embed
-  "Convenience function: analyze schema and embed data in one call.
-
-   For simple cases where you don't need to review/modify the field selection.
-   Uses the hybrid approach: tries LLM analysis, falls back to heuristics.
-
-   Args:
-     ctx: Application context (or nil for heuristic-only)
-     schema: Malli schema
-     data: Record to embed
-     opts:
-       :sample-data - Sample records for analysis
-       :confidence-threshold - Min confidence (default: 0.7)
-       :fallback-to-heuristic - If true, use heuristics when LLM fails (default: true)
-
-   Returns:
-     {:embedding [...] (384-dim vector)
-      :fields-used [...]
-      :method :llm or :heuristic}"
-  [ctx schema data & {:keys [sample-data confidence-threshold fallback-to-heuristic]
-                      :or {confidence-threshold 0.7 fallback-to-heuristic true}}]
-  (let [analysis (if ctx
-                   (try
-                     (analyze-fields-for-embedding ctx schema
-                                                    :sample-data (or sample-data [data])
-                                                    :confidence-threshold confidence-threshold)
-                     (catch Exception e
-                       (when fallback-to-heuristic
-                         (interface-detect-embeddable-fields-heuristic schema [data]))))
-                   (interface-detect-embeddable-fields-heuristic schema [data]))
-        fields (:embeddable-fields analysis)
-        emb (when (seq fields)
-              (embed-with-fields data fields))]
-    {:embedding emb
-     :fields-used fields
-     :method (:method analysis)}))
 
 ;; --- Field analyzer ---
 
@@ -2637,13 +2191,6 @@ whose grounding cannot be established must not become a durable claim.")
    :bfs-decay        0.6
    :rrf-k            60})
 
-(defn expand-from-problem-type
-  "Expand concept neighborhood starting from a problem type URI.
-
-   Returns related problems, success patterns, and failure types."
-  [problem-uri & {:keys [max-depth] :or {max-depth 2}}]
-  (retrieval-expand-concept-neighborhood [problem-uri] :max-depth max-depth))
-
 (defn format-rich-pattern
   "Format a pattern with its conditions and actions for LLM injection.
 
@@ -2723,53 +2270,6 @@ whose grounding cannot be established must not become a durable claim.")
            (when (and episode-count (pos? episode-count))
              (str ", " episode-count " episodes"))
            ")"))))
-
-(defn- hit-key [{:keys [ontology-id uri]}]
-  (if ontology-id [ontology-id uri] uri))
-
-(defn- fuse-and-enrich
-  "Fuse graph/embedding result-lists via RRF and enrich the top `limit` with
-   concept metadata + per-signal ranks. The shared fusion core of hybrid-search (one
-   query) and hybrid-search-batch (per query). Input result maps carry their native
-   score keys: graph uses :score, embedding uses :similarity."
-  [{:keys [graph-results embedding-results weights limit signals]
-    :or {weights {:graph 1.0 :embedding 1.0} limit 10}}]
-  (let [
-        records (into {} (map (juxt hit-key identity)) (concat embedding-results graph-results))
-        graph-batch (when (seq graph-results)
-                      (mapv (fn [{:keys [score] :as hit}]
-                              {:uri (hit-key hit) :score (* (:graph weights 1.0) score)})
-                            graph-results))
-        embedding-batch (when (seq embedding-results)
-                          (mapv (fn [{:keys [similarity] :as hit}]
-                                  {:uri (hit-key hit) :score (* (:embedding weights 1.0) similarity)})
-                                embedding-results))
-        batches (filterv seq [graph-batch embedding-batch])
-        merged (when (seq batches)
-                 (graph/merge-batches batches :method "rrf"))
-        graph-ranks (when graph-batch
-                      (into {} (map-indexed (fn [i {:keys [uri]}] [uri (inc i)]) graph-batch)))
-        embedding-ranks (when embedding-batch
-                          (into {} (map-indexed (fn [i {:keys [uri]}] [uri (inc i)]) embedding-batch)))
-        enriched-results (->> merged
-                              (take limit)
-                              (mapv (fn [{:keys [uri score]}]
-                                      (let [hit (get records uri)
-                                            concept (if (:ontology-id hit) hit (or (static-ontology-get-concept-by-uri (:uri hit)) hit))]
-                                        (merge {:uri (:uri hit) :score score
-                                                :graph-rank (get graph-ranks uri)
-                                                :embedding-rank (get embedding-ranks uri)
-                                                :label (:label concept) :description (:description concept)
-                                                :scope (:scope concept)}
-                                               (select-keys hit [:ontology-id :concept-id]))))))]
-    {:results enriched-results
-     :graph-results (vec graph-results)
-     :embedding-results (vec embedding-results)
-     :method "rrf"
-     :signals-enabled signals
-     :batches-used (cond-> []
-                     (seq graph-batch) (conj :graph)
-                     (seq embedding-batch) (conj :embedding))}))
 
 (defn format-context-for-llm
   "Format ontology context for injection into LLM prompts.
@@ -6348,317 +5848,6 @@ per input candidate."))
 
 ;; --- Embedding ---
 
-(def default-dimensions
-  "Dimension count for default model."
-  384)
-
-(defn close-embedding-model!
-  "Close and remove a specific embedding model.
-
-   Args:
-     model-id: Model identifier to close"
-  [model-id]
-  (locking embedding-models
-    (when-let [model (get @embedding-models model-id)]
-      (println "[DJL] Closing embedding model:" model-id)
-      (try
-        (.close model)
-        (catch Exception e
-          (println "[DJL] Warning closing model:" (.getMessage e))))
-      (swap! embedding-models dissoc model-id)
-      (println "[DJL] Model closed:" model-id))))
-
-(defn close-all-embedding-models!
-  "Close all loaded embedding models. Useful for REPL cleanup."
-  []
-  (locking embedding-models
-    (doseq [[model-id _] @embedding-models]
-      (close-embedding-model! model-id))
-    (reset! embedding-models {})
-    (println "[DJL] All embedding models closed.")))
-
-(defn normalize-vector
-  "Normalize a vector to unit length."
-  [v]
-  (let [mag (magnitude v)]
-    (if (zero? mag)
-      v
-      (mapv #(/ % mag) v))))
-
-(def ^:private semantic-field-names
-  "Field names that likely contain semantic text worth embedding."
-  #{:description :feedback :label :name :title :summary
-    :content :text :message :explanation :reasoning
-    :instructions :notes :comments})
-
-(def ^:private vector-semantic-names
-  "Vector field names that likely contain semantic content."
-  #{:indicators :triggers :keywords :tags :reasons
-    :examples :hints :suggestions})
-
-(defn- string-schema?
-  "Check if a schema represents a string type."
-  [schema]
-  (when schema
-    (let [type-name (m/type schema)]
-      (or (= type-name :string)
-          (= type-name 'string)
-          (= schema :string)))))
-
-(defn- string-vector-schema?
-  "Check if a schema represents a vector of strings."
-  [schema]
-  (when schema
-    (let [type-name (m/type schema)]
-      (and (= type-name :vector)
-           (let [children (m/children schema)]
-             (and (= 1 (count children))
-                  (string-schema? (first children))))))))
-
-(defn- has-description-property?
-  "Check if schema has a :description property in metadata."
-  [schema]
-  (when schema
-    (let [props (m/properties schema)]
-      (contains? props :description))))
-
-(defn- explain-embeddability
-  "Explain why a field is embeddable."
-  [field-name schema]
-  (cond
-    (contains? semantic-field-names field-name)
-    "Semantic field name indicates natural language content"
-
-    (contains? vector-semantic-names field-name)
-    "Vector field with semantic content items"
-
-    (has-description-property? schema)
-    "Field has description metadata"
-
-    (string-schema? schema)
-    "String field that may contain text"
-
-    (string-vector-schema? schema)
-    "Vector of strings"
-
-    :else
-    "Unknown"))
-
-(defn detect-embeddable-fields
-  "Analyze a Malli schema to find fields suitable for embedding.
-
-   Heuristics:
-   - :string fields with semantic names (:description, :feedback, :label)
-   - [:vector :string] fields (indicators, triggers)
-   - Fields with {:description ...} metadata
-
-   Args:
-     schema: Malli schema to analyze
-
-   Returns:
-     {:embeddable-fields [:description :feedback ...]
-      :reasoning {'description' 'reason...'}}
-
-   Returns nil if schema is not a map schema."
-  [schema]
-  (when (and schema (= :map (m/type schema)))
-    (let [entries (m/entries schema)
-          embeddable (filter
-                       (fn [[field-name field-schema]]
-                         (or (contains? semantic-field-names field-name)
-                             (contains? vector-semantic-names field-name)
-                             (has-description-property? field-schema)
-                             (and (string-schema? field-schema)
-                                  (not (contains? #{:id :uuid :uri :url :email :phone
-                                                    :created-at :updated-at :timestamp}
-                                                  field-name)))))
-                       entries)]
-      {:embeddable-fields (mapv first embeddable)
-       :reasoning (into {}
-                        (map (fn [[k v]] [k (explain-embeddability k v)])
-                             embeddable))})))
-
-(defn analyze-concept-schema
-  "Analyze concept schemas to determine embedding strategy.
-
-   Returns fields to embed for different concept types."
-  []
-  {:failure {:fields #{:label :description :indicators}
-             :strategy "Combine label, description, and indicators for failure detection"}
-   :success {:fields #{:label :description}
-             :strategy "Combine label and description for pattern matching"}
-   :problem {:fields #{:label :description}
-             :strategy "Combine label and description for problem similarity"}
-   :evaluation {:fields #{:feedback :dimension}
-                :strategy "Embed feedback with dimension context"}})
-
-(defn find-most-similar
-  "Find the most similar items from a collection based on embedding similarity.
-
-   Args:
-     query-embedding: Query vector
-     items: Collection of maps with :embedding key
-     opts: {:limit 10, :min-similarity 0.0}
-
-   Returns:
-     Vector of items with :similarity score, sorted descending"
-  [query-embedding items & {:keys [limit min-similarity]
-                            :or {limit 10 min-similarity 0.0}}]
-  (when (and query-embedding (seq items))
-    (->> items
-         (filter :embedding)
-         (map (fn [item]
-                (let [sim (embedding-cosine-similarity query-embedding (:embedding item))]
-                  (assoc item :similarity sim))))
-         (filter #(>= (:similarity %) min-similarity))
-         (sort-by :similarity >)
-         (take limit)
-         vec)))
-
-(defn search-concepts-by-embedding
-  "Search concepts by semantic similarity.
-
-   Args:
-     query-embedding: Query vector
-     concept-embeddings: Map of uri -> {:embedding [...]}
-     opts: {:limit 10, :min-similarity 0.5}
-
-   Returns:
-     Vector of {:uri :similarity} sorted by similarity"
-  [query-embedding concept-embeddings & {:keys [limit min-similarity]
-                                          :or {limit 10 min-similarity 0.5}}]
-  (when query-embedding
-    (->> concept-embeddings
-         (map (fn [[uri data]]
-                (when (:embedding data)
-                  {:uri uri
-                   :similarity (embedding-cosine-similarity query-embedding (:embedding data))})))
-         (remove nil?)
-         (filter #(>= (:similarity %) min-similarity))
-         (sort-by :similarity >)
-         (take limit)
-         vec)))
-
-(defn concept->embedding-text-multi-field
-  "Convert a concept to text using multiple fields.
-
-   Unlike concept->embedding-text which only supports a fixed set of fields,
-   this function handles any field detected by field analysis.
-
-   Args:
-     concept: Concept map
-     fields: Vector or set of field keywords to include
-
-   Returns:
-     Combined text string for embedding"
-  [concept fields]
-  (let [fields-set (set fields)
-        parts (->> fields-set
-                   (map (fn [field-key]
-                          (let [value (get concept field-key)]
-                            (cond
-                              (string? value) value
-                              (sequential? value) (str/join ", " value)
-                              :else nil))))
-                   (remove str/blank?))]
-    (str/join ". " parts)))
-
-(defn embed-concepts-batch!
-  "Embed all concepts for an ontology (used by evolutionary builder).
-
-   Auto-detects fields if not provided, using same logic as ColBERT.
-   Returns results for event emission by the caller.
-
-   This function is designed to mirror the ColBERT indexing pattern in
-   evolutionary_builder.clj, enabling automatic embedding during ontology builds.
-
-   Args:
-     concepts: Vector of concept maps to embed
-     opts: {:embedding-fields nil     ;; Auto-detect if nil
-            :auto-detect? true        ;; Use field analyzer
-            :model-id nil             ;; Use default MiniLM
-            :batch-size 32            ;; Process in batches
-            :ctx nil}                 ;; Context for LLM field detection
-
-   Returns:
-     {:embedded-count N
-      :fields-used [:label :description ...]
-      :model-id \"sentence-transformers/all-MiniLM-L6-v2\"
-      :embeddings [{:uri \"...\" :embedding [...] :text-embedded \"...\"}]
-      :skipped-count N}"
-  [concepts {:keys [embedding-fields auto-detect? model-id batch-size ctx]
-             :or {auto-detect? true
-                  model-id default-model-id
-                  batch-size 32}}]
-  (if (empty? concepts)
-    (do
-      (u/log :ai.obney.orc.ontology.core.embedding/embed-concepts-batch-empty)
-      {:embedded-count 0
-       :fields-used []
-       :model-id model-id
-       :embeddings []
-       :skipped-count 0})
-
-    (let [
-        fields (cond
-                 (seq embedding-fields)
-                 (vec embedding-fields)
-
-                 auto-detect?
-                 (let [detected (if ctx
-                                  (detect-embedding-fields ctx concepts)
-                                  (detect-embedding-fields concepts))]
-                   (:embedding-fields detected))
-
-                 :else
-                 [:label :description])
-
-        _ (u/log :ai.obney.orc.ontology.core.embedding/embed-concepts-batch-start
-                  :concept-count (count concepts)
-                  :fields-to-use fields
-                  :model-id model-id)
-
-        texts-with-uris (->> concepts
-                             (map (fn [concept]
-                                    (let [text (concept->embedding-text-multi-field concept fields)]
-                                      {:uri (or (:uri concept) (str (random-uuid)))
-                                       :text text})))
-                             (filter #(not (str/blank? (:text %)))))
-
-        start-time (System/currentTimeMillis)
-        embeddings-result
-        (loop [remaining texts-with-uris
-               results []]
-          (if (empty? remaining)
-            results
-            (let [batch (take batch-size remaining)
-                  rest-items (drop batch-size remaining)
-                  texts (mapv :text batch)
-                  embedded (embedding-embed-texts-batch texts {:model-id model-id})
-                  batch-results (mapv (fn [item emb]
-                                        {:uri (:uri item)
-                                         :embedding emb
-                                         :text-embedded (:text item)})
-                                      batch
-                                      embedded)]
-              (recur rest-items (into results batch-results)))))
-
-        duration-ms (- (System/currentTimeMillis) start-time)
-        successful (filter :embedding embeddings-result)
-        skipped (- (count concepts) (count texts-with-uris))]
-
-      (u/log :ai.obney.orc.ontology.core.embedding/embed-concepts-batch-complete
-              :embedded-count (count successful)
-              :skipped-count skipped
-              :duration-ms duration-ms)
-
-      {:embedded-count (count successful)
-       :fields-used fields
-       :model-id model-id
-       :embeddings successful
-       :skipped-count skipped
-       :duration-ms duration-ms})))
-
 ;; --- Classifier ---
 
 (def failure-severity-weights
@@ -9036,62 +8225,10 @@ per input candidate."))
           acc))
       {} (get class->recent-occurrences tree-class-id []))))
 
-(defmulti embedding-config*
-  "Apply event to embedding config read model.
-   State: {scope -> {:model-id ... :dimensions ...}}"
-  (fn [_state event] (:event/type event)))
-
-(defmethod embedding-config* :ontology/embedding-model-configured
-  [state event]
-  (assoc state (:scope event)
-         {:model-id (:model-id event)
-          :dimensions (:dimensions event)
-          :configured-at (str (:configured-at event))}))
-
-(defmethod embedding-config* :default [state _] state)
-
-(defn embedding-config
-  "Build embedding configuration from events."
-  [initial-state events]
-  (reduce embedding-config* initial-state events))
-
-(def ontology-embedding-events
-  "Events that track ontology embedding state."
-  #{:evolutionary/concepts-embedded
-    :evolutionary/concepts-embedding-updated})
-
-(defn ontology-embedding-state*
-  "Reducer for ontology-embedding-state read model.
-   Tracks which concepts have been embedded for each ontology."
-  [state {:keys [type body]}]
-  (case type
-    :evolutionary/concepts-embedded
-    (assoc state (:ontology-id body)
-           {:embedded? true
-            :build-id (:build-id body)
-            :embedded-count (:embedded-count body)
-            :embedding-fields (vec (:embedding-fields body))
-            :model-id (:model-id body)
-            :embedded-at (:embedded-at body)})
-
-    :evolutionary/concepts-embedding-updated
-    (update state (:ontology-id body)
-            (fn [existing]
-              (merge existing
-                     {:embedded? true
-                      :embedded-count (:total-embedded-count body)
-                      :embedding-fields (vec (:embedding-fields body))
-                      :updated-at (:updated-at body)})))
-
-    state))
-
 ;; --- Commands ---
 
 (defn now-str []
   (str (time/now)))
-
-(defn generate-uuid []
-  (random-uuid))
 
 (defn nonblank? [value]
   (and (string? value) (not (str/blank? value))))
@@ -9429,23 +8566,6 @@ per input candidate."))
      :by-scope (into {} (map (fn [[k v]] [k (count v)]) by-scope))
      :with-indicators (count (filter #(seq (:indicators %)) (vals concept-graph)))}))
 
-(defn read-models-get-all-concept-embeddings
-  "Read vectors from standalone concepts, filtered before indexing.
-   Unique URIs retain URI keys; colliding URIs use [ontology-id uri] keys."
-  [ctx & [opts]]
-  (let [concepts (filterv :embedding (checked-graph-result (ontology-lib/get-concepts ctx (or opts {}))))
-        counts (frequencies (map :uri concepts))]
-    (into {} (map (fn [c]
-                    [(if (= 1 (get counts (:uri c))) (:uri c) [(:ontology-id c) (:uri c)])
-                     (assoc (select-keys c [:uri :ontology-id :scope :embedding])
-                            :concept-id (:concept-id c) :model-id (:embedding-model c))])) concepts)))
-
-(defn get-concept-embedding
-  "Read a stored vector; qualify the ontology when the URI is ambiguous."
-  ([ctx uri] (get (read-models-get-all-concept-embeddings ctx) uri))
-  ([ctx ontology-id uri]
-   (get (read-models-get-all-concept-embeddings ctx {:ontology-id ontology-id}) uri)))
-
 (defn interface-get-concepts
   "Get concepts from the event-sourced concept graph.
    Options:
@@ -9497,317 +8617,6 @@ per input candidate."))
          vec
          not-empty)
     (catch Exception _ nil)))
-
-(defn queries-get-all-concept-embeddings
-  "Get all concept embeddings, optionally filtered by scope."
-  [ctx & [opts]]
-  (read-models-get-all-concept-embeddings ctx opts))
-
-(defn retrieval-semantic-search-concepts
-  "Search concepts using embedding similarity.
-
-   Generates an embedding for the query text and finds similar concepts
-   based on cosine similarity with stored concept embeddings.
-
-   Args:
-     event-store: Grain event store (required)
-     query-text: Natural language search query
-     opts:
-       :scope - Filter to specific ontology scope (:failure, :success, :problem)
-       :ontology-id - Filter by single ontology-id
-       :ontology-ids - Filter by multiple ontology-ids (returns union)
-       :limit - Maximum results (default 10)
-       :min-similarity - Minimum cosine similarity threshold (default 0.5)
-       :model-id - Embedding model to use (default: all-MiniLM-L6-v2)
-
-   Returns:
-     Vector of {:uri :similarity :label :description} sorted by similarity
-
-   Requires concept embeddings to be generated first via ontology/embed-concepts-batch."
-  [ctx query-text & {:keys [scope ontology-id ontology-ids limit min-similarity model-id]
-                      :or {limit 10 min-similarity 0.5}}]
-  (when (and ctx query-text)
-    (let [model (or model-id default-model-id)
-          filters (cond-> {} scope (assoc :scope scope)
-                             ontology-id (assoc :ontology-id ontology-id)
-                             ontology-ids (assoc :ontology-ids ontology-ids))
-          concepts (checked-graph-result (get-concepts ctx filters))
-          candidates (filter #(and (:embedding %) (= model (:embedding-model %))) concepts)]
-      (when (seq candidates)
-        (when-let [query-vector (embedding-embed-text query-text {:model-id model})]
-          (->> candidates
-               (keep (fn [concept]
-                       (when-let [score (entity-resolver/cosine-similarity query-vector (:embedding concept))]
-                         (when (>= score min-similarity)
-                           (assoc (select-keys concept [:ontology-id :concept-id :uri :label :description :scope])
-                                  :similarity score)))))
-               (sort-by (juxt (comp - :similarity) :uri :ontology-id))
-               (take limit)
-               vec))))))
-
-(defn interface-semantic-search-concepts
-  "Compare a query embedding to stored concept vectors from the same model.
-   Select graphs with :ontology-id or :ontology-ids and restrict concepts with
-   :scope. Accepts :model-id, :min-similarity and :limit. Results include each
-   concept's ontology ID, URI, label, description and similarity."
-  [ctx query-text & opts]
-  (apply retrieval-semantic-search-concepts ctx query-text opts))
-
-(defn- graph-hits [concepts opts]
-  (let [{:keys [seed-uris max-depth decay limit ontology-id ontology-ids]
-         :or {max-depth 2 decay 0.6 limit 10}} opts
-        stored (for [[oid records] (group-by :ontology-id concepts)
-                     :let [by-uri (into {} (map (juxt :uri identity)) records)
-                           seeds (filter by-uri seed-uris)]
-                     :when (seq seeds)
-                     hit (retrieval-expand-concept-neighborhood seeds :graph (graph/concepts->graph by-uri)
-                                                      :max-depth max-depth :decay decay)
-                     :let [concept (get by-uri (:uri hit))]
-                     :when concept]
-                 (merge hit (select-keys concept [:ontology-id :concept-id :label :description :scope])))
-        static-seeds (when-not (or ontology-id ontology-ids)
-                       (remove (set (map :uri concepts)) seed-uris))
-        predefined (when (seq static-seeds)
-                     (retrieval-expand-concept-neighborhood static-seeds :max-depth max-depth :decay decay))]
-    (->> (concat stored predefined)
-         (sort-by (juxt (comp - :score) :uri :ontology-id))
-         (take (* 2 limit)) vec)))
-
-(defn- retrieval-concepts [ctx opts]
-  (when (:event-store ctx)
-    (let [filters (into {} (remove (comp nil? val)) (select-keys opts [:ontology-id :ontology-ids :scope]))]
-      (checked-graph-result (get-concepts ctx filters)))))
-
-(defn hybrid-search
-  "Hybrid search combining graph-based BFS and embedding similarity via RRF.
-
-   This is the primary search function. It leverages two signals:
-   1. Graph structure - BFS spreading activation from seed concepts
-   2. Semantic similarity - Embedding-based similarity to query text
-
-   RRF (Reciprocal Rank Fusion) merges the ranked lists to produce
-   results that capture structural relationships and semantic meaning.
-   A request that names a `:colbert` signal, index or weight is ignored: the
-   description search is the late-interaction retrieval, on the ontology
-   library's indexes.
-
-   Args:
-     ctx: Context map containing :event-store
-     opts:
-       :seed-uris - Collection of starting concept URIs for graph expansion
-       :query-text - Natural language query for embedding search
-       :scope - Filter to specific ontology scope
-       :ontology-id - Filter by single ontology-id
-       :ontology-ids - Filter by multiple ontology-ids (returns union)
-       :limit - Maximum results (default 10)
-       :min-similarity - Minimum embedding similarity (default 0.3)
-       :max-depth - BFS expansion depth (default 2)
-       :decay - BFS decay factor (default 0.6)
-       :weights - {:graph N :embedding N} weights for RRF
-                  (default {:graph 1.0 :embedding 1.0})
-       :signals - Set of enabled signals #{:graph :embedding}
-                  (default: both signals enabled)
-
-   Returns:
-     {:results [{:uri :score :graph-rank :embedding-rank :label :description}]
-      :graph-results [...]
-      :embedding-results [...]
-      :method \"rrf\"
-      :batches-used [:graph :embedding]}"
-  [ctx {:keys [seed-uris query-text scope ontology-id ontology-ids limit min-similarity max-depth decay
-               weights signals]
-        :or {limit 10 min-similarity 0.3 max-depth 2 decay 0.6
-             weights {:graph 1.0 :embedding 1.0}
-             signals #{:graph :embedding}} :as opts}]
-  (let [
-        graph-enabled? (contains? signals :graph)
-        embedding-enabled? (contains? signals :embedding)
-
-        concepts (when (and graph-enabled? (seq seed-uris))
-                   (retrieval-concepts ctx opts))
-        graph-results (when (and graph-enabled? (seq seed-uris)) (graph-hits concepts opts))
-
-        embedding-results (when (and embedding-enabled? query-text)
-                            (retrieval-semantic-search-concepts ctx query-text
-                                                       :scope scope
-                                                       :ontology-id ontology-id
-                                                       :ontology-ids ontology-ids
-                                                       :model-id (:model-id opts)
-                                                       :limit (* 2 limit)
-                                                       :min-similarity min-similarity))]
-
-    (fuse-and-enrich {:graph-results graph-results
-                      :embedding-results embedding-results
-                      :weights weights
-                      :limit limit
-                      :signals signals})))
-
-(defn retrieval-hybrid-search-failures
-  "Search failure concepts using hybrid graph + embedding search.
-
-   Specialized search for finding relevant failure types.
-
-   Args:
-     event-store: Grain event store
-     query-text: Description of the failure to find
-     opts:
-       :seed-failure-uri - Optional seed failure URI for graph expansion
-       :signals - Set of enabled signals #{:graph :embedding} (default: both)
-       :limit - Maximum results (default 5)
-
-   Returns:
-     Vector of failure concepts with scores"
-  [ctx query-text & {:keys [seed-failure-uri signals limit]
-                              :or {limit 5
-                                   signals #{:graph :embedding}}}]
-  (let [seed-uris (if seed-failure-uri
-                    [seed-failure-uri]
-                    ["failure:Root"])
-
-        {:keys [results]} (hybrid-search ctx
-                                          {:seed-uris seed-uris
-                                           :query-text query-text
-                                           :scope :failure
-                                           :signals signals
-                                           :limit limit
-                                           :min-similarity 0.3})]
-    (filterv #(= :failure (:scope %)) results)))
-
-(defn interface-hybrid-search-failures
-  "Search failure concepts using hybrid graph + embedding search.
-
-   Specialized search for finding relevant failure types.
-
-   Args:
-     event-store: Grain event store
-     query-text: Description of the failure to find
-     opts:
-       :seed-failure-uri - Optional seed failure URI for graph expansion
-       :limit - Maximum results (default 5)
-
-   Returns:
-     Vector of failure concepts with scores"
-  [event-store query-text & {:keys [seed-failure-uri limit]
-                              :or {limit 5}}]
-  (retrieval-hybrid-search-failures event-store query-text
-                                     :seed-failure-uri seed-failure-uri
-                                     :limit limit))
-
-(defn retrieval-hybrid-search-patterns
-  "Search success patterns using hybrid graph + embedding search.
-
-   Specialized search for finding relevant success patterns.
-
-   Args:
-     event-store: Grain event store
-     query-text: Description of the pattern to find
-     opts:
-       :seed-pattern-uri - Optional seed pattern URI for graph expansion
-       :signals - Set of enabled signals #{:graph :embedding} (default: both)
-       :limit - Maximum results (default 5)
-
-   Returns:
-     Vector of success pattern concepts with scores"
-  [ctx query-text & {:keys [seed-pattern-uri signals limit]
-                              :or {limit 5
-                                   signals #{:graph :embedding}}}]
-  (let [seed-uris (if seed-pattern-uri
-                    [seed-pattern-uri]
-                    ["success:Root"])
-
-        {:keys [results]} (hybrid-search ctx
-                                          {:seed-uris seed-uris
-                                           :query-text query-text
-                                           :scope :success
-                                           :signals signals
-                                           :limit limit
-                                           :min-similarity 0.3})]
-    (filterv #(= :success (:scope %)) results)))
-
-(defn interface-hybrid-search-patterns
-  "Search success patterns using hybrid graph + embedding search.
-
-   Specialized search for finding relevant success patterns.
-
-   Args:
-     event-store: Grain event store
-     query-text: Description of the pattern to find
-     opts:
-       :seed-pattern-uri - Optional seed pattern URI for graph expansion
-       :limit - Maximum results (default 5)
-
-   Returns:
-     Vector of success pattern concepts with scores"
-  [event-store query-text & {:keys [seed-pattern-uri limit]
-                              :or {limit 5}}]
-  (retrieval-hybrid-search-patterns event-store query-text
-                                     :seed-pattern-uri seed-pattern-uri
-                                     :limit limit))
-
-(defn build-concept-graph
-  "Build a concept graph from event store or static ontology.
-
-   Args:
-     ctx: Context with :event-store and :tenant-id (optional, uses static if nil)
-
-   Returns:
-     Graph map with :nodes and :edges suitable for graph algorithms"
-  [{:keys [event-store] :as ctx}]
-  (let [
-        concepts (if event-store
-                   (get-concept-map ctx)
-                   (reduce (fn [acc concept]
-                             (assoc acc (:uri concept)
-                                    {:uri (:uri concept)
-                                     :label (:label concept)
-                                     :scope (:scope concept)
-                                     :broader (set (or (:broader concept) []))
-                                     :narrower #{}
-                                     :related #{}}))
-                           {}
-                           (get-all-static-concepts)))]
-    (graph/concepts->graph concepts)))
-
-(defn hybrid-search-batch
-  "Batched hybrid-search over MANY query-texts. The graph signal is computed ONCE (the
-   seeds are shared); the embedding signal runs per query. Returns a vector of per-query
-   result-maps, each shaped EXACTLY like hybrid-search's output, aligned to `:query-texts`.
-
-   Use this instead of mapping hybrid-search per query over a whole transcript: the
-   concepts are read and the graph is expanded once, and the fusion is
-   substance-identical to the single-query path.
-
-   Args:
-     ctx - Context map containing :event-store
-     opts - same as hybrid-search, except:
-       :query-texts - Vector of natural-language queries (instead of :query-text)
-       :seed-uris   - shared graph seeds applied to every query (usually nil)"
-  [ctx {:keys [query-texts seed-uris scope ontology-id ontology-ids limit min-similarity
-               max-depth decay weights signals]
-        :or {limit 10 min-similarity 0.3 max-depth 2 decay 0.6
-             weights {:graph 1.0 :embedding 1.0}
-             signals #{:graph :embedding}} :as opts}]
-  (let [graph-enabled? (contains? signals :graph)
-        embedding-enabled? (contains? signals :embedding)
-        query-texts (vec query-texts)
-        concepts (when (and graph-enabled? (seq seed-uris))
-                   (retrieval-concepts ctx opts))
-        graph-results (when (and graph-enabled? (seq seed-uris)) (graph-hits concepts opts))]
-    (mapv (fn [query-text]
-            (let [embedding-results (when (and embedding-enabled? query-text)
-                                      (retrieval-semantic-search-concepts ctx query-text
-                                                                 :scope scope
-                                                                 :ontology-id ontology-id
-                                                                 :ontology-ids ontology-ids
-                                                                 :model-id (:model-id opts)
-                                                                 :limit (* 2 limit)
-                                                                 :min-similarity min-similarity))]
-              (fuse-and-enrich {:graph-results graph-results
-                                :embedding-results embedding-results
-                                :weights weights
-                                :limit limit
-                                :signals signals})))
-          query-texts)))
 
 (defn- domain-label-for
   "RS-5 (gap B): the domain label lives on the class's target in the learning
@@ -9991,17 +8800,6 @@ per input candidate."))
          :rerank-source (:rerank-source top-1)}]
        :outcome :novel
        :rerank-fallback? rerank-fallback?})))
-
-(defn embed-stored-concept! [ctx concept fields]
-  (let [text (embedding-concept->embedding-text concept (or (some-> fields set) #{:label :description}))
-        vector (embedding-embed-text text)]
-    (if-not vector
-      {:cognitect.anomalies/category :cognitect.anomalies/fault :cognitect.anomalies/message "Failed to generate embedding" :uri (:uri concept)}
-      (let [result (ontology-lib/update-concept! ctx (:ontology-id concept) (:concept-id concept)
-                     {:changes {:embedding (mapv double vector) :embedding-model default-model-id}})]
-        (if (:cognitect.anomalies/category result) result
-            {:uri (:uri concept) :ontology-id (:ontology-id concept)
-             :dimensions (count vector) :text-embedded text})))))
 
 ;; --- Learning ontology ---
 

@@ -1529,6 +1529,13 @@ surface SemanticMemory {
         -- reconstructable from events. Description history is carried by ORC's
         -- own decision events, each of which records the assembled body.
 
+    @guarantee ConceptSearchIsTheLibrarys
+        -- ORC stores no embedding on a concept and keeps no concept search of
+        -- its own: searching an ontology's concepts by structure or by meaning
+        -- is the ontology library's search, over the vector and late-interaction
+        -- indexes a host defines. ORC reaches the library only through its
+        -- public interface, never its internal namespaces.
+
     @guarantee RetrySafeMutation
         -- Graph lifecycle retry safety is supplied by graph/CustomOntologyMutation.
         -- ORC delegates graph operations directly to that public boundary.
