@@ -7897,6 +7897,19 @@ per input candidate."))
    assembled body can never drift into separate cache generations."
   (names/name-types :living-description/claim-deltas-recorded))
 
+(def lifecycle-events
+  "ORC's own lifecycle decisions about description targets: the merge of one target into
+   another of the same granularity, and the deletion of a target with every claim it holds.
+   They are read by the description fold and count in a target's claim-set version, but they
+   are not learning decisions whose writes `learning-operations` builds."
+  (names/name-types :living-description/targets-merged
+                    :living-description/target-deleted))
+
+(def claim-set-events
+  "The events that advance a target's claim-set version: its claim deltas and the lifecycle
+   decisions that move or remove its claims."
+  (set/union claim-events lifecycle-events))
+
 (defmulti descriptions*
   "Apply an event to the Living Description read-model state."
   (fn [_state event] (names/canonical-name (:event/type event))))
@@ -8618,6 +8631,35 @@ per input candidate."))
         (update-in (conj path :history) (fnil conj [])
                    {:body assembled :recorded-at recorded-at :event-id (:event/id event)})
         (update-in (conj path :claim-set-version) (fnil inc 0)))))
+
+(defmethod descriptions* :living-description/targets-merged
+  [state event]
+  (let [granularity (:granularity event)
+        source-path [granularity (:source-identifier event)]
+        survivor-path [granularity (:survivor-identifier event)]
+        source-value (:source-value event)
+        survivor (get-in state survivor-path)
+        claim-backed? (or (contains? survivor :claims) (contains? source-value :claims))
+        claims (into (vec (:claims survivor)) (:claims source-value))
+        retired (into (vec (:retired-claims survivor)) (:retired-claims source-value))
+        assembled (when claim-backed?
+                    (assemble-body claims (:current survivor) (:consolidated-from-event-count (:current survivor))))
+        merged (cond-> (update survivor :claim-set-version (fnil inc 0))
+                 claim-backed?
+                 (-> (assoc :claims claims :retired-claims retired :current assembled
+                            :updated-at (:recorded-at event))
+                     (update :history (fnil conj [])
+                             {:body assembled :recorded-at (:recorded-at event) :event-id (:event/id event)})))]
+    (-> state
+        (assoc-in survivor-path merged)
+        (update-in source-path #(-> (apply dissoc % [:current :claims :retired-claims :updated-at])
+                                    (update :claim-set-version (fnil inc 0)))))))
+
+(defmethod descriptions* :living-description/target-deleted
+  [state event]
+  (update-in state [(:granularity event) (:target-identifier event)]
+             #(-> (apply dissoc % [:current :claims :retired-claims :updated-at])
+                  (update :claim-set-version (fnil inc 0)))))
 
 (defn descriptions
   "Build the Living Description state from a seq of events."
@@ -10189,6 +10231,43 @@ per input candidate."))
           (= :classification/behavioral-subtree-minted (names/canonical-name type)) [:tree-fingerprint (:target-id event)]
           :else [(:target-type event) (:target-id event)])))
 
+(defn lifecycle-result
+  "The result of a lifecycle decision: its event, then the prepared events, under the
+   prepared guard. An anomaly from the library is the result, and nothing is appended."
+  [event prepared]
+  (if (:cognitect.anomalies/category prepared)
+    prepared
+    {:command-result/events (into [event] (:command-result/events prepared))
+     :command-result/cas (:command-result/cas prepared)}))
+
+(defn merged-representation
+  "The survivor's stored representation as the library's merge leaves it: the survivor's
+   claims, then the merged-away target's, which now belong to the survivor. The merged-away
+   claims carry no position, so the representation operations number them after the
+   survivor's own, in order."
+  [source survivor]
+  (update survivor :claims into (map #(update % :attributes dissoc :position)) (:claims source)))
+
+(defn misnamed-anomaly [[granularity target-id]]
+  {:cognitect.anomalies/category :cognitect.anomalies/incorrect
+   :cognitect.anomalies/message "The target is named otherwise than its learning history names it"
+   :granularity granularity :target-identifier target-id})
+
+(defn touched-targets
+  "The `[granularity target-id]` targets a description or lifecycle event is about: the
+   one target of a learning decision, and both the merged-away target and the survivor of
+   a merge."
+  [event]
+  (case (names/canonical-name (:event/type event))
+    :living-description/targets-merged
+    [[(:granularity event) (:source-identifier event)]
+     [(:granularity event) (:survivor-identifier event)]]
+
+    :living-description/target-deleted
+    [[(:granularity event) (:target-identifier event)]]
+
+    [(decision-target event)]))
+
 (defn learning-target-tags
   "The event tags under which every learning event about a target is recorded: the
    description tag the record-* commands give a wholesale body, the claim-set tag of its
@@ -10206,11 +10285,19 @@ per input candidate."))
    maps every touched `[granularity target-id]` to its value after, as
    `description-value` shapes it."
   [prior events]
-  (let [targets (distinct (map decision-target events))
+  (let [targets (distinct (mapcat touched-targets events))
         wanted (set targets)
-        before (descriptions {} (filter #(contains? wanted (decision-target %)) prior))
+        before (descriptions {} (filter #(some wanted (touched-targets %)) prior))
         after (reduce descriptions* before events)]
     (into {} (map (fn [target] [target (description-value (get-in after target))])) targets)))
+
+(defn target-values
+  "The fold values the learning events `prior` leave `targets` with, as `description-value`
+   shapes them, for every `[granularity target-id]` in `targets`."
+  [prior targets]
+  (let [wanted (set targets)
+        state (descriptions {} (filter #(some wanted (touched-targets %)) prior))]
+    (into {} (map (fn [target] [target (description-value (get-in state target))])) wanted)))
 
 (def ^:private behavior-class (:behavioral-subtree learning/learning-target-classes))
 

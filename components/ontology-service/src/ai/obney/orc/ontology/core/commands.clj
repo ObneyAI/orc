@@ -113,8 +113,8 @@
 
 (defn recorded-claim-delta-count
   "The target's CURRENT claim-set version, computed exactly as the append
-   CAS computes it: the number of claim-delta events carrying this target's
-   tag.
+   CAS computes it: the number of claim-delta, merge and deletion events
+   carrying this target's tag.
 
    Read from the STORE rather than the descriptions projection on purpose.
    The projection is one fold away from the log and could lag, and a
@@ -123,7 +123,7 @@
    Same query, same answer."
   [{:keys [event-store tenant-id]} target-uuid]
   (count (into [] (es/read event-store
-                           {:types (names/name-types :living-description/claim-deltas-recorded)
+                           {:types logic/claim-set-events
                             :tags #{[:claim-target target-uuid]}
                             :tenant-id tenant-id}))))
 
@@ -150,17 +150,35 @@
                (= :present (read-models/learning-ontology-state ctx))) created
           :else result)))))
 
+(defn- tagged-events
+  "The learning events recorded under the tags of one target, before any filter on which
+   target they are about."
+  [{:keys [event-store tenant-id]} [granularity target-id]]
+  (let [types (set/union logic/description-events logic/claim-events logic/lifecycle-events)]
+    (for [tag (logic/learning-target-tags granularity target-id)
+          event (into [] (es/read event-store {:types types :tags #{tag} :tenant-id tenant-id}))]
+      event)))
+
+(defn- misnamed-target
+  "The first of `targets` that is named otherwise than its learning history names it, or
+   nil. Two spellings of an identifier, a UUID and its text, give one URI and the same tags,
+   but the fold keys a target by the identifier as recorded. A target is misnamed when the
+   events under its tags are not empty and none of them is about it exactly. A target with
+   no events under its tags cannot be checked and is accepted."
+  [ctx targets]
+  (first (filter (fn [target]
+                   (let [events (tagged-events ctx target)]
+                     (and (seq events)
+                          (not-any? #(some #{target} (logic/touched-targets %)) events))))
+                 targets)))
+
 (defn- target-events
   "The learning events already recorded about `targets`, in order, each read through the
    tags its own target's events carry and never by scanning the tenant."
-  [{:keys [event-store tenant-id]} targets]
-  (let [types (set/union logic/description-events logic/claim-events)
-        wanted (set targets)]
-    (->> (for [[granularity target-id] wanted
-               tag (logic/learning-target-tags granularity target-id)
-               event (into [] (es/read event-store {:types types :tags #{tag} :tenant-id tenant-id}))]
-           event)
-         (filter #(contains? wanted (logic/decision-target %)))
+  [ctx targets]
+  (let [wanted (set targets)]
+    (->> (mapcat #(tagged-events ctx %) wanted)
+         (filter #(some wanted (logic/touched-targets %)))
          (into {} (map (juxt :event/id identity)))
          vals
          (sort-by :event/id)
@@ -498,10 +516,95 @@
                              (assoc :request-id request-id))})]
                  exclusion-events)
            :command-result/cas
-           {:types (names/name-types :living-description/claim-deltas-recorded)
+           {:types logic/claim-set-events
             :tags #{[:claim-target target-uuid]}
             :predicate-fn (fn [existing]
                             (= claim-set-version (count (into [] existing))))}}))))))
+
+(cp/defcommand :living-description merge-targets
+  "ORC's decision to merge a description target into another of the same granularity, in
+   one commit. Emits :living-description/targets-merged carrying the merged-away target's
+   fold value, so the survivor's events alone reproduce the merge, then the library's
+   merge of the two concepts and the operations that bring the survivor's claims, their
+   positions and its description to the merged fold value, prepared together under one
+   guard. A target that merges into itself is `incorrect`, and a target absent from the
+   learning ontology is `not-found`; neither appends anything. A library anomaly is the
+   result."
+  [{{:keys [granularity source-identifier survivor-identifier]} :command :as ctx}]
+  (let [lctx (dissoc ctx :command)
+        source-target [granularity source-identifier]
+        survivor-target [granularity survivor-identifier]
+        source (when-not (= source-identifier survivor-identifier)
+                 (read-models/read-representation lctx granularity source-identifier))
+        survivor (when source (read-models/read-representation lctx granularity survivor-identifier))]
+    (cond
+      (= source-identifier survivor-identifier)
+      {:cognitect.anomalies/category :cognitect.anomalies/incorrect
+       :cognitect.anomalies/message "A description target cannot merge into itself"
+       :granularity granularity :target-identifier source-identifier}
+
+      (nil? source)
+      {:cognitect.anomalies/category :cognitect.anomalies/not-found
+       :cognitect.anomalies/message "The target to merge is not in the learning ontology"
+       :granularity granularity :target-identifier source-identifier}
+
+      (nil? survivor)
+      {:cognitect.anomalies/category :cognitect.anomalies/not-found
+       :cognitect.anomalies/message "The surviving target is not in the learning ontology"
+       :granularity granularity :target-identifier survivor-identifier}
+
+      (misnamed-target lctx [source-target survivor-target])
+      (logic/misnamed-anomaly (misnamed-target lctx [source-target survivor-target]))
+
+      :else
+      (let [prior (target-events lctx [source-target survivor-target])
+            event (es/->event
+                    {:type :living-description/targets-merged
+                     :tags (into #{} (mapcat #(apply logic/learning-target-tags %))
+                                 [source-target survivor-target])
+                     :body {:granularity granularity
+                            :source-identifier source-identifier
+                            :survivor-identifier survivor-identifier
+                            :source-value (get (logic/target-values prior [source-target]) source-target)
+                            :recorded-at (logic/now-str)}})
+            merged (get (logic/decision-values prior [event]) survivor-target)
+            operations (into [[:merge-concepts {:ontology-id learning/learning-ontology-id
+                                                :concept-id (get-in source [:target :concept-id])
+                                                :target-concept-id (get-in survivor [:target :concept-id])}]]
+                             (logic/representation-operations (logic/merged-representation source survivor)
+                                                              granularity survivor-identifier merged))]
+        (logic/lifecycle-result event (grain/prepare lctx operations))))))
+
+(cp/defcommand :living-description delete-target
+  "ORC's decision to delete a description target with every claim it holds, in one commit.
+   Emits :living-description/target-deleted, then the library's deletion of each claim
+   concept, live and retired, and last of the target itself, prepared together under one
+   guard, so no step leaves a claim without its target. A target absent from the learning
+   ontology is `not-found` and appends nothing. A library anomaly is the result."
+  [{{:keys [granularity target-identifier]} :command :as ctx}]
+  (let [lctx (dissoc ctx :command)
+        stored (read-models/read-representation lctx granularity target-identifier)]
+    (cond
+      (nil? stored)
+      {:cognitect.anomalies/category :cognitect.anomalies/not-found
+       :cognitect.anomalies/message "The target to delete is not in the learning ontology"
+       :granularity granularity :target-identifier target-identifier}
+
+      (misnamed-target lctx [[granularity target-identifier]])
+      (logic/misnamed-anomaly [granularity target-identifier])
+
+      :else
+      (let [event (es/->event
+                    {:type :living-description/target-deleted
+                     :tags (set (logic/learning-target-tags granularity target-identifier))
+                     :body {:granularity granularity
+                            :target-identifier target-identifier
+                            :recorded-at (logic/now-str)}})
+            delete (fn [concept-id] [:delete-concept {:ontology-id learning/learning-ontology-id
+                                                      :concept-id concept-id}])
+            operations (conj (mapv (comp delete :concept-id) (:claims stored))
+                             (delete (get-in stored [:target :concept-id])))]
+        (logic/lifecycle-result event (grain/prepare lctx operations))))))
 
 (cp/defcommand :living-description record-consolidation-failure
   "CC-28, the spec's FailureIsVisible: record a reflection call that never
