@@ -349,18 +349,40 @@
       (is (= before (into {} (map (juxt identity count-of)) (keys before)))
           "re-dispatching the same facts recorded nothing twice"))))
 
+(defn- example-fingerprint [example]
+  (logic/example-fingerprint example))
+
 (deftest candidates-tied-on-an-example-all-stay-on-the-frontier
   (with-world [ctx sheet-id provider] {:proposal improving}
-    (let [valset [{"question" "0" "answer" "0"} (row 4) (row 5) (row 6)]
+    (let [tied {"question" "0" "answer" "0"}
+          valset [tied (row 4) (row 5) (row 6)]
           result (optimize! ctx sheet-id {:trainset (mapv row [1 2 3]) :valset valset
                                           :config {:max-metric-calls 5
                                                    :reflection-minibatch-size 3}})
-          progress (:query/result (gepa/get-progress ctx (:optimization-id result)))]
+          optimization-id (:optimization-id result)
+          [seed child] (gepa-events ctx optimization-id :gepa/candidate-created)
+          frontier (:query/result (gepa/get-pareto-frontier ctx optimization-id))
+          best-at (:best-at frontier)]
       (is (= :completed (:status result)))
-      (is (= 2 (count (gepa-events ctx (:optimization-id result) :gepa/candidate-created))))
-      (is (= 4 (get-in progress [:frontier :instances-covered])))
-      (is (= 2 (get-in progress [:frontier :size]))
-          "the seed ties the child on the first example, so both are on the frontier"))))
+      (is (= #{(:candidate-id seed) (:candidate-id child)}
+             (get best-at (example-fingerprint tied)))
+          "the tied example's frontier entry holds both candidates")
+      (is (= #{(:candidate-id child)} (get best-at (example-fingerprint (row 4))))))))
+
+(deftest a-candidate-on-the-frontier-only-through-ties-stays-there
+  (with-world [ctx sheet-id provider] {:proposal improving}
+    (let [valset [{"question" "0" "answer" "0"} {"question" "0" "answer" "0" "id" "b"}]
+          result (optimize! ctx sheet-id {:trainset (mapv row [1 2 3]) :valset valset
+                                          :config {:max-metric-calls 3
+                                                   :reflection-minibatch-size 3}})
+          optimization-id (:optimization-id result)
+          [seed child] (gepa-events ctx optimization-id :gepa/candidate-created)
+          frontier (:query/result (gepa/get-pareto-frontier ctx optimization-id))
+          progress (:query/result (gepa/get-progress ctx optimization-id))]
+      (is (= 2 (count (gepa-events ctx optimization-id :gepa/candidate-created))))
+      (is (= 2 (:frontier-size frontier)))
+      (is (every? #(= #{(:candidate-id seed) (:candidate-id child)} %) (vals (:best-at frontier))))
+      (is (= 2 (get-in progress [:frontier :size]))))))
 
 (defn- command! [ctx command]
   (tu/process-command! ctx (merge {:command/id (random-uuid) :command/timestamp (time/now)} command)))

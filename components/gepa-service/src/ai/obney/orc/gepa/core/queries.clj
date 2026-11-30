@@ -154,6 +154,15 @@
 (defquery :gepa get-pareto-frontier
   "Get the current Pareto frontier for an optimization."
   [{{:keys [optimization-id]} :query :as ctx}]
+  (if (rm/tree-run? ctx optimization-id)
+    (let [state (rm/get-tree-state ctx optimization-id)
+          view (logic/tree-frontier-view state)
+          member-ids (into #{} (mapcat identity) (vals (:best-at view)))]
+      {:query/result {:optimization-id optimization-id
+                      :frontier-size (count member-ids)
+                      :members (vec (keep #(logic/tree-candidate state %) member-ids))
+                      :max-scores (:max-scores view)
+                      :best-at (:best-at view)}})
   (let [frontier (rm/get-pareto-frontier-state ctx optimization-id)
         pop-state (rm/get-population-state ctx optimization-id)]
     (if (:optimization-id frontier)
@@ -165,7 +174,7 @@
                         :max-scores (:max-scores frontier)
                         :best-at (:best-at frontier)}})
       {::anom/category ::anom/not-found
-       ::anom/message "Optimization not found"})))
+       ::anom/message "Optimization not found"}))))
 
 ;; =============================================================================
 ;; Get Best Candidate

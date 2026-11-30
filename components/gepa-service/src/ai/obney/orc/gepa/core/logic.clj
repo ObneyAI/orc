@@ -3374,6 +3374,14 @@ Provide the new instructions within ``` blocks.")
      :best-score (when best-id (candidate-aggregate state best-id))
      :best-candidate-id best-id}))
 
+(defn tree-frontier-view
+  "The frontier of a tree run: for each validation example fingerprint, its best
+   score and every candidate tied for it."
+  [state]
+  {:max-scores (into {} (map (fn [[fp {:keys [score]}]] [fp score])) (:frontier state))
+   :best-at (into {} (map (fn [[fp {:keys [candidate-ids]}]] [fp (set candidate-ids)]))
+                  (:frontier state))})
+
 (defn unsettled-round [state]
   (->> (sort-by key (:rounds state))
        (map val)
