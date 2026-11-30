@@ -308,3 +308,19 @@
       (is (< (inc (* 2 own)) total) "the history holds many more events than the decided target's")
       (is (<= reads (inc (* 2 own)))
           "a decision after the cutover reads its own target's events, never the tenant's whole history"))))
+
+(deftest concurrent-cutovers-all-succeed
+  (testing "several decisions start at once on a tenant not yet cut over: every one of them
+            cuts over, the history is replayed once and one marker is recorded"
+    (with-ctx [ctx]
+      (record-history! ctx (scenario "g-interleaved-targets-history.edn"))
+      (let [expected (frozen ctx)
+            start (promise)
+            runs (doall (repeatedly 4 #(future @start (cut-over! ctx))))
+            _ (deliver start true)
+            results (mapv deref runs)]
+        (is (not-any? category results) (pr-str results))
+        (reads-as-frozen ctx expected)
+        (is (= 1 (count (filter #(= :living-description/learning-history-replayed (:event/type %))
+                                (all-events ctx)))))))))
+

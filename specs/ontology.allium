@@ -146,7 +146,9 @@ contract ClaimConsolidation {
         -- A consolidation request terminates in exactly one durable outcome
         -- event -- deltas recorded, ClaimSetUnchanged's exclusion shape, a
         -- failure record, or a SKIP answer carrying its reason
-        -- (budget_exhausted | no_operations_proposed). A request with NO
+        -- (budget_exhausted | no_operations_proposed | history_not_cut_over:
+        -- the tenant's earlier history could not be replayed before the
+        -- consolidation read, so it did not run). A request with NO
         -- outcome is a defect, not an ambiguity: the 2026-08-18 request that
         -- vanished under a mid-flight JVM death was indistinguishable from
         -- health, which is the exact blindness FailureIsVisible forbids.
@@ -500,6 +502,12 @@ contract LearningOntology {
         -- refused and recorded as refused, whatever writer changed it, so a
         -- slow consolidation can never overwrite newer evidence.
 
+    @invariant RefusedConsolidationRunsOnceMore
+        -- A consolidation refused because a concurrent decision changed its
+        -- target's claim set first runs once more, reflecting over the fresh
+        -- claim set. Refused again, it is recorded refused and left to the next
+        -- consolidation of its target.
+
     @invariant MergedTargetCarriesItsClaims
         -- A description target merges into another target of the same
         -- granularity in one commit, through the library's merge: every claim
@@ -518,12 +526,17 @@ contract LearningOntology {
         -- ontology existed has that history replayed into it once, before any
         -- learning decision of its own is written, so no decision lands on a
         -- half-migrated ontology and no family the history minted is minted
-        -- again. A host may cut a tenant over ahead of time; until then, a
+        -- again. Decisions that start together each see the tenant cut over:
+        -- a cutover that meets another one in progress resumes it rather than
+        -- failing. A host may cut a tenant over ahead of time; until then, a
         -- reader sees none of the history. Cutting over again writes nothing,
         -- an interrupted cutover resumes, and a target already written by a
         -- decision after the ontology was created is never rolled back. Only
         -- the learning ontology is written: the managed graphs of earlier
-        -- versions are left as they are, and nothing reads them.
+        -- versions are left as they are, and nothing reads them. A
+        -- consolidation and a classification cut the tenant over before they
+        -- read what they reason over, so neither reasons over a half-migrated
+        -- ontology, even when its outcome writes nothing.
 
     @invariant DeletedTargetTakesItsClaims
         -- A description target is deleted in one commit together with every

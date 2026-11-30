@@ -947,13 +947,13 @@
           (record-claim-deltas! (dissoc context :consolidation-request-id)
                                 target-type target-id deltas 0 nil))))))
 
-(defn- consolidate-claims!
-  "CC-5: consolidate a target by proposing OPERATIONS over its claim set.
-
-   No whole-body description event is emitted anywhere on this path. The body
-   is assembled from the claims by CC-3's fold, which makes the assembled body
-   single-writer and the interleaving defect unrepresentable rather than
-   detected."
+(defn- consolidate-claims-once!
+  "One attempt of CC-5's claim consolidation: read the target's claims and
+   evidence, reflect over them, and write the proposed deltas. When the write of
+   the deltas loses the race to a concurrent claim decision
+   (`logic/claim-delta-write-lost-the-race?`) the result carries the metadata
+   key `::lost-the-race`, so `consolidate-claims!` can run the attempt once
+   more; every other outcome is returned as the write recorded it."
   [context target-type target-id]
   (maybe-backfill-legacy-body! context target-type target-id)
   (let [claims (read-models/learning-claims context target-type target-id)
@@ -1020,9 +1020,13 @@
                :evidence-episode-count (count episodes))
         (cond
           (seq deltas)
-          (record-claim-deltas! context target-type target-id
-                                deltas (count recent-events)
-                                model-provenance)
+          (let [written (record-claim-deltas! context target-type target-id
+                                              deltas (count recent-events)
+                                              model-provenance)]
+            (if (and (logic/claim-delta-write-lost-the-race? written)
+                     (instance? clojure.lang.IObj written))
+              (vary-meta written assoc ::lost-the-race true)
+              written))
 
           (seq rejected)
           (record-consolidation-failure-fact!
@@ -1047,6 +1051,30 @@
                                 :reason :no-operations-proposed}
                          (some? (:consolidation-request-id context))
                          (assoc :request-id (:consolidation-request-id context)))))))))))
+
+(defn- consolidate-claims!
+  "CC-5: consolidate a target by proposing OPERATIONS over its claim set.
+
+   No whole-body description event is emitted anywhere on this path. The body
+   is assembled from the claims by CC-3's fold, which makes the assembled body
+   single-writer and the interleaving defect unrepresentable rather than
+   detected.
+
+   RefusedConsolidationRunsOnceMore: when the write of the proposed deltas
+   loses the race to a concurrent claim decision, the deltas are NOT resent,
+   since they came from a reflection over the old claim set and
+   StaleDecisionsAreRefused forbids landing them. The consolidation runs once
+   more from the start (fresh claims, fresh evidence, a new reflection, a new
+   write). That is the only extra attempt: refused again, the result stays as
+   the handler recorded it. The budget gate is not re-run, it is one
+   consolidation."
+  [context target-type target-id]
+  (let [first-attempt (consolidate-claims-once! context target-type target-id)]
+    (if (::lost-the-race (meta first-attempt))
+      (do (u/log :ai.obney.orc.ontology.core.consolidator/claim-consolidation-refused-runs-once-more
+                 :target-type target-type :target-id target-id)
+          (consolidate-claims-once! context target-type target-id))
+      first-attempt)))
 
 (defn- consolidate-body!
   "The LEGACY whole-body path — see `claim-path-target-type?` for exactly which
@@ -1147,7 +1175,14 @@
    hour window rolls naturally; subsequent requests succeed once older
    entries fall out of the window.
 
-   Otherwise the target takes ONE of the two write paths — claim deltas or a
+   Otherwise the tenant is cut over first (`commands/cut-over!`, one bounded read
+   once it is), so the consolidation reasons over the history an earlier ORC
+   recorded and not over a half-migrated ontology. A cutover anomaly is logged and
+   answers the request with a durable consolidation SKIP whose reason is
+   `:history-not-cut-over`, through the path the budget skip uses; no reflection
+   runs and no failure is recorded, since no reflection call was made.
+
+   Then the target takes ONE of the two write paths — claim deltas or a
    whole body, never both, see `claim-path-target-type?` — and neither path
    rejects a consolidation for its wording: the anti-recency validator is
    deleted."
@@ -1174,9 +1209,29 @@
                           :recent-count recent-count}
                    (some? (:consolidation-request-id context))
                    (assoc :request-id (:consolidation-request-id context))))))
-      (if (logic/claim-path-target-type? target-type)
-        (consolidate-claims! context target-type target-id)
-        (consolidate-body! context target-type target-id)))))
+      (let [cut (commands/cut-over! context)]
+        (cond
+          (:cognitect.anomalies/category cut)
+          (do (u/log :ai.obney.orc.ontology.core.consolidator/consolidate-cutover-failed
+                     :target-type target-type
+                     :target-id target-id
+                     :anomaly cut)
+              (cp/process-command
+                (assoc context :command
+                       (cond-> {:command/name :living-description/record-consolidation-skip
+                                :command/id (random-uuid)
+                                :command/timestamp (time/now)
+                                :target-type target-type
+                                :target-id target-id
+                                :reason :history-not-cut-over}
+                         (some? (:consolidation-request-id context))
+                         (assoc :request-id (:consolidation-request-id context))))))
+
+          (logic/claim-path-target-type? target-type)
+          (consolidate-claims! context target-type target-id)
+
+          :else
+          (consolidate-body! context target-type target-id))))))
 
 (defn sweep-orphaned-consolidation-requests!
   "PR-2, the CLOSED half of EveryConsolidationRequestYieldsAnOutcome: find

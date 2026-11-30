@@ -851,7 +851,7 @@
    [:map
     [:target-type [:enum :node-type :node-instance :tree-fingerprint :tree-class]]
     [:target-id [:or :keyword [:tuple :uuid :uuid] :string :uuid]]
-    [:reason [:enum :budget-exhausted :no-operations-proposed]]
+    [:reason [:enum :budget-exhausted :no-operations-proposed :history-not-cut-over]]
     [:budget {:optional true} :int]
     [:recent-count {:optional true} :int]
     [:request-id {:optional true} :uuid]
@@ -1062,7 +1062,7 @@
    [:map
     [:target-type [:enum :node-type :node-instance :tree-fingerprint :tree-class]]
     [:target-id [:or :keyword [:tuple :uuid :uuid] :string :uuid]]
-    [:reason [:enum :budget-exhausted :no-operations-proposed]]
+    [:reason [:enum :budget-exhausted :no-operations-proposed :history-not-cut-over]]
     [:budget {:optional true} :int]
     [:recent-count {:optional true} :int]
     [:request-id {:optional true} :uuid]]
