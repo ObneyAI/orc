@@ -2900,3 +2900,266 @@ Provide the new instructions within ``` blocks.")
       {:optimization-id optimization-id
        :status :failed
        :error error-message})))
+
+(def ^:private mt-n 624)
+(def ^:private mt-m 397)
+(def ^:private mt-mask 0xffffffff)
+
+(defn- mt-init-genrand
+  "init_genrand: fill a 624-word long array from a 32-bit seed."
+  ^longs [seed]
+  (let [mt (long-array mt-n)]
+    (aset mt 0 (long (bit-and seed mt-mask)))
+    (loop [i 1]
+      (when (< i mt-n)
+        (let [prev (aget mt (dec i))]
+          (aset mt i (bit-and mt-mask
+                              (+ (* 1812433253 (bit-xor prev (unsigned-bit-shift-right prev 30)))
+                                 i))))
+        (recur (inc i))))
+    mt))
+
+(defn- seed-key
+  "CPython's key for init_by_array: abs(seed) as 32-bit words, least significant
+   word first; seed 0 is the key [0]."
+  [^BigInteger seed]
+  (if (zero? (.signum seed))
+    [0]
+    (loop [v seed acc []]
+      (if (zero? (.signum v))
+        acc
+        (recur (.shiftRight v 32)
+               (conj acc (.longValue (.and v (BigInteger/valueOf mt-mask)))))))))
+
+(defn- mt-init-by-array
+  "init_by_array from the reference MT19937, as CPython seeds with."
+  ^longs [key]
+  (let [mt (mt-init-genrand 19650218)
+        klen (count key)]
+    (loop [i 1 j 0 k (max mt-n klen)]
+      (if (pos? k)
+        (let [prev (aget mt (dec i))
+              v (bit-and mt-mask
+                         (+ (bit-xor (aget mt i)
+                                     (* (bit-xor prev (unsigned-bit-shift-right prev 30)) 1664525))
+                            (long (nth key j))
+                            j))]
+          (aset mt i v)
+          (let [i' (inc i)
+                j' (inc j)
+                i'' (if (>= i' mt-n) (do (aset mt 0 (aget mt (dec mt-n))) 1) i')
+                j'' (if (>= j' klen) 0 j')]
+            (recur i'' j'' (dec k))))
+        (loop [i i k (dec mt-n)]
+          (when (pos? k)
+            (let [prev (aget mt (dec i))
+                  v (bit-and mt-mask
+                             (- (bit-xor (aget mt i)
+                                         (* (bit-xor prev (unsigned-bit-shift-right prev 30)) 1566083941))
+                                i))]
+              (aset mt i v)
+              (let [i' (inc i)
+                    i'' (if (>= i' mt-n) (do (aset mt 0 (aget mt (dec mt-n))) 1) i')]
+                (recur i'' (dec k))))))))
+    (aset mt 0 0x80000000)
+    mt))
+
+(defn- mt-twist
+  "Regenerate all 624 words (the reference genrand_int32 refill)."
+  ^longs [^longs mt]
+  (let [mag (fn [y] (if (zero? (bit-and y 1)) 0 0x9908b0df))
+        step (fn [kk next-kk src]
+               (let [y (bit-or (bit-and (aget mt kk) 0x80000000)
+                               (bit-and (aget mt next-kk) 0x7fffffff))]
+                 (aset mt kk (bit-xor (aget mt src)
+                                      (unsigned-bit-shift-right y 1)
+                                      (mag y)))))]
+    (loop [kk 0]
+      (when (< kk (- mt-n mt-m))
+        (step kk (inc kk) (+ kk mt-m))
+        (recur (inc kk))))
+    (loop [kk (- mt-n mt-m)]
+      (when (< kk (dec mt-n))
+        (step kk (inc kk) (+ kk (- mt-m mt-n)))
+        (recur (inc kk))))
+    (step (dec mt-n) 0 (dec mt-m))
+    mt))
+
+(defn py-random-seed
+  "State of CPython 3.12 random.Random(seed) for a non-negative integer seed.
+   The state is plain data, {:mt [624 unsigned 32-bit words] :index n}, equal to
+   Random.getstate()[1] split into its 624 words and its index."
+  [seed]
+  (let [seed (biginteger seed)]
+    (when (neg? (.signum seed))
+      (throw (IllegalArgumentException. "seed must be a non-negative integer")))
+    {:mt (vec (mt-init-by-array (seed-key seed)))
+     :index mt-n}))
+
+(defn py-random-uint32
+  "Next MT19937 output (genrand_uint32). Returns [value next-state]."
+  [{:keys [mt index]}]
+  (let [fresh? (>= (long index) mt-n)
+        mt' (if fresh? (vec (mt-twist (long-array mt))) mt)
+        idx (if fresh? 0 (long index))
+        y (long (nth mt' idx))
+        y (bit-xor y (unsigned-bit-shift-right y 11))
+        y (bit-xor y (bit-and (bit-shift-left y 7) 0x9d2c5680))
+        y (bit-xor y (bit-and (bit-shift-left y 15) 0xefc60000))
+        y (bit-xor y (unsigned-bit-shift-right y 18))]
+    [(bit-and y mt-mask) {:mt mt' :index (inc idx)}]))
+
+(defn py-random-random
+  "random.random(): a 53-bit double from two outputs. Returns [double next-state]."
+  [state]
+  (let [[a s1] (py-random-uint32 state)
+        [b s2] (py-random-uint32 s1)]
+    [(* (+ (* (double (unsigned-bit-shift-right a 5)) 67108864.0)
+           (double (unsigned-bit-shift-right b 6)))
+        (/ 1.0 9007199254740992.0))
+     s2]))
+
+(defn py-random-getrandbits
+  "random.getrandbits(k). Returns [integer next-state]; a long when k <= 63,
+   otherwise a BigInteger."
+  [state k]
+  (cond
+    (neg? k) (throw (IllegalArgumentException. "number of bits must be non-negative"))
+    (zero? k) [0 state]
+    (<= k 32) (let [[r s] (py-random-uint32 state)]
+                [(unsigned-bit-shift-right r (- 32 k)) s])
+    :else
+    (let [words (inc (quot (dec k) 32))
+          [value st]
+          (loop [i 0 remaining k st state acc BigInteger/ZERO]
+            (if (= i words)
+              [acc st]
+              (let [[r st'] (py-random-uint32 st)
+                    r (if (< remaining 32) (unsigned-bit-shift-right r (- 32 remaining)) r)]
+                (recur (inc i)
+                       (- remaining 32)
+                       st'
+                       (.or acc (.shiftLeft (BigInteger/valueOf r) (* 32 i)))))))]
+      [(if (<= k 63) (.longValue ^BigInteger value) value) st])))
+
+(defn py-random-randbelow
+  "random._randbelow(n) for positive n: getrandbits(n.bit_length()) with
+   rejection. Returns [integer in [0,n) next-state]."
+  [state n]
+  (if (instance? Long n)
+    (do
+      (when-not (pos? (long n))
+        (throw (IllegalArgumentException. "n must be positive")))
+      (let [k (- 64 (Long/numberOfLeadingZeros (long n)))]
+        (loop [st state]
+          (let [[r st'] (py-random-getrandbits st k)]
+            (if (>= (long r) (long n)) (recur st') [r st'])))))
+    (let [n (biginteger n)]
+      (when-not (pos? (.signum n))
+        (throw (IllegalArgumentException. "n must be positive")))
+      (let [k (.bitLength n)]
+        (loop [st state]
+          (let [[r st'] (py-random-getrandbits st k)]
+            (if (>= (.compareTo (biginteger r) n) 0) (recur st') [r st'])))))))
+
+(defn- narrow
+  "A long when the BigInteger fits in one, otherwise the BigInteger."
+  [^BigInteger v]
+  (if (<= (.bitLength v) 63) (.longValue v) v))
+
+(defn py-random-randint
+  "random.randint(a, b): inclusive of both ends. Returns [integer next-state]."
+  [state a b]
+  (let [lo (biginteger a)
+        width (.subtract (.add (biginteger b) BigInteger/ONE) lo)
+        [r st] (py-random-randbelow state (narrow width))]
+    [(narrow (.add lo (biginteger r))) st]))
+
+(defn py-random-choice
+  "random.choice(seq). Returns [element next-state]."
+  [state coll]
+  (let [v (vec coll)]
+    (when (empty? v)
+      (throw (IllegalArgumentException. "Cannot choose from an empty sequence")))
+    (let [[i st] (py-random-randbelow state (long (count v)))]
+      [(nth v i) st])))
+
+(defn- bisect-right
+  "bisect.bisect_right(a, x, 0, hi) over a vector of doubles."
+  [a ^double x hi]
+  (loop [lo 0 hi (long hi)]
+    (if (< lo hi)
+      (let [mid (quot (+ lo hi) 2)]
+        (if (< x (double (nth a mid)))
+          (recur lo mid)
+          (recur (inc mid) hi)))
+      lo)))
+
+(defn py-random-choices
+  "random.choices(population, weights, k=k), CPython 3.12. weights is nil or a
+   sequence of numbers. Returns [vector-of-picks next-state]."
+  [state population k weights]
+  (let [pop (vec population)
+        n (count pop)
+        cum (when weights (vec (reductions + (map double weights))))
+        total (when cum (+ (double (peek cum)) 0.0))
+        pick (if cum
+               (fn [r] (nth pop (bisect-right cum (* r total) (dec n))))
+               (fn [r] (nth pop (long (Math/floor (* r (double n)))))))]
+    (when (zero? n)
+      (throw (IndexOutOfBoundsException. "Cannot choose from an empty population")))
+    (when cum
+      (when-not (= (count cum) n)
+        (throw (IllegalArgumentException. "The number of weights does not match the population")))
+      (when-not (pos? total)
+        (throw (IllegalArgumentException. "Total of weights must be greater than zero")))
+      (when-not (Double/isFinite total)
+        (throw (IllegalArgumentException. "Total of weights must be finite"))))
+    (loop [i 0 st state acc []]
+      (if (= i k)
+        [acc st]
+        (let [[r st'] (py-random-random st)]
+          (recur (inc i) st' (conj acc (pick r))))))))
+
+(defn py-random-sample
+  "random.sample(population, k), CPython 3.12 (pool or selected-set method by
+   the same setsize rule). Returns [vector-of-k next-state]."
+  [state population k]
+  (let [pop (vec population)
+        n (count pop)]
+    (when-not (<= 0 k n)
+      (throw (IllegalArgumentException. "Sample larger than population or is negative")))
+    (let [setsize (if (> k 5)
+                    (+ 21 (bit-shift-left 1 (* 2 (long (Math/ceil (/ (Math/log (* k 3)) (Math/log 4)))))))
+                    21)]
+      (if (<= n setsize)
+        (let [pool (object-array pop)]
+          (loop [i 0 st state acc []]
+            (if (= i k)
+              [acc st]
+              (let [[j st'] (py-random-randbelow st (long (- n i)))
+                    picked (aget pool j)]
+                (aset pool j (aget pool (- n i 1)))
+                (recur (inc i) st' (conj acc picked))))))
+        (let [selected (java.util.HashSet.)]
+          (loop [i 0 st state acc []]
+            (if (= i k)
+              [acc st]
+              (let [[j st'] (loop [s st]
+                              (let [[j s'] (py-random-randbelow s (long n))]
+                                (if (.contains selected j) (recur s') [j s'])))]
+                (.add selected j)
+                (recur (inc i) st' (conj acc (nth pop j)))))))))))
+
+(defn py-random-shuffle
+  "random.shuffle(x): Fisher-Yates from the end. Returns [shuffled-vector next-state]."
+  [state coll]
+  (let [arr (object-array coll)]
+    (loop [i (dec (alength arr)) st state]
+      (if (< i 1)
+        [(vec arr) st]
+        (let [[j st'] (py-random-randbelow st (long (inc i)))
+              tmp (aget arr i)]
+          (aset arr i (aget arr j))
+          (aset arr j tmp)
+          (recur (dec i) st'))))))
