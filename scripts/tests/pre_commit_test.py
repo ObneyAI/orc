@@ -37,6 +37,7 @@ class PreCommitTest(unittest.TestCase):
             "scripts/lint_code_comments.bb",
             "scripts/lint_explicit_dependencies.bb",
             "scripts/lint_no_declare.bb",
+            "scripts/lint_no_private_ontology_requires.bb",
             "scripts/lint_no_sql_delete.bb",
             "scripts/lint_service_components.bb",
             "scripts/lint_grain_declarations.bb",

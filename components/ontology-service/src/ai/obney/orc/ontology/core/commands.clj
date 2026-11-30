@@ -2,7 +2,6 @@
   "Commands for the event-sourced ontology."
   (:require [clojure.set :as set]
             [ai.obney.orc.orc-service.interface :as names]
-            [ai.obney.ontology.interface :as ontology-lib]
             [ai.obney.ontology.grain :as grain]
             [ai.obney.grain.command-processor-v2.interface :as cp]
             [ai.obney.grain.event-store-v3.interface :as es]
@@ -450,61 +449,6 @@
              {:command-result/events [decision]
               :command-result/data {:parent-tree-id parent-tree-id :child-tree-id child-tree-id
                                     :domain-label domain-label}}))))
-
-(cp/defcommand :ontology configure-embedding-model
-  "Configure an embedding model for a specific ontology scope.
-
-   This allows different scopes (failure, success, problem) to use
-   different embedding models optimized for their content."
-  [{{:keys [scope model-id dimensions]} :command
-    :keys [event-store]}]
-  (let [ontology-id (logic/generate-uuid)
-        now (logic/now-str)
-        scope-kw (if (keyword? scope) scope (keyword scope))
-        dims (or dimensions logic/default-dimensions)]
-    {:command-result/events
-     [(es/->event
-       {:type :ontology/embedding-model-configured
-        :tags #{[:ontology ontology-id]}
-        :body {:ontology-id ontology-id
-               :scope scope-kw
-               :model-id model-id
-               :dimensions dims
-               :configured-at now}})]}))
-
-(cp/defcommand :ontology embed-concept
-  "Generate a model vector in ORC and persist it through the ontology API.
-   ontology-id is required when a URI is present in more than one ontology."
-  [{{:keys [ontology-id uri fields]} :command :as ctx}]
-  (let [concept (if ontology-id
-                  (ontology-lib/get-concept-by-uri ctx ontology-id uri)
-                  (logic/get-concept-by-uri (dissoc ctx :command) uri))]
-    (cond
-      (:cognitect.anomalies/category concept) concept
-      (nil? concept) {:cognitect.anomalies/category :cognitect.anomalies/not-found
-                      :cognitect.anomalies/message "Concept not found or URI is ambiguous; supply ontology-id"
-                      :uri uri :ontology-id ontology-id}
-      :else (let [result (logic/embed-stored-concept! ctx concept fields)]
-              (if (:cognitect.anomalies/category result) result
-                  {:command-result/data result :command-result/events []})))))
-
-(cp/defcommand :ontology embed-concepts-batch
-  "Embed stored concepts selected by ontology IDs, scope, and optional URIs.
-   Each vector update is a separate validated ontology command."
-  [{{:keys [ontology-id ontology-ids scope uris fields]} :command :as ctx}]
-  (let [concepts (ontology-lib/get-concepts ctx
-                   (cond-> {} ontology-id (assoc :ontology-id ontology-id)
-                              ontology-ids (assoc :ontology-ids ontology-ids)
-                              scope (assoc :scope scope)))]
-    (if (:cognitect.anomalies/category concepts) concepts
-      (let [selected (if (seq uris) (filterv (comp (set uris) :uri) concepts) concepts)
-            result (reduce (fn [n concept]
-                             (let [result (logic/embed-stored-concept! ctx concept fields)]
-                               (if (:cognitect.anomalies/category result) (reduced result) (inc n))))
-                           0 selected)]
-        (if (:cognitect.anomalies/category result) result
-            {:command-result/data {:embedded-count result :total-concepts (count selected)}
-             :command-result/events []})))))
 
 (cp/defcommand :living-description record-node-type-description
   "Record (or update) the description for a node-type — a cross-sheet

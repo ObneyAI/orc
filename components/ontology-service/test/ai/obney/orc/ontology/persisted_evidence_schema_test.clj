@@ -9,13 +9,10 @@
 
 (deftest graph-scopes-on-orc-operations
   (let [id (random-uuid)]
-    (doseq [name [:ontology/get-concepts :ontology/embed-concepts-batch]]
+    (doseq [name [:ontology/get-concepts]]
       (is (valid? name {:ontology-ids [id]}))
       (is (valid? name {:ontology-ids #{id}}))
-      (is (not (valid? name {:ontology-ids ["unresolved"]}))))
-    (doseq [name [:ontology/embed-concept :ontology/get-concept-embedding]]
-      (is (valid? name {:uri "urn:concept" :ontology-id id}))
-      (is (not (valid? name {:uri "urn:concept" :ontology-id "unresolved"}))))))
+      (is (not (valid? name {:ontology-ids ["unresolved"]}))))))
 
 (deftest persisted-rule-conditions-and-actions
   (let [body {:rule-id (random-uuid) :tree-id (random-uuid) :problem-type "routing"
@@ -66,8 +63,7 @@
                    :individuals [{:uri "urn:invoice:12" :type "invoice" :label "Invoice 12"
                                   :properties {"total" 17.50M :lines [{"sku" "A1"}]}}]
                    :extracted-at "2026-03-01T00:00:00Z"}]
-    (doseq [name [:ai.obney.ontology.core.api-schemas/contribution-request
-                  :ontology/import-contribution]]
+    (doseq [name [:ontology/import-contribution]]
       (is (valid? name contribution))
       (is (not (valid? name (assoc-in contribution [:source :producer] identity))))
       (is (not (valid? name (assoc-in contribution [:source :content-hash] 42)))))

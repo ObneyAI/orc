@@ -288,17 +288,3 @@
         (let [ttl (logic/full-export ctx {:scope :failure})]
           (is (str/includes? ttl "Scoped Failure"))
           (is (not (str/includes? ttl "Scoped Success"))))))))
-
-(deftest build-concept-graph-integration-test
-  (testing "ORC graph retrieval reads the standalone event-backed graph"
-    (g/with-context [ctx]
-      (let [oid (g/ontology! ctx "Graph")]
-        (g/concept! ctx oid "test:Parent" "Parent")
-        (g/concept! ctx oid "test:Child" "Child" {:broader ["test:Parent"]})
-        (let [result (logic/build-concept-graph ctx)]
-          (is (some? result))
-          (is (map? result))))))
-  (testing "ORC static vocabulary remains usable without an event store"
-    (let [result (logic/build-concept-graph {})]
-      (is (some? result))
-      (is (map? result)))))

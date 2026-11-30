@@ -11,6 +11,7 @@ fi
 bb scripts/lint_code_comments.bb
 bb scripts/lint_explicit_dependencies.bb
 bb scripts/lint_no_declare.bb
+bb scripts/lint_no_private_ontology_requires.bb
 bb scripts/lint_no_sql_delete.bb
 bb scripts/lint_service_components.bb
 bb scripts/lint_grain_declarations.bb

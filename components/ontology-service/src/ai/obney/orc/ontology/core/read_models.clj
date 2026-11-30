@@ -409,61 +409,6 @@
                         [judge-name (/ (reduce + 0.0 w) (double (count w)))]))))
             by-judge))))
 
-(rmp/defreadmodel :ontology embedding-config
-  {:events #{:ontology/embedding-model-configured}, :version 1}
-  [state event] (logic/embedding-config* state event))
-
-(defn get-embedding-config
-  "Get embedding model configuration for a scope."
-  [ctx scope]
-  (get (rmp/project ctx :ontology/embedding-config {:tags #{[:scope scope]}}) scope))
-
-(defn embedding-statistics
-  "Get statistics about embeddings."
-  [ctx]
-  (let [embeddings (logic/read-models-get-all-concept-embeddings ctx)
-        configs (rmp/project ctx :ontology/embedding-config)]
-    {:concept-embeddings-count (count embeddings)
-     :configured-scopes (keys configs)
-     :by-model (frequencies (map :model-id (vals embeddings)))}))
-
-(rmp/defreadmodel :ontology ontology-embedding-state
-  {:events logic/ontology-embedding-events :version 1}
-  [state event] (logic/ontology-embedding-state* state event))
-
-(defn get-embedding-state-for-ontology
-  "Get the embedding state for an ontology.
-
-   Returns nil if no embeddings exist for this ontology.
-   Returns map with:
-     {:embedded? true
-      :embedded-count N
-      :embedding-fields [:label :description ...]
-      :model-id \"...\"
-      :embedded-at \"...\"}"
-  [ctx ontology-id]
-  (get (rmp/project ctx :ontology/ontology-embedding-state
-                    {:tags #{[:ontology ontology-id]}})
-       ontology-id))
-
-(defn ontology-has-embeddings?
-  "Check if an ontology has been embedded (ready for RRF search)."
-  [ctx ontology-id]
-  (boolean (:embedded? (get-embedding-state-for-ontology ctx ontology-id))))
-
-(defn list-ontology-embedding-states
-  "List all ontology embedding states."
-  [ctx]
-  (rmp/project ctx :ontology/ontology-embedding-state))
-
-(defn get-embedded-ontologies
-  "Get all ontology-ids that have embeddings."
-  [ctx]
-  (->> (list-ontology-embedding-states ctx)
-       (filter (fn [[_id state]] (:embedded? state)))
-       (map first)
-       set))
-
 ;; --- Learning ontology ---
 
 (defn learning-ontology-state
