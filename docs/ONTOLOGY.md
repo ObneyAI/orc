@@ -129,14 +129,14 @@ The domain penalty's embedding backend embeds with the context's `:domain-penalt
 
 ## Searching a graph from a code node
 
-A `:code` node receives `{:keys [inputs ctx]}`. Use the library's `search` to read a graph by meaning, and write the result to the blackboard. A downstream `:llm` node reads it through `:reads`.
+A `:code` node's function receives the execution context, with the node's reads under `:inputs`. That context is the host's: in orc-dev it carries the event store, the tenant and the ontology host context above. Use the library's `search` to read a graph, and return the result as a blackboard write. A downstream `:llm` node reads it through `:reads`.
 
 ```clojure
 (require '[ai.obney.ontology.interface :as lib]
          '[clojure.string :as str])
 
 (defn fetch-memory
-  [{:keys [inputs ctx]}]
+  [{:keys [inputs] :as ctx}]
   (let [results (lib/search ctx (:memory-id inputs)
                             {:query-text (:question inputs)
                              :signals #{:lexical}
