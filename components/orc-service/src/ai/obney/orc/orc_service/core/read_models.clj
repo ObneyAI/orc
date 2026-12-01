@@ -383,8 +383,7 @@
    the tick is not work done for an assessment. Read from the tick's start event
    (the origin is copied onto every child run), never from in-memory context."
   [ctx tick-id]
-  (when tick-id
-    (get-in (get-tick-execution-context ctx tick-id) [:options :assessment-origin])))
+  (get-in (first-start ctx tick-id) [:options :assessment-origin]))
 
 (defn optimization-origin
   "The durable optimization origin (`{:optimization-id uuid}`) of a tick, or nil
@@ -392,8 +391,7 @@
    event (the origin is copied onto every child run), never from in-memory
    context."
   [ctx tick-id]
-  (when tick-id
-    (get-in (get-tick-execution-context ctx tick-id) [:options :optimization-origin])))
+  (get-in (first-start ctx tick-id) [:options :optimization-origin]))
 
 (defn get-tick-blackboard
   "Get the blackboard for a tick-scoped execution.
