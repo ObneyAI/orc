@@ -286,34 +286,34 @@
     (let [original-ctx (poller-context {})
           poller (atom nil)]
       (try
-      (let [ctx (assoc original-ctx :llm-provider :openrouter)
-            _ (reset! poller (start-poller! ctx))
-            sheet-id (sheet/build-workflow! ctx (live-gepa-workflow))
-            budget 20
-            start (gepa/optimize!
-                    ctx {:sheet-id sheet-id
-                         :trainset examples :valset examples
-                         :metric-fn exact-answer-metric
-                         :config {:max-metric-calls budget
-                                  :reflection-minibatch-size 1
-                                  :reflection-lm live/openrouter-model
-                                  :reflection-options {:max-tokens 65536}
-                                  :use-merge false
-                                  :skip-perfect-score false}
-                         :inherit-from-previous false
-                         :block? false})
-            optimization-id (:optimization-id start)
-            proposer-calls-of (fn [c] (filter #(= :gepa/proposer-call-completed (:event/type %))
-                                               (optimization-events c optimization-id)))]
-        (is (h/settle-until!
-              #(seq (optimization-events ctx optimization-id))
-              :timeout-ms 180000))
-        (is (h/settle-until! #(seq (proposer-calls-of ctx)) :timeout-ms 300000)
-            "A real proposal must become durable before interruption")
-        (let [before-proposer-ids (set (map :call-id (proposer-calls-of ctx)))
-              {rebuilt :ctx new-poller :poller} (crash-and-restart-poller ctx @poller)
-              _ (reset! poller new-poller)]
-          (let [resume-result (gepa/resume! rebuilt optimization-id)
+        (let [ctx (assoc original-ctx :llm-provider :openrouter)
+              _ (reset! poller (start-poller! ctx))
+              sheet-id (sheet/build-workflow! ctx (live-gepa-workflow))
+              budget 20
+              start (gepa/optimize!
+                      ctx {:sheet-id sheet-id
+                           :trainset examples :valset examples
+                           :metric-fn exact-answer-metric
+                           :config {:max-metric-calls budget
+                                    :reflection-minibatch-size 1
+                                    :reflection-lm live/openrouter-model
+                                    :reflection-options {:max-tokens 65536}
+                                    :use-merge false
+                                    :skip-perfect-score false}
+                           :inherit-from-previous false
+                           :block? false})
+              optimization-id (:optimization-id start)
+              proposer-calls-of (fn [c] (filter #(= :gepa/proposer-call-completed (:event/type %))
+                                                 (optimization-events c optimization-id)))]
+          (is (h/settle-until!
+                #(seq (optimization-events ctx optimization-id))
+                :timeout-ms 180000))
+          (is (h/settle-until! #(seq (proposer-calls-of ctx)) :timeout-ms 300000)
+              "A real proposal must become durable before interruption")
+          (let [before-proposer-ids (set (map :call-id (proposer-calls-of ctx)))
+                {rebuilt :ctx new-poller :poller} (crash-and-restart-poller ctx @poller)
+                _ (reset! poller new-poller)]
+            (let [resume-result (gepa/resume! rebuilt optimization-id)
                   final-state (await-resume-terminal! rebuilt optimization-id 600000)
                   after-events (optimization-events rebuilt optimization-id)
                   proposer-calls (proposer-calls-of rebuilt)
