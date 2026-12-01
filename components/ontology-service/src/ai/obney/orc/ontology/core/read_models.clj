@@ -323,10 +323,8 @@
          (sort-by :requested-at)
          vec)))
 
-(rmp/defreadmodel :ontology consolidation-delta-counters
-  {:events #{:sheet/node-execution-completed
-             :sheet/rlm-tree-execution-completed
-             :ontology/tree-class-occurrence-recorded
+(rmp/defreadmodel :ontology relevant-learning-counters
+  {:events #{:ontology/relevant-learning-event-recorded
              :ontology/consolidation-requested}
    :version 1}
   [state event] (logic/consolidation-delta-counters* state event))
@@ -336,7 +334,7 @@
    for the (target-type, target-id) target. Returns 0 when no events
    have ticked the counter."
   [ctx target-type target-id]
-  (or (get-in (rmp/project ctx :ontology/consolidation-delta-counters)
+  (or (get-in (rmp/project ctx :ontology/relevant-learning-counters)
               [target-type target-id :delta])
       0))
 
@@ -348,31 +346,42 @@
    concurrent processor handlers.
 
    RR-23: for a `:tree-class` target, `[:tree-class target-id :total]` is
-   bumped by exactly one event type — `:ontology/tree-class-occurrence-
-   recorded` events whose `:assigned-tree-id` matches (`bump-counter`,
-   the `consolidation-delta-counters*` multimethod). `:sheet/node-
-   execution-completed` and `:sheet/rlm-tree-execution-completed` bump
-   `:node-type`/`:node-instance`/`:tree-fingerprint` paths, never
-   `:tree-class`; `:ontology/consolidation-requested` touches only
-   `:delta` at its own target, never `:total`. So querying ONLY that one
-   type, scoped by the `[:description-target target-id]` tag it already
-   carries, through the read-model's OWN registered reducer (`rmp/project`
-   `{:queries [...]}`, the engine's documented scope override — not a
-   redefinition of the read-model), yields a state PROVABLY IDENTICAL at
-   `[:tree-class target-id :total]` to the full unscoped fold, without
-   growing with other targets' node-completion/bookend/consolidation-
-   request volume. This was the dominant cost in `maybe-harvest!`'s
-   pre-gate (measured: it alone accounted for the RR-23 baseline's 48->120
-   promotion-path growth) — the read-model's DEFINITION is unchanged;
-   only this :tree-class call site's query is narrowed. Other target-types
-   have no such tag and stay on the general (unscoped) path."
+   bumped only by `:ontology/relevant-learning-event-recorded` events whose
+   target is that tree class (`bump-counter`, the
+   `consolidation-delta-counters*` multimethod); `:ontology/consolidation-
+   requested` touches only `:delta`, never `:total`. Each such event carries a
+   `[:description-target <stable uuid of the target>]` tag, so querying ONLY
+   that type under that tag, through the read-model's OWN registered reducer
+   (`rmp/project` `{:queries [...]}`, the engine's documented scope override),
+   yields a state identical at `[:tree-class target-id :total]` to the full
+   unscoped fold, without growing with other targets' relevant-event and
+   consolidation-request volume. Other target-types stay on the general
+   (unscoped) path."
   [ctx target-type target-id]
   (or (get-in (if (= target-type :tree-class)
-                (rmp/project ctx :ontology/consolidation-delta-counters
-                             {:queries [{:types #{:ontology/tree-class-occurrence-recorded}
-                                         :tags #{[:description-target target-id]}}]})
-                (rmp/project ctx :ontology/consolidation-delta-counters))
+                (rmp/project ctx :ontology/relevant-learning-counters
+                             {:queries [{:types #{:ontology/relevant-learning-event-recorded}
+                                         :tags #{[:description-target
+                                                  (logic/relevant-learning-target-uuid
+                                                    :tree-class target-id)]}}]})
+                (rmp/project ctx :ontology/relevant-learning-counters))
               [target-type target-id :total])
+      0))
+
+(rmp/defreadmodel :ontology tree-class-occurrence-totals
+  {:events #{:ontology/tree-class-occurrence-recorded} :version 1}
+  [state event] (logic/tree-class-occurrence-totals* state event))
+
+(defn get-tree-class-occurrence-total
+  "Lifetime count of verdict occurrences of a tree class, whatever the learning
+   setting. Harvest and the retrieval gate read it; it is not the count that
+   triggers a consolidation (see `get-consolidation-total`). The query is scoped
+   by the `[:description-target tree-class-id]` tag each occurrence carries."
+  [ctx tree-class-id]
+  (or (get (rmp/project ctx :ontology/tree-class-occurrence-totals
+                        {:queries [{:types #{:ontology/tree-class-occurrence-recorded}
+                                    :tags #{[:description-target tree-class-id]}}]})
+           tree-class-id)
       0))
 
 (rmp/defreadmodel :ontology tree-class-judge-averages

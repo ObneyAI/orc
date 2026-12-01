@@ -2045,10 +2045,36 @@
               (some? error) (assoc :error error)
               (some? request-id) (assoc :request-id request-id))})]})
 
+(cp/defcommand :ontology record-relevant-learning-event
+  "Record that a source event counts toward a description target, once per
+   source event and target: the append is fenced by a CAS on the source event's
+   own recorded events, so a source event delivered again (or to concurrent
+   handlers) records nothing further. The counters fold these events, so the
+   count of any target is auditable from the store."
+  [{{:keys [target-type target-id source-event-id]} :command}]
+  (let [event (es/->event
+                {:type :ontology/relevant-learning-event-recorded
+                 :tags #{[:description-target (logic/relevant-learning-target-uuid target-type target-id)]
+                         [:learning-source source-event-id]}
+                 :body {:target-type target-type
+                        :target-id target-id
+                        :source-event-id source-event-id
+                        :recorded-at (logic/now-str)}})]
+    {:command-result/events [event]
+     :command-result/cas
+     {:types #{:ontology/relevant-learning-event-recorded}
+      :tags #{[:learning-source source-event-id]}
+      :predicate-fn (fn [existing]
+                      (not-any? #(and (= target-type (:target-type %))
+                                      (= target-id (:target-id %)))
+                                (into [] existing)))}}))
+
 (cp/defcommand :ontology record-consolidation-skip
   "PR-2 (EveryConsolidationRequestYieldsAnOutcome): record a deliberate
    non-write as a durable ANSWER — the budget gate's skip
-   (:budget-exhausted, carrying the gate's two numbers) and the
+   (:budget-exhausted, carrying the gate's two numbers), the
+   :learning-off skip of a threshold request handled while the learning
+   setting is off, and the
    zero-proposal success (:no-operations-proposed, inspection ruling / spec
    tend e8c15571). Emits :ontology/consolidation-skipped — its own event
    type, deliberately NOT a failure record: FailuresConsumeBudget folds
@@ -2136,12 +2162,14 @@
              :set-at (logic/now-str)}})]})
 
 (cp/defcommand :ontology set-living-description-enabled
-  "Gap-1: flip the system-level opt-in for the Living Description loop.
-   When set to true, the writing side of the loop activates — consolidator
-   handles requests, threshold processor's consolidation-requested emissions
-   are honored, the per-event evaluator runtime auto-executes attached
-   judges, and (future C-3) judge feedback feeds into consolidator inputs.
-   Default false (consumer must opt in)."
+  "Set the tenant's learning setting (default off). While it is on, the
+   relevant events of a REPL researcher and the feedback of a learning judge
+   are recorded as relevant learning events, threshold crossings request
+   consolidations, and a REPL researcher carries the default judges. While it is
+   off nothing is recorded, a threshold request already queued ends in a
+   :learning-off skip, and an on-demand request is still honoured. Attached
+   judges run in either state, and description retrieval is enabled
+   independently of this setting."
   [{{:keys [enabled?]} :command}]
   {:command-result/events
    [(es/->event

@@ -169,18 +169,28 @@ and what does *not*:**
 - `:recursive? true` is what turns on **iteration and mid-tree
   failure recovery** (Phase 1 ↔ Phase 2 looping). Without it the
   researcher emits one tree and returns the Phase-2 result directly.
-- The **write side** — judges firing, strength/weakness counts
-  incrementing, and the consolidator rewriting a pattern body — is gated
-  *separately* by a system-level boolean opt-in,
-  `get-living-description-enabled?` (set via the
+- The **write side** — the counts that trigger consolidation and the
+  consolidator rewriting a pattern body — is gated *separately* by the
+  tenant's learning setting, `get-living-description-enabled?` (set via the
   `:ontology/set-living-description-enabled` command; default `false`).
-  Reading (`:auto-classify?`) and writing (Living Descriptions) are
-  independent: you can prepend from the corpus without evolving it, or
-  evolve it without a researcher reading from it. The full loop needs
-  both turned on.
-- Nothing fires for nodes **other than** `:repl-researcher`. A static
-  `:llm` node in the same tree is untouched by `:auto-classify?` — that's
-  GEPA's territory (see
+  While it is off nothing counts toward a description, a threshold request
+  already queued ends in a `:learning-off` skip, and an on-demand request is
+  still honoured. Reading (`:auto-classify?`) and writing (Living
+  Descriptions) are independent: you can prepend from the corpus without
+  evolving it, or evolve it without a researcher reading from it. The full
+  loop needs both turned on.
+- What counts, while the setting is on: a `:repl-researcher`'s completions
+  count toward its node type, its node in its workflow, the tree it emitted
+  and its task family. Any other node counts only through its **learning
+  judges**: each scored result that carries feedback counts toward that node
+  in its workflow, so a node without such judges never consolidates (a
+  monitoring-only judge, or a result without feedback, never counts). Each
+  counted event is recorded as an `:ontology/relevant-learning-event-recorded`
+  event, so the count of any target is auditable from the store. Work done for
+  an assessment or an optimization, every child run of it, and a
+  consolidation's own reflection never count.
+- A static `:llm` node in the same tree is untouched by `:auto-classify?` —
+  that's GEPA's territory (see
   [Two orthogonal improvement actuators](#two-orthogonal-improvement-actuators)).
 - Structural classification (`classify-task`) is **detect-and-defer**:
   it never creates a durable behavior at runtime. A *novel* task accrues
