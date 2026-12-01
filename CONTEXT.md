@@ -258,7 +258,7 @@ The durable mark that an execution exists to run part of an optimization. It is 
 _Avoid_: GEPA mode
 
 **Learning setting**:
-The tenant's switch for the loops that learn from runs: while it is off, no Living Description is written and no default researcher judge applies.
+The tenant's switch for the loops that learn from runs: while it is off, nothing counts toward a Living Description, no consolidation starts on its own and no default researcher judge applies. An on-demand request still consolidates.
 _Avoid_: Living Description flag (it governs more than descriptions)
 
 **Node summary**:
@@ -266,7 +266,7 @@ The Living Description of one judged node in its workflow, consolidated from its
 _Avoid_: node-type description (only the researcher keeps a description per node type)
 
 **Tree tracking**:
-The per-workflow switch that gives a workflow a tree summary.
+The per-workflow switch that keeps a workflow's tree summary up to date on its own; an on-demand request can still consolidate an untracked workflow.
 _Avoid_: tree judging (judging the root is a separate choice)
 
 **Tree summary**:
