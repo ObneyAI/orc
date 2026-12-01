@@ -25,7 +25,8 @@
    This script reuses the runner.clj bench harness exactly as
    C-Loop-1 did, so any difference in output IS attributable to Gap-1
    + Gap-3 + Gap-5 — not setup drift."
-  (:require [ai.obney.orc.evaluation.interface]
+  (:require [ai.obney.orc.orc-service.interface :as orc]
+            [ai.obney.orc.evaluation.interface]
             [ai.obney.orc.evaluation.interface.schemas]
             [ai.obney.orc.evaluation.core.judge-runtime]
             [ai.obney.orc.ontology.interface :as ontology]
@@ -66,38 +67,38 @@
 (defn count-events
   [ctx event-type]
   (count (into [] (es/read (:event-store ctx)
-                           {:types #{event-type}
+                           {:types (orc/name-types event-type)
                             :tenant-id (:tenant-id ctx)}))))
 
 (defn force-consolidation!
   [ctx target-id wait-ms]
   (println "  Pre-request event counts:")
-  (println "    :ontology/task-classified         "
-           (count-events ctx :ontology/task-classified))
+  (println "    :classification/task-classified         "
+           (count-events ctx :classification/task-classified))
   (println "    :judge/score-emitted              "
            (count-events ctx :judge/score-emitted))
-  (println "    :ontology/consolidation-requested "
-           (count-events ctx :ontology/consolidation-requested))
-  (println "    :ontology/tree-description-updated"
-           (count-events ctx :ontology/tree-description-updated))
+  (println "    :living-description/consolidation-requested "
+           (count-events ctx :living-description/consolidation-requested))
+  (println "    :living-description/tree-description-updated"
+           (count-events ctx :living-description/tree-description-updated))
   (cp/process-command
     (assoc ctx :command
-           {:command/name :ontology/request-consolidation
+           {:command/name :living-description/request-consolidation
             :command/id (random-uuid)
             :command/timestamp (time/now)
             :target-type :tree-class
             :target-id target-id
             :on-demand? true}))
-  (println "  Issued :ontology/request-consolidation; waiting"
+  (println "  Issued :living-description/request-consolidation; waiting"
            (/ wait-ms 1000.0) "s...")
   (Thread/sleep wait-ms)
   (println "  Post-wait event counts:")
   (println "    :judge/score-emitted              "
            (count-events ctx :judge/score-emitted))
-  (println "    :ontology/consolidation-requested "
-           (count-events ctx :ontology/consolidation-requested))
-  (println "    :ontology/tree-description-updated"
-           (count-events ctx :ontology/tree-description-updated)))
+  (println "    :living-description/consolidation-requested "
+           (count-events ctx :living-description/consolidation-requested))
+  (println "    :living-description/tree-description-updated"
+           (count-events ctx :living-description/tree-description-updated)))
 
 (defn principle-key [entry] (:trait entry))
 

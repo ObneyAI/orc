@@ -99,7 +99,7 @@
                   (assoc ctx :command
                          {:command/id (random-uuid)
                           :command/timestamp (time/now)
-                          :command/name :ontology/record-tree-class-description
+                          :command/name :living-description/record-tree-class-description
                           :target-id recorded-class-id
                           :body recorded-class-body}))]
         (println "record command result events:" (count (:command-result/events res))

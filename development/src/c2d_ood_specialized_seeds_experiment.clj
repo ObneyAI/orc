@@ -169,12 +169,12 @@
 
 
 (defn- emit-experimental-seed!
-  "Dispatch :ontology/record-tree-description for one experimental seed.
+  "Dispatch :living-description/record-tree-description for one experimental seed.
    The body's :scope :behavioral-subtree routes it to the behavioral-
    subtree projector path."
   [ctx {:keys [target-id body]}]
   (cp/process-command
-    (assoc ctx :command {:command/name :ontology/record-tree-description
+    (assoc ctx :command {:command/name :living-description/record-tree-description
                          :command/id (random-uuid)
                          :command/timestamp (time/now)
                          :target-id target-id

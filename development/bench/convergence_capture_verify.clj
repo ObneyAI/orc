@@ -31,7 +31,8 @@
 
    Run SOLO:
      clojure -M:dev -m convergence-capture-verify"
-  (:require [runner]
+  (:require [ai.obney.orc.orc-service.interface :as orc]
+            [runner]
             [model-registry :as mr]
             [ai.obney.orc.ontology.interface :as ont]
             [ai.obney.orc.ontology.core.read-models :as rm]
@@ -92,14 +93,14 @@
 (defn total [ctx id] (rm/get-consolidation-total ctx :tree-class id))
 
 (defn tree-class-desc-count
-  "Count :ontology/tree-description-updated events on the :tree-class axis for a
+  "Count :living-description/tree-description-updated events on the :tree-class axis for a
    specific target-id. CC-6: this must now be ZERO for a runtime class — the
    projection's assembly is the only writer of a tree-class body — so it is kept
    as the WHOLE-BODY-WRITER DETECTOR rather than as the thrash signal."
   [ctx id]
   (->> (es/read (:event-store ctx)
                 {:tenant-id (:tenant-id ctx)
-                 :types #{:ontology/tree-description-updated}})
+                 :types (orc/name-types :living-description/tree-description-updated)})
        (into [])
        (filter (fn [e] (and (= :tree-class (:target-type e))
                             (= id (:target-id e)))))

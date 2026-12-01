@@ -103,7 +103,7 @@
     (assoc ctx :command
            {:command/id (random-uuid)
             :command/timestamp (time/now)
-            :command/name :ontology/record-tree-class-description
+            :command/name :living-description/record-tree-class-description
             :target-id id
             :body body})))
 
@@ -111,7 +111,7 @@
   (dotimes [_ n]
     (cp/process-command
       (assoc ctx :command
-             {:command/name :ontology/assign-task-class
+             {:command/name :classification/assign-task-class
               :command/id (random-uuid)
               :command/timestamp (time/now)
               :source-sheet-id (random-uuid)

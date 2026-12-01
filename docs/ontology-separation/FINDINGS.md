@@ -1356,3 +1356,13 @@ A read-only review compared every recently changed construct of `specs/ontology.
 - `apply-rerank` logs `:ai.obney.orc.ontology.interface/domain-families-read-failed` with the query and the error when reading the tenant's domain families fails. The rerank still runs with no labels, as before. Whether that failure should count as a failed rerank is open for the user (DECISIONS, "Open for the user").
 - **Checks:** red before (the three log assertions), green after; re-run by me with E11 (2 tests, 12 assertions); mutants "no log" and "no error pair" each caught; lint exit 0.
 - **Found while preparing E1:** five development live-verify scripts and the bench runner filter the store on legacy names, so since the rename they find nothing. The legacy-name lint reads only `components/*/src` and `bases/*/src`. Slice 43d extends it to development code and fixes the 76 findings; recorded results under `development/bench/ood-stress-results/` keep their names.
+
+## ORC slice 43d (development code uses the mechanism names)
+- The legacy-name lint reads `development/src/` and `development/bench/` code. Recorded results under `development/bench/ood-stress-results/` are data and stay as recorded.
+- 84 findings in 15 files are fixed. The agent found four bench files beyond the brief's table (8 findings). Event filters use `orc/name-types`, comparisons `orc/same-name?`, groupings `orc/canonical-name`; sent commands use the new names, each registered in ontology-service.
+- **Checks (mine):**
+  - the lint test is green: 6 tests, 11 assertions;
+  - the lint checks 441 files clean;
+  - a legacy literal planted in a development script is reported, and a recorded result file is not selected;
+  - all 15 changed namespaces load in one JVM.
+- **Not checked:** the scripts' live experiments were not run (they call real models). The two unmapped `anti-recency` events in `gap6_live_verify` keep their names; the agent's bulk replace briefly wrapped them in `name-types` and reverted that.

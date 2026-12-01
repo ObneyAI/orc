@@ -675,16 +675,12 @@
                     events (when sheet-id
                              (->> (es/read (:event-store ctx)
                                           {:tenant-id (:tenant-id ctx)
-                                           :types #{:ontology/task-classified
-                                                    :ontology/task-classification-deferred
-                                                    :ontology/domain-child-minted
-                                                    :ontology/tree-class-occurrence-recorded
-                                                    :ontology/claim-deltas-recorded}})
+                                           :types (orc/name-types :classification/task-classified :classification/task-classification-deferred :classification/domain-child-minted :harvest/tree-class-occurrence-recorded :living-description/claim-deltas-recorded)})
                                   (into [])
                                   (filterv #(or (= sheet-id (:source-sheet-id %))
                                                (contains? (:event/tags %) [:sheet sheet-id])))))
-                    by-type (group-by :event/type events)
-                    classified (first (:ontology/task-classified by-type))
+                    by-type (group-by (comp orc/canonical-name :event/type) events)
+                    classified (first (:classification/task-classified by-type))
                     child-id (:assigned-tree-id classified)
                     obs {:group (get-in entry [:ground-truth :group]) :slug slug :variant (get-in entry [:ground-truth :variant])
                          :status (:status record) :usage (:usage record)
@@ -692,13 +688,13 @@
                                                    [:outcome :assigned-via :assigned-tree-id :parent-tree-id
                                                     :domain-label :domain-verdict :was-fresh-mint?])
                          :deferred (mapv #(select-keys % [:fallback-source :reasoning])
-                                         (:ontology/task-classification-deferred by-type))
+                                         (:classification/task-classification-deferred by-type))
                          :minted (mapv #(select-keys % [:parent-tree-id :child-tree-id :domain-label])
-                                       (:ontology/domain-child-minted by-type))
+                                       (:classification/domain-child-minted by-type))
                          :occurrences (mapv #(select-keys % [:assigned-tree-id :verdict])
-                                            (:ontology/tree-class-occurrence-recorded by-type))
+                                            (:harvest/tree-class-occurrence-recorded by-type))
                          :claims (mapv #(select-keys % [:granularity :target-identifier :evidence-event-count])
-                                       (:ontology/claim-deltas-recorded by-type))
+                                       (:living-description/claim-deltas-recorded by-type))
                          :render {:arm (-> record :r-inject-trace :arm)
                                   :candidates (-> record :r-inject-trace :candidates)
                                   :prepend-chars (-> record :r-inject-trace :prepend-chars)

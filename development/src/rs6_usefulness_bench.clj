@@ -15,7 +15,8 @@
    and render exactly as the June suite did). Everything recorded is the
    runner's own result record plus the store's facts; the report is written
    by hand from the saved EDNs."
-  (:require [legal-issue-detection]
+  (:require [ai.obney.orc.orc-service.interface :as orc]
+            [legal-issue-detection]
             [runner]
             [ai.obney.grain.event-store-v3.interface :as es]
             [ai.obney.orc.ontology.interface :as ontology]
@@ -40,7 +41,7 @@
 (defn- classified-for-sheet [ctx sheet-id]
   (->> (es/read (:event-store ctx)
                 {:tenant-id (:tenant-id ctx)
-                 :types #{:ontology/task-classified :ontology/task-classification-deferred}})
+                 :types (orc/name-types :classification/task-classified :classification/task-classification-deferred)})
        (into [])
        (filterv #(= sheet-id (:source-sheet-id %)))))
 
@@ -72,8 +73,8 @@
         record (run! t)
         sheet-id (some-> record :r-inject-trace :injection-records first :sheet-id)
         events (when sheet-id (classified-for-sheet ctx sheet-id))
-        classified (first (filter #(= :ontology/task-classified (:event/type %)) events))
-        deferred (filterv #(= :ontology/task-classification-deferred (:event/type %)) events)
+        classified (first (filter #(orc/same-name? :classification/task-classified (:event/type %)) events))
+        deferred (filterv #(orc/same-name? :classification/task-classification-deferred (:event/type %)) events)
         child-id (when (contains? #{:mint-domain-child :land-on-domain-child :mint-sibling-domain-child}
                                   (:assigned-via classified))
                    (:assigned-tree-id classified))

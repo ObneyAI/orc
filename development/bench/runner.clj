@@ -326,7 +326,7 @@
     (let [target-id [(random-uuid) (random-uuid)]]
       (cp/process-command
         (assoc ctx :command
-               {:command/name :ontology/record-node-instance-description
+               {:command/name :living-description/record-node-instance-description
                 :command/id (random-uuid)
                 :command/timestamp (time/now)
                 :target-id target-id

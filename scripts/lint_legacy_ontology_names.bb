@@ -1,7 +1,8 @@
 #!/usr/bin/env bb
 
 (ns lint-legacy-ontology-names
-  "Reject literal legacy `:ontology/*` learning names in component and base sources.
+  "Reject literal legacy `:ontology/*` learning names in component, base and development sources (recorded results under
+   development/bench/ood-stress-results/ are data and are not checked).
 
    ORC's learning names moved from the shared `:ontology/*` namespace to the
    names of the mechanisms that own them (D10). History recorded under the
@@ -17,15 +18,22 @@
   (:require [babashka.fs :as fs]
             [clojure.string :as str]))
 
-(def default-roots ["components" "bases"])
+(def default-roots ["components" "bases" "development"])
 
 (def alias-table-file
   "components/orc-service/src/ai/obney/orc/orc_service/core/names.clj")
 
 (def exempt-files #{alias-table-file})
 
+(def recorded-results-dir
+  "Recorded experiment results are data, kept under the names of their time."
+  "development/bench/ood-stress-results/")
+
 (defn- source-dir? [path]
-  (boolean (re-find #"(^|/)(components|bases)/[^/]+/src/" (str path))))
+  (let [path (str path)]
+    (and (or (boolean (re-find #"(^|/)(components|bases)/[^/]+/src/" path))
+             (boolean (re-find #"(^|/)development/(src|bench)/" path)))
+         (not (str/includes? path recorded-results-dir)))))
 
 (defn legacy-names
   "Every mapped legacy name (the keys of the four alias kinds), read from the

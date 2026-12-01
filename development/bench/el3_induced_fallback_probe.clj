@@ -6,7 +6,7 @@
    (maybe-auto-classify-and-set-context) with REAL grain and asserts, by
    READING THE EVENT STORE BACK:
      (1) classify-task / classify-behaviors return :outcome :uncertain.
-     (2) NO :ontology/task-classified event lands (no assign-task-class
+     (2) NO :classification/task-classified event lands (no assign-task-class
          dispatched → no fresh-mint, no class creation/accrual).
      (3) the node classification is STILL set with the rerank-fallback? caution.
 
@@ -15,7 +15,8 @@
    Run (pure-JVM ColBERT signal — no venv, no bridge):
      OPENROUTER_API_KEY=... \\
      clojure -M:dev -m el3-induced-fallback-probe"
-  (:require [runner]
+  (:require [ai.obney.orc.orc-service.interface :as orc]
+            [runner]
             [ai.obney.orc.ontology.interface :as ont]
             [ai.obney.orc.orc-service.core.todo-processors :as otp]
             [ai.obney.grain.event-store-v3.interface :as es]
@@ -75,12 +76,12 @@
             wedge-ctx (assoc ctx :sheet-id sheet-id :tick-id tick-id)
             before (count (into [] (es/read (:event-store ctx)
                                             {:tenant-id (:tenant-id ctx)
-                                             :types #{:ontology/task-classified}})))]
+                                             :types (orc/name-types :classification/task-classified)})))]
         (with-redefs [ontology-logic/reranker-rerank! (fn [& _] (throw (ex-info "induced reranker failure (EL-3 probe)" {})))]
           (let [result-node (otp/maybe-auto-classify-and-set-context node wedge-ctx)
                 after-events (into [] (es/read (:event-store ctx)
                                                {:tenant-id (:tenant-id ctx)
-                                                :types #{:ontology/task-classified}}))
+                                                :types (orc/name-types :classification/task-classified)}))
                 this-node-events (filter #(= (:id node) (:source-node-id %)) after-events)]
             (println "  task-classified events BEFORE wedge:" before)
             (println "  task-classified events AFTER wedge :" (count after-events)

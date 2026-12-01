@@ -40,7 +40,8 @@
 
    No mocks. Real OpenRouter (gemini-3-flash-preview), real R-Inject,
    real recursive RLM execution."
-  (:require [ai.obney.orc.ontology.interface :as ontology]
+  (:require [ai.obney.orc.orc-service.interface :as orc]
+            [ai.obney.orc.ontology.interface :as ontology]
             [ai.obney.orc.ontology.core.commands]
             [ai.obney.grain.event-store-v3.interface :as es]
             [com.brunobonacci.mulog :as u]
@@ -149,7 +150,7 @@
 (defn- read-minted-events [ctx]
   (into [] (es/read (:event-store ctx)
                     {:tenant-id (:tenant-id ctx)
-                     :types #{:ontology/behavioral-subtree-minted}})))
+                     :types (orc/name-types :classification/behavioral-subtree-minted)})))
 
 (defn verify!
   []
@@ -164,7 +165,7 @@
     (try
       (println "\n--- Snapshot mints BEFORE running task")
       (let [prior-mints (read-minted-events ctx)]
-        (println "  pre-existing :ontology/behavioral-subtree-minted events:"
+        (println "  pre-existing :classification/behavioral-subtree-minted events:"
                  (count prior-mints))
         (let [all-events (into [] (es/read (:event-store ctx)
                                             {:tenant-id (:tenant-id ctx)}))]
@@ -177,7 +178,7 @@
               _ (Thread/sleep 1000)
 
               all-mints-post (read-minted-events ctx)
-              _ (println "  [DIAG] post-run :ontology/behavioral-subtree-minted events:"
+              _ (println "  [DIAG] post-run :classification/behavioral-subtree-minted events:"
                          (count all-mints-post))
               _ (println "  [DIAG] post-run event-store size (all types):"
                          (count (into [] (es/read (:event-store ctx) {}))))
@@ -233,7 +234,7 @@
             (println "\n============================================================")
             (println " RESULT")
             (println "============================================================")
-            (println "  Agent minted (≥1 :ontology/behavioral-subtree-minted)?" agent-minted?)
+            (println "  Agent minted (≥1 :classification/behavioral-subtree-minted)?" agent-minted?)
             (println "  At least one minted body is substantive + persists?" (boolean any-substantive?))
             (println)
             (println "  PASS:" pass?
