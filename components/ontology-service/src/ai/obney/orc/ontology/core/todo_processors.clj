@@ -78,32 +78,74 @@
              :threshold threshold)
       (request-consolidation! context target-type target-id))))
 
+(defn- under-an-origin?
+  "True when any run the source event belongs to is work done for an assessment
+   or for an optimization, read from the runs' recorded starts."
+  [context event]
+  (boolean
+    (some #(or (orc/assessment-origin context %)
+               (orc/optimization-origin context %))
+          (logic/learning-source-tick-ids event))))
+
+(defn- record-relevant-learning-event!
+  "Record one source event as counting toward one target. A conflict means this
+   source event already counted toward the target, which is the expected answer
+   to a repeated delivery."
+  [context target-type target-id source-event-id]
+  (try
+    (commands/run-command! context
+      {:command/id (random-uuid)
+       :command/timestamp (time/now)
+       :command/name :living-description/record-relevant-learning-event
+       :target-type target-type
+       :target-id target-id
+       :source-event-id source-event-id})
+    (catch Exception e
+      (u/log :ai.obney.orc.ontology.core.todo-processors/record-relevant-learning-event-error
+             :error (.getMessage e)
+             :target-type target-type
+             :target-id target-id))))
+
+(defn- count-toward-targets!
+  "Decide whether the source event counts. Nothing counts while the learning
+   setting is off or when the event belongs to work done for an assessment or an
+   optimization; otherwise each target the event is relevant to records one
+   relevant learning event and is checked against its threshold."
+  [context]
+  (let [{:keys [event]} context
+        targets (logic/relevant-learning-targets event)]
+    (when (and (seq targets)
+               (logic/learning-setting-on? context)
+               (not (under-an-origin? context event)))
+      (doseq [[target-type target-id] targets]
+        (record-relevant-learning-event! context target-type target-id (:event/id event))
+        (maybe-fire-consolidation! context target-type target-id)))))
+
 (defn on-node-execution-completed
-  "Threshold-trigger logic for :sheet/node-execution-completed.
-   Ticks the per-node-type AND per-node-instance counters via the
-   read-model projection, then checks both for threshold crossing."
-  [{:keys [event] :as context}]
-  (let [{:keys [node-type sheet-id node-id]} event]
-    (when (some? node-type)
-      (maybe-fire-consolidation! context :node-type node-type))
-    (when (and (some? sheet-id) (some? node-id))
-      (maybe-fire-consolidation! context :node-instance [sheet-id node-id]))))
+  "Threshold-trigger logic for :sheet/node-execution-completed. Only a REPL
+   researcher's completion counts, toward its node type and its node."
+  [context]
+  (count-toward-targets! context))
 
 (defn on-rlm-tree-execution-completed
   "Threshold-trigger logic for :sheet/rlm-tree-execution-completed."
-  [{:keys [event] :as context}]
-  (when-let [fp (:tree-fingerprint event)]
-    (maybe-fire-consolidation! context :tree-fingerprint fp)))
+  [context]
+  (count-toward-targets! context))
 
 (defn on-tree-class-occurrence-recorded
   "RR-19 threshold-trigger logic for a verdict-qualified tree-class occurrence.
-   One completed campaign verdict ticks
-   the counter under [:tree-class assigned-tree-id]. When the per-
-   tree-class threshold crosses, the consolidator updates the
+   One completed campaign verdict counts toward [:tree-class assigned-tree-id].
+   When the per-tree-class threshold crosses, the consolidator updates the
    description body the classifier reads from."
-  [{:keys [event] :as context}]
-  (when-let [tree-class-id (:assigned-tree-id event)]
-    (maybe-fire-consolidation! context :tree-class tree-class-id)))
+  [context]
+  (count-toward-targets! context))
+
+(defn on-judge-score-emitted
+  "Threshold-trigger logic for :judge/score-emitted, written only for a scored
+   result of a learning judge that carries feedback. It counts toward the judged
+   node in its workflow."
+  [context]
+  (count-toward-targets! context))
 
 (defn- record-claim-deltas-with-retry!
   "RR-20: dispatch `(build-deltas fresh-claims)` against `class-id`'s CURRENT
@@ -419,7 +461,7 @@
    gate — the conservative bar IS the safety."
   ([ctx class-id] (maybe-harvest! ctx class-id logic/default-harvest-config))
   ([ctx class-id config]
-   (let [occurrences (read-models/get-consolidation-total ctx :tree-class class-id)]
+   (let [occurrences (read-models/get-tree-class-occurrence-total ctx class-id)]
      (when (and (>= occurrences (:min-occurrences config))
                 (not (queries/already-harvested? ctx class-id)))
        (let [judge-avgs (read-models/get-tree-class-judge-averages ctx class-id)
@@ -1427,16 +1469,21 @@
 
 (tp/defprocessor :ontology on-execution-completed-check-threshold
   {:topics (into (names/name-types :harvest/tree-class-occurrence-recorded)
-                 #{:sheet/node-execution-completed :sheet/rlm-tree-execution-completed})}
-  "C-2a-3a + RR-19: after each execution-completion or verdict occurrence
-   event, check whether the affected target's delta-counter has crossed
-   its configured threshold; emit :living-description/request-consolidation if so."
+                 #{:sheet/node-execution-completed :sheet/rlm-tree-execution-completed
+                   :judge/score-emitted})}
+  "C-2a-3a + RR-19: decide whether each source event counts toward a
+   description target (see `count-toward-targets!`), record it as a relevant
+   learning event, and check whether the target's delta-counter has crossed its
+   configured threshold; emit :living-description/request-consolidation if so.
+   The poller reads a processor's topics after its checkpoint, so a judge score
+   recorded before this topic was added never counts."
   [{:keys [event] :as context}]
   (case (names/canonical-name (:event/type event))
     :sheet/node-execution-completed     (on-node-execution-completed context)
     :sheet/rlm-tree-execution-completed (on-rlm-tree-execution-completed context)
     :harvest/tree-class-occurrence-recorded
     (on-tree-class-occurrence-recorded context)
+    :judge/score-emitted (on-judge-score-emitted context)
     nil))
 
 (tp/defprocessor :ontology on-emit-enrich-tree-class
@@ -1519,7 +1566,12 @@
    NEXT-PASS sweep converts this target's over-grace orphans (excluding the
    request being answered right now) into durable failure records; the
    sweep is guarded so a sweep failure can never cost the live
-   consolidation."
+   consolidation.
+
+   A threshold request handled while the tenant's learning setting is off ends
+   in a durable :learning-off skip, decided here before `consolidate!` so that
+   it never cuts the tenant over (replays history) and makes no model call; an
+   on-demand request is an explicit ask and consolidates either way."
   [{:keys [event] :as context}]
   (let [{:keys [target-type target-id]} event
         request-id (:event/id event)
@@ -1535,7 +1587,17 @@
                :target-type target-type
                :target-id target-id)))
     (try
-      (consolidate! context target-type target-id)
+      (if (or (:on-demand? event) (logic/learning-setting-on? context))
+        (consolidate! context target-type target-id)
+        (cp/process-command
+          (assoc context :command
+                 {:command/name :living-description/record-consolidation-skip
+                  :command/id (random-uuid)
+                  :command/timestamp (time/now)
+                  :target-type target-type
+                  :target-id target-id
+                  :reason :learning-off
+                  :request-id request-id})))
       (catch Exception e
         (u/log :ai.obney.orc.ontology.core.consolidator/consolidate-error
                :error (.getMessage e)

@@ -224,6 +224,10 @@
   "Single completeness judge sheet."
   logic/completeness-judge-sheet)
 
+(integrations/register-capabilities!
+  :evaluation
+  {:learning-judges-enabled? #'queries/learning-judges-enabled?})
+
 (integrations/register-code-functions!
   :evaluation
   {'ai.obney.orc.evaluation.core.judges/grounding-judge #'logic/grounding-judge

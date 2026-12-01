@@ -783,10 +783,36 @@
               (some? error) (assoc :error error)
               (some? request-id) (assoc :request-id request-id))})]})
 
+(cp/defcommand :living-description record-relevant-learning-event
+  "Record that a source event counts toward a description target, once per
+   source event and target: the append is fenced by a CAS on the source event's
+   own recorded events, so a source event delivered again (or to concurrent
+   handlers) records nothing further. The counters fold these events, so the
+   count of any target is auditable from the store."
+  [{{:keys [target-type target-id source-event-id]} :command}]
+  (let [event (es/->event
+                {:type :living-description/relevant-learning-event-recorded
+                 :tags #{[:description-target (logic/relevant-learning-target-uuid target-type target-id)]
+                         [:learning-source source-event-id]}
+                 :body {:target-type target-type
+                        :target-id target-id
+                        :source-event-id source-event-id
+                        :recorded-at (logic/now-str)}})]
+    {:command-result/events [event]
+     :command-result/cas
+     {:types #{:living-description/relevant-learning-event-recorded}
+      :tags #{[:learning-source source-event-id]}
+      :predicate-fn (fn [existing]
+                      (not-any? #(and (= target-type (:target-type %))
+                                      (= target-id (:target-id %)))
+                                (into [] existing)))}}))
+
 (cp/defcommand :living-description record-consolidation-skip
   "PR-2 (EveryConsolidationRequestYieldsAnOutcome): record a deliberate
    non-write as a durable ANSWER — the budget gate's skip
-   (:budget-exhausted, carrying the gate's two numbers) and the
+   (:budget-exhausted, carrying the gate's two numbers), the
+   :learning-off skip of a threshold request handled while the learning
+   setting is off, and the
    zero-proposal success (:no-operations-proposed, inspection ruling / spec
    tend e8c15571). Emits :living-description/consolidation-skipped — its own event
    type, deliberately NOT a failure record: FailuresConsumeBudget folds
@@ -817,11 +843,15 @@
    2. Threshold-driven (:on-demand? false / unset) — uses Grain CAS to
       enforce exactly-once-per-threshold-crossing semantics:
 
-         * Reads the target's lifetime :total source-event count and
+         * Reads the target's lifetime :total relevant-event count and
            configured threshold from read-models.
          * Derives crossing-number = (quot total threshold) — stable
            across all concurrent handlers within the same threshold
-           window of source events.
+           window of source events. The identity names the counter it
+           counts (`relevant-learning-counters`): the crossings of the
+           counter this one replaced (every completion and occurrence)
+           are recorded under their own identity, so a store that holds
+           them still requests at the first threshold of relevant events.
          * Tags the event with [:crossing <stable-uuid-from-crossing>]
            and CAS-guards on that tag being absent. The first concurrent
            handler's append succeeds; subsequent handlers' appends get
@@ -843,7 +873,7 @@
                               crossing-num (quot total threshold)]
                           (logic/stable-uuid-from
                             (str (name target-type) ":" target-id
-                                 ":crossing-" crossing-num))))
+                                 ":relevant-learning-counters:crossing-" crossing-num))))
         event (es/->event
                 (cond-> {:type :living-description/consolidation-requested
                          :tags (cond-> #{[:description-target target-uuid]}

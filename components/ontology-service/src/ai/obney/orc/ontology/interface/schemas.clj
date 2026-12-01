@@ -849,11 +849,18 @@
     [:on-demand? :boolean]
     [:requested-at :string]]
 
+   :living-description/relevant-learning-event-recorded
+   [:map
+    [:target-type [:enum :node-type :node-instance :tree-fingerprint :tree-class]]
+    [:target-id [:or :keyword [:tuple :uuid :uuid] :string :uuid]]
+    [:source-event-id :uuid]
+    [:recorded-at :string]]
+
    :living-description/consolidation-skipped
    [:map
     [:target-type [:enum :node-type :node-instance :tree-fingerprint :tree-class]]
     [:target-id [:or :keyword [:tuple :uuid :uuid] :string :uuid]]
-    [:reason [:enum :budget-exhausted :no-operations-proposed :history-not-cut-over]]
+    [:reason [:enum :budget-exhausted :no-operations-proposed :history-not-cut-over :learning-off]]
     [:budget {:optional true} :int]
     [:recent-count {:optional true} :int]
     [:request-id {:optional true} :uuid]
@@ -1036,11 +1043,17 @@
     [:attempts          :int]
     [:request-id        {:optional true} :uuid]]
 
+   :living-description/record-relevant-learning-event
+   [:map
+    [:target-type [:enum :node-type :node-instance :tree-fingerprint :tree-class]]
+    [:target-id [:or :keyword [:tuple :uuid :uuid] :string :uuid]]
+    [:source-event-id :uuid]]
+
    :living-description/record-consolidation-skip
    [:map
     [:target-type [:enum :node-type :node-instance :tree-fingerprint :tree-class]]
     [:target-id [:or :keyword [:tuple :uuid :uuid] :string :uuid]]
-    [:reason [:enum :budget-exhausted :no-operations-proposed :history-not-cut-over]]
+    [:reason [:enum :budget-exhausted :no-operations-proposed :history-not-cut-over :learning-off]]
     [:budget {:optional true} :int]
     [:recent-count {:optional true} :int]
     [:request-id {:optional true} :uuid]]

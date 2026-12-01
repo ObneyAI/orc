@@ -277,55 +277,65 @@
          (sort-by :requested-at)
          vec)))
 
-(rmp/defreadmodel :living-description consolidation-delta-counters
-  {:events (into (names/name-types :harvest/tree-class-occurrence-recorded
-                              :living-description/consolidation-requested)
-                 #{:sheet/node-execution-completed :sheet/rlm-tree-execution-completed})
+(rmp/defreadmodel :living-description relevant-learning-counters
+  {:events (names/name-types :living-description/relevant-learning-event-recorded
+                             :living-description/consolidation-requested)
    :version 1}
   [state event] (logic/consolidation-delta-counters* state event))
 
 (defn get-consolidation-delta
-  "Return the current delta-counter (events-since-last-consolidation)
-   for the (target-type, target-id) target. Returns 0 when no events
-   have ticked the counter."
+  "Return the current delta-counter (relevant learning events since the last
+   consolidation request) for the (target-type, target-id) target. Returns 0
+   when no event has ticked the counter."
   [ctx target-type target-id]
-  (or (get-in (rmp/project ctx :living-description/consolidation-delta-counters)
+  (or (get-in (rmp/project ctx :living-description/relevant-learning-counters)
               [target-type target-id :delta])
       0))
 
 (defn get-consolidation-total
-  "Return the lifetime total count of source events for the
+  "Return the lifetime count of relevant learning events for the
    (target-type, target-id) target. Used by the CAS guard on
    consolidation-requested emissions to derive the crossing-number
    that enforces exactly-once-per-threshold-crossing across
    concurrent processor handlers.
 
-   RR-23: for a `:tree-class` target, `[:tree-class target-id :total]` is
-   bumped by exactly one event type — `:ontology/tree-class-occurrence-
-   recorded` events whose `:assigned-tree-id` matches (`bump-counter`,
-   the `consolidation-delta-counters*` multimethod). `:sheet/node-
-   execution-completed` and `:sheet/rlm-tree-execution-completed` bump
-   `:node-type`/`:node-instance`/`:tree-fingerprint` paths, never
-   `:tree-class`; `:living-description/consolidation-requested` touches only
-   `:delta` at its own target, never `:total`. So querying ONLY that one
-   type, scoped by the `[:description-target target-id]` tag it already
-   carries, through the read-model's OWN registered reducer (`rmp/project`
-   `{:queries [...]}`, the engine's documented scope override — not a
-   redefinition of the read-model), yields a state PROVABLY IDENTICAL at
-   `[:tree-class target-id :total]` to the full unscoped fold, without
-   growing with other targets' node-completion/bookend/consolidation-
-   request volume. This was the dominant cost in `maybe-harvest!`'s
-   pre-gate (measured: it alone accounted for the RR-23 baseline's 48->120
-   promotion-path growth) — the read-model's DEFINITION is unchanged;
-   only this :tree-class call site's query is narrowed. Other target-types
-   have no such tag and stay on the general (unscoped) path."
+   `[target-type target-id :total]` is bumped only by
+   `:living-description/relevant-learning-event-recorded` events whose target
+   is that target (`bump-counter`, the `consolidation-delta-counters*`
+   multimethod); `:living-description/consolidation-requested` touches only
+   `:delta`, never `:total`. Each relevant event carries a
+   `[:description-target <stable uuid of the target>]` tag, so a `:tree-class`
+   target queries ONLY that type under that tag, through the read-model's OWN
+   registered reducer (`rmp/project` `{:queries [...]}`, the engine's documented
+   scope override), and yields a state identical at
+   `[:tree-class target-id :total]` to the full unscoped fold, without growing
+   with other targets' relevant-event and consolidation-request volume. Other
+   target-types stay on the general (unscoped) path."
   [ctx target-type target-id]
   (or (get-in (if (= target-type :tree-class)
-                (rmp/project ctx :living-description/consolidation-delta-counters
-                             {:queries [{:types (names/name-types :harvest/tree-class-occurrence-recorded)
-                                         :tags #{[:description-target target-id]}}]})
-                (rmp/project ctx :living-description/consolidation-delta-counters))
+                (rmp/project ctx :living-description/relevant-learning-counters
+                             {:queries [{:types (names/name-types :living-description/relevant-learning-event-recorded)
+                                         :tags #{[:description-target
+                                                  (logic/relevant-learning-target-uuid
+                                                    :tree-class target-id)]}}]})
+                (rmp/project ctx :living-description/relevant-learning-counters))
               [target-type target-id :total])
+      0))
+
+(rmp/defreadmodel :harvest tree-class-occurrence-totals
+  {:events (names/name-types :harvest/tree-class-occurrence-recorded) :version 1}
+  [state event] (logic/tree-class-occurrence-totals* state event))
+
+(defn get-tree-class-occurrence-total
+  "Lifetime count of verdict occurrences of a tree class, whatever the learning
+   setting. Harvest and the retrieval gate read it; it is not the count that
+   triggers a consolidation (see `get-consolidation-total`). The query is scoped
+   by the `[:description-target tree-class-id]` tag each occurrence carries."
+  [ctx tree-class-id]
+  (or (get (rmp/project ctx :harvest/tree-class-occurrence-totals
+                        {:queries [{:types (names/name-types :harvest/tree-class-occurrence-recorded)
+                                    :tags #{[:description-target tree-class-id]}}]})
+           tree-class-id)
       0))
 
 (rmp/defreadmodel :harvest tree-class-judge-averages

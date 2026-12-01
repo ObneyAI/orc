@@ -672,6 +672,12 @@
                     :command/timestamp (time/now)
                     :target-type :tree-class
                     :threshold 3}))
+          (cp/process-command
+            (assoc ctx :command
+                   {:command/name :evaluation/set-learning-judges-enabled
+                    :command/id (random-uuid)
+                    :command/timestamp (time/now)
+                    :enabled? true}))
           (Thread/sleep 100)
           (with-faked-claim-reflection
             [{:operation :add :kind :weakness
