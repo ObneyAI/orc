@@ -2577,8 +2577,10 @@
 
 (defn get-consolidation-total*
   [ctx target-type target-id]
-  (#'read-models/get-consolidation-total
-   ctx target-type target-id))
+  (if (= :tree-class target-type)
+    (read-models/get-tree-class-occurrence-total ctx target-id)
+    (#'read-models/get-consolidation-total
+     ctx target-type target-id)))
 
 (defn- gate-candidates
   "EL-1b Part 2 — EVIDENCE GATE. Filter the candidate set so a RUNTIME-EMERGENT

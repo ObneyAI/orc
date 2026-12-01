@@ -1397,6 +1397,12 @@
                           event and inherited by every child run, so no
                           completion under it is ever auto-assessed (read it
                           back with `assessment-origin`).
+     :optimization-origin - {:optimization-id uuid}: marks this run as work done
+                            for an optimization. Recorded durably on the run's
+                            start event and inherited by every child run, so no
+                            completion under it is ever auto-assessed or counted
+                            toward a description (read it back with
+                            `optimization-origin`).
      :durability-mode - Internal comparison mode; :legacy restores per-node
                         routing lifecycle events (default uses summarized routing)
      :instructions - Optional map from model node name (text, as authored) to
@@ -1428,7 +1434,7 @@
                                       correlation-id input-sources return-references?
                                       durability-mode checkpointed-campaign?
                                       llm-budget-root-sheet-id llm-budget-root-tick-id
-                                      assessment-origin instructions]
+                                      assessment-origin optimization-origin instructions]
                                :or {timeout-ms 300000
                                     result-grace-ms logic/default-result-grace-ms
                                     store-trace? true}}]
@@ -1480,6 +1486,8 @@
                                                         llm-budget-root-tick-id)
                                                  assessment-origin
                                                  (assoc :assessment-origin assessment-origin)
+                                                 optimization-origin
+                                                 (assoc :optimization-origin optimization-origin)
                                                  durability-mode (assoc :durability-mode durability-mode))}
                               parent-tick-id (assoc :parent-tick-id parent-tick-id)
                               correlation-id (assoc :correlation-id correlation-id)

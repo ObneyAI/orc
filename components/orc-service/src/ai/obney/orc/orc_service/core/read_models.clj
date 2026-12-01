@@ -53,8 +53,17 @@
                     owner)]
         (recur (:parent-tick-id start) (conj seen tick-id) owner)))))
 
+(defn- inherit-optimization-origin
+  [context parent-tick-id options]
+  (if (and parent-tick-id (nil? (:optimization-origin options)))
+    (if-let [origin (get-in (first-start context parent-tick-id) [:options :optimization-origin])]
+      (assoc options :optimization-origin origin)
+      options)
+    options))
+
 (defn start-options [context sheet-id tick-id parent-tick-id options]
-  (let [parent-root (when parent-tick-id (root context parent-tick-id))
+  (let [options (inherit-optimization-origin context parent-tick-id options)
+        parent-root (when parent-tick-id (root context parent-tick-id))
         budget (:llm-call-budget options)]
     (cond
       parent-root
@@ -367,6 +376,15 @@
   [ctx tick-id]
   (when tick-id
     (get-in (get-tick-execution-context ctx tick-id) [:options :assessment-origin])))
+
+(defn optimization-origin
+  "The durable optimization origin (`{:optimization-id uuid}`) of a tick, or nil
+   when the tick is not work done for an optimization. Read from the tick's start
+   event (the origin is copied onto every child run), never from in-memory
+   context."
+  [ctx tick-id]
+  (when tick-id
+    (get-in (get-tick-execution-context ctx tick-id) [:options :optimization-origin])))
 
 (defn get-tick-blackboard
   "Get the blackboard for a tick-scoped execution.

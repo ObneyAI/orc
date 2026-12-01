@@ -22,9 +22,6 @@
             [ai.obney.grain.event-store-v3.interface :as es]
             [ai.obney.grain.time.interface :as time]))
 
-(defn- optimization-origin [ctx tick-id]
-  ((requiring-resolve 'ai.obney.orc.orc-service.interface/optimization-origin) ctx tick-id))
-
 (defn leaf [{:keys [inputs]}] {:answer (str "leaf:" (:request inputs))})
 (defn judge-with-feedback [_] {:score 0.5 :feedback "fine"})
 (defn judge-without-feedback [_] {:score 0.5})
@@ -230,7 +227,7 @@
           _ (orc/execute ctx sheet {:request "b"} :timeout-ms 30000
                          :assessment-origin {:assessment-id (random-uuid)})
           assessment-tick (:tick-id (second (events-of ctx #{:sheet/tree-tick-started})))]
-      (is (some? (optimization-origin ctx optimization-tick)))
+      (is (some? (orc/optimization-origin ctx optimization-tick)))
       (is (some? (orc/assessment-origin ctx assessment-tick)))
       (dotimes [_ 10]
         (complete-node! ctx (random-uuid) optimization-tick (random-uuid) :repl-researcher)
@@ -293,7 +290,11 @@
                      :target-type :node-type :target-id :llm :on-demand? true})
       (is (h/settle-until! #(seq (events-of ctx #{:ontology/node-type-description-updated})) :timeout-ms 60000))
       (is (empty? (filter #(= :learning-off (:reason %)) (skips ctx))))
-      (is (seq (orc/scripted-provider-requests provider))))))
+      (is (seq (orc/scripted-provider-requests provider)))
+      (let [[request] (requests ctx)]
+        (is (true? (:on-demand? request)) "a plain node with no judges, setting off")
+        (is (= :description-updated
+               (:status (ontology/get-consolidation-outcome ctx (:event/id request)))))))))
 
 (deftest a-consolidations-own-reflection-never-counts
   (with-ctx [ctx]
