@@ -476,6 +476,19 @@
   [ctx]
   (read-models/get-living-description-enabled? ctx))
 
+(defn get-tree-tracking?
+  "LD-3: true while tree tracking is switched on for the workflow `sheet-id`
+   (`:ontology/set-tree-tracking`); false by default. A tracked workflow has a
+   tree summary, `(get-description ctx :workflow sheet-id)`, while the learning
+   setting is on."
+  [ctx sheet-id]
+  (read-models/get-tree-tracking? ctx sheet-id))
+
+(defn get-tracked-workflows
+  "LD-3: the set of workflow sheet ids tree tracking is switched on for."
+  [ctx]
+  (read-models/get-tracked-workflows ctx))
+
 (defn get-reindex-config
   "C-2b-1: return the current ColBERT re-index configuration —
    {:reindex-threshold-events N :reindex-timer-minutes T}. Falls back
