@@ -304,12 +304,6 @@ ORC ships three static layers that map to the evaluation judges:
 (ontology/get-static-concepts {:scope :failure})
 (ontology/get-static-concept-by-uri "failure:Grounding")
 (ontology/get-failure-concept-for-dimension "Grounding")
-
-(ontology/classify-evaluation
-  {:score 0.5 :dimensions [{:name "Grounding" :score 0.3 :feedback "..."}]}
-  {:threshold 0.7})
-;; => {:failures [{:uri :confidence :evidence :dimension}]
-;;     :primary-failure-uri "failure:Grounding" :overall-score 0.5}
 ```
 
 To export a graph as RDF, call the library's `export-snapshot`; its `:ttl-output` holds the graph's triples, one full-IRI statement per line.

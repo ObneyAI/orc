@@ -37,21 +37,3 @@
   (testing ":ontology/run-pattern-discovery is not in the command registry"
     (is (nil? (get @command-processor/command-registry* :ontology/run-pattern-discovery)))))
 
-(deftest classify-evaluation-skips-unknown-dimension-names-test
-  (testing "an unknown dimension name produces no failure for it, and every returned failure carries a URI"
-    (let [evaluation {:score 0.2
-                       :dimensions [{:name "Novelty" :score 0.1 :feedback "…"}
-                                    {:name "Source Grounding" :score 0.1 :feedback "…"}]}
-          result (logic/classifier-classify-evaluation evaluation)]
-      (is (= 1 (count (:failures result))))
-      (is (= "Source Grounding" (:dimension (first (:failures result)))))
-      (is (every? string? (map :uri (:failures result))))
-      (is (= (:uri (first (:failures result))) (:primary-failure-uri result))))))
-
-(deftest dictionary-parity-test
-  (testing "the classifier's dictionary and the static ontology's dimension lookup agree, key for key"
-    (doseq [[dim-name uri] logic/classifier-dimension->failure-uri]
-      (is (= uri (logic/get-failure-concept-for-dimension dim-name))
-          (str dim-name " must resolve to the same URI in both lookups")))
-    (is (nil? (logic/get-failure-concept-for-dimension "Unknown")))
-    (is (nil? (get logic/classifier-dimension->failure-uri "Unknown")))))

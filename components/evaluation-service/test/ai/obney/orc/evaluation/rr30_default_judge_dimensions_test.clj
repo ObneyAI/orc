@@ -423,7 +423,7 @@
 
 
 (deftest rr30-default-judge-dimension-names-are-known-to-the-ontology-classifier
-  (testing "each default LLM judge's projected dimension classifies to a failure URI when it scores low"
+  (testing "each default LLM judge's projected dimension resolves to a failure concept URI"
     (let [project-dimensions @#'eval-logic/judge-runtime-project-dimensions
           inner {:grounded-claims [] :ungrounded-claims ["x"]
                  :reasoning-strengths [] :reasoning-weaknesses ["x"]
@@ -431,14 +431,11 @@
                  :requirements-met [] :requirements-missed ["x"]}]
       (doseq [judge-type [:grounding :reasoning :completeness :instruction-following]]
         (let [dims (project-dimensions judge-type inner 0.25)
-              classification (ontology/classify-evaluation {:score 0.25 :dimensions dims})]
+              failure-uri (ontology/get-failure-concept-for-dimension (:name (first dims)))]
           (is (= 1 (count dims)) (str judge-type " projects exactly one dimension"))
-          (is (pos? (count (:failures classification)))
-              (str judge-type " at 0.25 must classify as a failure"))
-          (doseq [failure (:failures classification)]
-            (is (and (string? (:uri failure)) (str/starts-with? (:uri failure) "failure:"))
-                (str judge-type " dimension " (pr-str (:name (first dims)))
-                     " must map to a failure concept URI, got " (pr-str (:uri failure))))))))))
+          (is (and (string? failure-uri) (str/starts-with? failure-uri "failure:"))
+              (str judge-type " dimension " (pr-str (:name (first dims)))
+                   " must map to a failure concept URI, got " (pr-str failure-uri))))))))
 
 
 (deftest rr30-blank-model-feedback-is-never-recorded-as-a-score
