@@ -1,0 +1,47 @@
+ANOMALY at 145 #:cognitect.anomalies{:category :cognitect.anomalies/fault, :message Error executing command handler: Environment mapsize reached (-30792)}
+ANOMALY at 146 #:cognitect.anomalies{:category :cognitect.anomalies/fault, :message Error executing command handler: Environment mapsize reached (-30792)}
+ANOMALY at 147 #:cognitect.anomalies{:category :cognitect.anomalies/fault, :message Error executing command handler: Environment mapsize reached (-30792)}
+ANOMALY at 148 #:cognitect.anomalies{:category :cognitect.anomalies/fault, :message Error executing command handler: Environment mapsize reached (-30792)}
+ANOMALY at 149 #:cognitect.anomalies{:category :cognitect.anomalies/fault, :message Error executing command handler: Environment mapsize reached (-30792)}
+ANOMALY at 150 #:cognitect.anomalies{:category :cognitect.anomalies/fault, :message Error executing command handler: Environment mapsize reached (-30792)}
+ANOMALY at 151 #:cognitect.anomalies{:category :cognitect.anomalies/fault, :message Error executing command handler: Environment mapsize reached (-30792)}
+ANOMALY at 152 #:cognitect.anomalies{:category :cognitect.anomalies/fault, :message Error executing command handler: Environment mapsize reached (-30792)}
+ANOMALY at 153 #:cognitect.anomalies{:category :cognitect.anomalies/fault, :message Error executing command handler: Environment mapsize reached (-30792)}
+ANOMALY at 154 #:cognitect.anomalies{:category :cognitect.anomalies/fault, :message Error executing command handler: Environment mapsize reached (-30792)}
+ANOMALY at 155 #:cognitect.anomalies{:category :cognitect.anomalies/fault, :message Error executing command handler: Environment mapsize reached (-30792)}
+ANOMALY at 156 #:cognitect.anomalies{:category :cognitect.anomalies/fault, :message Error executing command handler: Environment mapsize reached (-30792)}
+ANOMALY at 157 #:cognitect.anomalies{:category :cognitect.anomalies/fault, :message Error executing command handler: Environment mapsize reached (-30792)}
+ANOMALY at 158 #:cognitect.anomalies{:category :cognitect.anomalies/fault, :message Error executing command handler: Environment mapsize reached (-30792)}
+ANOMALY at 159 #:cognitect.anomalies{:category :cognitect.anomalies/fault, :message Error executing command handler: Environment mapsize reached (-30792)}
+== claims 1-80 median ms per decision (inclusive; nested calls overlap)
+  TOTAL 19.15
+  recorded-claim-delta-count 0.09
+  evidence-verdict 0.0
+  learning-ontology! 0.88
+  target-events 0.29
+  decision-values 1.07
+  learning-operations 11.71
+  read-representation 9.4
+  read-target-state 1.42
+  get-concept-by-uri 1.21
+  get-relationships 1.19
+  get-concepts 8.46
+  prepare 6.78
+  append 0.78
+  read 7.23
+== claims 81-160 median ms per decision (inclusive; nested calls overlap)
+  TOTAL 34.61
+  recorded-claim-delta-count 0.11
+  evidence-verdict 0.0
+  learning-ontology! 0.73
+  target-events 0.34
+  decision-values 3.89
+  learning-operations 25.73
+  read-representation 23.99
+  read-target-state 1.54
+  get-concept-by-uri 1.19
+  get-relationships 1.35
+  get-concepts 22.01
+  prepare 5.38
+  append 0.74
+  read 17.76

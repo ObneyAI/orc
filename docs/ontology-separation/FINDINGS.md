@@ -1561,3 +1561,23 @@ The r29b set holds 43h's test too: 141 tests, 2457 assertions, 0 failures.
   - `det-e2e-085` tested a UUID's own string form. It again tests an arbitrary string id, which the library maps to its name-based UUID as main did.
   - The companion's exact truncation boundary (main's `truncation-boundary-is-exact`) gains a library test, `truncation-starts-one-row-past-the-limit`.
 
+## Defect found: a claim decision's batch read fills the read cache (introduced by lib 43g and ORC 43h)
+- **Symptom:** on one tree class, 160 claim decisions through the real `record-claim-deltas` command on an in-memory store. From decision 152 on, every decision fails: "Environment mapsize reached (-30792)". The cache is Grain's LMDB store at its 10 MB default, which orc-dev also uses (no `:map-size` is configured).
+- **Measured cause:** each decision writes one new cache entry, `ontology-projections/:ontology.graph/concepts-by-key/<digest>`, and its size grows by about 860 bytes per claim (8,148 bytes at decision 10, 51,093 at decision 60). The total crosses 10 MB at about decision 150.
+- **Why:** `get-concepts :uris` (lib `state/concepts-state`) projects the named concepts under a cache name that digests the exact query list (`projection/project`). Each decision adds one claim, so each decision reads under a new name: it misses the cache, replays every claim's events from the store, and stores a new entry holding all of them. Time per decision grows with the claim set; cache storage grows with its square.
+- **Write-cost breakdown, measured in process (in-memory store, one target; median ms per decision, inclusive):**
+
+| | claims 1–80 | claims 81–160 |
+|---|---|---|
+| whole decision | 19.2 | 34.6 |
+| `read-representation` | 9.4 | 24.0 |
+| of which `get-concepts :uris` | 8.5 | 22.0 |
+| event-store reads (all) | 7.2 | 17.8 |
+| `prepare` | 6.8 | 5.4 |
+| ORC fold (`decision-values`) | 1.1 | 3.9 |
+| append | 0.8 | 0.7 |
+
+- The append itself is constant. No decision met a guard conflict. The cost is the read-back before the write: the batch read above, and by design (D2) the re-derivation of the Living Description from the whole claim set.
+- Before 43h, each claim had its own stable point-read cache name, so storage grew with the claim count, not its square. 43h traded that for one read per decision without noticing the cache name.
+- Scripts and their outputs: `prototypes/write-cost/` (`claim_decision_breakdown`, `claim_decision_cache_writes`; run with `clojure -M:dev:test <script>`). The earlier orc-dev measurement is `prototypes/parity/claim_write_bench.clj`.
+
