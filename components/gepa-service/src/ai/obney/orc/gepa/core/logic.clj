@@ -1123,15 +1123,18 @@ Provide the new instructions within ``` blocks.")
      :output-keys output-keys
      :schemas (select-keys declared (concat input-keys output-keys))}))
 
-(defn- non-positive-setting
-  "The message for the first of the settings that is set and is not a positive
-   number, or nil."
+(defn- invalid-budget-setting
+  "The message for the first of the settings that is set and out of range, or
+   nil. A budget of zero is allowed: it evaluates the seed and starts no round.
+   A minibatch size must be positive."
   [config]
-  (some (fn [setting]
+  (some (fn [[setting minimum]]
           (let [value (get config setting)]
-            (when (and (some? value) (not (and (number? value) (pos? value))))
-              (str "The setting " (name setting) " must be greater than zero, got " (pr-str value)))))
-        [:max-metric-calls :reflection-minibatch-size]))
+            (when (and (some? value) (not (and (number? value) (>= value minimum))))
+              (if (zero? minimum)
+                (str "The setting " (name setting) " must not be negative, got " (pr-str value))
+                (str "The setting " (name setting) " must be greater than zero, got " (pr-str value))))))
+        [[:max-metric-calls 0] [:reflection-minibatch-size 1]]))
 
 (defn tree-refusal
   "The reason a workflow cannot be optimized, or nil."
@@ -1143,7 +1146,7 @@ Provide the new instructions within ``` blocks.")
      "The workflow has no model step, model decision or model-backed condition with an instruction to optimize"
      (empty? valset) "A validation set is required"
      (empty? trainset) "A training set is required"
-     (non-positive-setting config) (non-positive-setting config)
+     (invalid-budget-setting config) (invalid-budget-setting config)
      (empty? (:input-keys contract))
      "No dataset field matches a declared blackboard key that no node writes"
      (empty? (:output-keys contract)) "The workflow declares no output key that a node writes")))
