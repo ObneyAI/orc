@@ -5,6 +5,7 @@
    a scripted provider whose reply is computed from the request, and the metric
    is a deterministic custom function."
   (:require [ai.obney.orc.gepa.interface :as gepa]
+            [ai.obney.orc.gepa.core.read-models :as rm]
             [ai.obney.orc.orc-service.interface :as sheet]
             [ai.obney.orc.orc-service.test-helpers :as h]
             [clojure.string :as str]
@@ -161,3 +162,23 @@
       (is (pos? (:carried-metric-calls evidence)))
       (is (pos? (:carried-rounds evidence)))
       (is (nil? (:history evidence)) "a tree run's history is its own events, not an earlier runtime's"))))
+
+(deftest the-frontier-members-are-the-non-dominated-candidates
+  (with-world [ctx _sheet-id]
+    (let [id (random-uuid)
+          [a b c] (repeatedly 3 random-uuid)
+          ;; b ties for best on example 0 but a scores >= everywhere and > on 1
+          scores {a {0 1.0 1 0.5} b {0 1.0 1 0.0} c {0 0.0 1 1.0}}
+          state {:optimization-id id
+                 :config {:runtime :tree}
+                 :candidates (mapv (fn [cid] {:candidate-id cid :instructions {}}) [a b c])
+                 :candidate-index {a 0 b 1 c 2}
+                 :valset-scores scores
+                 :frontier {0 {:score 1.0 :candidate-ids [a b]}
+                            1 {:score 1.0 :candidate-ids [c]}}}]
+      (with-redefs [rm/get-tree-state (fn [_ _] state)]
+        (let [frontier (:query/result (gepa/get-pareto-frontier ctx id))]
+          (is (= #{a c} (set (map :candidate-id (:members frontier)))))
+          (is (= 2 (:frontier-size frontier)))
+          (is (= {0 1.0 1 1.0} (:max-scores frontier)))
+          (is (= {0 #{a} 1 #{c}} (:best-at frontier))))))))
