@@ -72,7 +72,7 @@
                      :minted-by-sheet-id sheet-id
                      :minted-by-tick-id tick-id})]
     (->> (:command-result/events result)
-         (some #(when (= :ontology/behavioral-subtree-minted (:event/type %))
+         (some #(when (= :classification/behavioral-subtree-minted (:event/type %))
                   (:target-id %))))))
 
 (deftest det-e2e-120-real-llm-tenant-isolation-across-adaptive-stack

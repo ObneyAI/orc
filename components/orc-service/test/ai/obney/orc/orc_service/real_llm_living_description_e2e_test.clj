@@ -80,7 +80,7 @@
 
 (defn- description-events
   [ctx target-id]
-  (->> (live/events ctx :ontology/node-type-description-updated)
+  (->> (live/events ctx :living-description/node-type-description-updated)
        (filter #(= target-id (:target-id %)))
        vec))
 

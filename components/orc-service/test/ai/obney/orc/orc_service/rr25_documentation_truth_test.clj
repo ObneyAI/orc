@@ -87,7 +87,7 @@
 
 (deftest arc-drift-is-corrected-in-live-code-comments
   (testing "the tree-class counter is described as ticking on verdict occurrences, not classifications"
-    (let [h (hits #"(?i)ticked on every :ontology/task-classified|bumps? [^\n]{0,40}on :ontology/task-classified|counted (at|on) classification")]
+    (let [h (hits #"(?i)ticked on every :(?:ontology|classification)/task-classified|bumps? [^\n]{0,40}on :(?:ontology|classification)/task-classified|counted (at|on) classification")]
       (is (empty? h) (str/join "\n" h)))
     (let [tc (definition-source "components/ontology-service/src/ai/obney/orc/ontology/core/queries.clj"
                                 "gate-candidates")]

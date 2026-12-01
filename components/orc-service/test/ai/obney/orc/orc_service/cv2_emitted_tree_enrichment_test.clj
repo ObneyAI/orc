@@ -182,12 +182,12 @@
        first))
 
 (defn- tree-class-description-updates
-  "All :ontology/tree-description-updated events recorded for this
+  "All :living-description/tree-description-updated events recorded for this
    :tree-class — one per record-tree-class-description call. Used to prove
    thrash-safety (an identical re-emit records nothing new)."
   [ctx class-id]
   (->> (es/read (:event-store ctx)
-                {:types #{:ontology/tree-description-updated}
+                {:types #{:living-description/tree-description-updated}
                  :tenant-id (:tenant-id ctx)})
        (into [])
        (filter #(and (= :tree-class (:target-type %))
