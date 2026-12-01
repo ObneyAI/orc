@@ -8218,20 +8218,6 @@ per input candidate."))
                      (vec (distinct (concat composers non-composers))))
                    candidates)
         top-1 (first filtered)
-        query-tokens (->> (clojure.string/lower-case task-signature)
-                          (re-seq #"[a-z0-9][a-z0-9-]+")
-                          (filter #(>= (count %) 3))
-                          set)
-        exact-token-candidate
-        (when (>= (count query-tokens) 3)
-          (some (fn [candidate]
-                  (let [content-tokens (->> (or (:content candidate) "")
-                                            clojure.string/lower-case
-                                            (re-seq #"[a-z0-9][a-z0-9-]+")
-                                            set)]
-                    (when (clojure.set/subset? query-tokens content-tokens)
-                      candidate)))
-                filtered))
         rerank-fallback? (and (some? top-1)
                               (rerank-fallback?* top-1))
         above-threshold (filter #(let [s (or (:fitness-score %) 0.0)]
@@ -8239,17 +8225,6 @@ per input candidate."))
                                 filtered)
         kept (take top-n above-threshold)]
     (cond
-      (and rerank-fallback? exact-token-candidate)
-      {:behaviors
-       [{:behavior-id (coerce-to-uuid
-                       (-> exact-token-candidate :document-metadata :target-id))
-         :confidence 1.0
-         :was-fresh-mint? false
-         :reasoning "Exact query-token coverage in the canonical behavior summary"
-         :rerank-source :exact-token-fallback}]
-       :outcome :matched
-       :rerank-fallback? true}
-
       rerank-fallback?
       {:behaviors
        (mapv (fn [c]

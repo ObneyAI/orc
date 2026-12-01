@@ -169,17 +169,20 @@
         (is (not-any? #(true? (:was-fresh-mint? %)) (:behaviors r))
             "DEFEAT CONDITION: :uncertain must NOT emit a behavioral :was-fresh-mint? true marker")))))
 
-(deftest classify-behaviors-exact-token-identity-survives-reranker-fallback
-  (testing "an exact multi-token minted sentinel is deterministic evidence, not a guessed semantic match"
+(deftest classify-behaviors-full-token-coverage-under-reranker-fallback-stays-uncertain
+  (testing "full query-token coverage in a candidate's content is not a match when the reranker fell back"
     (let [target (random-uuid)
           candidate (assoc (behavioral-fallback-candidate target)
                            :content "NOVEL-EVIDENCE-LATTICE preserves independently verified claims across branches")]
       (with-redefs [ontology/search-descriptions (fn [_ _] [candidate])]
         (let [r (ontology/classify-behaviors
                  {} {:task-signature "NOVEL-EVIDENCE-LATTICE independently verified claims"
-                     :threshold 0.6 :top-n 3})
-              match (first (:behaviors r))]
-          (is (= :matched (:outcome r)))
-          (is (= target (:behavior-id match)))
-          (is (= 1.0 (:confidence match)))
-          (is (= :exact-token-fallback (:rerank-source match))))))))
+                     :threshold 0.6 :top-n 3})]
+          (is (= :uncertain (:outcome r)))
+          (is (not= :matched (:outcome r)))
+          (is (true? (:rerank-fallback? r)))
+          (is (= [target] (mapv :behavior-id (:behaviors r)))
+              "the candidate is reported as context only")
+          (is (not-any? #(= 1.0 (:confidence %)) (:behaviors r))
+              "no candidate claims confidence 1.0 from string containment")
+          (is (not-any? #(= :exact-token-fallback (:rerank-source %)) (:behaviors r))))))))
