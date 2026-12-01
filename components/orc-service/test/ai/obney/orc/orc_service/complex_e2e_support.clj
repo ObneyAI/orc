@@ -52,7 +52,8 @@
   an intentional skip without touching provider registration or the network."
   [& body]
   `(if (real-llm-enabled?)
-     (do ~@body)
+     (do (require 'ai.obney.orc.orc-service.ontology-indexes-support)
+         ~@body)
      (testing (str "REAL-LLM skipped: " (real-llm-skip-reason))
        (is true))))
 
