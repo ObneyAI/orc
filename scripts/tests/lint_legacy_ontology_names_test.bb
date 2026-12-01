@@ -33,6 +33,14 @@
 (deftest the-alias-table-namespace-is-the-only-exemption
   (is (= #{lint/alias-table-file} lint/exempt-files)))
 
+(deftest development-code-is-checked-and-recorded-results-are-not
+  (let [files (lint/source-files lint/default-roots)]
+    (is (some #(re-find #"^development/src/rs6_specialisation_sweep\.clj$" %) files)
+        "development scripts read the store, so they are checked")
+    (is (some #(re-find #"^development/bench/runner\.clj$" %) files) "the bench code is checked")
+    (is (not-any? #(re-find #"^development/bench/ood-stress-results/" %) files)
+        "recorded results keep the names they were recorded with")))
+
 (deftest the-source-tree-is-clean
   (is (empty? (mapcat #(lint/lint-source % (slurp %) legacy) (lint/source-files lint/default-roots)))))
 
