@@ -1393,3 +1393,13 @@ A read-only review compared every recently changed construct of `specs/ontology.
 - **Code reading:** each path that turns a refusal into a run error either ignores conflicts or uses its own message ("Researcher provider outcome lost ownership", "Completion rejected: ..."). None explains a bare "CAS failed" with an accepted commit.
 - **Scope:** this arc changes none of the researcher's effect, lifecycle, budget or trace code (checked against the merge-base `bc8cbe90c`). It is recorded as main's, unreproduced.
 - **Also seen (main's orc-dev):** after `dev/stop!`, node work from the stopped instance kept running. Its `complete-node-execution` and `fail-node-execution` faulted with "Environment has already been closed" during the next instance's run. orc-dev's stop does not wait for in-flight node work.
+
+## Integrated ORC gate after 43b, 43c, 43d and E11
+- Against the library at `7674c6e`. Every step matches the previous gate:
+  - lint exit 0, with the legacy-name lint checking 441 files;
+  - the lint script tests and the 30 pre-commit tests pass; poly check exit 0;
+  - focused set 208 tests, 0 failures (it now includes the 43b, E11 and switch tests);
+  - 0 of 386 namespaces fail to load;
+  - wide 93 namespaces, port 8, arc 246, r29b 138 tests, main-changed 64 namespaces: 0 failures each;
+  - spec check 0 errors, 34 warnings, 109 info.
+- The missing namespaces reported by the wide and main-changed runners are the same as before: test namespaces deleted earlier in the arc.
