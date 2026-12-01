@@ -11,7 +11,6 @@
             [ai.obney.grain.event-store-v3.interface :as es]
             [ai.obney.orc.gepa.core.logic :as logic]
             [ai.obney.orc.gepa.core.read-models :as rm]
-            [ai.obney.orc.gepa.core.todo-processors :as tp]
             [ai.obney.orc.gepa.interface :as gepa]
             [ai.obney.orc.gepa.tree-recovery-test :as recovery]
             [ai.obney.orc.orc-service.interface :as sheet]
@@ -625,30 +624,21 @@
 
 (def ^:private tenant #uuid "11111111-1111-1111-1111-111111111111")
 
-(defn- sqlite-file []
+(defn- copy-of-earlier-runtime-store
+  "A copy of the committed store the earlier runtime wrote (see the README
+   beside it), so the test never changes the committed file."
+  []
   (let [dir (.toFile (java.nio.file.Files/createTempDirectory
-                       "gepa-continuation" (make-array java.nio.file.attribute.FileAttribute 0)))]
-    (str (io/file dir "events.db"))))
+                       "gepa-continuation" (make-array java.nio.file.attribute.FileAttribute 0)))
+        copy (io/file dir "events.db")]
+    (io/copy (io/file "components/gepa-service/test/resources/earlier_runtime_store/events.db") copy)
+    (str copy)))
 
 (defn- with-sqlite* [db provider f]
   (h/with-async-test-context
     [ctx {:event-store-conn {:type :sqlite :database-file db :maximum-pool-size 2}
           :context {:tenant-id tenant :llm-provider provider}}]
     (f ctx)))
-
-(defn- legacy-run!
-  "A run of the earlier runtime: no :runtime :tree."
-  [ctx sheet-id world options]
-  (gepa/optimize!
-    ctx (merge {:sheet-id sheet-id
-                :trainset (:trainset level-fixture)
-                :valset (:valset level-fixture)
-                :metric-fn ((:metric level-fixture) world)
-                :metric-id "continuation/metric"
-                :config {:max-metric-calls 30 :reflection-minibatch-size 3}
-                :block? true
-                :timeout-ms 120000}
-               options)))
 
 (defn- legacy-evidence [events optimization-id]
   (let [mine (filterv #(= optimization-id (:optimization-id %)) events)
@@ -671,26 +661,13 @@
         (f ctx world (sheet/build-workflow! ctx (level-workflow)) (h/read-all-events ctx))))))
 
 (deftest a-run-continues-an-optimization-the-earlier-runtime-recorded
-  (let [db (sqlite-file)
-        world (new-world)
-        provider (keyword (str "gepa-continuation-legacy-" (random-uuid)))
-        _ (sheet/register-provider! provider {:provider :scripted :reply-fn ((:reply level-fixture) world)})
-        written (atom nil)]
-    (with-sqlite* db provider
-      (fn [ctx]
-        (let [sheet-id (sheet/build-workflow! ctx (level-workflow))
-              raise (fn [_ctx parent-instructions component & _]
-                      (str "Answer the question. LEVEL-" (inc (level-of (get parent-instructions component)))))]
-          (with-redefs [tp/generate-mutated-instruction raise]
-            (let [a (legacy-run! ctx sheet-id world {:inherit-from-previous false})
-                  b (legacy-run! ctx sheet-id world {:timeout-ms 20000})]
-              (reset! written {:a (:optimization-id a) :b (:optimization-id b)
-                               :a-status (:status a)}))))))
-    (let [{:keys [a b a-status]} @written]
-      (is (= :completed a-status))
-      (continue-in-new-process!
-        db
-        (fn [ctx world sheet-id events]
+  (let [db (copy-of-earlier-runtime-store)]
+    (continue-in-new-process!
+      db
+      (fn [ctx world sheet-id events]
+        (let [[a b] (mapv :optimization-id (of-type events :gepa/optimization-started))]
+          (is (some #(= a (:optimization-id %)) (of-type events :gepa/optimization-completed))
+              "the first run completed")
           (let [earlier (legacy-evidence events a)
                 inheriting (legacy-evidence events b)
                 latest (:optimization-id (last (of-type events :gepa/optimization-completed)))]
