@@ -225,7 +225,11 @@
                                        (mapv :domain-label)
                                        distinct
                                        vec)
-                                  (catch Exception _ []))
+                                  (catch Exception e
+                                    (u/log :ai.obney.orc.ontology.interface/domain-families-read-failed
+                                           :query query
+                                           :error (.getMessage e))
+                                    []))
         reranked (try
                    (logic/reranker-rerank! ctx
                      {:query query

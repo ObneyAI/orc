@@ -1351,3 +1351,8 @@ A read-only review compared every recently changed construct of `specs/ontology.
   - a REPL researcher node has no default judges with the switch off and the five default judges with it on.
 - **It passed on its first working run.** The guard E11 targeted was removed in slice 20, so this is a durable proof, not a fix. My first run failed on two mistakes in my own test: the child JVM lacked the `--add-opens` flags LMDB needs, and I had guessed a namespace count. I replaced the count with a check that evaluation's interface namespace is in the list.
 - **Not vacuous:** mutant N1 (the filter removes nothing) is caught by the absence check; mutant N2 (an evaluation namespace requires ORC's ontology interface) is caught because the child fails to load.
+
+## ORC slice 43b (a failed domain-family read is logged)
+- `apply-rerank` logs `:ai.obney.orc.ontology.interface/domain-families-read-failed` with the query and the error when reading the tenant's domain families fails. The rerank still runs with no labels, as before. Whether that failure should count as a failed rerank is open for the user (DECISIONS, "Open for the user").
+- **Checks:** red before (the three log assertions), green after; re-run by me with E11 (2 tests, 12 assertions); mutants "no log" and "no error pair" each caught; lint exit 0.
+- **Found while preparing E1:** five development live-verify scripts and the bench runner filter the store on legacy names, so since the rename they find nothing. The legacy-name lint reads only `components/*/src` and `bases/*/src`. Slice 43d extends it to development code and fixes the 76 findings; recorded results under `development/bench/ood-stress-results/` keep their names.
