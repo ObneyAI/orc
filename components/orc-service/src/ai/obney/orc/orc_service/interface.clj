@@ -39,6 +39,13 @@
   "The requests the scripted provider registered under a name has received, in order."
   llm/scripted-provider-requests)
 
+(def unrepresentable-input
+  "Why the model call cannot carry a value as one input of a declared Malli
+   schema, or nil when it can: the call's own lossless input identity rule,
+   which refuses, for example, a map keyed by a uuid, a number or a vector.
+   Returns {:reason :path} or nil."
+  llm/unrepresentable-input)
+
 ;; =============================================================================
 ;; D10 Learning Names
 ;; =============================================================================
