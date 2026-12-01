@@ -6427,6 +6427,7 @@
                                            [:rlm :sandbox-snapshot-interval])
                                    1)
                                :resume? resume?
+                               :lease-start? true
                                :inputs event-inputs}))))
                   enriched-context (cond-> (assoc context
                                                   :sheet-id sheet-id
