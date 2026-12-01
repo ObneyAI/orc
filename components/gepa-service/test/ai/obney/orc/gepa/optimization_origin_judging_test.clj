@@ -98,7 +98,7 @@
                        :trainset (mapv row [1 2 3]) :valset (mapv row [4 5 6 7])
                        :metric-fn metric
                        :config {:max-metric-calls 15 :reflection-minibatch-size 3 :parallel 1 :seed 0}
-                       :runtime :tree :inherit-from-previous false
+                       :inherit-from-previous false
                        :block? true :timeout-ms 60000}))
 
 (deftest an-attached-judge-assesses-a-normal-run-but-nothing-an-optimization-runs

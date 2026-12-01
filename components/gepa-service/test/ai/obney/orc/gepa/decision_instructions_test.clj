@@ -8,8 +8,7 @@
             [clojure.test :refer [deftest is testing]]
             [ai.obney.orc.llm.interface :as llm]
             [ai.obney.orc.orc-service.interface :as sheet]
-            [ai.obney.orc.orc-service.test-helpers :as h]
-            [ai.obney.orc.gepa.core.todo-processors :as gepa-tp]))
+            [ai.obney.orc.orc-service.test-helpers :as h]))
 
 (def ^:private route-schema
   [:enum {:descriptions {"lookup" "Retrieve" "clarify" "Ask"}} "lookup" "clarify"])
@@ -41,7 +40,8 @@
   (h/with-async-test-context [ctx]
     (let [sheet-id (sheet/build-workflow! ctx (decision-workflow "gepa-decision-extract"))]
       (is (= {"route" "ORIGINAL decision instruction"}
-             (logic/extract-workflow-instructions ctx sheet-id))))))
+             (into {} (map (juxt (comp str :name) :instruction))
+                   (logic/model-components (sheet/get-nodes-for-sheet ctx sheet-id))))))))
 
 (deftest patched-decision-instruction-reaches-the-provider
   (h/with-async-test-context [ctx]

@@ -2,8 +2,8 @@
   (:require [ai.obney.orc.gepa.core.logic :as logic]
             [clojure.test :refer [deftest is]]
             [ai.obney.orc.gepa.interface :as gepa]
-            [ai.obney.orc.llm.interface :as llm]
-            [ai.obney.orc.grain-test-utils.interface :as tu]))
+            [ai.obney.orc.orc-service.interface :as sheet]
+            [ai.obney.orc.orc-service.test-helpers :as h]))
 
 (deftest default-metric-grades-the-answer-not-an-echoed-input
   (let [ctx {:tenant-id (random-uuid)}
@@ -21,19 +21,6 @@
   (is (= 1.0 ((gepa/make-contains-metric "answer")
               {"answer" "FIXED"} {:question "unrelated" :answer "prefix fixed suffix"}))))
 
-(deftest reflection-model-request-honors-explicit-generation-options
-  (let [captured (atom nil)]
-    (with-redefs [llm/predict (fn [_ _ _ options]
-                              (reset! captured options)
-                              {:outputs {:response "A complete instruction"}})]
-      (is (= "A complete instruction"
-             ((logic/make-llm-fn {:llm-provider :openrouter
-                                :gepa/reflection-options {:max-tokens 65536}}
-                               "test/model") "Improve the instruction")))
-      (is (= 65536 (:max-tokens @captured)))
-      (is (true? (:use-function-calling? @captured)))
-      (is (= "test/model" (:model @captured))))))
-
 (deftest named-output-presence-prevents-echoed-input-grading
   (is (= 0.0 (logic/default-metric-fn {"expected" "fixed"}
                                     (array-map :question "fixed" :answer nil))))
@@ -45,13 +32,22 @@
   (is (= 1.0 ((gepa/make-exact-match-metric "domain/answer")
               {"domain/answer" "fixed"} {:domain/answer "fixed"}))))
 
-(deftest reflection-options-survive-command-events-and-projection
-  (tu/with-test-context [ctx]
-    (let [options {:max-tokens 65536 :temperature 0.4}
-          started (gepa/optimize! ctx {:sheet-id (random-uuid)
-                                      :trainset [{"question" "q"}]
-                                      :valset [{"question" "q"}]
-                                      :config {:reflection-options options}})]
-      (is (uuid? (:optimization-id started)))
-      (is (= options (get-in (gepa/get-optimization-summary ctx (:optimization-id started))
-                             [:config :reflection-options]))))))
+(deftest reflection-options-survive-the-start-event-and-projection
+  (let [provider (keyword (str "gepa-reflection-options-" (random-uuid)))]
+    (sheet/register-provider! provider {:provider :scripted :reply-fn (fn [_] {:answer "fixed"})})
+    (h/with-async-test-context [ctx {:context {:llm-provider provider}}]
+      (let [options {:max-tokens 65536 :temperature 0.4}
+            sheet-id (sheet/build-workflow! ctx
+                       (sheet/workflow (str "gepa-reflection-options-" (random-uuid))
+                         (sheet/blackboard {:question :string :answer :string})
+                         (sheet/llm "answer" :instruction "Answer."
+                                    :reads [:question] :writes [:answer])))
+            started (gepa/optimize! ctx {:sheet-id sheet-id
+                                         :trainset [{"question" "q" "answer" "fixed"}]
+                                         :valset [{"question" "q" "answer" "fixed"}]
+                                         :metric-fn logic/default-metric-fn
+                                         :metric-id "metric-blackboard-keys/default"
+                                         :config {:reflection-options options :max-metric-calls 1}})]
+        (is (uuid? (:optimization-id started)) (pr-str started))
+        (is (= options (get-in (gepa/get-optimization-summary ctx (:optimization-id started))
+                               [:config :reflection-options])))))))

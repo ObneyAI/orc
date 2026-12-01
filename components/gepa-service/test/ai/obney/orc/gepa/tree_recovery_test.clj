@@ -3,7 +3,7 @@
    ExclusiveEvaluationOwnership, RecoverOriginalExecution, AutomaticTaskRecovery,
    PreserveMetricIdentity, BoundedSafeMetricRecovery,
    AttemptAccountingSurvivesRecovery and CompleteComparisonsOnly for the tree
-   runtime. Every test drives the public gepa/optimize! (:runtime :tree), ORC's
+   runtime. Every test drives the public gepa/optimize!, ORC's
    own recovery (the registered periodic recovery scan, or gepa/resume!) and
    GEPA's queries and events. A crash is a process that stops where a scripted
    hook parks it: its processors are stopped, a new instance with a later clock
@@ -130,7 +130,6 @@
   (merge {:sheet-id sheet-id :trainset trainset :valset valset
           :metric-fn (metric-for world)
           :config base-config
-          :runtime :tree
           :inherit-from-previous false}
          extra))
 

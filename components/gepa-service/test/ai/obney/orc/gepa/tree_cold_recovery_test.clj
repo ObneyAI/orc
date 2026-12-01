@@ -83,7 +83,6 @@
             started (gepa/optimize! ctx (merge {:sheet-id sheet-id :trainset t/trainset :valset t/valset
                                                 :metric-fn (t/metric-for world)
                                                 :config t/base-config
-                                                :runtime :tree
                                                 :inherit-from-previous false}
                                                metric-options))
             optimization-id (:optimization-id started)

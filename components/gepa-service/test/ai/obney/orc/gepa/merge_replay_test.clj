@@ -39,7 +39,6 @@
 
 (defn- config-of [kwargs]
   {:seed (get kwargs "seed" 0)
-   :runtime :tree
    :max-metric-calls (get kwargs "max_metric_calls")
    :reflection-minibatch-size (get kwargs "reflection_minibatch_size" 3)
    :skip-perfect-score (get kwargs "skip_perfect_score" true)

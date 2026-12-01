@@ -1,7 +1,7 @@
 (ns ai.obney.orc.gepa.continuation-test
   "Generated from specs/gepa.allium: ExactContinuation,
    InheritedScoresOnlyForTheSameEvidence and ContinuesFromEarlierRuntimeRuns.
-   Every test drives the public gepa/optimize! with :runtime :tree, ORC's own
+   Every test drives the public gepa/optimize!, ORC's own
    recovery or gepa/resume!, and reads GEPA's events and read model back. The
    target model and the proposal step are a scripted provider whose reply is
    computed from the request: the instruction LEVEL-k answers question n
@@ -162,7 +162,6 @@
                 :valset (:valset fixture)
                 :metric-fn ((:metric fixture) world)
                 :metric-id "continuation/metric"
-                :runtime :tree
                 :block? true
                 :timeout-ms 240000}
                (dissoc extra :budget :config)
@@ -706,7 +705,29 @@
                 (is (nil? (:sampler cont)))
                 (is (zero? (:round-offset cs)))
                 (is (= (count (:mutations source)) (count (get-in cs [:continuation :history :mutations])))
-                    "the mutation history is kept as evidence")))
+                    "the mutation history is kept as evidence")
+                (testing "the evidence is queryable"
+                  (let [evidence (:query/result (gepa/get-continuation ctx (:optimization-id c)))
+                        progress (:query/result (gepa/get-progress ctx (:optimization-id c)))]
+                    (is (= latest (:continues evidence)))
+                    (is (= :legacy (:continues-runtime evidence)))
+                    (is (= (:reused-scores (:continuation cs)) (:reused-scores evidence)))
+                    (is (= (:unidentified-scores (:continuation cs)) (:unidentified-scores evidence)))
+                    (is (= (count (:carry-programs cs)) (:carried-candidates evidence)))
+                    (is (= 0 (:carried-rounds evidence)))
+                    (is (= (count (:mutations source)) (count (get-in evidence [:history :mutations])))
+                        "every recorded subsample evaluation is a mutation of the history")
+                    (is (= (count (of-type (:events source) :gepa/crossover-performed))
+                           (count (get-in evidence [:history :merges]))))
+                    (is (= latest (:continues progress)))))
+                (testing "a run the earlier runtime recorded is not queried as a run of this runtime"
+                  (doseq [result [(gepa/get-progress ctx latest)
+                                  (gepa/get-population ctx latest)
+                                  (gepa/get-pareto-frontier ctx latest)
+                                  (gepa/get-continuation ctx latest)]]
+                    (is (= :cognitect.anomalies/incorrect (:cognitect.anomalies/category result))
+                        (pr-str result))
+                    (is (str/includes? (str (:cognitect.anomalies/message result)) "earlier runtime"))))))
             (testing "a score whose workflow cannot be identified is evaluated again"
               (let [before (:metric-invocations (counters world))
                     c (run! ctx world level-fixture sheet-id {:budget 0 :inherit-from b})
