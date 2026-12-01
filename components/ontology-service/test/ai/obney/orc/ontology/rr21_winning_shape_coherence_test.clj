@@ -61,7 +61,7 @@
   [processor-names]
   (let [event-pubsub (pubsub/start {:type :core-async :topic-fn :event/type})
         cache-dir (str "/tmp/rr21-coherence-" (random-uuid))
-        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test"}))
+        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test" :map-size (* 8 1024 1024 1024)}))
         base {:event-pubsub event-pubsub
               :event-store (es/start {:conn {:type :in-memory}
                                      :event-pubsub event-pubsub

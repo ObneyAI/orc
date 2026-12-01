@@ -34,7 +34,7 @@
   (let [cache-dir (str "/tmp/learning-cutover-decisions-" (random-uuid))
         ps (pubsub/start {:type :core-async :topic-fn :event/type})
         base {:event-store (es/start {:conn {:type :in-memory} :event-pubsub ps :logger nil})
-              :cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test"}))
+              :cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test" :map-size (* 8 1024 1024 1024)}))
               :tenant-id (random-uuid)
               :event-pubsub ps
               :command-registry (cp/global-command-registry)

@@ -15,7 +15,7 @@
   (let [dir (.toFile (java.nio.file.Files/createTempDirectory "researcher-timeout-" (make-array java.nio.file.attribute.FileAttribute 0)))
         db (str dir "/events.db")
         store (es/start {:conn {:type :sqlite :database-file db :maximum-pool-size 2}})
-        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir (str dir "/cache") :db-name "proof"}))
+        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir (str dir "/cache") :db-name "proof" :map-size (* 8 1024 1024 1024)}))
         ctx {:event-store store :cache cache :tenant-id (random-uuid)
              :auth-claims {:sub "timeout-proof"}
              :command-registry (cp/global-command-registry) :query-registry (qp/global-query-registry)}]

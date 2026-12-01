@@ -64,7 +64,7 @@
         event-store (es/start
                       {:conn {:type :in-memory} :event-pubsub ps :logger nil})
         cache-dir (str "/tmp/cc9d-authored-" (random-uuid))
-        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test"}))]
+        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test" :map-size (* 8 1024 1024 1024)}))]
     {:event-store event-store :cache cache :tenant-id (random-uuid)
      :event-pubsub ps
      :command-registry (cp/global-command-registry)

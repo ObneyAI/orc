@@ -67,6 +67,14 @@
   (or (System/getProperty "ontology.index.root")
       (:ontology-index-root env)))
 
+(def default-cache-map-size
+  "The size in bytes of the LMDB map the read-model cache reserves when the configuration
+   names no `:cache-map-size`: 16 GiB. Grain's own default is 10 MB, a size for a short
+   test fixture; a long-lived process outgrows it and every cache write then fails with
+   \"Environment mapsize reached\". The reservation is virtual address space: the data
+   file stays sparse and costs no disk until entries are written."
+  (* 16 1024 1024 1024))
+
 (def system
   {::logger {}
 
@@ -83,7 +91,7 @@
 
    ::cache {:storage-dir "storage/cache"
             :db-name "read-model-cache"
-            :map-size (* 1024 1024 512)}
+            :map-size (:cache-map-size env)}
 
    ::control-plane {:event-store (ig/ref ::event-store)
                     :cache (ig/ref ::cache)
@@ -131,8 +139,9 @@
       (doseq [f (reverse (file-seq dir))]
         (.delete f))))
   (rmp/l1-clear!)
-  (kv/start (lmdb/->KV-Store-LMDB (cond-> {:storage-dir storage-dir :db-name db-name}
-                                     map-size (assoc :map-size map-size)))))
+  (kv/start (lmdb/->KV-Store-LMDB {:storage-dir storage-dir
+                                   :db-name db-name
+                                   :map-size (long (or map-size default-cache-map-size))})))
 
 (defmethod ig/halt-key! ::cache [_ cache]
   (kv/stop cache))

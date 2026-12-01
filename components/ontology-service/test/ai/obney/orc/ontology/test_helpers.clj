@@ -38,7 +38,7 @@
         event-store (es/start {:conn {:type :in-memory}
                                :event-pubsub nil
                                :logger nil})
-        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir dir :db-name "test"}))]
+        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir dir :db-name "test" :map-size (* 8 1024 1024 1024)}))]
     {:event-store event-store
      :cache cache
      :tenant-id #uuid "00000000-0000-0000-0000-000000000000"
