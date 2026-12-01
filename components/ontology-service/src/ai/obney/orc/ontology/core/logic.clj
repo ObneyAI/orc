@@ -5868,6 +5868,52 @@ per input candidate."))
           failure-kind (assoc :failure-kind failure-kind)
           provider-evidence (assoc :provider-evidence provider-evidence))))))
 
+(defn sha256
+  "Compute SHA-256 hash of a string.
+   Returns hex string, matches Python: hashlib.sha256(content.encode()).hexdigest()"
+  [^String content]
+  (let [digest (java.security.MessageDigest/getInstance "SHA-256")
+        bytes (.digest digest (.getBytes content "UTF-8"))]
+    (apply str (map #(format "%02x" %) bytes))))
+
+(defn- named-by-content
+  "Name a reflection workflow `<base>-<hash of its definition>`. The workflow
+   name is the sheet's identity, so two definitions that differ in model,
+   instruction or evidence keys must not share one: building the second would
+   clear and rebuild the sheet the first is executing."
+  [base-name workflow-def]
+  (assoc workflow-def :workflow-name
+         (str base-name "-" (subs (sha256 (pr-str (assoc workflow-def :workflow-name base-name))) 0 12))))
+
+(defn- reflection-options
+  "The executor options of a reflection node: its retries, and the consolidator
+   request mode when one is configured."
+  [output-mode]
+  (cond-> {:max-retries reflection-max-retries
+           :retry-delay-ms [500 1500 3000]}
+    output-mode (assoc :output-mode output-mode)))
+
+(defn consolidator-output-mode-error
+  "nil when the context's :ontology-consolidator-output-mode is absent or a
+   request mode (:json-schema, :function-calling or :marker), else a message
+   naming the setting, the value and the allowed modes."
+  [context]
+  (let [mode (:ontology-consolidator-output-mode context)]
+    (when (some? mode)
+      (orc/request-mode-error ":ontology-consolidator-output-mode" mode))))
+
+(defn consolidator-output-mode
+  "The request mode the consolidator's reflection asks in: the context's
+   :ontology-consolidator-output-mode, or nil when none is configured, which
+   asks the way any model step does. A configured value that is not a request
+   mode throws an ex-info carrying `consolidator-output-mode-error`'s message."
+  [context]
+  (when-let [message (consolidator-output-mode-error context)]
+    (throw (ex-info message {:reason :invalid-consolidator-output-mode
+                             :setting :ontology-consolidator-output-mode
+                             :value (:ontology-consolidator-output-mode context)})))
+  (:ontology-consolidator-output-mode context))
+
 (defn reflection-workflow
   "Single-:llm-node ORC workflow for the consolidator's reflection call.
 
@@ -5877,9 +5923,15 @@ per input candidate."))
    a precise schema; in particular :strengths/:weaknesses use the rich
    principle-entry schema so the LLM is told to produce maps with
    :trait/:good-when/:recommended-pattern/:confidence/:evidence-count/...
-   fields, not just `:map`."
-  [model]
-  (orc/workflow "ontology-consolidator-reflection"
+   fields, not just `:map`.
+
+   `output-mode` is the consolidator's configured request mode (nil: the
+   reflection asks the way any model step does)."
+  ([model]
+   (reflection-workflow model nil))
+  ([model output-mode]
+  (named-by-content "ontology-consolidator-reflection"
+   (orc/workflow "ontology-consolidator-reflection"
     (orc/blackboard
       {:target-type [:enum :node-type :node-instance :tree-fingerprint :tree-class]
        :target-id target-identity-schema
@@ -5903,9 +5955,8 @@ per input candidate."))
                 :recent-vs-historical-delta :structural-context]
         :writes [:capabilities :strengths :weaknesses
                  :representative-uses :avoid-when :summary]
-        :options {:max-retries reflection-max-retries
-                  :retry-delay-ms [500 1500 3000]})
-      model (assoc :model model))))
+        :options (reflection-options output-mode))
+      model (assoc :model model))))))
 
 (def ^:private claim-operation-proposal
   "What ONE reflection operation may look like ON THE WIRE.
@@ -6023,9 +6074,15 @@ per input candidate."))
    node's `:model` is what the engine stamps onto the completion event, and
    that stamp is what makes the recorded deltas' provenance extractable. A
    nil model leaves the node unpinned (ambient provider default), which is
-   the pre-CC-31 shape unchanged."
-  [model]
-  (orc/workflow "ontology-consolidator-claim-reflection"
+   the pre-CC-31 shape unchanged.
+
+   `output-mode` is the consolidator's configured request mode (nil: the
+   reflection asks the way any model step does)."
+  ([model]
+   (claim-reflection-workflow model nil))
+  ([model output-mode]
+  (named-by-content "ontology-consolidator-claim-reflection"
+   (orc/workflow "ontology-consolidator-claim-reflection"
     (orc/blackboard
       {:target-type [:enum :node-type :node-instance :tree-fingerprint :tree-class]
        :target-id target-identity-schema
@@ -6043,9 +6100,8 @@ per input candidate."))
                 :recent-events :aggregate-metrics
                 :recent-vs-historical-delta :structural-context]
         :writes [:operations]
-        :options {:max-retries reflection-max-retries
-                  :retry-delay-ms [500 1500 3000]})
-      model (assoc :model model))))
+        :options (reflection-options output-mode))
+      model (assoc :model model))))))
 
 (defn source-event-type-for-target
   "Which source event-type carries observations for a given target-type?"

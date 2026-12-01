@@ -2011,37 +2011,42 @@ Fill each of these fields with a value:
        "stance says, and choose the band that fits."))
 
 (defn workflow-name
-  "The workflow's name: one per type, form, evidence shape and model, so a
-   declared model gets its own concrete workflow (a content-addressed build is
-   idempotent, so reuse is free)."
-  [judge-type form iterations? model]
-  (str "judge-" (name judge-type) "-" (name form)
-       (when iterations? "-iterations")
-       (when (non-blank-string? model) (str "@" model))))
+  "The workflow's name: one per type, form, evidence shape, model and request
+   mode, so a declared model or request mode gets its own concrete workflow (a
+   content-addressed build is idempotent, so reuse is free)."
+  ([judge-type form iterations? model]
+   (workflow-name judge-type form iterations? model nil))
+  ([judge-type form iterations? model output-mode]
+   (str "judge-" (name judge-type) "-" (name form)
+        (when iterations? "-iterations")
+        (when (non-blank-string? model) (str "@" model))
+        (when output-mode (str "+" (name output-mode))))))
 
 (defn behaviour
   "The workflow definition of a built-in judge.
 
    `form` is :feedback or :score-only; `model` is the judge's declared model
    (nil: the node declares none and resolves like any node, from the runtime's
-   configured provider); `iterations?` adds the host-iterations evidence read
-   for repl-researcher hosts."
-  [judge-type form {:keys [model iterations?]}]
+   configured provider); `output-mode` is the judge's declared request mode
+   (nil: the judge asks the way any model step does); `iterations?` adds the
+   host-iterations evidence read for repl-researcher hosts."
+  [judge-type form {:keys [model iterations? output-mode]}]
   {:pre [(contains? builtin-types judge-type) (#{:feedback :score-only} form)]}
   (let [model (when (non-blank-string? model) model)
         reads (cond-> [:host-instruction :host-inputs :host-outputs :original-task :rubric]
                 iterations? (conj :host-iterations))
         node-name "grade"
-        wf-name (workflow-name judge-type form iterations? model)]
+        wf-name (workflow-name judge-type form iterations? model output-mode)]
     (if (= :score-only form)
       (orc/workflow wf-name
         (orc/blackboard (blackboard-for judge-type form iterations? nil))
-        (orc/llm-decision node-name
-          :model model
-          :instruction (score-only-instruction judge-type iterations?)
-          :reads reads
-          :bands-from :rubric
-          :writes [:band]))
+        (apply orc/llm-decision node-name
+               (cond-> [:model model
+                        :instruction (score-only-instruction judge-type iterations?)
+                        :reads reads
+                        :bands-from :rubric
+                        :writes [:band]]
+                 output-mode (conj :options {:output-mode output-mode}))))
       (let [{:keys [ordered-writes fields]} (feedback-form-fields judge-type)]
         (orc/workflow wf-name
           (orc/blackboard (blackboard-for judge-type form iterations? fields))
@@ -2050,7 +2055,8 @@ Fill each of these fields with a value:
             :instruction (feedback-instruction judge-type iterations?)
             :reads reads
             :writes ordered-writes
-            :options {:unparseable-is-schema-error? true}))))))
+            :options (cond-> {:unparseable-is-schema-error? true}
+                       output-mode (assoc :output-mode output-mode))))))))
 
 ;; --- Node version ---
 

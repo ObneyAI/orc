@@ -121,6 +121,7 @@
    [:weight {:optional true} [:and number? [:>= 0.0]]]
    [:provider {:optional true} :keyword]
    [:model {:optional true} :string]
+   [:output-mode {:optional true} :keyword]
    [:timeout-ms {:optional true} :int]
    [:rubric {:optional true} judge-rubric-schema]
    [:purposes {:optional true} [:set [:enum :monitoring :learning]]]

@@ -1060,7 +1060,8 @@
         episodes (logic/evidence-window-episodes recent-events)
         model (or (:ontology-consolidator-model context)
                   (:model context))
-        sheet-id (orc/build-workflow! context (logic/claim-reflection-workflow model))
+        output-mode (logic/consolidator-output-mode context)
+        sheet-id (orc/build-workflow! context (logic/claim-reflection-workflow model output-mode))
         exec-result (logic/execute-reflection context sheet-id
                                         {:target-type target-type
                                          :target-id target-id
@@ -1190,7 +1191,8 @@
         structural-context (logic/gather-structural-context context target-type target-id)
         model (or (:ontology-consolidator-model context)
                   (:model context))
-        sheet-id (orc/build-workflow! context (logic/reflection-workflow model))
+        output-mode (logic/consolidator-output-mode context)
+        sheet-id (orc/build-workflow! context (logic/reflection-workflow model output-mode))
         exec-result (logic/execute-reflection context sheet-id
                                         {:target-type target-type
                                          :target-id target-id
@@ -1271,6 +1273,12 @@
    hour window rolls naturally; subsequent requests succeed once older
    entries fall out of the window.
 
+   A consolidator request mode (:ontology-consolidator-output-mode) outside
+   `orc/request-modes` is refused before anything else runs: one
+   :living-description/consolidation-failed record, reason :invalid-setting,
+   zero attempts, an error naming the setting. It makes no reflection call and
+   neither replays nor reads the history, so it is decided before the cutover.
+
    Otherwise the tenant is cut over first (`commands/cut-over!`, one bounded read
    once it is), so the consolidation reasons over the history an earlier ORC
    recorded and not over a half-migrated ontology. A cutover anomaly is logged and
@@ -1286,7 +1294,8 @@
   (u/log :ai.obney.orc.ontology.core.consolidator/consolidate-start :target-type target-type :target-id target-id)
   (let [budget (read-models/get-consolidation-budget context target-type)
         recent-count (read-models/get-recent-consolidation-count context target-type)]
-    (if (>= recent-count budget)
+    (cond
+      (>= recent-count budget)
       (do
         (u/log :ai.obney.orc.ontology.core.consolidator/consolidate-budget-exceeded
                :target-type target-type
@@ -1305,6 +1314,15 @@
                           :recent-count recent-count}
                    (some? (:consolidation-request-id context))
                    (assoc :request-id (:consolidation-request-id context))))))
+      (logic/consolidator-output-mode-error context)
+      (record-consolidation-failure-fact!
+        context target-type target-id
+        {:reason :invalid-setting
+         :attempts 0
+         :error (logic/consolidator-output-mode-error context)
+         :request-id (:consolidation-request-id context)})
+
+      :else
       (let [cut (commands/cut-over! context)]
         (cond
           (:cognitect.anomalies/category cut)
