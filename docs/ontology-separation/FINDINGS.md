@@ -1543,3 +1543,21 @@ Against the library at `d145fbf`, every step matches the previous gate:
 - spec: 0 errors, 34 warnings, 109 info.
 
 The r29b set holds 43h's test too: 141 tests, 2457 assertions, 0 failures.
+
+## The test-oracle audit: what main's removed tests guarded
+- **Method:** every deftest on main (`bc8cbe90c`) that the branch removed (216) was classified by reading both sides and the library's tests. Modified test files were diffed after mapping the D10 names back, so only non-rename changes remained.
+- **Result:** 125 removed by a recorded decision (D1, D5, D6, D7, D10, D11, slice 23, the end-of-arc grill), 37 renamed, 36 moved to the library, 11 unclear, 7 lost. A sample of the moved and renamed targets was checked by name.
+- **The 7 lost, restored in `domain_penalty_real_encoder_test`:**
+  - On the real encoder, the domain penalty separates the force-fit probe set (margin above 0.01) from three clean sets (below 0.005), and the order holds at the shipped 464 rows.
+  - The shipped 464 rows fit the measured p50 production query (439 word pieces), for the description index and the domain penalty.
+  - The penalty rerank keeps the top k, and returns every document when k exceeds them.
+  - Normalizing without a ceiling, and reading a ceiling from results that carry no report, log the value taken.
+  - Each restored test fails under a mutant of the behaviour it guards (k removed, either log removed, 400 rows, inverted scores).
+- **The 11 unclear:**
+  - Truncation on the audit events: the events left with the colbert commands (D1), which no production path sent. The rerank function's truncation report is kept, and `the-rerank-result-reports-whether-the-query-was-truncated` asserts it. Recorded in BEHAVIOR-PRESERVATION.
+  - Legacy, foreign or unreadable index directories (7 tests): the library never reads another format and builds a fresh index (D11). Recorded in BEHAVIOR-PRESERVATION.
+  - `validate-turtle`: removed against its brief. Open for the user (DECISIONS).
+- **Weakened assertions found and restored:**
+  - `det-e2e-085` tested a UUID's own string form. It again tests an arbitrary string id, which the library maps to its name-based UUID as main did.
+  - The companion's exact truncation boundary (main's `truncation-boundary-is-exact`) gains a library test, `truncation-starts-one-row-past-the-limit`.
+

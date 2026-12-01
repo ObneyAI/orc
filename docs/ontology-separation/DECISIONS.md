@@ -809,6 +809,12 @@ Two adversarial reviews of the consolidated plan, checked against the code, refi
 - **A learning read with the string form of a uuid target id** returns the target on the branch and nothing on main. No exercised path reads that way. Recommendation: keep the branch's behaviour (one target, one identity), and record it.
 - **The checkpointed-researcher race (FINDINGS).** Two resume deliveries for one researcher node can leave the loser's node start in the history, and the winner's next provider-call reservation is then rejected ("CAS failed"). It is main's code, unchanged here. Recommendation: raise it on main, with the evidence.
 
+## Open for the user: found by the test-oracle audit
+- **`validate-turtle` was removed against its brief.** Handoff 36cd said to keep it; slice 36cd deleted it with ORC's concept-to-Turtle serializer (FINDINGS 36c/36d). It was ORC's own public function, not a library re-export, so decision 36d does not cover it.
+  - What it was: a heuristic check of a Turtle string (an odd number of quote characters, a prefix used but not declared). Its only production caller was ORC's Turtle export query, which left with the export (G6).
+  - Who calls it now: nothing in ORC, sormo or orc-sessions. The builder keeps its own copy in its serialization namespace. The library's export is tested by parsing it back (lossless round trip).
+  - Recommend: leave it removed and record the removal here. The alternative is to restore it as an ORC function with no caller.
+
 ## Found by the behaviour-parity harness: claim identities sort in creation order (D2 refinement)
 - **What the harness found (tier 2a):** two equally supported strengths of one class were listed in a different order on the branch ("emits the 1139994969 …; emits the 945337714 …") than on main (oldest first).
 - **The cause:** both sides order claims by support, ties broken by claim identity (`read-models-by-earned-support`; the spec's `BoundedInferenceQuery`). Main's identities were `<event-id>#<position>` with a time-ordered event id, so that order was creation order. D2's new identities, UUIDv5 of target, command and position, sort in no particular order.

@@ -211,9 +211,12 @@
 (deftest det-e2e-085-string-uuid-normalization
   (testing "string and UUID ontology identifiers select one canonical identity"
     (h/with-async-test-context [ctx]
-      (let [canonical (:ontology-id (ontology-lib/create-ontology! ctx {:name "Canonical identity" :scope :custom}))
-            string-id (str canonical)]
-        (is (uuid? canonical))
+      (let [string-id "det-e2e-085"
+            canonical (java.util.UUID/nameUUIDFromBytes (.getBytes string-id "UTF-8"))]
+        (is (= canonical
+               (:ontology-id (ontology-lib/create-ontology! ctx {:ontology-id string-id
+                                                                 :name "Canonical identity" :scope :custom})))
+            "a string ontology id that is not a UUID selects its name-based UUID")
         (command! ctx :ontology/create-concept
                   {:ontology-id canonical :uri "concept:Canonical"
                    :label "canonical" :description "one identity" :scope :problem})
