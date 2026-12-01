@@ -366,11 +366,11 @@
 (defmethod replay 'ai.obney.orc.ontology.core.logic/nearest-families
   [_ inputs]
   (let [seen (atom [])
-        orig lib/fuse]
-    (with-redefs [lib/fuse
+        orig lib/search]
+    (with-redefs [lib/search
                   (fn [& args]
                     (let [r (apply orig args)]
-                      (swap! seen conj (mapv #(select-keys % [:uri :score :ranks]) r))
+                      (swap! seen conj (mapv #(select-keys % [:uri :score]) r))
                       r))]
       (run-world inputs
                  (fn [ctx]
