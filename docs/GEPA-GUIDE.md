@@ -1,8 +1,6 @@
 # GEPA Integration Guide
 
-**GEPA** (Genetic-Pareto Prompt Optimizer) automatically improves LLM instructions through reflective mutation and Pareto selection. This guide documents how GEPA integrates with the ORC workflow service.
-
-> **Provenance.** GEPA comes from the [DSPy](https://github.com/stanfordnlp/dspy) line of work on programmatic prompt optimization — a good reference if you want the research background. ORC ships a native-Clojure implementation through its SIO-backed LLM component, so there's no Python in the loop.
+**GEPA** (Genetic-Pareto Prompt Optimizer) improves the instructions of a workflow's model steps through reflective mutation and Pareto selection. A GEPA run is a set of ORC workflows: the engine runs, retries, budgets, recovers and traces every evaluation, grade and proposal as it does any other workflow step. The choices of a run (parent, component, minibatch, merge) match the [gepa](https://github.com/gepa-ai/gepa) library 0.1.4 for the same seed, data, outputs and grades. [ADR 0012](adr/0012-gepa-runs-as-workflows-and-matches-the-reference-library.md) records why.
 
 ---
 
@@ -10,12 +8,10 @@
 
 You already have a behavior tree with an `:llm` node, and you hand-wrote its instruction. It works. This guide is about what happens next.
 
-> **Your `:llm` node works, but the instruction is your first guess. GEPA automatically searches for a better instruction — running your tree against examples, scoring with judges, and proposing improved instructions through reflective mutation.**
+> **Your `:llm` node works, but the instruction is your first guess. GEPA runs your tree against examples, grades each result with a function you choose, and proposes improved instructions through reflective mutation.**
 
 <p align="center"><img src="media/gepa-loop.gif" alt="GEPA candidate rewrite, quick test, full evaluation and Pareto frontier" width="760"></p>
-<p align="center"><sub>The parent's failing minibatch examples + the judges' weakest-first feedback → a rewritten instruction → the same 3-example quick test → full evaluation → a per-example Pareto frontier. <i>Illustrative texts and scores.</i></sub></p>
-
-Here is the whole arc, from the tree you already have to an instruction you didn't have to write. Each step is a few lines at the REPL.
+<p align="center"><sub>The parent's failing minibatch examples and the grader's feedback produce a rewritten instruction, the same minibatch quick test, a full evaluation and a per-example Pareto frontier. <i>Illustrative texts and scores.</i></sub></p>
 
 ### Your starting point
 
@@ -36,25 +32,20 @@ Here is the whole arc, from the tree you already have to an instruction you didn
 (def sheet-id (sheet/build-workflow! context my-tree))
 ```
 
-### Step 1 — make one `:llm` node optimizable
+### Step 1 — name the model steps
 
-You don't restructure anything. GEPA optimizes the instruction **in place**: it walks your tree, finds every `:llm` node, and reads each node's `:instruction` keyed by the node's `:name`. That set of `{node-name -> instruction}` strings becomes the **seed candidate** GEPA starts mutating from. At evaluation time GEPA patches its candidate instruction back onto the node *by name*, runs the tree, and never modifies your saved sheet.
+GEPA optimizes the instruction **in place**. It reads the `:instruction` of every model step in the workflow (an `:llm` step, an `llm-decision` step or an `llm-condition` step), keyed by the step's `:name`. Those `{step-name -> instruction}` strings are the **seed candidate**. To evaluate a candidate, GEPA runs the workflow with the candidate's instruction applied to the step of that name for that run only. The saved workflow is never modified.
 
-> Verified in source: `gepa/core/logic.clj` `extract-workflow-instructions` (collects `{node-name -> instruction}` from model steps, model decisions and `:llm-condition` nodes). A candidate runs through the `:instructions` option of `sheet/execute` (and of the `:sheet/tick-tree` command), which replaces the instruction of the node whose `:name` matches each key for that run only.
+A step is optimizable when it has a stable `:name` and an `:instruction`. A workflow with no model step is refused before anything is recorded. With several model steps GEPA optimizes them together, one component per round in rotation (each candidate keeps its own pointer into its components in sorted order). To optimize exactly one step, point GEPA at a workflow that contains only that step; see [Optimizing inside a subbehavior](#optimizing-inside-a-subbehavior).
 
-So the only requirement to make a node optimizable is that it has a stable `:name` — which `"draft-reply"` already has. GEPA will vary *that node's* `"Write a reply to the support ticket."`. You do **not** move the instruction into the blackboard, and you do **not** touch `:reads`.
+The instruction is not a blackboard key. Candidate strings reach the step through the run's instruction override by step name, so adding the instruction to `:reads` changes nothing for GEPA.
 
-> If your tree has several `:llm` nodes, GEPA optimizes them all at once, rotating through the components round-robin (each candidate keeps its own pointer into the components in sorted order, advanced once for every round that reaches reflection; a round skipped because the parent is perfect on its minibatch does not advance it, and a child starts at the furthest pointer among its parents), each keyed by its node name. To optimize exactly one node, point GEPA at a sheet that contains only that node — see [Optimizing inside a subbehavior](#optimizing-inside-a-subbehavior).
+### Step 2 — build a trainset and a valset
 
-### Step 2 — build a trainset and valset from examples you already have
+An example is a flat map with string keys that match the workflow's input keys. Keep an expected value under whatever key your grading function reads.
 
-<p align="center"><img src="media/gepa-dataset.gif" alt="A node's past executions pulled from the event store into practice and exam sets" width="760"></p>
-<p align="center"><sub>The event store already holds each node's real inputs, outputs and judge scores, keyed by node — the raw material for a trainset (failures to learn from) and a valset (the exam). <i>Illustrative.</i></sub></p>
-
-GEPA needs example inputs to run your tree against. An example is a flat map whose keys match your node's `:reads` (string keys). You almost certainly already have a handful of representative inputs — past tickets, sample questions, fixtures from a test.
-
-- **`:trainset`** — examples GEPA draws a small minibatch from each round. It runs the current parent instruction on that minibatch and shows the proposer LLM what went wrong on those same examples. The validation set never feeds reflection.
-- **`:valset`** — examples GEPA *scores* candidates on (this is the number that has to go up).
+- **`:trainset`**: the examples a round draws a minibatch from. The round runs the parent instruction on the minibatch and shows the proposal step what went wrong on those examples. The validation set never feeds reflection.
+- **`:valset`**: the examples candidates are scored on. This is the number that has to go up, and the per-example scores keep the frontier.
 
 ```clojure
 (def trainset
@@ -67,9 +58,7 @@ GEPA needs example inputs to run your tree against. An example is a flat map who
    {"ticket" "Can I downgrade my plan mid-cycle?"}])
 ```
 
-With a **judge** metric you don't need a gold answer per example — the judges score the reply against the ticket. (Structural metrics like `make-exact-match-metric` *do* need an expected value; put it under an `"answer"`, `"expected"`, or `"label"` key.)
-
-### Step 3 — run `gepa/optimize!` with a judge metric
+### Step 3 — run `gepa/optimize!`
 
 ```clojure
 (require '[ai.obney.orc.gepa.interface :as gepa])
@@ -79,25 +68,14 @@ With a **judge** metric you don't need a gold answer per example — the judges 
     {:sheet-id  sheet-id
      :trainset  trainset
      :valset    valset
-     :metric-fn (gepa/make-judge-metric {:grounding 0.5 :completeness 0.5})
+     :judges    {:grounding 0.5 :completeness 0.5}
      :config    {:max-metric-calls 30}
-     :block?    true}))      ;; block? true = wait and return the result (REPL-friendly)
+     :block?    true}))      ;; wait and return the result (REPL-friendly)
 ```
 
-`make-judge-metric` takes a **single weight map** — the keys are judge dimensions, the values are their relative weights (normalized internally). Each candidate's reply is graded by running those built-in judge workflows (grounding, instruction following, reasoning, completeness) as steps of the example's evaluation, weighting their scores into one score. The judges' weakest-first feedback is threaded back to the proposer so the next instruction attacks the real weaknesses (see [How judge feedback drives mutation](#how-judge-feedback-drives-mutation)).
-
-Equivalent shortcut — pass `:judges` instead of `:metric-fn` and `optimize!` builds the judge metric for you:
-
-```clojure
-(gepa/optimize! context
-  {:sheet-id sheet-id :trainset trainset :valset valset
-   :judges {:grounding 0.5 :completeness 0.5}
-   :config {:max-metric-calls 30} :block? true})
-```
+`:judges` grades each example with the built-in judge workflows. See [Grading](#grading) for the other ways to grade.
 
 ### Step 4 — read the best instruction back and use it
-
-With `:block? true`, `optimize!` returns when the run finishes:
 
 ```clojure
 result
@@ -107,368 +85,337 @@ result
 ;;                      :score 0.87
 ;;                      :candidate-id #uuid "..."}
 ;;     :best-score 0.87
+;;     :improvement 0.31
 ;;     :duration-ms 48213}
 ```
 
-The improved instruction is keyed by your node name:
+The improved instruction is keyed by the step name. Paste it back into the node, or publish it with [`apply-winner!`](#resuming-and-publishing-a-winner). You can fetch it later with `(gepa/get-best-candidate context (:optimization-id result))`.
 
-```clojure
-(get-in result [:best-candidate :instructions "draft-reply"])
-;; => "When replying to a support ticket, first restate the customer's problem in one sentence,
-;;     then give concrete next steps grounded only in the ticket's facts..."
-```
+### Step 5 — keep going
 
-Paste that string back into your `:llm` node's `:instruction` and rebuild — your tree now runs the optimized instruction by default. (You can also fetch it later with `(gepa/get-best-candidate context (:optimization-id result))`.)
+- A later `optimize!` of the same workflow **continues** the earlier run by default; see [Continuing a run](#continuing-a-run).
+- Optimize a step inside a delegated child workflow on its own; see [Optimizing inside a subbehavior](#optimizing-inside-a-subbehavior).
 
-### Step 5 — keep going, or move to a subbehavior
-
-That is the full loop on a single node. Two natural next moves:
-
-- **Optimize a node that lives inside a delegated child sheet** — each sub-sheet is its own independently-optimizable target. See [Optimizing inside a subbehavior](#optimizing-inside-a-subbehavior).
-- **Understand what GEPA does *not* touch** — GEPA tunes static `:llm` instruction strings; it does not change how an RLM `:repl-researcher` designs its tree. See [GEPA vs. `:auto-classify?`](#gepa-is-independent-of-ontology-and-living-descriptions).
-
-For a fuller hands-on session, see [GETTING-STARTED.md](GETTING-STARTED.md) Phase 4.
+For a hands-on session, see [GETTING-STARTED.md](GETTING-STARTED.md) Phase 4.
 
 ---
 
 ## Optimizing inside a subbehavior
 
-ORC trees compose: a `:delegate` node runs another sheet (a child "subbehavior") with its own isolated blackboard. Because GEPA optimizes a **sheet** — and a delegated child *is* a sheet with its own `sheet-id` — **each sub-sheet is independently optimizable**. You point `gepa/optimize!` at whichever sheet-id owns the `:llm` node you want to improve.
+A `:delegate` step runs another workflow (a child subbehavior) with its own blackboard. A delegated child is a workflow with its own `sheet-id`, so **each child is independently optimizable**: point `gepa/optimize!` at the workflow that owns the step you want to improve.
 
 ```clojure
-;; A child subbehavior: classify the ticket before the parent drafts a reply.
-(def classify-tree
-  (sheet/workflow "classify-ticket"
-    (sheet/blackboard
-      {:ticket   :string
-       :category :string})
-    (sheet/llm "classify"
-      :model "google/gemini-2.0-flash-001"
-      :instruction "Classify the ticket into one category."   ;; <- optimizable, independently
-      :reads  [:ticket]
-      :writes [:category])))
-
-(def classify-sheet-id (sheet/build-workflow! context classify-tree))
-
-;; The parent delegates to it.
-(def parent-tree
-  (sheet/workflow "support-reply"
-    (sheet/blackboard
-      {:ticket   :string
-       :category :string
-       :reply    :string})
-    (sheet/sequence "pipeline"
-      (sheet/delegate "classify-step"
-        :target-sheet-id classify-sheet-id
-        :reads  [:ticket]
-        :writes [:category])
-      (sheet/llm "draft-reply"
+(def classify-sheet-id
+  (sheet/build-workflow! context
+    (sheet/workflow "classify-ticket"
+      (sheet/blackboard {:ticket :string :category :string})
+      (sheet/llm "classify"
         :model "google/gemini-2.0-flash-001"
-        :instruction "Write a reply to the support ticket."
-        :reads  [:ticket :category]
-        :writes [:reply]))))
+        :instruction "Classify the ticket into one category."   ;; optimizable on its own
+        :reads [:ticket] :writes [:category]))))
 
-(def parent-sheet-id (sheet/build-workflow! context parent-tree))
-```
+(def parent-sheet-id
+  (sheet/build-workflow! context
+    (sheet/workflow "support-reply"
+      (sheet/blackboard {:ticket :string :category :string :reply :string})
+      (sheet/sequence "pipeline"
+        (sheet/delegate "classify-step"
+          :target-sheet-id classify-sheet-id
+          :reads [:ticket] :writes [:category])
+        (sheet/llm "draft-reply"
+          :model "google/gemini-2.0-flash-001"
+          :instruction "Write a reply to the support ticket."
+          :reads [:ticket :category] :writes [:reply])))))
 
-Now you have **two independent optimization targets**:
-
-```clojure
 ;; Optimize the child's "classify" instruction in isolation.
 (gepa/optimize! context
-  {:sheet-id  classify-sheet-id
-   :trainset  trainset :valset valset
-   :metric-fn (gepa/make-judge-metric {:instruction-following 0.6 :grounding 0.4})
-   :config    {:max-metric-calls 30} :block? true})
+  {:sheet-id classify-sheet-id :trainset trainset :valset valset
+   :judges {:instruction-following 0.6 :grounding 0.4}
+   :config {:max-metric-calls 30} :block? true})
 
 ;; Separately, optimize the parent's "draft-reply" instruction.
 (gepa/optimize! context
-  {:sheet-id  parent-sheet-id
-   :trainset  trainset :valset valset
-   :metric-fn (gepa/make-judge-metric {:grounding 0.5 :completeness 0.5})
-   :config    {:max-metric-calls 30} :block? true})
+  {:sheet-id parent-sheet-id :trainset trainset :valset valset
+   :judges {:grounding 0.5 :completeness 0.5}
+   :config {:max-metric-calls 30} :block? true})
 ```
 
-Each run only sees the `:llm` nodes in *its* sheet (`extract-workflow-instructions` walks one sheet), so the child's instruction and the parent's instruction evolve separately, against the judges that matter for each. This is the same composition pattern ORC uses everywhere — optimize the leaves of a subtree without disturbing the rest of the tree. (Optimizing the parent runs the real delegate at execution time, so the parent's scores reflect whatever instruction the child currently has.)
+A run sees only the model steps of its own workflow, so the child's and the parent's instructions evolve separately, against the grading that matters for each. Optimizing the parent runs the real delegate, so the parent's scores reflect whatever instruction the child currently has.
 
 ---
 
-> **GEPA is independent of ontology and `:auto-classify?`.**
-> - `components/gepa-service/deps.edn` lists the optimizer’s direct dependencies, including the evaluation service that supplies judge metrics.
-> - GEPA optimizes instruction strings inside static `orc/llm` nodes. `:auto-classify?` shapes RLM tree design (see [RLM-GUIDE.md](RLM-GUIDE.md)). They are orthogonal — neither requires the other.
->
-> For a hands-on walkthrough, see [GETTING-STARTED.md](GETTING-STARTED.md) Phase 4.
-
 ## GEPA is independent of ontology and Living Descriptions
 
-The `gepa-service` brick depends on `evaluation-service` for judge metrics,
-`orc-service` for workflow execution, `llm` for model calls, `integrations`
-for package discovery, and `mulog` for structured logging. Pareto selection
-and reflective mutation run on the JVM. Users can install the standalone GEPA
-package without ontology or ColBERT. [Component dependencies](../components/gepa-service/deps.edn)
-
-**Orthogonal to `:auto-classify?`.** GEPA and `:auto-classify?` are independent actuators that solve different problems:
+GEPA optimizes instruction strings inside static model steps. It does not change how an RLM `:repl-researcher` designs its tree, and it requires neither ontology nor ColBERT. [Component dependencies](../components/gepa-service/deps.edn)
 
 | | GEPA (`gepa/optimize!`) | `:auto-classify?` (RLM) |
 |---|---|---|
-| **Operates on** | Static `:llm` instruction strings | How a `:repl-researcher` designs its tree |
-| **When it runs** | Off-line optimization loop on a trainset | At Phase 1 of every `:repl-researcher` execution |
-| **What it changes** | The `:instruction` string on a named `:llm` node | The pattern prepended to the researcher's context |
-| **Requires the other?** | No — zero RLM dep | No — zero GEPA dep |
+| **Operates on** | Static model-step instruction strings | How a `:repl-researcher` designs its tree |
+| **When it runs** | An offline optimization on a trainset | At Phase 1 of every `:repl-researcher` execution |
+| **What it changes** | The `:instruction` of a named model step | The pattern prepended to the researcher's context |
+| **Requires the other?** | No | No |
 
-You can run GEPA on a static tree with zero RLM and zero ontology. You can use `:auto-classify?` on a researcher node without GEPA. They plug into separate parts of the execution stack.
+Workflow runs that belong to an optimization carry its [optimization origin](#optimization-origin), so they never feed Living Descriptions.
 
 ---
 
 ## Table of Contents
 
-1. [Start here: making your existing tree better](#start-here-making-your-existing-tree-better)
-2. [Optimizing inside a subbehavior](#optimizing-inside-a-subbehavior)
-3. [Overview](#overview)
-4. [How judge feedback drives mutation](#how-judge-feedback-drives-mutation)
-5. [Architecture](#architecture)
-6. [Core Components](#core-components)
-7. [Creating GEPA-Compatible Workflows](#creating-gepa-compatible-workflows)
-8. [Running GEPA Optimization](#running-gepa-optimization)
-9. [Evaluation Judges](#evaluation-judges)
-10. [Event Store & Data Collection](#event-store--data-collection)
-11. [Verification Test](#verification-test)
-12. [Testing GEPA Workflows](#testing-gepa-workflows)
-13. [Troubleshooting](#troubleshooting)
+1. [Grading](#grading)
+2. [How a run works](#how-a-run-works)
+3. [Public API](#public-api)
+4. [Configuration](#configuration)
+5. [Continuing a run](#continuing-a-run)
+6. [Crash recovery](#crash-recovery)
+7. [Resuming and publishing a winner](#resuming-and-publishing-a-winner)
+8. [Optimization origin](#optimization-origin)
+9. [Testing GEPA workflows](#testing-gepa-workflows)
+10. [Troubleshooting](#troubleshooting)
+11. [Building trainsets from the event store](#building-trainsets-from-the-event-store)
 
 ---
 
-## Overview
+## Grading
 
-### What is GEPA?
+A grade is a score from 0.0 through 1.0 with optional feedback. The feedback is what the proposal step reads, so a metric that explains its score gives better proposals. Any of these grade a run:
 
-GEPA is a prompt optimization framework that:
-- **Reflective Mutation**: Uses an LLM to analyze failures and propose improved instructions (not reinforcement learning)
-- **Pareto Selection**: Maintains diversity by tracking per-example best candidates (not a single global best)
-- **Iterative Improvement**: Runs multiple generations, each proposing better instruction variants
+| Grader | How |
+|---|---|
+| A custom function | `:metric-fn` is `(fn [example output] -> number or {:score 0.0-1.0 :feedback "..."})`. `example` is the dataset row with string keys and `output` is the workflow's output map. |
+| A custom judge | A custom function that runs your own judge workflow (`sheet/execute`) on the example and the output and returns its score and feedback. |
+| A decision model | A custom function that asks a model decision for a verdict and maps it to a score and feedback. |
+| The built-in judges | `:judges {:grounding 0.5 :completeness 0.5}`, or `:metric-fn (gepa/make-judge-metric {...})`. Each example is graded by running the built-in judge workflows (grounding, instruction following, reasoning, completeness) as steps of its evaluation workflow. Their scores are weighted into one score and their feedback is joined from the weakest score to the strongest. |
+| A structural metric | `(gepa/make-exact-match-metric "answer")` is 1.0 when the output's key equals the example's, otherwise 0.0. `(gepa/make-contains-metric "answer")` is 1.0 when the expected value is a substring of the output. |
 
-### Integration Approach
-
-The shipped implementation is **native Clojure**. All algorithm logic (Pareto selection, reflective mutation, subsample-first evaluation) runs in the JVM, event-sourced through Grain:
-- `gepa/optimize!` emits a `:gepa/optimization-started` event and returns a result channel
-- Grain todo-processors drive the optimization state machine forward on each event
-- `make-judge-metric` grades with the built-in judge workflows as the real scoring function
-- Judge feedback threads into the reflective dataset so the proposer LLM sees *why* candidates scored low
-
----
-
-## How judge feedback drives mutation
-
-The core GEPA claim is that mutation quality improves when the proposer sees *why* a candidate scored low — not just the number. This is the chain, verified from source:
-
-**Step 1 — the judge metric grades with the judge workflows and produces `{:score :feedback}`**
-
-For each evaluated example, every configured judge runs as its own workflow (a child run in the example's evaluation trace) on the example's inputs and the target's outputs, graded against a stable task. Each judge writes a reasoning, its evidence lists, a band and feedback. The score of a judge is derived from its band. A judge that does not produce a valid band and written feedback fails the evaluation: no score is invented. The metric then weights the judges' scores into one `:score` and joins their feedback into one `:feedback`.
-
-Dimensions are sorted weakest-first by `format-judge-feedback` so the proposer attacks the biggest problems first. Example feedback string:
-
-```
-grounding (0.25): Claims not supported by input. [reasoning: The response asserts X but...]
-completeness (0.50): Key sections missing. [reasoning: ...]
-```
-
-**Step 2 — `score+feedback-of` normalizes the metric result**
-
-Both judge metrics (`{:score :feedback}` maps) and structural metrics (bare numbers from `make-exact-match-metric` / `make-contains-metric`) are unified into one shape. Judge feedback is carried; structural metrics yield `nil` feedback:
+With no `:metric-fn` and no `:judges`, a default metric compares a named `answer`, `output` or `result` field of the output with the example's `"answer"`, `"expected"` or `"label"`.
 
 ```clojure
-(defn score+feedback-of
-  "Normalize a metric-fn return value into {:score double :feedback string-or-nil}.
-   The judge metric returns {:score :feedback}; the structural metrics
-   (exact-match/contains) and user metric-fns return a bare number."
-  [metric-result]
-  (if (map? metric-result)
-    {:score    (double (or (:score metric-result) 0.0))
-     :feedback (:feedback metric-result)}   ; carries judge diagnosis verbatim
-    {:score    (double (or metric-result 0.0))
-     :feedback nil}))                       ; structural metrics: no feedback
+(defn score-response [example output]
+  (let [expected (get example "expected")
+        actual   (:answer output)]
+    {:score    (if (= expected actual) 1.0 0.0)
+     :feedback (str "Expected " (pr-str expected) " but the assistant said " (pr-str actual))}))
 ```
 
-**Step 3 — the parent's training minibatch is wrapped into `ReflectiveExample` triplets** (`reflection.clj:28-43`)
+A grade is never invented: a metric that throws, times out or returns something other than a score fails the example's evaluation step. A failed evaluation fails the round, and the run records the cause; it never becomes a zero.
 
-Each mutation round draws a minibatch from the trainset, evaluates the **parent** (the candidate whose instruction is being rewritten) on it, and formats the results as `ReflectiveExample` maps. Every triplet's inputs, generated output and feedback belong to one training example; examples scoring below perfect come first. A parent that is already perfect on its minibatch ends the round without a proposer call (`:skip-perfect-score`). The round is recorded as its own durable boundary before the parent is evaluated (`:gepa/parent-minibatch-evaluation-requested`: parent, component, iteration, minibatch indices), so `resume!` continues an interrupted round from that record, reusing completed parent tasks. The proposal is then judged on the same minibatch against the same parent evaluation, which is reused rather than run again:
+### Built-in judges
+
+`:judges` takes a weight map (the keys are judge dimensions and the weights are normalized), a set of dimensions (default weights for those), or `{:weights {...} :task "..." :model "..."}`.
 
 ```clojure
-{"Inputs"            {...candidate-inputs...}
- "Generated Outputs" {...node-outputs...}
- "Feedback"          "grounding (0.25): claims not supported...\ncompleteness (0.50): ..."}
+{:judges {:grounding 0.6 :completeness 0.4}}                       ;; factual Q&A
+{:judges {:reasoning 0.5 :instruction-following 0.5}}              ;; complex reasoning
+{:judges {:grounding 0.35 :instruction-following 0.25
+          :reasoning 0.20 :completeness 0.20}}                     ;; all four
+{:judges {:weights {:grounding 1.0} :task "Answer from the ticket only."
+          :model "openrouter/anthropic/claude-sonnet-4"}}          ;; fixed task and judge model
 ```
 
-The `:feedback` string from the judge is threaded in here verbatim — the proposer LLM sees the judge's adversarial diagnosis alongside each failing output.
+The judges grade against a stable task, not against the candidate's own instruction, so an instruction that tells the model to say something absurd cannot grade itself well. Each judge reasons before it scores on a 1 to 5 band scale mapped to 0.0 through 1.0; see [EVALUATION-COMPONENT.md](EVALUATION-COMPONENT.md#rubrics-and-bands). Each judge is a traced child workflow of the evaluation, and a judge that does not produce a grade fails the example. The weights, the task and the model are the metric's identity: they are recorded when the run starts. Judge results are not assessments, and the evaluation of an optimization is never assessed automatically.
 
-**Step 4 — the proposer LLM generates a new instruction candidate** (`proposer.clj`)
+To see what a judge scores and the feedback it gives, call `eval/run-judge` with the evidence (`:inputs`, `:outputs`, `:instruction`); it returns the outcome and records nothing.
 
-The formatted reflective dataset is injected into the proposer prompt. The proposer (default: `claude-sonnet-4`) reads the triplets, diagnoses the root cause across all failing examples, and emits a new instruction string. This is the only LLM call in the mutation step.
+### Metric identity
 
-**Full chain:**
-
-```
-the judge workflows
-  → {:score N :feedback "weakest-first diagnosis"}
-    score+feedback-of
-      → {:score N :feedback "..."}   (normalized, nil for structural)
-        make-reflective-example (reflection.clj:28-43)
-          → {"Inputs" ... "Generated Outputs" ... "Feedback" "..."}
-            proposer LLM (proposer.clj)
-              → new instruction candidate string
-```
-
-See also [`JUDGE-ARCHITECTURE.md`](JUDGE-ARCHITECTURE.md) — "How GEPA consumes judge scores."
-
----
-
-## Architecture
-
-```
-┌──────────────────────────────────────────────────────────────────────────┐
-│                          gepa/optimize!                                   │
-│  (gepa/interface.clj)                                                     │
-│                                                                           │
-│  Emits :gepa/optimization-started → event-sourced state machine begins   │
-└───────────────────────────────┬──────────────────────────────────────────┘
-                                │ Grain todo-processors drive the loop
-                                ▼
-┌──────────────────────────────────────────────────────────────────────────┐
-│              todo-processors (optimization state machine)                 │
-│  gepa/core/todo_processors.clj                                            │
-│                                                                           │
-│  optimization-started   → create seed candidate                          │
-│  candidate-created      → evaluate on the validation set                 │
-│  candidate-evaluated    → update frontier; request a mutation round      │
-│  parent-minibatch-evaluation-requested                                   │
-│                         → run the parent on a training minibatch;        │
-│                           reflect and propose (or skip a perfect parent) │
-│  proposal-ready         → evaluate the proposal on the same minibatch    │
-│  subsample-evaluated    → if improved: full eval; else: next round       │
-└──────────┬────────────────────────────────────────┬───────────────────────┘
-           │ metric-fn call                          │ proposer call
-           ▼                                         ▼
-┌────────────────────────────┐          ┌────────────────────────────────────┐
-│  make-judge-metric          │          │  proposer.clj                       │
-│  (logic.clj)                │          │                                      │
-│                             │          │  Builds reflective dataset:           │
-│  Runs the judge workflows   │          │  (Inputs / Generated Outputs /        │
-│  on each evaluated example: │          │   Feedback triplets)                  │
-│   grounding                 │          │                                      │
-│   instruction-following     │          │  Calls reflection-lm                 │
-│   reasoning                 │          │  (default: claude-sonnet-4)          │
-│   completeness              │          │  → proposes new instruction variant  │
-│                             │          └────────────────────────────────────┘
-│  Returns ScoreWithFeedback: │
-│  {:score    0.42            │
-│   :feedback "grounding      │
-│   (0.25): claims not        │
-│   supported by input..."}   │
-└────────────────────────────┘
-
-ORC Sheet execution + Evaluation Judges
-  sheet/execute:        runs behavior tree with candidate instruction → outputs
-  judge workflows:     grade outputs with an adversarial score + feedback per dimension
-```
-
-> **Note:** The diagram above describes the shipped **native Clojure** implementation. All algorithm logic (Pareto selection, reflective mutation, subsample-first evaluation) runs in the JVM, event-sourced through Grain.
-
----
-
-## Core Components
-
-### 1. Public API (`gepa.interface`)
-
-**File:** `components/gepa-service/src/ai/obney/orc/gepa/interface.clj`
-
-Require it as:
-
-```clojure
-(require '[ai.obney.orc.gepa.interface :as gepa])
-```
-
-#### `optimize!`
-Main entry point. Takes the Grain `context` and an options map.
+A custom function is a process-local capability. Its identity (tenant, id, revision, retry policy and limits) is recorded with the run. Give it a stable identity:
 
 ```clojure
 (gepa/optimize! context
-  {:sheet-id  sheet-id
-   :trainset  trainset                                  ;; minibatches drawn for reflection
-   :valset    valset                                    ;; examples candidates are scored on
-   :metric-fn (gepa/make-judge-metric {:grounding 0.5 :completeness 0.5})
-   :config    {:max-metric-calls 50}
-   :block?    true})
+  {:sheet-id sheet-id :trainset trainset :valset valset
+   :metric-fn score-response
+   :metric-id "application/response-quality" :metric-revision "1"
+   :metric-retry-safe? true   ;; only when repeating the call has safe effects
+   :config {:max-metric-calls 50
+            :metric-max-attempts 3
+            :metric-timeout-ms 300000}})
 ```
 
-**Options:**
-| Option | Type | Description |
-|--------|------|-------------|
-| `:sheet-id` | uuid | Workflow whose `:llm` node instructions are optimized |
-| `:trainset` | vector | Example input maps (string keys); each round's minibatch is run on the parent and reflected on |
-| `:valset` | vector | Example input maps scored to drive selection |
-| `:metric-fn` | fn | Scoring function — e.g. `make-judge-metric`, `make-exact-match-metric` |
-| `:judges` | map | Shortcut: a weight map; `optimize!` builds the judge metric for you |
-| `:config` | map | Overrides, e.g. `{:max-metric-calls 50 :reflection-lm "..."}` |
-| `:inherit-from-previous` | bool | Auto-seed from prior runs on the same sheet (default `true`) |
-| `:block?` | bool | If `true`, wait and return the result (default `false`, returns immediately) |
-| `:timeout-ms` | int | Max wait when blocking (default `300000`) |
-
-**Returns (`:block? true`):**
-```clojure
-{:optimization-id #uuid "..."
- :status :completed              ;; or :failed | :timeout
- :best-candidate {:instructions {"draft-reply" "When provided with a ticket, ..."}
-                  :score 0.783
-                  :candidate-id #uuid "..."}
- :best-score 0.783
- :duration-ms 48213}
-```
-
-The `:instructions` map is keyed by `:llm` node `:name` — pull the winning string with `(get-in result [:best-candidate :instructions "draft-reply"])`.
-
-#### `make-judge-metric`
-Names a metric that grades with the built-in judge workflows. Takes a **single weight map** (NOT a sheet-id/judge-list signature). The optimization supplies the context the judge workflows run in. With a context first, `(gepa/make-judge-metric context weights)` returns a function of `[input output]` that runs the judge workflows directly:
+An anonymous function receives a generated identity. After a restart the application must register the same implementation under the recorded descriptor:
 
 ```clojure
-(gepa/make-judge-metric {:grounding 0.5 :completeness 0.5})
-;; full set:
-(gepa/make-judge-metric {:grounding 0.35 :instruction-following 0.25
-                         :reasoning 0.20 :completeness 0.20})
+(let [descriptor (:metric-descriptor (gepa/get-optimization-summary context optimization-id))]
+  (gepa/register-metric! context descriptor score-response))
 ```
 
-#### Structural metrics
-For exact / substring matching against an expected value in the example:
+A missing registration produces recovery-required evidence, never a substituted default metric. Built-in structural, default and judge metrics rebuild from their descriptors.
+
+Every attempt at grading an example is recorded before the metric runs. A metric defaults to **three attempts of 300000 ms each**; both limits are positive integers. Built-in metrics are safe to repeat. A custom metric is not, unless declared with `:metric-retry-safe? true`. A timeout is an unknown outcome: the local wait ends, which proves nothing about a remote request. A safe metric is attempted again on a failed or unknown outcome within its attempts, and each attempt is charged. Any other metric, or one out of attempts, fails the step with the reason. An attempt a crash cut short stays counted with an unknown outcome and requires recovery attention unless the metric is safe to repeat.
+
+---
+
+## How a run works
+
+An optimization is a workflow whose root repeats a round until the metric budget is spent.
+
+1. **Seed.** The workflow's current instructions form the seed candidate. It is evaluated on every validation example, each example as a delegated child run of the evaluation workflow (`:parallel` examples at a time).
+2. **Round.** Each round draws its choices from a seeded random stream that reproduces CPython 3.12's `random.Random`, as the library does:
+   - **Parent**: a candidate drawn from the Pareto frontier, weighted by how many validation examples each candidate leads.
+   - **Component**: the parent's next model step in its rotation.
+   - **Minibatch**: `:reflection-minibatch-size` training examples, sampled in epochs so every example appears once per pass.
+3. **Reflect.** The parent is evaluated on the minibatch. Each graded example becomes a reflective example (its inputs, the generated outputs and the feedback), in minibatch order. A parent that scores perfectly on its minibatch skips the round (`:skip-perfect-score`), and a round with no reflective example is not worth proposing.
+4. **Propose.** A model step reads the current instruction and the examples and writes its **reasoning first**, then the new instruction. It is an ordinary model step with ORC's retries and backups. A failed proposal skips the round and the run goes on.
+5. **Accept.** The child (the parent's instructions with the component replaced) is evaluated on the same minibatch. It is accepted only when its score sum is **strictly greater** than the parent's on those examples. An accepted child is then evaluated on the whole validation set and joins the population.
+6. **Stop.** The budget is the library's stopping rule: it is checked before each round, and a started round finishes. `:max-metric-calls` counts graded example runs, including every attempt of a metric that is repeated, and `:max-reflection-tokens` (when set) counts the proposal steps' tokens.
+7. **Complete.** The run records its best candidate: the highest mean validation score, then the wider coverage, then the earliest created. It fails, with the cause, when no candidate was evaluated.
+
+**Merge** (`:use-merge true`, off by default as in the library) adds a round kind: two programs that share a common ancestor are combined, component by component, and the merged candidate is accepted when its score sum on a validation subsample reaches the better of its parents' sums there. `:max-merge-invocations` bounds the merges and `:val-overlap-floor` is the least number of validation examples the two parents must share.
+
+GEPA keeps its own events: candidates with their ancestry, per-example scores with the workflow runs that produced them, round outcomes and the frontier. Generated outputs and grading feedback stay in those runs' recorded values. The queries read these events.
+
+### How feedback drives mutation
+
+For each graded training example the proposal step sees:
+
+```
+# Example 1
+## Inputs
+  ticket: I was charged twice ...
+## Generated Outputs
+  reply: Thanks for reaching out ...
+## Feedback
+  grounding (0.25): the reply promises a refund the ticket does not mention
+  completeness (0.50): no next step is given
+```
+
+A built-in judge's feedback lists the weakest dimension first, so the proposal attacks the largest problem first. A structural metric may return no feedback; the example is then shown with an empty feedback.
+
+---
+
+## Public API
+
+All functions live in `ai.obney.orc.gepa.interface`.
+
+| Function | Purpose |
+|---|---|
+| `optimize!` | Start a run (blocking or not). Refuses a workflow with no model step, an invalid configuration, an unusable `:inherit-from`, and the `:runtime` option. |
+| `resume!` | Resume a run from its recorded boundary. |
+| `apply-winner!` | Publish a completed run's winner as a new immutable workflow version. |
+| `register-metric!` | Restore a custom metric after a restart. |
+| `make-exact-match-metric`, `make-contains-metric`, `make-judge-metric` | Metric constructors. |
+| `python-gepa-prompt-template`, `general-rules-prompt-template` | Reflection prompt templates for `:reflection-prompt-template`. |
+| `get-progress` | Status, metric calls used and budget, reflection tokens used and budget, candidate and frontier counts, best score, and the run it continues. |
+| `get-best-candidate` | The best evaluated candidate. |
+| `get-population` | Every candidate with its ancestry, scores and status. |
+| `get-pareto-frontier` | The frontier members and each example's best score. |
+| `get-continuation` | What the run continued. |
+| `get-optimization-summary` | Status, configuration, metric descriptor, best candidate and calls spent. |
+| `list-optimizations`, `get-previous-optimizations` | Runs of a workflow. |
 
 ```clojure
-(gepa/make-exact-match-metric "answer")   ;; 1.0 if output["answer"] == expected["answer"]
-(gepa/make-contains-metric "answer")      ;; 1.0 if expected is a substring of output
+(gepa/get-progress context optimization-id)        ;; {:query/result {:status :running :metric-calls {:used 14 :budget 30} ...}}
+(gepa/get-best-candidate context optimization-id)  ;; {:query/result {:candidate-id ... :instructions {...} :aggregate-score 0.87}}
+(gepa/get-population context optimization-id)
+(gepa/get-pareto-frontier context optimization-id)
+(gepa/list-optimizations context :sheet-id sheet-id :status :completed)
 ```
 
-#### Inspecting a run
+`get-progress` reports `:reflection-tokens {:used n :budget m}`, where `:used` is the sum of the tokens of the proposal calls the run recorded. A proposal that a resumed run reuses is counted once. A cost the provider reports is kept in the recorded call as `:usage :cost`.
+
+The queries answer for runs recorded as workflows. A run the processor loop recorded earlier answers with an anomaly that names the earlier runtime; start a run to continue it.
+
+---
+
+## Configuration
+
+`optimize!` options:
+
+| Option | Default | Description |
+|---|---|---|
+| `:sheet-id` | required | The workflow to optimize |
+| `:trainset` | required | Examples the minibatches are drawn from |
+| `:valset` | required | Examples candidates are scored on |
+| `:metric-fn` / `:judges` | default metric | The grader; see [Grading](#grading) |
+| `:metric-id`, `:metric-revision`, `:metric-retry-safe?` | generated, `"1"`, `false` | The identity of a custom function |
+| `:inherit-from-previous` | `true` | Continue the latest completed run of the workflow |
+| `:inherit-from` | none | Continue the named optimization |
+| `:block?` | `false` | Wait for the run to settle |
+| `:timeout-ms` | `300000` | Longest wait when blocking; a longer run is cancelled and recorded failed |
+| `:config` | `{}` | The options below |
+
+`:config` options:
+
+| Option | Default | Description |
+|---|---|---|
+| `:max-metric-calls` | `50` | Graded example runs, including charged attempts |
+| `:reflection-minibatch-size` | `3` | Training examples per round |
+| `:seed` | `0` | Seed of the library's random choices |
+| `:use-merge` | `false` | Merge two programs through a common ancestor |
+| `:max-merge-invocations` | `5` | Merges a run may attempt |
+| `:val-overlap-floor` | `5` | Fewest validation examples two merge parents must share |
+| `:skip-perfect-score` | `true` | Skip a round whose parent is perfect on its minibatch |
+| `:perfect-score` | `1.0` | The score that counts as perfect |
+| `:parallel` | `4` | Example runs evaluated at once |
+| `:reflection-lm` | `"anthropic/claude-sonnet-4"` | Model of the proposal step |
+| `:reflection-options` | none | Generation settings of the proposal step, such as `{:max-tokens 65536}`; they persist with the run and reach every proposal |
+| `:reflection-prompt-template` | the library template | A string for every component, or a map from component name to string; each must hold `<curr_param>` and `<side_info>` and is checked before anything is recorded |
+| `:max-reflection-tokens` | none | No round opens and no proposal starts once the recorded tokens reach it; one call may take the total past it by its own usage |
+| `:metric-max-attempts`, `:metric-timeout-ms` | `3`, `300000` | Limits of the grading function |
+
+The task model is whatever you put on the workflow's model steps. The reflection model is the proposal step's model. A model string selects its provider by prefix (`openrouter/*`, `anthropic/*`, `openai/*`, `google/*`) and needs that provider's key in the environment.
+
+The default template asks the rewrite to include the domain facts the examples show. `gepa/general-rules-prompt-template` is the default plus three sentences that ask for general rules instead of copied example texts and leave out values each input already carries. Nothing selects it unless you pass it:
+
 ```clojure
-(gepa/get-progress context optimization-id)        ;; status, budget used, frontier size
-(gepa/get-best-candidate context optimization-id)  ;; current best candidate map
-(gepa/get-pareto-frontier context optimization-id) ;; frontier members + per-instance bests
-(gepa/list-optimizations context :sheet-id sheet-id)
+:config {:reflection-prompt-template gepa/general-rules-prompt-template}
 ```
 
-#### Resuming and publishing a winner
+Structural metrics accept the configured key or its string or keyword equivalent, keeping namespaces. Exact spelling wins, even for nil.
 
-GEPA persists proposal, task-call, evaluation, and budget boundaries. After a
-process restart, advance one missing transition at a time:
+---
+
+## Continuing a run
+
+A run continues the latest completed run of the same workflow by default. Pass `:inherit-from-previous false` to start fresh, or `:inherit-from optimization-id` to continue a particular run (including one that failed or is still recording; it is continued as of its last settled round).
+
+A continuing run carries over the earlier run's candidates with their ancestry and rotation, its minibatch schedule and random stream position, its merge counters and the metric calls it spent. The same sequence of choices follows as if one run had continued. The earlier run's score for a candidate on a validation example is **reused only when it is the same evidence**: the example has identical content, the workflow content is identical, and the metric identity (kind, id, revision, configuration) is identical. A score that cannot be identified that way is evaluated again and charged to the new run. Carried candidates that lack scores are evaluated first.
+
+A run the processor loop recorded before GEPA ran as workflows is continued the same way. Such a run recorded no seeded random stream, so the continuing run starts its stream from its own seed. Its recorded scores are reused when its stored datasets, its recorded metric identity and the execution that produced each score identify the example, the metric and the workflow. Its subsample evaluations and crossovers are kept as mutation and merge history.
 
 ```clojure
-(gepa/resume! context optimization-id)
-;; => {:status :resumed :boundary :proposal-ready ...}
-;;  or {:status :already-terminal ...}
-;;  or {:status :no-recoverable-boundary}
+(gepa/get-continuation context optimization-id)
+;; => {:query/result {:optimization-id #uuid "..."
+;;                    :continues #uuid "..."          ;; nil for a run that continues nothing
+;;                    :continues-runtime :tree        ;; or :legacy for a processor-loop run
+;;                    :reused-scores 24
+;;                    :unidentified-scores 0
+;;                    :carried-candidates 3
+;;                    :carried-metric-calls 61
+;;                    :carried-rounds 5
+;;                    :history {:mutations [...] :merges [...]}}}  ;; only for a :legacy run
 ```
 
-Repeated calls are safe: completed proposer/task calls retain stable call IDs
-and usage and are not repeated merely to reconstruct the frontier.
+`optimize!` also returns `:continues` for a run that continues another, and `get-progress` reports it.
 
-Optimization does not silently rewrite a workflow. Once the run is completed,
-apply its winner against the exact immutable source version it optimized:
+---
+
+## Crash recovery
+
+A run is a durable ORC execution. A process that dies mid-run loses nothing that was recorded: every GEPA fact is recorded once under an identity derived from the run and the fact, so a step that runs again records nothing twice. ORC's recovery resumes the run's abandoned steps, and a model call or grading call that had completed is not made again.
+
+Applications own runtime startup. Require `ai.obney.orc.gepa.interface` before starting Grain's registered processors and periodic triggers. Start the periodic trigger runtime with the application's event-store append capability and tenant enumeration, and stop it during shutdown. Requiring GEPA does not start a scheduler.
+
+- **Automatically.** A registered periodic scan (every 30 seconds) starts the root run of an optimization that was recorded and never started, once it is older than a grace period. A processor records the failure of a root run that ended without completing the optimization, with the failed steps whose failure no fallback absorbed as the reason.
+- **On request.** `(gepa/resume! context optimization-id)` does the same for one run, and reports `:reflection-tokens-used`. It is safe to call repeatedly:
+
+  ```clojure
+  (gepa/resume! context optimization-id)
+  ;; => {:optimization-id #uuid "..." :status :resumed :boundary :root-run :reflection-tokens-used 1800}
+  ;;  or {:status :resumed :boundary :root-dispatch ...}   the root was never started
+  ;;  or {:status :already-terminal :terminal-event :gepa/optimization-completed ...}
+  ```
+
+- **Metrics.** After a restart, register custom metrics again ([Metric identity](#metric-identity)). A crash inside a metric that is not safe to repeat requires recovery attention.
+
+Use a persistent event store for process recovery. Read the original terminal evidence of a run without executing anything with `(sheet/get-execution-result context tick-id)`; nil means no terminal result.
+
+A run ends in exactly one of `:gepa/optimization-completed` and `:gepa/optimization-failed`; neither replaces the other.
+
+---
+
+## Resuming and publishing a winner
+
+Optimization does not silently rewrite a workflow. Once a run is completed, apply its winner against the exact immutable source version it optimized:
 
 ```clojure
 (gepa/apply-winner! context optimization-id 1)
@@ -478,712 +425,115 @@ apply its winner against the exact immutable source version it optimized:
 ;;     :target-fingerprint "..." ...}
 ```
 
-The source version remains unchanged. GEPA updates the draft instructions,
-publishes a distinct version, and records `:gepa/winner-applied` linking the
-candidate and both fingerprints. Missing source versions, incomplete runs, and
-winners naming nonexistent workflow components are rejected explicitly.
+The source version stays unchanged. GEPA updates the draft instructions, publishes a distinct version, and records `:gepa/winner-applied` linking the candidate and both fingerprints. A missing source version, a run that is not completed and a winner that names a workflow component that does not exist are rejected explicitly.
 
-#### Durable task recovery and metric identity
-
-Each managed evaluation claims a durable task before executing its tree. Duplicate
-resume/subscriber deliveries share the task and original tick identity. A completed
-tree is read back from the event store when grading or aggregate publication is
-missing; recovery does not execute that completed tree again.
-
-Applications own runtime startup. Require `ai.obney.orc.gepa.interface` before
-starting Grain's registered processors and periodic triggers. Start the periodic
-trigger runtime with the application's event-store append capability and tenant
-enumeration, and stop it during application shutdown. Merely requiring GEPA does
-not start a scheduler. The registered `:gepa/recover-evaluations` task emits a scan
-every 30 seconds; ordinary Grain processors request and perform recovery.
-
-```clojure
-;; Optional explicit startup scan, with an active processor runtime and tenant UUID:
-(gepa/recover-in-progress! context)
-
-;; Read original terminal evidence without executing or resuming anything:
-(orc/get-execution-result context tick-id)
-;; nil means no terminal result; otherwise status, trace-id, outputs and provenance.
-```
-
-Use a persistent event store for process recovery. Healthy leases are left alone;
-abandoned ownership becomes recoverable after expiry. Before deploying this
-managed-task version over an older worker version, quiesce the old GEPA workers
-so they cannot dispatch evaluations outside the ownership protocol.
-
-Custom metric functions are process-local capabilities. Their tenant-scoped
-identity, revision, retry policy and limits are durable. Supply stable identities
-when starting an optimization:
-
-```clojure
-(gepa/optimize! context
-  {:sheet-id sheet-id :trainset trainset :valset valset
-   :metric-fn score-response
-   :metric-id "application/response-quality" :metric-revision "1"
-   :metric-retry-safe? true ; only if repeated invocation has safe effects
-   :config {:max-metric-calls 50
-            :metric-max-attempts 3
-            :metric-timeout-ms 300000
-            :reflection-lm reflection-model
-            :reflection-options {:max-tokens 65536}}})
-
-;; Rebind the SAME implementation/revision when rebuilding the application:
-(let [descriptor (:metric-descriptor
-                   (gepa/get-optimization-summary context optimization-id))]
-  (gepa/register-metric! context descriptor score-response))
-(gepa/recover-in-progress! context)
-```
-
-The example token cap must be supported by the chosen reflection model. Reflection
-options persist with the run and reach resumed proposals; model selection and
-structured-response/metadata requirements remain authoritative. Temperature is
-not forced. Task-node options remain separate from reflection options.
-
-`:reflection-prompt-template` persists with the run and is used for every proposal for its component, including after `resume!`. It is kept apart from `:reflection-options`, which merge into the model request. GEPA's default template asks the rewrite to include the domain facts the examples show. `gepa/general-rules-prompt-template` is GEPA's template plus three sentences that ask for general rules instead of copied example texts and leave out values each input already carries; nothing selects it unless you pass it as `:reflection-prompt-template`.
-
-Anonymous custom functions receive a generated identity; after restart the
-application must deliberately restore that exact descriptor. Missing custom
-registration or an unsupported/missing descriptor produces recovery-required
-evidence, never a substituted default metric. Built-in exact-match, contains,
-default and judge metrics reconstruct from their descriptors; judge configuration
-is retained with the run.
-
-Metric attempts default to **three attempts, 300000 ms per attempt**; both limits
-must be positive integers. Built-in read-only metrics are retry-safe. Custom
-metrics default to unsafe unless explicitly declared safe. A timeout is an
-unknown outcome: cancelling the local wait does not prove a remote request
-stopped. Only safe metrics can be retried automatically, using the original tree
-output and a newly charged attempt. Exceptions and invalid results do not become
-fabricated zero scores. Inspect `:gepa/task-recovery-required` events and their
-reason when intervention is needed; an optimization still marked running is not
-proof that work can progress without restoring a missing capability.
-
-Task admission reserves budget atomically; dispatch charges it, and metric retries
-consume additional capacity. Aggregate publication does not charge those attempts
-again. Summary/state/population/progress views use the same task accounting. If
-remaining capacity cannot complete a candidate, GEPA selects an already fully
-evaluated winner when available, or durably fails if none exists. It preserves
-completed partial-task evidence without inventing a partial candidate score, and
-never discards admitted unfinished work to declare completion.
-
-Structural metrics accept the exact configured key or its string/keyword
-equivalent, preserving namespaces. Exact spelling takes precedence, even for nil.
-The default metric selects named answer/output/result fields; it only falls back
-to an unnamed value when the output has one entry. An echoed input among several
-fields is not a substitute answer.
-
-### 2. Algorithm Implementation
-
-The shipped implementation is **native Clojure**. All optimization logic runs in the JVM, event-sourced through Grain.
-
-| File | Role |
-|------|------|
-| `components/gepa-service/core/todo_processors.clj` | Optimization state machine (Pareto, mutation loop) |
-| `components/gepa-service/core/logic.clj` | `make-judge-metric` — scoring with the built-in judge workflows |
-| `components/gepa-service/core/proposer.clj` | Reflective mutation — the single proposer LLM call per generation |
-| `components/gepa-service/core/reflection.clj` | `ReflectiveExample` triplet formatting |
-
-> The full optimization loop — Pareto selection, reflective mutation, common-ancestor merge, and cross-run inheritance — is implemented natively in Clojure and stored as Grain events, so every step is observable on the event stream.
-
-Completed proposer and task-model calls are durable evidence, including stable
-call identity, resolved model, usage, and their optimization/candidate context.
-Replay and `resume!` consume that evidence instead of issuing replacement model
-calls.
-
-### 3. Evaluation Judges
-
-**File:** `components/evaluation-service/src/ai/obney/orc/evaluation/core/logic.clj`
-
-GEPA's judge metric runs the four built-in judge **workflows**, the same behaviours ORC attaches to nodes, each as a step of the example's evaluation. It does not request, read or write assessments, so a judge's purposes and rubric declaration do not apply to it, and nothing GEPA scores is recorded as an assessment. The judges run on the runtime's configured model provider, or on the `:model` given in the `:judges` map (`{:weights {...} :task "..." :model "..."}`), which applies to every judge the metric runs and is recorded in the metric's identity. The judges see exactly the target workflow's input keys as the material the producer read, and its declared output keys as what it wrote. An invalid `:judges` configuration (an unknown dimension, negative or zero-sum weights, a model that is not a string) is refused with an incorrect-input anomaly before any event is recorded. The judges of one example run in parallel. Four judges evaluate LLM outputs:
-
-| Judge | Default weight in `make-judge-metric` | Evaluates |
-|-------|--------|-----------|
-| `:grounding` | 0.30 | Is response grounded in inputs? No hallucinations? |
-| `:instruction-following` | 0.25 | Did LLM follow the instruction? |
-| `:reasoning` | 0.20 | Is reasoning clear and logical? |
-| `:completeness` | 0.25 | Are all aspects of the task addressed? |
-
-The defaults apply when `:judges` is a bare set or `true`; a weight map you pass is normalized instead. A judge's workflow writes its result under these keys:
-```clojure
-{:band 4              ;; the band the judge chose from the rubric's five bands
- :reasoning "..."     ;; the analysis, written BEFORE the band
- :feedback "..."      ;; Actionable improvement suggestions
- ;; + dimension-specific evidence lists, e.g. :grounded-claims / :ungrounded-claims}
-```
-The judge's score is `(band - 1) / 4`, derived deterministically from the band and never self-reported.
+[Crash recovery](#crash-recovery) describes `resume!`.
 
 ---
 
-## Creating GEPA-Compatible Workflows
+## Optimization origin
 
-### What makes a node optimizable
-
-GEPA optimizes the `:instruction` you already wrote — **in place**. Before each run it walks the target sheet, collects every `:llm` node's `:instruction` keyed by node `:name` (the seed candidate), mutates those strings, and patches a candidate's instruction back onto the matching node *by name* at execution time. Your saved sheet is never modified.
-
-> Source: `extract-workflow-instructions` (`gepa/core/logic.clj`) builds `{node-name -> instruction}` from model steps, model decisions and `:llm-condition` nodes; the run's `:instructions` option applies a candidate's string to the node whose `:name` equals its key.
-
-The only requirements:
-
-1. **The node has a stable `:name`.** That name is the optimization key, and it's how the winning instruction comes back to you (`:best-candidate :instructions "<node-name>"`). Without a name GEPA can't address the node.
-2. **The node has an `:instruction`.** That string is the seed GEPA starts from.
-
-That's it — no blackboard plumbing, no `:reads` changes.
-
-```clojure
-;; This node is already GEPA-optimizable. GEPA will vary the :instruction
-;; string, keyed by the name "answer".
-(sheet/llm "answer"
-  :model "google/gemini-2.0-flash-001"
-  :instruction "Answer the question."      ;; <- the seed GEPA improves
-  :reads  [:question]
-  :writes [:answer])
-```
-
-> **You do not put the instruction in the blackboard.** GEPA's candidate strings flow through the instruction-override path (by node name), not through example inputs — so adding `:instruction` to the blackboard or `:reads` does nothing for GEPA and just optimizes wrapper text instead of the real instruction.
-
-### Complete Example Workflow
-
-```clojure
-(require '[ai.obney.orc.orc-service.interface :as sheet])
-
-(def qa-workflow
-  (sheet/workflow "gepa-qa"
-    (sheet/blackboard
-      {:question [:string {:description "The user's question to answer"}]
-       :answer   [:string {:description "The answer to the question"}]})
-
-    (sheet/llm "answer"                      ;; <- node name = optimization key
-      :model "google/gemini-2.0-flash-001"
-      :instruction "Answer the question."    ;; <- seed instruction GEPA improves
-      :reads  [:question]
-      :writes [:answer])))
-
-;; Build the workflow
-(def sheet-id (sheet/build-workflow! context qa-workflow))
-```
+Every workflow run an optimization starts, its own steps and every run of the target workflow with candidate instructions, carries the optimization as its **origin**, and the runs those runs delegate to inherit it. Work under an origin is never assessed automatically and never feeds Living Descriptions or harvest. The origin is also how you find the runs of an optimization in the event store.
 
 ---
 
-## Running GEPA Optimization
+## Testing GEPA workflows
 
-### Prerequisites
-
-1. **API Keys (in environment):**
-   ```bash
-   export OPENROUTER_API_KEY="your-key"
-   # Or ANTHROPIC_API_KEY, OPENAI_API_KEY depending on LLM choice
-   ```
-
-2. **Running REPL with system started:**
-   ```clojure
-   ;; In development/src/repl_stuff.clj
-   (def service (start))
-   (def context (:context service))
-   ```
-
-### Step-by-Step REPL Workflow
+Test the target workflow and the optimization with a scripted provider whose reply is computed from the request, and a deterministic metric. No model is called and the run is reproducible.
 
 ```clojure
-;; 1. Require namespaces
-(require '[ai.obney.orc.orc-service.interface :as sheet])
-(require '[ai.obney.orc.gepa.interface :as gepa])
+(require '[ai.obney.orc.orc-service.interface :as sheet]
+         '[ai.obney.orc.orc-service.test-helpers :as h]
+         '[ai.obney.orc.gepa.interface :as gepa]
+         '[clojure.string :as str])
 
-;; 2. Create a workflow whose :llm node has a stable name + seed instruction
-(def qa-workflow
-  (sheet/workflow "gepa-qa"
-    (sheet/blackboard
-      {:question :string
-       :answer   :string})
-    (sheet/llm "answer"                     ;; name "answer" is the optimization key
-      :model "google/gemini-2.0-flash-001"
-      :instruction "Answer the question."   ;; seed instruction GEPA improves
-      :reads  [:question]
-      :writes [:answer])))
+(defn- request-text [request]
+  (let [content (get-in request [:messages 0 :content])]
+    (if (string? content) content (str/join "\n" (keep :text content)))))
 
-(def sheet-id (sheet/build-workflow! context qa-workflow))
+;; The target answers 3x the question when its instruction says TIMES-3;
+;; the proposal step always proposes that instruction.
+(defn reply [request]
+  (let [text (request-text request)]
+    (if (str/includes? text "write a new instruction")
+      {:reasoning "The answers are three times the question."
+       :new-instruction "Answer the question. TIMES-3"}
+      (let [times (if (str/includes? text "TIMES-3") 3 1)
+            n (parse-long (second (re-find #"question: (\d+)" text)))]
+        {:answer (str (* times n))}))))
 
-;; 3. Define examples — flat maps with string keys matching the node's :reads.
-;;    With a structural metric, include the expected value under "answer".
-(def examples
-  [{"question" "What is 2 + 2?"                        "answer" "4"}
-   {"question" "What is the capital of France?"        "answer" "Paris"}
-   {"question" "Who wrote Romeo and Juliet?"           "answer" "William Shakespeare"}
-   {"question" "What year did World War II end?"        "answer" "1945"}
-   {"question" "What is the chemical symbol for water?" "answer" "H2O"}])
-
-;; 4. Run GEPA optimization (blocking, REPL-friendly)
-(def result
-  (gepa/optimize! context
-    {:sheet-id  sheet-id
-     :trainset  (subvec examples 0 3)       ;; minibatches drawn for reflection
-     :valset    examples                    ;; scored to drive selection
-     :metric-fn (gepa/make-judge-metric {:grounding 0.5 :completeness 0.5})
-     :config    {:max-metric-calls 30}
-     :block?    true}))
-
-;; 5. Review results
-(println "Status:" (:status result))
-(println "Best score:" (:best-score result))
-(println "Best instruction:"
-         (get-in result [:best-candidate :instructions "answer"]))
+(let [provider (keyword (str "gepa-test-" (random-uuid)))]
+  (sheet/register-provider! provider {:provider :scripted :reply-fn reply})
+  (h/with-async-test-context [ctx {:context {:llm-provider provider}}]
+    (let [sheet-id (sheet/build-workflow! ctx
+                     (sheet/workflow "gepa-test"
+                       (sheet/blackboard {:question :string :answer :string})
+                       (sheet/llm "answer" :instruction "Answer the question. TIMES-1"
+                                  :reads [:question] :writes [:answer])))
+          result (gepa/optimize! ctx
+                   {:sheet-id sheet-id
+                    :trainset [{"question" "1" "answer" "3"} {"question" "2" "answer" "6"}]
+                    :valset   [{"question" "4" "answer" "12"}]
+                    :metric-fn (fn [example output]
+                                 {:score (if (= (get example "answer") (:answer output)) 1.0 0.0)
+                                  :feedback (str "expected " (get example "answer"))})
+                    :inherit-from-previous false
+                    :config {:max-metric-calls 5 :reflection-minibatch-size 2}
+                    :block? true})]
+      (assert (= :completed (:status result)))
+      (assert (= "Answer the question. TIMES-3"
+                 (get-in result [:best-candidate :instructions "answer"]))))))
 ```
 
-For factual Q&A with exact expected answers, swap the metric for a structural one:
-
-```clojure
-:metric-fn (gepa/make-exact-match-metric "answer")
-```
-
-### Configuration Options
-
-#### Choosing Judges
-
-`make-judge-metric` (and the `:judges` shortcut) take a **weight map**. Pick the dimensions that matter and weight them; weights are normalized internally.
-
-```clojure
-;; Factual Q&A - focus on accuracy
-(gepa/make-judge-metric {:grounding 0.6 :completeness 0.4})
-
-;; Complex reasoning tasks
-(gepa/make-judge-metric {:reasoning 0.5 :instruction-following 0.5})
-
-;; All four dimensions
-(gepa/make-judge-metric {:grounding 0.35 :instruction-following 0.25
-                         :reasoning 0.20 :completeness 0.20})
-```
-
-#### LLM Configuration
-
-GEPA involves two LLM roles:
-
-| Role | Where it's set | Purpose |
-|------|----------------|---------|
-| **Task model** | the `:model` on each `:llm` node | Executes your workflow (produces the outputs judged each run) |
-| **Reflection model** | `:reflection-lm` in `:config` | Reads failures + judge feedback and proposes improved instructions |
-
-The task model is whatever you already put on your `:llm` node — GEPA runs your tree as-is. The reflection model is configured per optimization run:
-
-```clojure
-(gepa/optimize! context
-  {:sheet-id  sheet-id
-   :trainset  trainset :valset valset
-   :metric-fn (gepa/make-judge-metric {:grounding 0.5 :completeness 0.5})
-   :config    {:max-metric-calls 30
-               :reflection-lm "openrouter/anthropic/claude-sonnet-4"}}) ;; smart proposer
-```
-
-**Reflection model options:**
-```clojure
-;; Via OpenRouter (single API key for all providers)
-:reflection-lm "openrouter/anthropic/claude-sonnet-4"
-:reflection-lm "openrouter/openai/gpt-4o"
-
-;; Direct provider access
-:reflection-lm "anthropic/claude-sonnet-4"
-:reflection-lm "openai/gpt-4o"
-```
-
-To make task execution cheaper/faster, lower the model on the `:llm` node itself (e.g. `:model "google/gemini-2.0-flash-001"`).
-
-**API Key Requirements:**
-
-The LLM provider is determined by the model string prefix:
-- `google/*` → Requires `GOOGLE_API_KEY`
-- `openai/*` → Requires `OPENAI_API_KEY`
-- `anthropic/*` → Requires `ANTHROPIC_API_KEY`
-- `openrouter/*` → Requires `OPENROUTER_API_KEY` (can access all providers)
-
-#### Budget Control
-
-`:max-metric-calls` (in `:config`) caps charged task attempts, including safe metric retries; it is not a count of candidates or a provider-token budget:
-
-```clojure
-:config {:max-metric-calls 20}    ;; quick test (fewer iterations)
-:config {:max-metric-calls 100}   ;; thorough optimization
-```
-
-`:max-reflection-tokens` (in `:config`, default none) caps the tokens the reflection model may spend, measured from the durable proposer-call evidence (the sum of each call's total tokens). No round opens and no proposer call starts once the recorded tokens reach it; one call may take the total past the budget by its own usage. The run then finishes like the metric budget: it completes with the best fully evaluated candidate, or fails naming the reflection token budget when none exists. `gepa/get-progress` reports `:reflection-tokens {:used .. :budget ..}` and `gepa/resume!` reports `:reflection-tokens-used`. A cost the provider reports is kept in the proposer-call evidence as `:usage :cost`.
-
-Other `:config` keys: `:reflection-prompt-template` (a string for every component, or a map from component name to string; each must contain `<curr_param>` and `<side_info>`, is checked when the optimization starts, and a component missing from the map uses GEPA's default; `gepa/general-rules-prompt-template` is an optional ready-made one, described below), `:reflection-minibatch-size` (training examples per mutation round, default 3), `:use-merge` (crossover, default true), `:val-overlap-floor`, `:skip-perfect-score`, `:frontier-type`.
-
----
-
-## Evaluation Judges
-
-### How Judges Work
-
-Each judge is an LLM-as-judge that evaluates trace data:
-
-```clojure
-;; Trace data structure passed to judges
-{:inputs {:question "What is 2+2?"}    ;; What was sent to LLM
- :outputs {:answer "4"}                 ;; What LLM returned
- :instruction "Answer concisely."}       ;; The instruction being evaluated
-```
-
-### Judge Rubrics (decoupled criteria × stance × discrete Scale)
-
-The rubrics of the built-in judges GEPA runs are defined in `evaluation/core/logic.clj` and resolved via `get-tier1-rubric`. (Judges attached to workflow nodes declare their own rubric instead; see [`EVALUATION-COMPONENT.md`](EVALUATION-COMPONENT.md#rubrics-and-bands).) Each rubric keeps three concerns **decoupled**:
-- **criteria** — *what* to evaluate;
-- **stance** — *how to behave* (an adversarial reviewer persona);
-- **scale** — *how to score* (a first-class discrete **1–5 `Scale`** with explicit per-level bands, mapped deterministically to `[0,1]`; 1→0.0 … 5→1.0).
-
-The judge **reasons before it scores** (field order forces `:reasoning` + evidence lists before the `:level` band), and output is carried by the **typed blackboard** — there is **no soft "1.0 Excellent / 0.8 Good" anchor and no JSON-in-the-prompt**. The per-level band descriptions are the scoring anchors.
-
-**Example: Grounding bands (`GROUNDING_SCALE`, keep-strict)**
-```
-5: Fully grounded — every substantive claim directly supported; no inference-as-fact.
-4: Well grounded — minor imprecision only; ANY inference-as-fact (even hedged) caps at 3.
-3: Mixed — one or more unsupported claims or inferences presented as fact (incl. hedged).
-2: Largely ungrounded — multiple unsupported specifics, or one central fact fabricated.
-1: Ungrounded / fabricated — contradicts the source or nearly all claims are inventions.
-```
-
-> The old single-string soft-0–1 `*_RUBRIC` defs survive in `logic.clj` for legacy paths only. Full detail: [`EVALUATION-COMPONENT.md`](EVALUATION-COMPONENT.md).
-
-### Using Judges Directly
-
-A built-in judge is an ordinary workflow. To grade a trace by hand, attach the judge to a node and read `evaluation/get-assessments` and the `:judge/composite-score-computed` events, or call `evaluation/run-judge` with the evidence (`:inputs`, `:outputs`, `:instruction`); it returns the judge's outcome and records nothing.
-
-### Judge Weights
-
-`make-judge-metric` takes a weight map and normalizes it. The defaults for a bare `:judges` set are in the table under [Evaluation Judges](#3-evaluation-judges) above. The weights, the grading task and the judge names are the metric's identity: they are recorded when the optimization starts.
-
----
-
-## Event Store & Data Collection
-
-The event store captures rich data at both tree and node levels, which can be used for building trainsets and analyzing optimization results.
-
-### Tree-Level Data
-
-#### Execution Traces
-
-Every workflow execution creates a `:sheet/execution-traced` event:
-
-```clojure
-(require '[ai.obney.orc.orc-service.interface :as sheet])
-
-;; Get all traces for a sheet
-(def traces (sheet/get-traces-for-sheet ctx sheet-id))
-
-;; Each trace contains:
-{:trace-id #uuid "..."
- :sheet-id #uuid "..."
- :version-number 1
- :started-at #inst "..."
- :completed-at #inst "..."
- :duration-ms 1234
- :status :success
- ;; key -> size PROFILE, not key -> value.
- ;; input  = keys the tick was given and did NOT write
- ;; output = keys the tick wrote           (the two are disjoint)
- :input-snapshot {:question {:type :string :length 12 :word-count 3 :line-count 1}}
- :output-snapshot {:answer {:type :string :length 1 :word-count 1 :line-count 1}}
- :node-traces [{:node-id #uuid "..." :duration-ms 100 :status :success}]
- :error nil}
-```
-
-#### Tree Metadata
-
-```clojure
-;; Get metadata about a workflow
-(sheet/get-tree-metadata event-store sheet-id)
-;; => {:problem-types [:qa :factual] :avg-score 0.85 ...}
-
-;; Find workflows by problem type
-(sheet/find-trees-by-problem-type event-store :qa {:min-score 0.7 :limit 10})
-```
-
-### Node-Level Data
-
-#### Rolling Metrics
-
-Track per-node performance over recent executions:
-
-```clojure
-;; Get metrics for a specific node
-(sheet/get-node-rolling-metrics event-store sheet-id node-id)
-;; => {:execution-count 50
-;;     :success-rate 0.92
-;;     :failure-rate 0.08
-;;     :avg-duration-ms 1500
-;;     :recent-trend :improving}  ;; or :declining, :stable
-
-;; Get metrics for all nodes in a tree
-(sheet/get-tree-rolling-metrics event-store sheet-id)
-;; => {:sheet-id #uuid "..."
-;;     :nodes [{:node-id #uuid "..." :success-rate 0.95 ...}]
-;;     :total-executions 100}
-```
-
-### Building Trainsets from Event Store
-
-You can extract training data from past executions:
-
-```clojure
-;; Trace snapshots carry SHAPE, not values (:input-snapshot / :output-snapshot
-;; are key -> size-profile maps), so they cannot feed a trainset directly.
-;; The evaluation component rehydrates the real values from the tick's
-;; :sheet/execution-value-written events.
-(require '[ai.obney.orc.evaluation.interface :as eval])
-
-(def traces (eval/get-llm-traces ctx {:sheet-id sheet-id :limit 50}))
-
-;; Convert to GEPA example format: flat maps with string keys.
-;; Each example merges the trace's inputs with its (successful) outputs,
-;; so a structural metric can compare against the recorded answer.
-(def examples
-  (->> traces
-       (filter #(= :success (:status %)))
-       (map (fn [trace]
-              (merge (:inputs trace)
-                     (:outputs trace))))
-       (take 20)
-       vec))
-```
-
-### Extracting Low-Scoring Examples
-
-For targeted improvement, find examples that scored poorly:
-
-```clojure
-;; Run one judge on traces to identify weak spots
-(require '[ai.obney.orc.evaluation.interface :as eval])
-
-(def evaluated-traces
-  (for [trace traces]
-    ;; traces here come from eval/get-llm-traces (above), which carries real
-    ;; :inputs / :outputs / :instruction — the trace event itself has only shape.
-    (let [evidence {:inputs (:inputs trace)
-                    :outputs (:outputs trace)
-                    :instruction (:instruction trace)}
-          result (eval/run-judge ctx {:type :grounding} evidence)]
-      (assoc trace :eval-score (:score result)
-                   :eval-feedback (:feedback result)))))
-
-;; Find low-scoring examples
-(def low-scoring
-  (->> evaluated-traces
-       (filter #(< (:eval-score %) 0.7))
-       (sort-by :eval-score)))
-
-;; These are prime candidates for GEPA's reflective improvement
-```
-
----
-
-## Verification Test
-
-To confirm the loop runs end-to-end in your REPL, build a tiny workflow and run a short optimization. This is the same shape as the [Step-by-Step REPL Workflow](#step-by-step-repl-workflow), kept minimal for a smoke test:
-
-```clojure
-(require '[ai.obney.orc.orc-service.interface :as sheet])
-(require '[ai.obney.orc.gepa.interface :as gepa])
-
-;; 1. Minimal workflow with one named :llm node + seed instruction
-(def sheet-id
-  (sheet/build-workflow! context
-    (sheet/workflow "gepa-smoke"
-      (sheet/blackboard {:question :string :answer :string})
-      (sheet/llm "answer"
-        :model "google/gemini-2.0-flash-001"
-        :instruction "Answer the question."
-        :reads [:question] :writes [:answer]))))
-
-;; 2. A few examples
-(def examples
-  [{"question" "What is 2 + 2?"                 "answer" "4"}
-   {"question" "What is the capital of France?" "answer" "Paris"}
-   {"question" "Who wrote Romeo and Juliet?"     "answer" "William Shakespeare"}])
-
-;; 3. Run a short optimization (blocking)
-(def result
-  (gepa/optimize! context
-    {:sheet-id  sheet-id
-     :trainset  examples
-     :valset    examples
-     :metric-fn (gepa/make-exact-match-metric "answer")
-     :config    {:max-metric-calls 12}
-     :block?    true}))
-
-;; 4. Inspect
-result
-;; => {:status :completed
-;;     :best-score 0.85
-;;     :best-candidate {:instructions {"answer" "When provided with a question..."} ...}
-;;     ...}
-```
-
-A healthy run returns `:status :completed`, a numeric `:best-score`, and a `:best-candidate` whose `:instructions` map carries an improved string under your node name (`"answer"`). You can also watch progress mid-run from another REPL form with `(gepa/get-progress context (:optimization-id result))`.
-
----
-
-## Testing GEPA Workflows
-
-Unit tests for GEPA integration are available in:
-
-**File:** `components/orc-service/test/ai/obney/orc/orc_service/gepa_integration_test.clj`
-
-### Test Context Setup
-
-Use `with-async-test-context` for tests that need full event flow:
-
-```clojure
-(ns my-app.gepa-test
-  (:require [clojure.test :refer [deftest testing is]]
-            [ai.obney.orc.orc-service.test-helpers :as h]
-            [ai.obney.orc.orc-service.interface :as sheet]
-            [ai.obney.orc.evaluation.interface :as eval]))
-
-(deftest my-gepa-test
-  (h/with-async-test-context [ctx]
-    ;; Test code with full event store support
-    ))
-```
-
-### Mock Executors
-
-Create deterministic executors for testing without real LLM calls:
-
-```clojure
-(defn mock-qa-executor
-  "Echoes instruction and question in the answer."
-  [{:keys [inputs]}]
-  (let [question (get inputs :question)
-        instruction (get inputs :instruction "default")]
-    {:answer (str "Instruction: " instruction " | Question: " question)}))
-```
-
-### Scripted Judges
-
-The judge workflows of GEPA's judge metric call the runtime's model provider, so a test registers a scripted provider whose reply function answers the judge's grading step (a `:band`, `:reasoning`, `:feedback` and the judge's evidence lists) as well as the target step. See [Scripted provider](ORC-SERVICE-GUIDE.md#scripted-provider). The scripted judges run the same workflows, with no network.
-
-### GEPA-Compatible Workflow Test Pattern
-
-```clojure
-(deftest gepa-workflow-test
-  (testing "workflow with instruction in blackboard is GEPA-compatible"
-    (h/with-async-test-context [ctx]
-      (let [;; Create sheet
-            sheet-result (h/run-and-apply! ctx (h/make-create-sheet-command :name "GEPA Test"))
-            sheet-id (-> sheet-result :command-result/events first :sheet-id)
-
-            ;; Create node
-            node-result (h/run-and-apply! ctx (h/make-create-node-command sheet-id :leaf))
-            node-id (-> node-result :command-result/events first :node-id)
-
-            ;; Declare GEPA-compatible blackboard
-            _ (h/run-and-apply! ctx (h/make-declare-key-command sheet-id :question :string))
-            _ (h/run-and-apply! ctx (h/make-declare-key-command sheet-id :instruction :string))
-            _ (h/run-and-apply! ctx (h/make-declare-key-command sheet-id :answer :string))
-
-            ;; Configure node with instruction in reads
-            _ (h/run-and-apply! ctx (h/make-set-node-io-command sheet-id node-id
-                                      [:question :instruction]  ;; instruction in reads!
-                                      [:answer]))
-            _ (h/run-and-apply! ctx (h/make-set-node-executor-command sheet-id node-id :code
-                                      :fn "my-app.test/mock-qa-executor"))]
-
-        ;; Verify instruction is in reads
-        (let [nodes (sheet/get-nodes-for-sheet (:event-store ctx) sheet-id)
-              node (first (filter #(= :leaf (:type %)) nodes))]
-          (is (some #{:instruction} (:reads node))))
-
-        ;; Execute with dynamic instruction
-        (let [result (sheet/execute ctx sheet-id
-                       {:question "test?" :instruction "Be concise."})]
-          (is (= :success (:status result)))
-          (is (clojure.string/includes?
-                (get (:outputs result) :answer)
-                "Be concise.")))))))
-```
-
-### Running Tests
-
-```bash
-clojure -M:dev:test -e "(do
-  (require '[clojure.test :refer [run-tests]]
-           '[ai.obney.orc.orc-service.gepa-integration-test])
-  (run-tests 'ai.obney.orc.orc-service.gepa-integration-test))"
-```
-
-Expected output:
-```
-Testing ai.obney.orc.orc-service.gepa-integration-test
-
-Ran 13 tests containing 62 assertions.
-0 failures, 0 errors.
-```
-
-### Test Coverage
-
-The integration tests verify:
-
-| Test | Validates |
-|------|-----------|
-| `gepa-workflow-structure-test` | Instruction in blackboard + reads |
-| `gepa-workflow-executes-with-instruction-test` | Execution with dynamic instruction |
-| `instruction-override-test` | Different instructions produce different outputs |
-| `execution-events-test` | Correct events emitted during execution |
-| `tick-events-emitted-test` | Tree tick lifecycle events |
-| `judge-aggregation-test` | Weighted score aggregation |
-| `judge-subset-test` | Subset judge selection |
-| `read-model-queries-test` | Read model data accuracy |
-| `manual-evaluation-pattern-test` | Manual loop with mock judges |
-| `execution-duration-test` | Duration tracking |
-| `execution-isolation-test` | Parallel execution isolation |
-| `trace-storage-for-training-test` | Trace queryability for trainsets |
-| `rolling-metrics-test` | Node performance metrics |
+To test judges, run the judge's workflow against a scripted provider. To test recovery, stop a context's processors at a point your scripted provider reaches, start a new context on the same event store and call `gepa/resume!`.
 
 ---
 
 ## Troubleshooting
 
-### Common Issues
+#### "The optimization was refused"
 
-#### 1. "Instruction not being used"
-Check that:
-- `:instruction` is in the blackboard schema
-- `:instruction` is in the `:reads` vector of the LLM node
-- The node's static instruction tells the LLM to follow the dynamic instruction
+`optimize!` returns an anomaly (`:cognitect.anomalies/incorrect`) with the reason in `:cognitect.anomalies/message`: the workflow has no model step, a reflection prompt template lacks `<curr_param>` or `<side_info>`, a merge option is not a positive number, `:inherit-from` names no run or a run of another workflow, or the `:runtime` option was passed. Nothing is recorded for a refused call.
 
-#### 2. "All scores are 0"
-Check:
-- Workflow executes successfully without GEPA first
-- API keys are set correctly
-- Judge LLM can be reached
+#### "Instruction not being used"
 
-#### 3. "No improvement after optimization"
-This can happen if:
-- The seed instruction is already near-optimal
-- The trainset is too small (try 5-10 examples minimum)
-- The task is inherently variable (some randomness expected)
+GEPA applies a candidate to the step whose `:name` equals the candidate's key. Check that the step has a stable name and that the instruction is the node's `:instruction`, not a blackboard value.
 
-### Debug Mode
+#### "All scores are 0"
 
-To see exactly what a judge metric scores (and the feedback it would feed the proposer), call the metric function directly. `(make-judge-metric context weights)` returns `(fn [input output] -> {:score :feedback})`:
+Read the feedback in the proposal prompt. A grading function that reads a key the output does not have scores 0 for every example, and the default metric needs a named `answer`, `output` or `result` field. A metric that throws fails the evaluation instead of scoring 0, so uniform zeros mean the metric ran and found nothing right.
 
-```clojure
-(def judge-metric (gepa/make-judge-metric context {:grounding 0.5 :instruction-following 0.5}))
+#### "The run failed"
 
-(let [result (judge-metric {"question" "What is 2+2?"}      ;; input
-                           {"answer" "4"})]                  ;; output
-  (println "Score:" (:score result))
-  (println "Feedback:" (:feedback result)))   ;; weakest-first judge diagnosis
-```
+`get-optimization-summary` returns `:error-message`. For a run whose workflow did not complete, the message names the failed steps whose failure no fallback absorbed, or, for a timeout, the step it was in and its limit.
 
-Mid-run, inspect the live optimization state:
+#### "No improvement after optimization"
 
-```clojure
-(gepa/get-progress context optimization-id)         ;; status + budget used + frontier size
-(gepa/get-pareto-frontier context optimization-id)  ;; frontier members
-```
+Increase `:max-metric-calls`, give the metric richer feedback, use a stronger `:reflection-lm`, or enlarge the trainset. A proposal is kept only when it strictly beats its parent on the minibatch.
+
+#### "The run is still running after a restart"
+
+Register custom metrics again with `gepa/register-metric!`, make sure the processors and the periodic trigger runtime are started, and call `gepa/resume!`.
 
 ---
 
-## Implementation Status
+## Building trainsets from the event store
 
-GEPA is a **fully shipped native Clojure implementation** — not a future roadmap item. All optimization state is stored as events, the Pareto frontier is a read model, and the instruction proposer runs as an ORC workflow (`proposer.clj`). Every optimization step is observable via the event stream.
+The event store already holds each model step's real inputs and outputs. Trace snapshots carry shape, not values, so the evaluation component rehydrates real values from the run's recorded writes:
 
-> The complete optimization loop — Pareto selection, reflective mutation, common-ancestor merge, and cross-run inheritance — runs natively in the JVM as Clojure. There is no external runtime dependency in any release path.
+```clojure
+(require '[ai.obney.orc.evaluation.interface :as eval])
+
+(def traces (eval/get-llm-traces ctx {:sheet-id sheet-id :limit 50}))
+
+;; Flat maps with string keys: the trace's inputs merged with its successful outputs,
+;; so a structural metric can compare against the recorded answer.
+(def examples
+  (->> traces
+       (filter #(= :success (:status %)))
+       (map (fn [trace] (merge (:inputs trace) (:outputs trace))))
+       (take 20)
+       vec))
+```
+
+To find the examples that scored poorly, run a judge on the traces with `eval/run-judge` and sort by score; those are the examples worth putting in the trainset.

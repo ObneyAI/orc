@@ -1131,44 +1131,48 @@ A judge on a sequence, fallback, parallel, map-each or delegate reads its forwar
 
 ## GEPA Integration
 
-> **Layer 3** — requires `gepa` + `evaluation`. See [COMPONENT-MAP.md](COMPONENT-MAP.md).
+> **Layer 3**: requires `gepa` + `evaluation`. See [COMPONENT-MAP.md](COMPONENT-MAP.md).
 
-Make workflows optimizable by GEPA (Genetic-Pareto Prompt Optimizer).
+GEPA (Genetic-Pareto Prompt Optimizer) improves the instructions of a workflow's model steps. A GEPA run is a set of ORC workflows.
 
 ### GEPA-Compatible Pattern
 
-**Critical:** Instructions must be in `:reads` for dynamic optimization.
+A model step is optimizable when it has a stable `:name` and an `:instruction`. GEPA reads the instruction of each model step keyed by its name, applies a candidate's instruction to the step of that name for one run, and never modifies the saved workflow. The instruction stays on the node; it is not a blackboard key.
 
 ```clojure
 (def optimizable-workflow
   (sheet/workflow "qa-optimizable"
     (sheet/blackboard
       {:question [:string {:description "User's question"}]
-       :instruction [:string {:description "How to answer"}]
        :answer [:string {:description "The answer"}]})
 
-    (sheet/llm "answer"
+    (sheet/llm "answer"                       ;; the name is the optimization key
       :model "google/gemini-2.0-flash-001"
-      :instruction "Follow the instruction in the 'instruction' field."
-      :reads [:question :instruction]  ;; <-- instruction in reads!
+      :instruction "Answer the question."     ;; the seed instruction
+      :reads [:question]
       :writes [:answer])))
 ```
 
 ### Running GEPA Optimization
 
 ```clojure
-(def trainset
-  [{:inputs {"question" "What is 2+2?"}}
-   {:inputs {"question" "Capital of France?"}}])
+(require '[ai.obney.orc.gepa.interface :as gepa])
 
-(sheet/optimize-instruction ctx sheet-id trainset
-  :judges [:grounding :instruction-following :reasoning]
-  :max-metric-calls 30
-  :seed-instruction "Answer the question.")
+(def trainset [{"question" "What is 2+2?" "answer" "4"}
+               {"question" "Capital of France?" "answer" "Paris"}])
 
-;; => {:initial-score 0.75
-;;     :final-score 0.82
-;;     :best-instruction "Answer directly and concisely..."}
+(gepa/optimize! ctx
+  {:sheet-id sheet-id
+   :trainset trainset
+   :valset trainset
+   :judges {:grounding 0.5 :instruction-following 0.5}
+   :config {:max-metric-calls 30}
+   :block? true})
+
+;; => {:status :completed
+;;     :best-candidate {:instructions {"answer" "Answer directly and concisely..."} :score 0.82 ...}
+;;     :best-score 0.82
+;;     :improvement 0.07 ...}
 ```
 
 See [GEPA-GUIDE.md](./GEPA-GUIDE.md) for comprehensive GEPA documentation.
@@ -1251,6 +1255,12 @@ fail workflow execution.
 
 | Function | Description |
 |----------|-------------|
+| `gepa/optimize!` | Run a GEPA optimization as workflows |
+| `gepa/resume!` | Resume a run from its recorded boundary |
+| `gepa/apply-winner!` | Publish a completed run's winner as a new workflow version |
+| `gepa/get-progress`, `gepa/get-best-candidate`, `gepa/get-population`, `gepa/get-pareto-frontier`, `gepa/get-continuation` | Read a run's state |
+
+----------|-------------|
 | `sheet/optimize-instruction` | Run GEPA optimization |
 | `sheet/evaluate-candidate` | Evaluate single instruction |
 | `sheet/manual-evaluation-loop` | Baseline evaluation |

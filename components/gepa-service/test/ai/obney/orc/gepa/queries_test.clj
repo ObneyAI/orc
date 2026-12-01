@@ -130,6 +130,9 @@
           previous (gepa/get-previous-optimizations ctx sheet-id)]
       (is (= #{a b} (set (map :optimization-id (:optimizations listed)))))
       (is (= 2 (:total listed)))
+      (is (= #{a b} (set (map :optimization-id
+                              (:optimizations (:query/result (gepa/list-optimizations ctx))))))
+          "without a workflow, every run of the tenant is listed")
       (is (= 2 (:total completed)))
       (is (= 0 (:total failed)))
       (is (= 1 (count (:optimizations limited))))

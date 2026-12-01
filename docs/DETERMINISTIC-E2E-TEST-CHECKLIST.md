@@ -897,14 +897,10 @@ GEPA result verification: budget namespace3tests19assertions; actual resume/subs
 
 Implementation briefs: docs/issues/gepa-recovery/. Existing GEPA-RESULT checks cover terminal publication only, not execution exclusivity.
 
-- [x] GEPA-RECOVERY-9: Concurrent candidate-result and legacy task-result commands append one result for each durable identity; candidate spend increments once, with actual command/projection evidence.
-
-- [x] GEPA-RECOVERY-10: Managed aggregate commands reject unfinished, unrelated or mismatched task evidence; legitimate parent-perfect skips are explicit; terminal completion preserves admitted unfinished work.
-
 ## GEPA reflection from the parent's training minibatch
 
-Source: `components/gepa-service/test/ai/obney/orc/gepa/parent_minibatch_reflection_test.clj`, plus the wired
-`feedback_path_test.clj` and `output_path_test.clj` (distinct training and validation sets). Contract
+Source: `components/gepa-service/test/ai/obney/orc/gepa/library_choices_test.clj` and `tree_skeleton_test.clj`
+(distinct training and validation sets). Contract
 `ReflectiveInstructionProposer` (`ReflectionFromTheParentsTrainingMinibatch`, `FailureFocusedReflection`),
 `ParetoPopulationSelection.StrictMutationAcceptance`, rules `ReflectOnTheParentsMinibatch` and
 `SkipAParentPerfectOnItsMinibatch`.
@@ -1262,7 +1258,7 @@ proves transport and recovery, not unscripted semantic quality.
 
 ## GEPA component rotation, reflection prompt template and reflection token budget
 
-Source: `components/gepa-service/test/ai/obney/orc/gepa/rotation_prompt_budget_test.clj`.
+Source: `components/gepa-service/test/ai/obney/orc/gepa/library_choices_test.clj` (rotation) and `proposal_step_test.clj` (reflection prompt template, reflection token budget).
 
 - [ ] GEPA-ROTATE-1: Successive rounds of one parent rotate through its components in a stable order; a round skipped for a perfect parent does not advance the rotation; a redelivered round keeps its recorded component; a child continues from its parent's pointer while an unrelated candidate starts at the first component.
 - [ ] GEPA-PROMPT-1: A template string reaches every component's proposer prompt; a map reaches its component while another component gets the default; a template missing a placeholder is refused at start, before any evaluation; the template is used after `resume!`.

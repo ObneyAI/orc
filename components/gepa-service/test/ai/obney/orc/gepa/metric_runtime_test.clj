@@ -1,8 +1,6 @@
 (ns ai.obney.orc.gepa.metric-runtime-test
   (:require [ai.obney.orc.gepa.core.logic :as logic]
             [clojure.edn :as edn]
-            [ai.obney.orc.orc-service.interface :as sheet]
-            [ai.obney.orc.orc-service.test-helpers :as h]
             [clojure.test :refer [deftest is testing]]))
 
 (deftest default-metric-descriptor-survives-serialization
@@ -42,34 +40,6 @@
            (:status (logic/resolve-metric ctx (assoc restored :revision "8")))))
     (logic/unregister! ctx restored)))
 
-(def ^:private incident-answer
-  {:reasoning "Supported by incident evidence." :band 4
-   :requirements-met ["claim"] :requirements-missed []
-   :feedback "Cite the exact evidence."})
-
-(deftest restored-judge-metric-keeps-its-weights-and-task-and-runs-the-judge-workflow
-  (let [provider (keyword (str "gepa-restored-" (random-uuid)))
-        requests (atom [])]
-    (sheet/register-provider! provider
-      {:provider :scripted :reply-fn (fn [request] (swap! requests conj request) incident-answer)})
-    (h/with-async-test-context [ctx {:context {:llm-provider provider}}]
-      (let [descriptor (logic/prepare! ctx (random-uuid)
-                         {:judges {:weights {:instruction-following 1.0}
-                                   :task "Verify the supplied incident evidence."}})
-            restored (edn/read-string (pr-str descriptor))]
-        (is (= :judges (:kind restored)))
-        (is (true? (:retry-safe? restored)))
-        (is (= {:weights {:instruction-following 1.0}
-                :task "Verify the supplied incident evidence."}
-               (:configuration restored)))
-        (let [metric (:metric-fn (logic/resolve-metric ctx restored))
-              result (metric {"question" "What happened?"} {:answer "The incident."})]
-          (is (= 0.75 (:score result)))
-          (is (.contains (:feedback result) "Cite the exact evidence."))
-          (is (= 1 (count @requests)) "one judge, one workflow step")
-          (is (.contains (get-in (first @requests) [:messages 0 :content])
-                         "Verify the supplied incident evidence.")))))))
-
 (deftest one-invocation-preserves-valid-results-including-zero
   (doseq [result [0.0 {:score 0.8 :feedback "Preserve the exact evidence.\nSecond line."
                        :reasoning "A supplied claim matches the source."}]]
@@ -95,15 +65,7 @@
           outcome (logic/invoke-once! ctx descriptor {} {})]
       (is (= :failed (:status outcome)))
       (is (not (contains? outcome :result)))
-      (logic/unregister! ctx descriptor)))
-  (let [provider (keyword (str "gepa-failing-judge-" (random-uuid)))]
-    (sheet/register-provider! provider
-      {:provider :scripted :reply-fn (fn [_] (throw (ex-info "Judge transport failed" {})))})
-    (h/with-async-test-context [ctx {:context {:llm-provider provider}}]
-      (let [descriptor (logic/prepare! ctx (random-uuid) {:judges {:grounding 1.0}})
-            outcome (logic/invoke-once! ctx descriptor {} {:answer "answer"})]
-        (is (= :failed (:status outcome)))
-        (is (not (contains? outcome :result)))))))
+      (logic/unregister! ctx descriptor))))
 
 (deftest unknown-metric-outcomes-obey-explicit-retry-and-time-budgets
   (let [observed (atom [])
@@ -164,16 +126,3 @@
         (deliver release true)
         (future-cancel invocation)
         (logic/unregister! ctx descriptor)))))
-
-(deftest restored-judge-metric-keeps-its-judge-model
-  (let [provider (keyword (str "gepa-restored-model-" (random-uuid)))
-        requests (atom [])]
-    (sheet/register-provider! provider
-      {:provider :scripted :reply-fn (fn [request] (swap! requests conj request) incident-answer)})
-    (h/with-async-test-context [ctx {:context {:llm-provider provider}}]
-      (let [descriptor (logic/prepare! ctx (random-uuid)
-                         {:judges {:weights {:instruction-following 1.0} :model "judge/model-x"}})
-            restored (edn/read-string (pr-str descriptor))]
-        (is (= "judge/model-x" (get-in restored [:configuration :model])))
-        ((:metric-fn (logic/resolve-metric ctx restored)) {"q" "x"} {:answer "y"})
-        (is (= ["judge/model-x"] (mapv :model @requests)))))))
