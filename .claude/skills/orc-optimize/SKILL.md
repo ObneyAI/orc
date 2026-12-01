@@ -45,8 +45,8 @@ A grade is a score from 0.0 through 1.0 with optional feedback.
    :reasoning 0.15})
 ;; or pass :judges {:grounding 0.5 :completeness 0.5} in place of :metric-fn
 ;; or {:weights {...} :model "..." :output-mode :marker}: :output-mode (:json-schema, :function-calling
-;; or :marker) is the request mode the judges ask in. Anthropic models may refuse strict mode; :marker or
-;; :function-calling avoids that.
+;; or :marker) is the request mode the judges ask in. Whether a mode other than the default works
+;; better depends on the model; test it on yours.
 ```
 
 Give a custom function a stable `:metric-id` and `:metric-revision` so a restarted process finds it again.

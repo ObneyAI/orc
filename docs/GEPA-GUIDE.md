@@ -201,7 +201,7 @@ A grade is never invented: a metric that throws, times out or returns something 
 
 ### Built-in judges
 
-`:judges` takes a weight map (the keys are judge dimensions and the weights are normalized), a set of dimensions (default weights for those), or `{:weights {...} :task "..." :model "..." :output-mode :marker}`. `:output-mode` is the request mode every judge asks in: `:json-schema` (strict), `:function-calling` or `:marker`. Absent, the judges ask the way any model step does. Anthropic models may refuse strict mode (the reply is empty and the call fails); `:marker` or `:function-calling` avoids that.
+`:judges` takes a weight map (the keys are judge dimensions and the weights are normalized), a set of dimensions (default weights for those), or `{:weights {...} :task "..." :model "..." :output-mode :marker}`. `:output-mode` is the request mode every judge asks in: `:json-schema` (strict), `:function-calling` or `:marker`. Absent, the judges ask the way any model step does. On Anthropic models through OpenRouter, strict mode is sometimes refused with an empty reply, and the judge is graded again when that happens. Marker and function mode depend on the model following their format: Claude Haiku 5.5 answers the built-in judges' marker prompts with JSON and returns their lists as text in function mode, so test a mode on your model before you rely on it.
 
 ```clojure
 {:judges {:grounding 0.6 :completeness 0.4}}                       ;; factual Q&A

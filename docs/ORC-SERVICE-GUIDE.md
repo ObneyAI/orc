@@ -990,7 +990,7 @@ A judge's `:purposes` is a subset of `#{:monitoring :learning}`. A **monitoring 
 
 ### When judges run
 
-When a node completes, the evaluation runtime requests one assessment per attached judge, durably, before any judging starts. The judge then runs as a workflow, with a 60 second default deadline (`:timeout-ms`). Delivering the same completion again never creates a second assessment. Repeated executions of one node (a `map-each`, for example) are separate subjects, so three iterations give three assessments. A judge's model is its declared `:model`, otherwise the runtime provider. If neither resolves, the assessment fails with `:judge-model-unresolved`. A built-in judge may declare its request mode with `:output-mode` (`:json-schema`, `:function-calling` or `:marker`); Anthropic models may refuse strict mode (the reply is empty and the call fails); `:marker` or `:function-calling` avoids that.
+When a node completes, the evaluation runtime requests one assessment per attached judge, durably, before any judging starts. The judge then runs as a workflow, with a 60 second default deadline (`:timeout-ms`). Delivering the same completion again never creates a second assessment. Repeated executions of one node (a `map-each`, for example) are separate subjects, so three iterations give three assessments. A judge's model is its declared `:model`, otherwise the runtime provider. If neither resolves, the assessment fails with `:judge-model-unresolved`. A built-in judge may declare its request mode with `:output-mode` (`:json-schema`, `:function-calling` or `:marker`); whether a mode other than the default works better depends on the model, so test it on yours (see EVALUATION-COMPONENT.md).
 
 ### Building a custom judge
 

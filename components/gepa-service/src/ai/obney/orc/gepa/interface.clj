@@ -166,8 +166,8 @@
                  model every judge runs on; :output-mode is the request mode
                  every judge asks in, :json-schema (strict), :function-calling
                  or :marker, and absent asks the way any model step does.
-                 Anthropic models may refuse strict mode; :marker or
-                 :function-calling avoids that.
+                 Whether a mode other than the default works better
+                 depends on the model; test it on yours.
      - :config - GEPA options (see this namespace's docstring)
      - :inherit-from-previous - Continue the latest completed run of the
                                 workflow (default true)
