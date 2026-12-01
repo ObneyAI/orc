@@ -1395,6 +1395,12 @@
                           event and inherited by every child run, so no
                           completion under it is ever auto-assessed (read it
                           back with `assessment-origin`).
+     :optimization-origin - {:optimization-id uuid}: marks this run as work done
+                            for an optimization. Recorded durably on the run's
+                            start event and inherited by every child run, so no
+                            completion under it is ever auto-assessed or counted
+                            toward a description (read it back with
+                            `optimization-origin`).
      :durability-mode - Internal comparison mode; :legacy restores per-node
                         routing lifecycle events (default uses summarized routing)
 
@@ -1415,7 +1421,7 @@
                                       correlation-id input-sources return-references?
                                       durability-mode checkpointed-campaign?
                                       llm-budget-root-sheet-id llm-budget-root-tick-id
-                                      assessment-origin]
+                                      assessment-origin optimization-origin]
                                :or {timeout-ms 300000
                                     result-grace-ms logic/default-result-grace-ms
                                     store-trace? true}}]
@@ -1467,6 +1473,8 @@
                                                         llm-budget-root-tick-id)
                                                  assessment-origin
                                                  (assoc :assessment-origin assessment-origin)
+                                                 optimization-origin
+                                                 (assoc :optimization-origin optimization-origin)
                                                  durability-mode (assoc :durability-mode durability-mode))}
                               parent-tick-id (assoc :parent-tick-id parent-tick-id)
                               correlation-id (assoc :correlation-id correlation-id)
@@ -2554,6 +2562,7 @@
                              :tick-id new-tick-id}
                       parent-tick-id (assoc :parent-tick-id parent-tick-id)
                       correlation-id (assoc :correlation-id correlation-id)
+                      options (assoc :options options)
                       tool-context (assoc :tool-context tool-context))})]
            :command-result/cas tick-start-cas}))))))
 

@@ -141,7 +141,9 @@
             result (when (and @healthy (not started?))
                      (commands/command! (assoc ctx :gepa/patched-instructions (:instructions task))
                        {:command/name :sheet/tick-tree :sheet-id (:sheet-id task)
-                        :tick-id (:trace-id task) :inputs (:input task)}))
+                        :tick-id (:trace-id task) :inputs (:input task)
+                        :options {:optimization-origin
+                                  {:optimization-id (:optimization-id owner)}}}))
             timeout-ms (long (or (:gepa/workflow-timeout-ms ctx) 300000))
             deadline (+ (System/nanoTime) (* timeout-ms 1000000))]
         (if (:cognitect.anomalies/category result)
@@ -301,7 +303,9 @@
                           sheet-id
                           input-map
                           :tick-id trace-id
-                          :timeout-ms 300000)
+                          :timeout-ms 300000
+                          :optimization-origin (when optimization-id
+                                                 {:optimization-id optimization-id}))
                         :trace-id trace-id)
                  (catch Exception e
                    {:status :failure

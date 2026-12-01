@@ -17,6 +17,12 @@
   [ctx tick-id]
   (rm/assessment-origin ctx tick-id))
 
+(defn optimization-origin
+  "The durable optimization origin ({:optimization-id uuid}) of a tick, or nil
+   when the tick is not work done for an optimization."
+  [ctx tick-id]
+  (rm/optimization-origin ctx tick-id))
+
 (defn get-tick-execution-context
   "The execution context a snapshot-based tick runs under, or nil for a
    snapshot-less tick."
