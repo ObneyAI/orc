@@ -558,13 +558,17 @@
   [{{:keys [ontology-id uri]} :query :as ctx}]
   (let [concept (if ontology-id
                   (logic/get-concept-by-uri ctx ontology-id uri)
-                  (let [stored (logic/get-concepts ctx)]
-                    (if (:cognitect.anomalies/category stored) stored
-                      (let [matches (take 2 (filter #(= uri (:uri %)) stored))]
-                        (case (count matches)
-                          0 (logic/static-ontology-get-concept-by-uri uri)
-                          1 (first matches)
-                          nil)))))]
+                  (let [ontologies (ontology-lib/list-ontologies ctx)]
+                    (if (:cognitect.anomalies/category ontologies) ontologies
+                      (let [stored (if (and (seq ontologies) (not (str/blank? uri)))
+                                     (logic/get-concepts ctx {:ontology-ids (mapv :ontology-id ontologies)
+                                                              :uris [uri]})
+                                     [])]
+                        (if (:cognitect.anomalies/category stored) stored
+                          (case (count stored)
+                            0 (logic/static-ontology-get-concept-by-uri uri)
+                            1 (first stored)
+                            nil))))))]
     (cond
       (:cognitect.anomalies/category concept) concept
       concept {:query/result concept}
