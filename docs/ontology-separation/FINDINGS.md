@@ -1383,7 +1383,7 @@ A read-only review compared every recently changed construct of `specs/ontology.
   - My first script registered no model provider, so every researcher run failed at once. Live test helpers register OpenRouter under both addressing forms; the script now does the same.
   - My first domain attempt put the domain only in the task input. The classifier's signature is built from the node's instruction, so every run read as a verbatim match. That was my experiment design, not ORC.
 
-## Intermittent "CAS failed" in one live researcher run (unreproduced)
+## Intermittent "CAS failed" in one live researcher run (root cause found later, below)
 - **What happened:** one of 25 marathon first runs failed with the run error `"CAS failed"`. Its classification commit and learning writes had been accepted. The refused append was not captured: the script recorded only learning appends then.
 - **The hunt:** 22 instrumented reruns, then 10 with every refused append and every rejected command recorded, did not reproduce it.
 - **What is refused in successful runs:**
@@ -1392,6 +1392,15 @@ A read-only review compared every recently changed construct of `specs/ontology.
   - `reserve-provider-call`, `emit-tick-completed` and `cancel-tick` in a run that exhausted its budget.
 - **Code reading:** each path that turns a refusal into a run error either ignores conflicts or uses its own message ("Researcher provider outcome lost ownership", "Completion rejected: ..."). None explains a bare "CAS failed" with an accepted commit.
 - **Scope:** this arc changes none of the researcher's effect, lifecycle, budget or trace code (checked against the merge-base `bc8cbe90c`). It is recorded as main's, unreproduced.
+- **Root cause (found by the parity harness, on main `bc8cbe90c`):** replaying recorded model answers answers every call at once. The race then fired in 8 of 20 four-researcher replays of main, and in none of 23 of the branch. On the branch, `start-work!`, `reservation-decision` and both reservation functions are byte-identical to main, and `execute-repl-researcher-node` changes only the classification key's name (D5). So the race is still present on the branch, and the difference is most likely timing (not verified). The diagnostics recorded every refused append and every provider-call reservation decision that is not `:admit`. In the failing run:
+  1. A checkpointed researcher's Phase 2 child tree completes.
+  2. Two executions of the same researcher node start within 74 µs. Each appends a `:sheet/node-execution-started` event before it claims the frontier.
+  3. One claims the frontier (epoch 5). The other's `:rlm/researcher-frontier-claimed` append is refused (`todo_processors.clj:6121`, via `start-work!`), but its node start stays in the history.
+  4. The winner reserves its next provider call. `reservation-decision` (`logic.clj:9536`) validates the reservation's `node-start-id` against the node's latest start, which is now the loser's. It decides `:rejected`.
+  5. `reserve-durable-provider-call-or-cancel!` (`todo_processors.clj:4997`) returns the bare conflict, the run fails with `"CAS failed"`, and the researcher fails though it owns the frontier.
+  - A milder form: the loser's combined append of the iteration record, resume state and node start is refused. The run succeeds, but the researcher continues from saved state, its next prompt lists one iteration reasoning fewer, and the run takes a different path.
+  - Not yet identified: which two deliveries start the two executions.
+- **Scope:** the code is orc-service's checkpointed researcher and provider budget, which the separation does not change. The branch has the same race. The parity harness discards a run in which the race fires, and lists it.
 - **Also seen (main's orc-dev):** after `dev/stop!`, node work from the stopped instance kept running. Its `complete-node-execution` and `fail-node-execution` faulted with "Environment has already been closed" during the next instance's run. orc-dev's stop does not wait for in-flight node work.
 
 ## Integrated ORC gate after 43b, 43c, 43d and E11
@@ -1403,3 +1412,52 @@ A read-only review compared every recently changed construct of `specs/ontology.
   - wide 93 namespaces, port 8, arc 246, r29b 138 tests, main-changed 64 namespaces: 0 failures each;
   - spec check 0 errors, 34 warnings, 109 info.
 - The missing namespaces reported by the wide and main-changed runners are the same as before: test namespaces deleted earlier in the arc.
+
+## Behaviour parity: main against the branch, tier 1
+The question: does every part of ORC that used the ontology behave the same as a consumer of the library? The harness runs the same real scenario on main (`bc8cbe90c`, the merge base) and on the branch, with the same recorded model answers, and compares everything observable. The harness lives in the session scratchpad (`parity/`); its method is below.
+
+**Method:**
+- **Record.** Every ORC model call goes through `litellm.router/completion`, so the harness records requests and answers there. The scenario runs on main with gemini-3-flash-preview (researchers and reranker) and gemini-2.5-flash (judges).
+- **Converge.** A replay answers instantly, so it can take a path the live run did not (a live call that timed out and was re-sent, for one). Extend mode replays what it can and asks the model only for unrecorded requests. Main is extended until a clean run makes no live call.
+- **Clean runs.** A run in which the checkpointed-researcher race fires (above) is discarded and rerun. Every discarded run is kept with its evidence.
+- **Match.** A replayed request must equal a recorded one after masking. Each masking rule is justified by a main-against-main run, where the text differed between two runs of the same code: uuids, ISO times, the provider `:timeout` (time left in the run's budget), `:orc/idempotency-key` (ORC's own `stable-options` drops both), each emitted tree's run time, and every `*-ms` number. A live answer passes through EDN before ORC sees it, as a replayed one does: a live JSON parse gives Integers where EDN gives Longs, and ORC's trace printing treats them differently.
+- **Compare.** Per step, ORC's own events as multisets. Uuids are masked, except the driver's tick and sheet ids. Times, sha256 identities and `*-ms` numbers are masked. Grain's infrastructure events, ORC's asynchronously built execution traces and timer-driven recovery scans are left out. The learned state is compared target by target through ORC's ontology interface: `get-description`, `get-claims`, `get-retired-claims`, `get-enforcing-claims`, `get-claim-set-version`, `get-description-history` and `existing-domain-families`. Name-based uuids (v3/v5, such as minted class ids) are kept there, so identity is compared too.
+
+**Scenario (tier 1):** the seed corpus; learning judges on; tree-class consolidation threshold 3; four recursive, checkpointed researchers with `:auto-classify? true` (a marathon plan, a half-marathon plan, a sourdough scale-up, a 10 km plan).
+
+**Control.** Two clean replays of main, and a clean extend run, are identical: every prompt matched (0 misses in 55 calls), every ORC event per step matched, the outputs matched, and every target's learned state and the families matched. The only difference is the count of main's own library `concept-created` events in setup (41 against 40). That count comes from main's managed-graph projection, which the branch removes.
+
+**Result.** The branch's clean replay against main's:
+- Every one of the branch's 55 model requests equals one of main's. The one extra rule, ignoring a description-search row's rank number, later proved to be noise, because main varies it between its own runs (tier 2b). These prompts carry everything the learning system feeds a model: the injected Living Descriptions, the classifier and reranker candidates, and the judges' inputs.
+- Every step's ORC events and outputs are equal, and every target's learned state and the families are equal.
+- Set aside as classified differences, with counts: main's ColBERT index builds, reindex configuration and forced reindexes (D11); the learning-judges switch recorded under `:evaluation/*` (D10); claim ids, which the branch computes before commit and carries in the decision event (D2); and the birth description on the family mint event (D11, slice 30c).
+- Library events differ by design: the learning ontology replaces the two managed graphs (D2, D12).
+- Covered: classification (a deferral, two fresh mints, a landing on an earlier class), two domain-family births, birth and campaign claims, emitted-tree enrichment, the injection of learned descriptions into later prompts, and the learning judges.
+- Not covered by tier 1: consolidation (no class reached 3 occurrences), harvest, wholesale descriptions, and agent-minted behaviours. Tier 2 covers them.
+
+**Differences found, each analysed:**
+1. **Tie order in description search.** The seed corpus records each tree-class seed twice, as `:tree-fingerprint` and `:tree-class`, with identical text. The two copies therefore score identically. Main lists the fingerprint copy first; the branch lists the class copy first.
+   - Everything else is equal. A search probe over the seeded store (`search-descriptions`, k 60, three queries) returns the same documents with the same scores in the same order on both sides.
+   - The effect: the reranker sees a tree class's rank number one lower.
+   - Main's order came from read-model map iteration in its index rebuild (`collect-current-descriptions`), not from a decision.
+   - Production loads no seed corpus, and different texts do not tie exactly.
+   - Main's own tie order also differs between runs (tier 2b), so this is not a branch change.
+2. **Within-run enrichment timing.** After a researcher's Phase 2 tree completes, enrichment records the tree as a strength claim in a background processor. The researcher's next iteration re-reads the class description for its prompt. Nothing orders the two; main's claim usually lands first.
+   - Measured on main: the claim at 246–257 ms after the tree completes, the next prompt's description reads at 264–270 ms.
+   - Measured on the branch: the claim at 261–278 ms, the reads at 262–275 ms.
+   - Outcome: the next prompt lacked the strength in 1 of 8 main runs and 6 of 8 branch runs. The branch's enrichment write path, from the tree completing to the claim landing, takes about 20 ms longer.
+   - The learned end state is the same.
+   - Open for the user, with a recommendation: make the ordering a guarantee (the researcher's resume after its tree waits for that tree's enrichment decision), rather than speed the write back under main's margin.
+3. **Iteration-reasoning count.** After a failed tree attempt, a prompt lists one or two iteration reasonings, depending on whether the researcher continues in memory or resumes from saved state. Both sides show it (main in 2 of 5 runs). It is recorded as main's timing nondeterminism.
+
+**My mistakes in this work, corrected:**
+- My first duplicate check hashed the entry number and thread name with the request, and reported no duplicates where there were some.
+- My first comparison labelled uuids by order of first appearance. One extra event shifted every later label. Replaced by masking plus kept name-based ids.
+- A tracer of mine called `swap!` on a Var instead of its atom. Every claim and tree-completion append then threw after it succeeded, which broke enrichment in six runs. Those runs are discarded, and the instrumentation now swallows its own faults.
+
+## Behaviour parity, tier 2b: wholesale descriptions
+- **Scenario:** the seed corpus; no researchers and no judges; node-type and node-instance consolidation thresholds 3; one ordinary single-`:llm` workflow run six times on one sheet. The only executions are the summary node and the consolidator's own reflection runs, in sequence, so a consolidation's evidence is deterministic.
+- **Converge and control:** main needed no live call once one more noise rule was added (`total-duration` and every number under a `*duration*` key, a sum of wall-clock durations in the consolidator's aggregate metrics; main against main differed, 56 against 3). Two clean replays of main agree on every prompt, ORC event, output and target. The one difference is main's own ColBERT index-build event, which snapshots descriptions asynchronously.
+- **Result:** the branch's first replay matched every prompt. Every step's ORC events, every output and every target's learned state equal main's. These include the node-type `:leaf` description, the summary node's node-instance description and the reflection runs' own descriptions. Set aside, as in tier 1: main's index builds and reindex events (D11).
+- **Why a separate scenario:** with node thresholds lowered while researchers run, main consolidates the `:leaf` node type over its recent executions, which include parallel judge and reranker runs. Their completion order differs between runs, so main does not converge against itself there. This is the internal-workflow consolidation the other lane's consolidation-intent fix removes.
+- **Also found:** a description-search row's rank among exactly tied documents differs between two runs of main itself (same score 452.6029380033786, rank 20 against 19). The rank number is now a noise rule, and the tie-order question in DECISIONS needs no decision.
