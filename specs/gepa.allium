@@ -341,7 +341,12 @@ contract DurableOptimizationLifecycle {
         -- minibatch schedule position, each candidate's rotation, the merge
         -- counters and the position in the seeded random stream, so it makes
         -- exactly the choices the earlier run would have made had it kept
-        -- going. A run that continues nothing starts from the seed.
+        -- going. A run that continues nothing starts from the seed. Each run's
+        -- metric budget is its own; the amount by which the run it continues
+        -- overshot its own budget is spent first, so a chain of runs stops at
+        -- the same round as one run of the summed budgets. A failed or still
+        -- running run is continued only when named, from its last settled
+        -- round.
 
     @invariant InheritedScoresOnlyForTheSameEvidence
         -- A carried-over candidate reuses a recorded per-example score only
@@ -352,7 +357,11 @@ contract DurableOptimizationLifecycle {
         -- its unchanged examples and is charged one metric call per new or
         -- changed example for each carried-over candidate. A reused score is
         -- never moved to a different example by position, and an edited
-        -- workflow or metric reuses no scores from before the edit.
+        -- workflow or metric reuses no scores from before the edit. Workflow
+        -- content includes its instructions and its blackboard declarations;
+        -- a metric without a stable identity matches no earlier metric. When
+        -- no carried candidate holds the workflow's current instructions, they
+        -- join as a starting candidate.
 
     @invariant ContinuesFromEarlierRuntimeRuns
         -- A run continues equally from an optimization recorded before GEPA
@@ -364,7 +373,8 @@ contract DurableOptimizationLifecycle {
         -- the execution that produced it; a score whose example, workflow or
         -- metric cannot be identified is evaluated again. Such a run recorded
         -- no seeded random stream, so the continuing run starts its stream
-        -- from its own seed.
+        -- from its own seed. Its mutation history is its recorded subsample
+        -- evaluations and its merge history its recorded crossovers.
 
     @invariant TerminalWinnerStable
         -- Completion waits for fully evaluated comparisons whose aggregates
