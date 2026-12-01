@@ -1,6 +1,6 @@
 # The certainty pass: decided work, in build order
 
-The user asked for certainty that nothing ORC does with the ontology is lost, that the library holds everything ORC and the builder need, and that nothing in ORC works around the library. The decisions are in DECISIONS.md ("Decided with the user …" and decisions 2 to 13). This is the order the work lands in. One implementation slice runs a JVM at a time; each is test-first and inspected before it merges.
+The user asked for certainty that nothing ORC does with the ontology is lost, that the library holds everything ORC and the builder need, and that nothing in ORC works around the library. The decisions are in DECISIONS.md ("Decided with the user …" and decisions 2 to 13). This is the order the work lands in. Independent slices run in parallel worktrees, sized to free memory; each is test-first and inspected before it merges, and benchmarks run on a quiet machine.
 
 ## Library slices
 | Slice | What | Decision | Status |
@@ -10,19 +10,19 @@ The user asked for certainty that nothing ORC does with the ontology is lost, th
 | 43k | Point reads use the ontology's one read model | 6 | In progress |
 | 43l | Read options: `:uris` across `:ontology-ids`; `get-concepts` `:order` and `:limit`; `get-relationships` `:concepts` | 9, 2 | Next |
 | 43m | Search options: `:classes`; graph-signal options mirroring `expand` | 2 | Queued |
-| 43n | A generic `score-texts` over any late-interaction model; the protocol documents the truncation report | 2 | Queued |
+| 43n | A generic `score-texts` over any late-interaction model; the protocol documents the truncation report | 2 | Done |
 | 43o | Host-defined index kinds: an `Indexer` protocol and a public read of an index's entries | 10 | Queued |
 
 ## ORC slices
 | Slice | What | Decision | Status |
 |---|---|---|---|
-| O1 | Cache capacity: orc-dev reserves a large, configurable LMDB map; test caches reserve a large map | 1 | Queued |
-| O2 | `get-description` reads only the target (one point read) | attribution | Queued |
-| O3 | A claim decision is written from its delta and ORC's fold, with caller-chosen derived ids on the live path and in cutover | 1 | Queued |
+| O1 | Cache capacity: orc-dev reserves a large, configurable LMDB map; test caches reserve a large map | 1 | In progress |
+| O2 | `get-description` reads only the target (one point read) | attribution | Done |
+| O3 | A claim decision is written from its delta and ORC's fold, with caller-chosen derived ids on the live path and in cutover | 1 | In progress |
 | O4 | Attribution fixes on existing library reads: walk-down children, harvest's climb (`ancestors`), the legacy whole-tenant children read, family reads, the per-hit family re-read, explicit not-yet-described targets, description search through `search :rerank` where its fallback allows, the Python-bridge shims removed | attribution | Queued |
 | O5 | ORC uses the library additions: search `:classes` and graph options, generic `score-texts`, `:order`/`:limit`, `:concepts`, cross-graph `:uris` for the unqualified `:ontology/get-concept` | 2, 9 | After 43l–43n |
-| O6 | Remove the exact-token shortcut; fix the E2E gate that relied on it | 5 | Queued |
-| O7 | Remove the phrase-list failure classifier and its tests | 7 | Queued |
+| O6 | Remove the exact-token shortcut; fix the E2E gate that relied on it | 5 | In progress |
+| O7 | Remove the phrase-list failure classifier and its tests, with `estimate-severity` and `extract-triggers`, which read only its output | 7 | Done |
 | O8 | Ordering guarantees: the researcher's next iteration after its tree's enrichment; harvest after corroboration | 3 | After O3 |
 
 ## Consolidation and main's bugs
