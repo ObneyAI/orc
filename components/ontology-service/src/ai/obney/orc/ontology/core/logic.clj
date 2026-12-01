@@ -493,16 +493,6 @@
      (get-concepts-by-scope scope)
      (get-all-static-concepts))))
 
-(defn granularity-name
-  "Granularity field round-trips through ColBERT's Python bridge as a
-   JSON string, so a stored value of `:node-type` comes back as
-   \"node-type\". Compare by name to bridge that gap."
-  [v]
-  (cond
-    (keyword? v) (name v)
-    (string? v)  v
-    :else        (str v)))
-
 (defn normalize-search-result
   "`colbert/search` returns snake_case keys (`:document_id`,
    `:document_metadata`) — the result shape frozen when the signal moved
@@ -657,14 +647,20 @@
                                    :class learning/learning-domain-family-class})
    []))
 
+(def undescribed-attribute
+  "The attribute a placeholder target carries, `false`, while it holds only its bare identifier
+   as its label: a target a link names before any decision describes it. A target that
+   gets its domain label or its description no longer carries it."
+  :described?)
+
 (defn- family-concept-id
-  "The family identifier of a learning concept, or nil when its label is blank or is its own
-   bare id, the placeholder a target holds before it is labelled."
+  "The family identifier of a learning concept, or nil when its label is blank or the concept is
+   marked undescribed, the placeholder a target holds before it is labelled."
   [concept]
-  (let [label (:label concept)
-        id (learning-target-uri->target-id (:uri concept))]
-    (when (and (string? label) (not (str/blank? label)) (not= label (str id)))
-      id)))
+  (let [label (:label concept)]
+    (when (and (string? label) (not (str/blank? label))
+               (not (false? (get-in concept [:attributes undescribed-attribute]))))
+      (learning-target-uri->target-id (:uri concept)))))
 
 (defn- learning-family-target
   "The learning concept of the target `target-id` when it is a domain family, nil when it is
@@ -690,25 +686,14 @@
 
 (defn- learning-parent-family-concepts
   "The learning concepts of the domain families that are `skos:broader` the tree-class target
-   `parent-target-id`: the `DomainFamily` sources of the incoming `skos:broader` links on its
-   target. A failed read propagates."
+   `parent-target-id`: the concepts of class `learning:DomainFamily` whose direct parent is
+   its target, in one read of the learning ontology. A failed read propagates."
   [ctx parent-target-id]
-  (let [oid learning/learning-ontology-id
-        links (learning-read
-               (ontology-lib/get-relationships ctx oid
-                                               {:property "skos:broader"
-                                                :concept (learning-target-uri :tree-class parent-target-id)
-                                                :direction :incoming})
-               [])]
-    (into []
-          (keep (fn [link]
-                  (let [concept (learning-read
-                                 (ontology-lib/get-concept-by-uri ctx oid (:source-uri link))
-                                 nil)]
-                    (when (and (map? concept)
-                               (= learning/learning-domain-family-class (:entity-type concept)))
-                      concept))))
-          links)))
+  (learning-read
+   (ontology-lib/get-concepts ctx {:ontology-id learning/learning-ontology-id
+                                   :broader-uri (learning-target-uri :tree-class parent-target-id)
+                                   :class learning/learning-domain-family-class})
+   []))
 
 (defn- learning-incoming-source-ids
   "The identifiers of the sources of incoming `property` links on the learning target
@@ -734,19 +719,26 @@
                                                (learning-target-uri % structural-context)))
         [:tree-class :tree-fingerprint]))
 
-(defn learning-behavior-parent-id
-  "The identifier, as a String, of the behavior that the behavior `behavior-id` is `skos:broader`
-   in the learning ontology, nil when it has no parent behavior."
+(defn learning-behavior-ancestor-ids
+  "The identifiers, as Strings, of the behaviors above the behavior `behavior-id` in the
+   learning ontology, nearest first: the behaviors reached by following `skos:broader` through
+   behaviors only, in one walk of the library's `ancestors`. A parent that is not a behavior
+   ends the chain, as does a behavior with no parent. Empty when the behavior has no parent
+   behavior or does not exist. A failed read propagates."
   [ctx behavior-id]
-  (let [concept (learning-read
-                 (ontology-lib/get-concept-by-uri ctx learning/learning-ontology-id
-                                                  (learning-target-uri :tree-fingerprint behavior-id))
-                 nil)
-        prefix "learning-target:tree-fingerprint:"]
-    (when (map? concept)
-      (some #(when (and (string? %) (str/starts-with? % prefix))
-               (subs % (count prefix)))
-            (:broader concept)))))
+  (let [prefix "learning-target:tree-fingerprint:"
+        found (learning-read
+               (ontology-lib/ancestors ctx learning/learning-ontology-id
+                                       {:concept (learning-target-uri :tree-fingerprint behavior-id)
+                                        :properties ["skos:broader"]})
+               [])
+        by-depth (->> found
+                      (filter #(str/starts-with? (:uri %) prefix))
+                      (group-by :depth))]
+    (->> (iterate inc 1)
+         (map by-depth)
+         (take-while some?)
+         (mapv #(subs (:uri (first %)) (count prefix))))))
 
 ;; --- Task classifier ---
 
@@ -815,10 +807,10 @@
                 c')))
           annotated)))
 
-(def ^:private tree-axis-names #{"tree-class" "tree-fingerprint"})
+(def ^:private tree-axis-names #{:tree-class :tree-fingerprint})
 
 (defn- tree-axis-target [c]
-  (let [g (granularity-name (-> c :document-metadata :granularity))]
+  (let [g (-> c :document-metadata :granularity)]
     (when (contains? tree-axis-names g)
       (str (-> c :document-metadata :target-id)))))
 
@@ -834,7 +826,7 @@
   [rows]
   (let [by-target (group-by tree-axis-target (filter tree-axis-target rows))
         pick (fn [t] (let [rs (get by-target t)]
-                       (or (some #(when (= "tree-class" (granularity-name (-> % :document-metadata :granularity))) %) rs)
+                       (or (some #(when (= :tree-class (-> % :document-metadata :granularity)) %) rs)
                            (first rs))))
         reps (loop [[r & more] rows seen #{} out []]
                (if-not r
@@ -2147,6 +2139,16 @@ whose grounding cannot be established must not become a durable claim.")
       :behavioral-subtree
       (:granularity d))))
 
+(defn search-target-id
+  "The identifier of a description's target as a search row's `:document-metadata` carries it:
+   a keyword as its name (`:orc/code` as \"code\"), a UUID as its string, a vector of
+   identifiers as the vector of theirs, and any other identifier as it is."
+  [target-id]
+  (cond (keyword? target-id) (name target-id)
+        (uuid? target-id) (str target-id)
+        (vector? target-id) (mapv search-target-id target-id)
+        :else target-id))
+
 (defn build-document-collection
   "Convert the flattened description records into the
    (:collection, :document-ids, :document-metadatas) tuple required by
@@ -2638,8 +2640,8 @@ whose grounding cannot be established must not become a durable claim.")
 (defn default-domain-family-parent-fn
   "CV-A item 3 (`DomainFamilyIsALeafOnTheDomainAxis`) — the real default for
    the `:domain-family-parent-fn` injected capability: when `target-id`'s
-   own tree-class concept IS a domain family (agent-authored provenance, a
-   non-blank label that is not its own bare id — the same discriminator
+   own tree-class concept IS a domain family (a target of class `learning:DomainFamily`
+   with a non-blank label, not marked undescribed — the same discriminator
    `default-domain-children-fn` uses per child), returns
    `{:parent-id :domain-label}` — its OWN birth shape (first skos:broader
    edge) and its own concept label. Returns nil when `target-id` is not a
@@ -3612,6 +3614,22 @@ per input candidate."))
                                  false))))))
              candidates)))
 
+(def search-hit-key
+  "The metadata key under which a description search row carries the concept record of the hit it
+   was made from: its `:uri`, `:entity-type`, `:label` and `:attributes`. Metadata does not
+   change the row's keys or its equality."
+  ::search-hit)
+
+(defn- hit-family?
+  "Whether the concept record `hit` of a description search is a domain family: of class
+   `learning:DomainFamily` and labelled, by `family-concept-id`. A record that lacks its class or
+   its label cannot be verified, so it counts as a family."
+  [hit]
+  (if (and (map? hit) (some? (:entity-type hit)) (some? (:label hit)))
+    (boolean (and (= learning/learning-domain-family-class (:entity-type hit))
+                  (family-concept-id hit)))
+    true))
+
 (defn family-candidate?
   "The `:exclude?` predicate classify-task hands `search-descriptions`: true
    when `candidate` is a domain family, so search-descriptions drops it
@@ -3619,25 +3637,30 @@ per input candidate."))
    and the reranker's take — never after, when it would already have crowded
    out a generic seed (families carry specific birth descriptions and outrank
    them). Same discriminator as `shape-candidates-only` / `family-concept?` —
-   agent-authored provenance, a label that is not its own bare id — via the
-   `:domain-family-parent-fn` seam (default: the real store read). Only
-   :tree-class candidates are ever families; every other axis passes straight
-   through. Fail closed: a failed lookup (or an id that fails to resolve)
-   EXCLUDES the candidate — never lets an unverified class compete.
-   `search-descriptions` caches this predicate per distinct candidate id, so
-   one classification costs at most one read per distinct candidate, not one
-   per axis row."
+   a target of class `learning:DomainFamily` with a domain label that is not a
+   placeholder. Only :tree-class candidates are ever families; every other axis passes
+   straight through.
+
+   A row of the library's description search carries the concept record of its hit
+   (`search-hit-key`), so it is judged from that record with no read. A row without
+   one, and a context that injects `:domain-family-parent-fn`, are judged by that seam
+   (default: the real store read). Fail closed: a failed lookup, an id that fails to
+   resolve, or a record that lacks its class or its label EXCLUDES the candidate —
+   never lets an unverified class compete."
   [ctx candidate]
   (boolean
     (and (tree-class-candidate? candidate)
-         (let [id (candidate-class-id candidate)]
+         (let [id (candidate-class-id candidate)
+               hit (search-hit-key (meta candidate))]
            (or (nil? id)
-               (let [family-parent-fn (or (:domain-family-parent-fn ctx) default-domain-family-parent-fn)]
-                 (try (some? (family-parent-fn ctx id))
-                      (catch Throwable t
-                        (u/log :ai.obney.orc.ontology.core.task-classifier/classify-family-exclusion-lookup-failed
-                               :target-id id :error (.getMessage t))
-                        true))))))))
+               (if (and (some? hit) (nil? (:domain-family-parent-fn ctx)))
+                 (hit-family? hit)
+                 (let [family-parent-fn (or (:domain-family-parent-fn ctx) default-domain-family-parent-fn)]
+                   (try (some? (family-parent-fn ctx id))
+                        (catch Throwable t
+                          (u/log :ai.obney.orc.ontology.core.task-classifier/classify-family-exclusion-lookup-failed
+                                 :target-id id :error (.getMessage t))
+                          true)))))))))
 
 (defn default-newborn?-fn
   "CV-A item 4 (`NewbornFamilyIsMatchableNotSurfaced`) — the real default
@@ -3761,8 +3784,8 @@ per input candidate."))
    target, each with the domain label its target carries — RS-3's
    `:classification/mint-domain-child` records the judged domain label on the
    family's target at birth (RS-P2: the command path, never a description body
-   write — CC-6). A child whose label is blank, or equals its own id, is
-   excluded — absent -> no children.
+   write — CC-6). A child whose label is blank, or that is marked
+   undescribed, is excluded — absent -> no children.
 
    Does NOT fail open. A store failure here is not \"no children yet\" —
    reading it that way would mint a fresh sibling for a domain that already
@@ -8019,48 +8042,30 @@ per input candidate."))
 (defn get-concept-by-uri [ctx oid uri]
   (ontology-lib/get-concept-by-uri ctx oid uri))
 
-(defn get-concept-map
-  "ORC vocabulary view over the standalone tenant graph. Qualified identities
-   are retained when URIs collide; composition is interpreted by ORC."
-  [ctx]
-  (let [concepts (checked-graph-result (ontology-lib/get-concepts ctx))
-        frequencies (frequencies (map :uri concepts))]
-    (into {} (map (fn [c]
-                    [(if (= 1 (get frequencies (:uri c))) (:uri c)
-                         [(:ontology-id c) (:uri c)])
-                     (assoc c :composes-into
-                            (set (map second (get-in c [:relations "behavior:composes-into"])))
-                            :composed-by
-                            (set (keep (fn [source]
-                                         (when (contains? (get-in source [:relations "behavior:composes-into"] #{})
-                                                          [(:ontology-id c) (:uri c)])
-                                           (:uri source))) concepts)))])
-                  concepts))))
-
 (defn get-narrower-concepts
-  "Get all concepts that are narrower than the given URI.
+  "Get all concepts that are narrower than the given `tree-class:<id>` URI.
 
-   For a `tree-class:<id>` URI the answer comes from the learning ontology: the observed trees
-   that are `learning:instanceOf` the tree class, plus the `learning:DomainFamily` targets that
-   are `skos:broader` it, each as `tree-class:<child-id>`. A tenant with no learning ontology
-   reads as empty. For any other URI the answer is the managed concept graph's, which is legacy
-   and goes with the managed graphs."
+   The answer comes from the learning ontology: the observed trees that are
+   `learning:instanceOf` the tree class, plus the `learning:DomainFamily` targets that are
+   `skos:broader` it, each as `tree-class:<child-id>`. A tenant with no learning ontology reads
+   as empty. The URI of any other kind of concept is refused: the classifier's walk-down is the
+   one caller and it asks only about tree classes."
   [ctx uri]
-  (if (and (string? uri) (str/starts-with? uri tree-class-uri-prefix))
-    (let [parent-id (tree-class-uri->target-id uri)
-          instances (learning-incoming-source-ids ctx "learning:instanceOf"
-                                                  (learning-target-uri :tree-class parent-id))
-          families (map #(learning-target-uri->target-id (:uri %))
-                        (learning-parent-family-concepts ctx parent-id))]
-      (into #{} (map #(str tree-class-uri-prefix %)) (concat instances families)))
-    (get-in (get-concept-map ctx) [uri :narrower] #{})))
+  (when-not (and (string? uri) (str/starts-with? uri tree-class-uri-prefix))
+    (throw (ex-info "Narrower concepts are read for a tree class only"
+                    {:uri uri :expected-prefix tree-class-uri-prefix})))
+  (let [parent-id (tree-class-uri->target-id uri)
+        instances (learning-incoming-source-ids ctx "learning:instanceOf"
+                                                (learning-target-uri :tree-class parent-id))
+        families (map #(learning-target-uri->target-id (:uri %))
+                      (learning-parent-family-concepts ctx parent-id))]
+    (into #{} (map #(str tree-class-uri-prefix %)) (concat instances families))))
 
 (defn existing-domain-families
   "CV-A item 1 (`DomainChildIdentityIsStable`, `DomainChildrenAreAlwaysConsidered`):
    every domain family, TENANT-WIDE across every parent — a target of class
    `learning:DomainFamily` in the learning ontology with a non-blank :label that is
-   not the target's own bare id (the placeholder a target holds before it is
-   labelled). Most-recently-minted first, bounded by `family-label-list-bound`.
+   not marked undescribed (the placeholder a target holds before it is labelled). Most-recently-minted first, bounded by `family-label-list-bound`.
 
    Returns [{:target-id :domain-label :parent-id} ...] — :parent-id is the
    family's own birth shape (its first skos:broader target), nil when the
@@ -8086,7 +8091,7 @@ per input candidate."))
   "R-Inject specialisation (weed 1.1, DomainChildIdentityIsStable): the labels
    of a tree-class candidate's existing domain children — the
    `learning:DomainFamily` targets `skos:broader` it whose :label is a judged
-   domain label (non-blank and not the target's own identifier). Shown to the reranker so a repeat of a known
+   domain label (non-blank and not marked undescribed). Shown to the reranker so a repeat of a known
    domain REUSES the label instead of coining a variant that would mint a
    sibling. Best-effort: a failed read yields nil (the reranker simply is not
    shown children; RS-2's own lookup still defers on failure)."
@@ -8105,7 +8110,7 @@ per input candidate."))
    family's target at birth (RS-P2: the command path, never a description body
    write — CC-6) — never in the assembled description `harvest-body`
    transplants. Returns nil (no ctx/class-id, no family target, a blank label,
-   or a label equal to the class's own id) so an ordinary tree-class's harvest
+   or a target marked undescribed) so an ordinary tree-class's harvest
    stays byte-shaped."
   [ctx class-id]
   (when (and ctx class-id)
@@ -8888,7 +8893,9 @@ per input candidate."))
                                                 (or (not= (:label wanted) (:label state))
                                                     (not= (:description wanted) (:description state))))
                                        [[:update-concept {:ontology-id oid :concept-id (:concept-id state)
-                                                          :changes (select-keys wanted [:label :description])}]]))))
+                                                          :changes (cond-> (select-keys wanted [:label :description])
+                                                                     (contains? (:attributes state) undescribed-attribute)
+                                                                     (assoc :attributes (dissoc (:attributes state) undescribed-attribute)))}]]))))
                          touched)
         touched-uris (into #{} (map (comp :uri first)) touched)
         endpoints (reduce (fn [seen ref] (if (or (contains? touched-uris (:uri ref)) (contains? seen (:uri ref)))
@@ -8902,7 +8909,8 @@ per input candidate."))
                                        (promote ref)
                                        [[:create-concept {:ontology-id oid :uri uri :label (str id)
                                                           :description (str (name granularity) " " id)
-                                                          :entity-type (resolved ref) :attributes {}
+                                                          :entity-type (resolved ref)
+                                                          :attributes {undescribed-attribute false}
                                                           :concept-id (target-concept-id uri (get retirements uri 0))}]])))
                            (vals endpoints))
         links (let [last-parent (into {} (keep (fn [[s p t]] (when (= p instance-of) [(:uri s) (:uri t)]))) links)]
@@ -8942,7 +8950,10 @@ per input candidate."))
                                                          :else (str id))
                                             :description (cond renamed? (:description family)
                                                                existing (:description existing)
-                                                               :else (str (name granularity) " " id))}])))
+                                                               :else (str (name granularity) " " id))
+                                            :attributes (cond renamed? (dissoc (:attributes existing) undescribed-attribute)
+                                                              existing (:attributes existing)
+                                                              (contains? endpoints uri) {undescribed-attribute false})}])))
                              (concat (map first touched) (vals endpoints)))
         carried-links (reduce (fn [acc [s p t]]
                                 (let [{stored :links ids :link-ids} (or (get acc (:uri s)) (links-of s))

@@ -17,11 +17,6 @@
        :consolidated-from-event-count 0},
       :claim-backed? true,
       :description-updated-at "<instant>"}}
-    {:uri "learning-target:tree-fingerprint:parent-behavior-fixed",
-     :entity-type "learning:BehavioralSubtree",
-     :label "parent-behavior-fixed",
-     :description "tree-fingerprint parent-behavior-fixed",
-     :attributes {}}
     {:uri "claim:claim-3",
      :entity-type "learning:DescriptionClaim",
      :label "claim-3",
@@ -62,6 +57,12 @@
       :contradicting-episodes [],
       :legacy-provenance false,
       :evidence-basis :classification-signature}}
+    {:uri
+     "learning-target:tree-class:00000000-0000-4000-8000-000000000012",
+     :entity-type "learning:TreeClass",
+     :label "00000000-0000-4000-8000-000000000012",
+     :description "tree-class 00000000-0000-4000-8000-000000000012",
+     :attributes {:described? false}}
     {:uri "claim:claim-9",
      :entity-type "learning:DescriptionClaim",
      :label "claim-9",
@@ -161,11 +162,12 @@
       :legacy-provenance false,
       :evidence-basis :classification-signature}}
     {:uri
-     "learning-target:tree-class:00000000-0000-4000-8000-000000000011",
-     :entity-type "learning:TreeClass",
-     :label "00000000-0000-4000-8000-000000000011",
-     :description "tree-class 00000000-0000-4000-8000-000000000011",
-     :attributes {}}
+     "learning-target:tree-fingerprint:00000000-0000-4000-8000-000000000013",
+     :entity-type "learning:BehavioralSubtree",
+     :label "00000000-0000-4000-8000-000000000013",
+     :description
+     "tree-fingerprint 00000000-0000-4000-8000-000000000013",
+     :attributes {:described? false}}
     {:uri
      "learning-target:tree-class:00000000-0000-4000-8000-000000000002",
      :entity-type "learning:TreeClass",
@@ -231,12 +233,6 @@
        :representative-uses ["a use"],
        :version 2,
        :consolidated-from-event-count 0}}}
-    {:uri
-     "learning-target:tree-class:00000000-0000-4000-8000-000000000014",
-     :entity-type "learning:TreeClass",
-     :label "00000000-0000-4000-8000-000000000014",
-     :description "tree-class 00000000-0000-4000-8000-000000000014",
-     :attributes {}}
     {:uri "claim:claim-1",
      :entity-type "learning:DescriptionClaim",
      :label "claim-1",
@@ -258,12 +254,11 @@
       :legacy-provenance false,
       :evidence-basis :classification-signature}}
     {:uri
-     "learning-target:tree-fingerprint:00000000-0000-4000-8000-000000000013",
-     :entity-type "learning:BehavioralSubtree",
-     :label "00000000-0000-4000-8000-000000000013",
-     :description
-     "tree-fingerprint 00000000-0000-4000-8000-000000000013",
-     :attributes {}}
+     "learning-target:tree-class:00000000-0000-4000-8000-000000000014",
+     :entity-type "learning:TreeClass",
+     :label "00000000-0000-4000-8000-000000000014",
+     :description "tree-class 00000000-0000-4000-8000-000000000014",
+     :attributes {:described? false}}
     {:uri "claim:claim-4",
      :entity-type "learning:DescriptionClaim",
      :label "claim-4",
@@ -283,11 +278,11 @@
       :legacy-provenance false,
       :evidence-basis :classification-signature}}
     {:uri
-     "learning-target:tree-class:00000000-0000-4000-8000-000000000012",
+     "learning-target:tree-class:00000000-0000-4000-8000-000000000011",
      :entity-type "learning:TreeClass",
-     :label "00000000-0000-4000-8000-000000000012",
-     :description "tree-class 00000000-0000-4000-8000-000000000012",
-     :attributes {}}
+     :label "00000000-0000-4000-8000-000000000011",
+     :description "tree-class 00000000-0000-4000-8000-000000000011",
+     :attributes {:described? false}}
     {:uri "claim:claim-2",
      :entity-type "learning:DescriptionClaim",
      :label "claim-2",
@@ -361,6 +356,12 @@
       :contradicting-episodes [],
       :legacy-provenance false,
       :evidence-basis :classification-signature}}
+    {:uri
+     "learning-target:tree-class:00000000-0000-4000-8000-000000000015",
+     :entity-type "learning:TreeClass",
+     :label "00000000-0000-4000-8000-000000000015",
+     :description "tree-class 00000000-0000-4000-8000-000000000015",
+     :attributes {:described? false}}
     {:uri "claim:claim-0",
      :entity-type "learning:DescriptionClaim",
      :label "claim-0",
@@ -385,12 +386,11 @@
       :contradicting-episodes [],
       :legacy-provenance false,
       :evidence-basis :classification-signature}}
-    {:uri
-     "learning-target:tree-class:00000000-0000-4000-8000-000000000015",
-     :entity-type "learning:TreeClass",
-     :label "00000000-0000-4000-8000-000000000015",
-     :description "tree-class 00000000-0000-4000-8000-000000000015",
-     :attributes {}}},
+    {:uri "learning-target:tree-fingerprint:parent-behavior-fixed",
+     :entity-type "learning:BehavioralSubtree",
+     :label "parent-behavior-fixed",
+     :description "tree-fingerprint parent-behavior-fixed",
+     :attributes {:described? false}}},
   :relationships
   #{["learning-target:tree-class:00000000-0000-4000-8000-000000000005"
      "learning:hasCapability"
@@ -1168,11 +1168,23 @@
       "claim:claim-1"]}},
   "f-wholesale-bodies-mints-and-seeds.edn"
   {:concepts
-   #{{:uri "learning-target:tree-class:seed:tree:FallbackRecovery",
+   #{{:uri
+      "learning-target:tree-class:153f1c69-e1d8-3592-8e62-391a7fab2dac",
+      :entity-type "learning:TreeClass",
+      :label "153f1c69-e1d8-3592-8e62-391a7fab2dac",
+      :description "tree-class 153f1c69-e1d8-3592-8e62-391a7fab2dac",
+      :attributes {:described? false}}
+     {:uri
+      "learning-target:tree-class:f8e965e9-2d62-47c9-92fa-aa2f9e119d38",
+      :entity-type "learning:TreeClass",
+      :label "f8e965e9-2d62-47c9-92fa-aa2f9e119d38",
+      :description "tree-class f8e965e9-2d62-47c9-92fa-aa2f9e119d38",
+      :attributes {:described? false}}
+     {:uri "learning-target:tree-class:seed:tree:FallbackRecovery",
       :entity-type "learning:TreeClass",
       :label "seed:tree:FallbackRecovery",
       :description "tree-class seed:tree:FallbackRecovery",
-      :attributes {}}
+      :attributes {:described? false}}
      {:uri
       "learning-target:tree-class:c571a4ce-2c5b-4dd0-aabf-69d6c0316a61",
       :entity-type "learning:DomainFamily",
@@ -1180,6 +1192,13 @@
       :description
       "Domain child of f8e965e9-2d62-47c9-92fa-aa2f9e119d38",
       :attributes {}}
+     {:uri
+      "learning-target:tree-fingerprint:bf47c816-2833-320e-9fbd-6ae109275ab0",
+      :entity-type "learning:BehavioralSubtree",
+      :label "bf47c816-2833-320e-9fbd-6ae109275ab0",
+      :description
+      "tree-fingerprint bf47c816-2833-320e-9fbd-6ae109275ab0",
+      :attributes {:described? false}}
      {:uri
       "learning-target:node-instance:[#uuid \"c1db9b1c-b546-48f7-8e2a-75c57d96aac0\" #uuid \"d4933b71-732b-4fa6-84ac-1ef75b8616c5\"]",
       :entity-type "learning:NodeInstance",
@@ -1197,12 +1216,6 @@
         :summary "one llm node instance",
         :version 1,
         :consolidated-from-event-count 0}}}
-     {:uri
-      "learning-target:tree-class:f8e965e9-2d62-47c9-92fa-aa2f9e119d38",
-      :entity-type "learning:TreeClass",
-      :label "f8e965e9-2d62-47c9-92fa-aa2f9e119d38",
-      :description "tree-class f8e965e9-2d62-47c9-92fa-aa2f9e119d38",
-      :attributes {}}
      {:uri
       "learning-target:tree-fingerprint:00000000-c1c1-4001-b001-d0c0a0a0a0a1",
       :entity-type "learning:TreeFingerprint",
@@ -1269,6 +1282,19 @@
          "any large structured document extraction (RFP, contract, regulatory filing)"],
         :version 1,
         :consolidated-from-event-count 0}}}
+     {:uri
+      "learning-target:tree-class:seed:tree:ResearchThenSynthesize",
+      :entity-type "learning:TreeClass",
+      :label "seed:tree:ResearchThenSynthesize",
+      :description "tree-class seed:tree:ResearchThenSynthesize",
+      :attributes {:described? false}}
+     {:uri
+      "learning-target:tree-fingerprint:86275302-0c3d-35ae-b74e-abd4f27984eb",
+      :entity-type "learning:BehavioralSubtree",
+      :label "86275302-0c3d-35ae-b74e-abd4f27984eb",
+      :description
+      "tree-fingerprint 86275302-0c3d-35ae-b74e-abd4f27984eb",
+      :attributes {:described? false}}
      {:uri "learning-target:tree-fingerprint:behavioral-oracle-1",
       :entity-type "learning:BehavioralSubtree",
       :label "behavioral-oracle-1",
@@ -1298,12 +1324,6 @@
         :summary "a structural fingerprint",
         :version 1,
         :consolidated-from-event-count 0}}}
-     {:uri
-      "learning-target:tree-class:seed:tree:ResearchThenSynthesize",
-      :entity-type "learning:TreeClass",
-      :label "seed:tree:ResearchThenSynthesize",
-      :description "tree-class seed:tree:ResearchThenSynthesize",
-      :attributes {}}
      {:uri "learning-target:node-type::llm",
       :entity-type "learning:NodeType",
       :label ":llm",
@@ -1368,6 +1388,12 @@
         "The :llm node calls a sub-LLM with instruction + reads → writes. It is the workhorse of Phase 2 trees: reliable for per-chunk extraction, classification, and bounded synthesis. Prefer :output-schemas for structured outputs to avoid downstream parsing fragility. Inside :map-each, bound :max-concurrency to ~3 to avoid sub-LLM rate-limit exhaustion.",
         :version 1,
         :consolidated-from-event-count 0}}}
+     {:uri
+      "learning-target:tree-class:00000000-c1c1-4001-b005-d0c0a0a0a0a5",
+      :entity-type "learning:TreeClass",
+      :label "00000000-c1c1-4001-b005-d0c0a0a0a0a5",
+      :description "tree-class 00000000-c1c1-4001-b005-d0c0a0a0a0a5",
+      :attributes {:described? false}}
      {:uri
       "learning-target:tree-fingerprint:8ad38e72-05e4-3201-bac7-3ed9c54a2791",
       :entity-type "learning:BehavioralSubtree",
@@ -1439,12 +1465,6 @@
         :version 1,
         :consolidated-from-event-count 0}}}
      {:uri
-      "learning-target:tree-class:00000000-c1c1-4001-b005-d0c0a0a0a0a5",
-      :entity-type "learning:TreeClass",
-      :label "00000000-c1c1-4001-b005-d0c0a0a0a0a5",
-      :description "tree-class 00000000-c1c1-4001-b005-d0c0a0a0a0a5",
-      :attributes {}}
-     {:uri
       "learning-target:tree-class:00000000-c1c1-4001-b001-d0c0a0a0a0a1",
       :entity-type "learning:TreeClass",
       :label "00000000-c1c1-4001-b001-d0c0a0a0a0a1",
@@ -1509,19 +1529,6 @@
          "any large structured document extraction (RFP, contract, regulatory filing)"],
         :version 1,
         :consolidated-from-event-count 0}}}
-     {:uri
-      "learning-target:tree-fingerprint:bf47c816-2833-320e-9fbd-6ae109275ab0",
-      :entity-type "learning:BehavioralSubtree",
-      :label "bf47c816-2833-320e-9fbd-6ae109275ab0",
-      :description
-      "tree-fingerprint bf47c816-2833-320e-9fbd-6ae109275ab0",
-      :attributes {}}
-     {:uri
-      "learning-target:tree-class:153f1c69-e1d8-3592-8e62-391a7fab2dac",
-      :entity-type "learning:TreeClass",
-      :label "153f1c69-e1d8-3592-8e62-391a7fab2dac",
-      :description "tree-class 153f1c69-e1d8-3592-8e62-391a7fab2dac",
-      :attributes {}}
      {:uri
       "learning-target:tree-fingerprint:b638e3fa-50c0-3fb8-b306-11d067550afe",
       :entity-type "learning:BehavioralSubtree",
@@ -1595,13 +1602,6 @@
         :summary "a tree-class",
         :version 1,
         :consolidated-from-event-count 0}}}
-     {:uri
-      "learning-target:tree-fingerprint:86275302-0c3d-35ae-b74e-abd4f27984eb",
-      :entity-type "learning:BehavioralSubtree",
-      :label "86275302-0c3d-35ae-b74e-abd4f27984eb",
-      :description
-      "tree-fingerprint 86275302-0c3d-35ae-b74e-abd4f27984eb",
-      :attributes {}}
      {:uri "learning-target:node-type::code",
       :entity-type "learning:NodeType",
       :label ":code",
