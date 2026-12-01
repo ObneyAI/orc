@@ -172,6 +172,19 @@
   (or (:budget-tokens (rmp/project ctx :living-description/evidence-token-budget))
       logic/default-evidence-token-budget))
 
+(rmp/defreadmodel :living-description learning-run-selection
+  {:events #{:living-description/learning-run-selection-set} :version 1}
+  [state event] (logic/learning-run-selection* state event))
+
+(defn get-learning-run-selection
+  "The counts of chosen runs per class for a target type: the mode's defaults,
+   then the tenant-wide record, then the target type's own. `on-demand?`
+   selects the explicit-request mode."
+  ([ctx target-type] (get-learning-run-selection ctx target-type false))
+  ([ctx target-type on-demand?]
+   (logic/resolve-learning-run-selection
+     (rmp/project ctx :living-description/learning-run-selection) target-type on-demand?)))
+
 (rmp/defreadmodel :living-description reflection-evidence-exclusions
   {:events (names/name-types :living-description/reflection-evidence-excluded) :version 1}
   [state event] (logic/reflection-evidence-exclusions* state event))

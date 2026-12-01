@@ -223,13 +223,18 @@
       (is (= (min-density :node-type) (:tree-fingerprint table))))))
 
 (deftest prompt-assembly-drift-is-loud
-  (testing "the instruction texts the +9,000-char overhead was measured under are pinned EXACTLY — editing either means the CC-21 envelope no longer describes production prompts and must be re-measured (then re-bank these lengths), never silently absorbed"
-    (is (= @#'logic/banked-reflection-instruction-chars
-           (count @#'logic/reflection-instruction))
-        "reflection-instruction length drifted: re-measure the CC-21 envelope, then re-bank")
-    (is (= @#'logic/banked-claim-reflection-instruction-chars
-           (count @#'logic/claim-reflection-instruction))
-        "claim-reflection-instruction length drifted: re-measure the CC-21 envelope, then re-bank")))
+  (testing "the instruction texts the +9,000-char overhead was measured under are pinned EXACTLY at their CURRENT lengths — LD-2 grew both instructions (the :learning-runs input and the no-copy rule), and the growth is added to the predictor's overhead exactly (the text goes into the prompt verbatim); editing either again changes these numbers and must be re-pinned here, never silently absorbed"
+    (is (= 5251 @#'logic/banked-reflection-instruction-chars)
+        "the length CC-21 measured under — unchanged")
+    (is (= 3920 @#'logic/banked-claim-reflection-instruction-chars)
+        "the length CC-21 measured under — unchanged")
+    (is (= 5705 (count @#'logic/reflection-instruction))
+        "reflection-instruction length drifted: re-pin, and re-measure the CC-21 envelope")
+    (is (= 4309 (count @#'logic/claim-reflection-instruction))
+        "claim-reflection-instruction length drifted: re-pin, and re-measure the CC-21 envelope")
+    (is (= (+ 9000 (- 5705 5251))
+           (:overhead-chars (logic/evidence-density-constants :node-type)))
+        "overhead = the banked 9,000 + the exact instruction growth (the larger of the two paths)")))
 
 
 (deftest default-budget-is-derived-not-invented

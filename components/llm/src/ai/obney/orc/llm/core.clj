@@ -321,6 +321,23 @@
                         field))
                     prepared)))))
 
+(defn unrepresentable-input
+  "Why the model call cannot carry `value` as one input of declared `schema`, or
+   nil when it can. The rule is the model call's own: `prepare-request-inputs`,
+   the lossless input identity every call applies to its inputs, so a map keyed
+   by a uuid, a number or a vector, or two spellings of one key, are refused
+   here exactly as the call would refuse them. Returns {:reason :path} for such
+   a value; any other failure propagates."
+  [schema value]
+  (try
+    (prepare-request-inputs [{:name :input :spec schema}] {:input value})
+    nil
+    (catch clojure.lang.ExceptionInfo e
+      (let [data (ex-data e)]
+        (if (= :unsupported-input-identity (:failure-kind data))
+          (select-keys data [:reason :path])
+          (throw e))))))
+
 (defn- input-value-text
   "Render native text inputs once, after the guide has inspected their values.
    Explicit null stays distinct from an empty string; images bypass this path."

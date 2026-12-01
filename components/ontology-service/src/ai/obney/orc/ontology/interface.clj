@@ -352,6 +352,15 @@
   [ctx]
   (read-models/get-evidence-token-budget ctx))
 
+(defn get-learning-run-selection
+  "LD-2: how many runs of each class a reflection for this target type receives
+   in full — {:failed n :lowest-scored n :highest-scored n [:recent n] [:cap n]},
+   nil meaning every run of the class. `on-demand?` selects explicit on-demand
+   consolidations (which fill the budget by default). Recorded with
+   :living-description/set-learning-run-selection; defaults apply when none is."
+  ([ctx target-type] (read-models/get-learning-run-selection ctx target-type))
+  ([ctx target-type on-demand?] (read-models/get-learning-run-selection ctx target-type on-demand?)))
+
 (defn get-consolidation-outcome
   "PR-2 (spec invariant EveryConsolidationRequestYieldsAnOutcome): the
    durable outcome that answered the given consolidation request (the
