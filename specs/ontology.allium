@@ -629,6 +629,8 @@ contract LearningOntology {
         -- tenant searches only its own descriptions. ORC keeps its learning
         -- indexes caught up as learning changes arrive, through the library's
         -- index processor, and rebuilds no index of its own.
+        -- A workflow's tree summary is a learning target but not a description
+        -- search document, so tree summaries change no description search.
 
     @invariant DecisionAndKnowledgeCommitTogether
         -- Every learning decision commits atomically: ORC's record of the
