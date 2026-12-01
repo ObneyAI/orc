@@ -270,7 +270,7 @@
 
 
 (deftest degraded-context-falls-back-to-the-derived-default-loudly
-  (testing "a cache-less context (the CC-21b test harness shape — :event-store + :tenant-id only) cannot reach the config read-model; gather must fall back to the DERIVED default budget instead of throwing (the CC-27 loud-fallback posture claims-for-inference already follows)"
+  (testing "(a run's origin is read through the read-model cache, so that read is stubbed here: this test is about the budget alone) a cache-less context (the CC-21b test harness shape — :event-store + :tenant-id only) cannot reach the config read-model; gather must fall back to the DERIVED default budget instead of throwing (the CC-27 loud-fallback posture claims-for-inference already follows)"
     (th/with-test-context [full-ctx]
       (let [node-type :pr1-degraded-node
             events [(es/->event
@@ -287,7 +287,8 @@
             degraded-ctx {:event-store (:event-store full-ctx)
                           :tenant-id (:tenant-id full-ctx)}
             gather @#'processors/gather-recent-events
-            window (gather degraded-ctx :node-type node-type)]
+            window (with-redefs [processors/under-origin-tick? (fn [_ _] false)]
+                     (gather degraded-ctx :node-type node-type))]
         (is (= 1 (count window))
             "the gather path still works without the read-model cache — bounded by the derived default")))))
 

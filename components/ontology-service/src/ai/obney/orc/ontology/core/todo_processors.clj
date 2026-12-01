@@ -878,6 +878,32 @@
        :error error
        :request-id (:consolidation-request-id context)})))
 
+(defn- under-origin-tick?
+  "True when the run is work done for an assessment or an optimization."
+  [ctx tick-id]
+  (boolean (or (orc/assessment-origin ctx tick-id) (orc/optimization-origin ctx tick-id))))
+
+(defn- origin-lookup
+  "A function from a tick id to whether that run is work done for an assessment
+   or an optimization, reading each tick's origin from the store once. One
+   lookup serves one gather, so a large window repeats no read."
+  [ctx]
+  (let [cache (atom {})]
+    (fn [tick-id]
+      (if-let [[_ under?] (find @cache tick-id)]
+        under?
+        (let [under? (under-origin-tick? ctx tick-id)]
+          (swap! cache assoc tick-id under?)
+          under?)))))
+
+(defn- origin-free
+  "The events none of whose runs (the run it completed in, the researcher run it
+   was done for) is work done for an assessment or an optimization. Such a run is
+   not a candidate; it is not an exclusion."
+  [ctx events]
+  (let [under? (origin-lookup ctx)]
+    (into [] (remove #(some under? (logic/learning-source-tick-ids %))) events)))
+
 (defn- gather-tree-class-window-facts
   "C-Loop-1 + Gap-3: for :tree-class targets, gather task-classified
    observations JOINED to their matching
@@ -921,7 +947,8 @@
                                         :tenant-id (:tenant-id ctx)
                                         :tags #{[:description-target target-id]}})
                               (into [])
-                              (filter #(= target-id (:assigned-tree-id %))))
+                              (filter #(= target-id (:assigned-tree-id %)))
+                              (origin-free ctx))
         occurrence-keys (->> task-classifieds
                              (map (juxt :source-sheet-id :source-tick-id :source-node-id))
                              distinct)
@@ -1043,11 +1070,6 @@
                 (update :tracked-delegates merge (:tracked-delegates child)))))))
     {:completions [] :tick-ids [tick-id] :tracked-delegates {}}
     completions))
-
-(defn- under-origin-tick?
-  "True when the run is work done for an assessment or an optimization."
-  [ctx tick-id]
-  (boolean (or (orc/assessment-origin ctx tick-id) (orc/optimization-origin ctx tick-id))))
 
 (def ^:private learnable-run-statuses
   "How a run of a workflow may have ended to be an observation of it. A cancelled,
@@ -1171,7 +1193,8 @@
                                       {:types #{event-type}
                                        :tenant-id (:tenant-id ctx)})
                              (into [])
-                             (filter #(logic/event-matches-target? target-type target-id %)))
+                             (filter #(logic/event-matches-target? target-type target-id %))
+                             (origin-free ctx))
           judge-scores (->> (es/read (:event-store ctx)
                                      {:types #{:judge/score-emitted}
                                       :tenant-id (:tenant-id ctx)})
@@ -1457,7 +1480,8 @@
                                         :tenant-id (:tenant-id ctx)
                                         :tags #{[:description-target target-id]}})
                               (into [])
-                              (filter #(= target-id (:assigned-tree-id %))))
+                              (filter #(= target-id (:assigned-tree-id %)))
+                              (origin-free ctx))
         occurrence-pairs (into #{}
                                (map (juxt :source-sheet-id :source-tick-id))
                                task-classifieds)
@@ -1500,6 +1524,19 @@
              :distinct-tree-shapes distinct-shapes}
       judge-averages (assoc :judge-averages judge-averages))))
 
+(defn- origin-free-rolling-metrics
+  "The cross-sheet baseline of a :node-type or :tree-fingerprint target, over the
+   observations the evidence window may hold: runs done for an assessment or an
+   optimization are not in it. Same shape as the rolling-metrics read model's
+   entry for the target, or nil when no observation remains."
+  [ctx target-type target-id]
+  (let [event-type (logic/source-event-type-for-target target-type)
+        events (->> (es/read (:event-store ctx) {:types #{event-type} :tenant-id (:tenant-id ctx)})
+                    (into [])
+                    (filter #(logic/event-matches-target? target-type target-id %))
+                    (origin-free ctx))]
+    (logic/rolling-metrics-of target-type target-id events)))
+
 (defn- gather-aggregate-metrics
   "Pull accumulated metrics for this target from C-2a-2's cross-sheet
    rolling-metrics aggregators. Returns nil for granularities without
@@ -1507,8 +1544,7 @@
    gets the recent-events slice, just no aggregate baseline."
   [ctx target-type target-id]
   (case target-type
-    :node-type        (orc/get-node-type-metrics ctx target-id)
-    :tree-fingerprint (orc/get-tree-fingerprint-metrics ctx target-id)
+    (:node-type :tree-fingerprint) (origin-free-rolling-metrics ctx target-type target-id)
     :node-instance    nil
     :tree-class       (tree-class-aggregate-metrics ctx target-id)
     nil))
