@@ -406,7 +406,8 @@
    while the completion has none. Returns nil when there is nothing to request."
   [{:keys [event] :as context}]
   (when-let [subject (:event/id event)]
-    (when-not (orc/assessment-origin context (:tick-id event))
+    (when-not (or (orc/assessment-origin context (:tick-id event))
+                  (orc/optimization-origin context (:tick-id event)))
     (when (empty? (requested-assessment-ids context subject))
     (let [node-id (logic/judged-node-id context event)
           effective (queries/get-effective-judges-for-node context (:sheet-id event) node-id
@@ -655,7 +656,8 @@
    handler, NO :result/events."
   [{:keys [event] :as context}]
   (when (and (queries/learning-judges-enabled? context)
-             (not (orc/assessment-origin context (:execution-id event))))
+             (not (orc/assessment-origin context (:execution-id event)))
+             (not (orc/optimization-origin context (:execution-id event))))
     (let [tick-id (:execution-id event)
           raw-dsl (:raw-dsl event)
           direct-sheet-id (:sheet-id event)

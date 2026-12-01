@@ -2090,18 +2090,25 @@ Provide the new instructions within ``` blocks.")
    - sheet-id: The proposer workflow sheet ID
    - current-instruction: The instruction to improve
    - formatted-examples: Pre-formatted reflective examples
+   - optimization-id: (optional) the optimization this proposal is for. The
+     proposer run is then work done for that optimization and carries its
+     origin, so it is never assessed or counted toward learning.
 
    Returns:
    {:status :success/:failure
     :proposed-instruction \"extracted instruction\"
     :raw-response \"full response\"}"
-  [context sheet-id current-instruction formatted-examples]
+  ([context sheet-id current-instruction formatted-examples]
+   (propose-mutation context sheet-id current-instruction formatted-examples nil))
+  ([context sheet-id current-instruction formatted-examples optimization-id]
   (u/log :ai.obney.orc.gepa.core.proposer/proposing-mutation-via-orc
          :sheet-id sheet-id)
 
-  (let [result (sheet/execute context sheet-id
+  (let [result (apply sheet/execute context sheet-id
                  {:current-instruction current-instruction
-                  :reflective-examples formatted-examples})]
+                  :reflective-examples formatted-examples}
+                 (when optimization-id
+                   [:optimization-origin {:optimization-id optimization-id}]))]
 
     (if (= :success (:status result))
       (let [raw-response (get-in result [:outputs :proposed-instruction])
@@ -2111,7 +2118,7 @@ Provide the new instructions within ``` blocks.")
          :raw-response raw-response})
 
       {:status :failure
-       :error (:error result)})))
+       :error (:error result)}))))
 
 (def population-event-types
   "Events that affect the population read model."
