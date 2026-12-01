@@ -25,8 +25,18 @@
    {"question" "BETA" "expected" "COBALT"}])
 
 (defn exact-answer-metric
+  "Score 1.0 for the expected answer, else 0.0, with feedback. The proposal step
+   sees only the workflow's inputs, the generated outputs and this feedback, so
+   a wrong answer's feedback names the expected one (the wording of the
+   library's default evaluator)."
   [example outputs]
-  (if (= (get example "expected") (:answer outputs)) 1.0 0.0))
+  (let [expected (get example "expected")]
+    (if (= expected (:answer outputs))
+      {:score 1.0
+       :feedback "The generated response is correct. The response matches the correct answer."}
+      {:score 0.0
+       :feedback (str "The generated response is incorrect. The correct answer is '"
+                      expected "'. Ensure that the instruction leads to this answer.")})))
 
 (defn- live-gepa-workflow
   []
