@@ -1317,3 +1317,14 @@ A read-only review compared every recently changed construct of `specs/ontology.
   - `export-turtle` is defined twice in the public interface.
   - a search's `:weights` accepts keys that name no signal.
   - docstring and usage drift: the violations list, catch-up wording, `:ttl-output` and `:checksum` naming, and the footprint description in `grain/prepare`.
+
+## Slice 43 integrated gate: `poly test :all-bricks`
+- **Scope:** the arc after 43a, 40b, the weed-2 tends and the library at `7911906`. Five projects: `orc`, `orc-evaluation`, `orc-gepa`, `orc-mcp-sheet-builder` and `orc-service`.
+- **Result:** every test passed except one, `new-jvm-reconstructs-original-pending-callable-without-prefix-replay` (`recoverable_generated_function_cold_test`) in the `orc-service` project. poly exit 1.
+- **Cause:** the test starts a fresh recovery JVM and gives it 90 seconds. In the failing run the worker printed only its logging start-up lines, then nothing for 90 seconds, and never opened its store. At that time the machine's load average was 48 on 14 cores and 21.2 of 22.5 GB swap was in use, from other sessions' JVMs.
+- **Evidence it is load, not code:**
+  - the same test passed in the same run's `orc` project; its recovery worker took about 10 seconds;
+  - run alone on the `orc-service` project's own dependencies, it passes (27 assertions); its recovery worker took 18 seconds;
+  - this arc does not change the test or the recovery worker; the last commits to them come from main.
+- **Kept as is:** the 90-second cold-start budget is main's. It is sensitive to machine load. It is not an arc defect, so it is not changed here.
+- **My mis-step:** the background task reported exit 0 because my trailing `echo` ran last. The log's own `allbricks exit 1` line is the result.
