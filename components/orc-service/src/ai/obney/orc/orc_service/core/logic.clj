@@ -9810,6 +9810,28 @@
                      (catch IllegalArgumentException _ nil))
     :else nil))
 
+(def ^:private enrichment-wait-timeout-path
+  [:rlm :timeouts :enrichment-ms])
+
+(defn await-phase2-enrichment!
+  "O8: before a researcher goes on from a completed Phase-2 tree, wait for the
+   ontology's enrichment decision about that tree, so that the descriptions it reads
+   next (its resumed prompt, `get-description`) include what the tree taught. The
+   bound is the node's `[:rlm :timeouts :enrichment-ms]`, a few seconds by default;
+   past it the researcher goes on and the ontology logs the miss. Never throws."
+  [context node child-tick-id]
+  (when child-tick-id
+    (when-let [await-enrichment (integrations/capability :ontology :await-tree-enrichment)]
+      (try
+        (await-enrichment context child-tick-id
+                          (if-let [timeout-ms (get-in node enrichment-wait-timeout-path)]
+                            {:timeout-ms timeout-ms}
+                            {}))
+        (catch Exception e
+          (u/log ::enrichment-wait-failed
+                 :child-tick-id child-tick-id
+                 :error (ex-message e)))))))
+
 (defn fetch-tree-body
   "Pull a tree-class description body via ontology/get-description.
 

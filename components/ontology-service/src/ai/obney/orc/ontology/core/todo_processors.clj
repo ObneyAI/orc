@@ -160,6 +160,50 @@
 
             :else result))))))
 
+(defn- enrichment-plan
+  "What `enrich-tree-class-with-emitted-dsl!` would do for one Phase-2
+   completion event: nil when it would record nothing, `{:skip :legacy-body
+   :class-id class-id}` when the target holds only a pre-claim body, otherwise
+   `{:class-id :kind :trait :source-text :tree-fingerprint :status
+   :source-sheet-id}`. Reads only; the writer and `await-tree-enrichment` both
+   decide through it, so a researcher never waits for a decision that
+   will not be made."
+  [context event]
+  (let [{:keys [generated-tree source-sheet-id source-tick-id
+                status tree-fingerprint]} event
+        source-text (logic/emitted-tree-source-text event)]
+    (when (and (some? generated-tree) (some? source-sheet-id) (some? status)
+               (some? tree-fingerprint) (some? source-text))
+      (when-let [class-id (read-models/get-tree-class-for-occurrence
+                            context source-sheet-id source-tick-id)]
+        (let [claims (read-models/learning-claims context :tree-class class-id)
+              legacy-only? (and (some? (read-models/learning-current-description context :tree-class class-id))
+                                (empty? claims))]
+          (if legacy-only?
+            {:skip :legacy-body :class-id class-id}
+            (let [success? (= :success status)]
+              {:class-id class-id
+               :kind (if success? :strength :weakness)
+               :trait (if success?
+                        (logic/worked-pattern-trait tree-fingerprint)
+                        (logic/failed-shape-trait tree-fingerprint))
+               :source-text source-text
+               :tree-fingerprint tree-fingerprint
+               :status status
+               :source-sheet-id source-sheet-id})))))))
+
+(defn- record-enrichment-considered!
+  "O8: record that the enrichment of `class-id` from the Phase-2 tree of `tick-id`
+   has been decided."
+  [context tick-id class-id]
+  (when (and (some? tick-id) (some? class-id))
+    (commands/run-command! context
+      {:command/name :living-description/record-tree-enrichment-considered
+       :command/id (random-uuid)
+       :command/timestamp (time/now)
+       :tick-id tick-id
+       :class-id class-id})))
+
 (defn enrich-tree-class-with-emitted-dsl!
   "CV-2/RR-20: on a completion event carrying :generated-tree +
    :source-sheet-id + :source-tick-id + :status + :tree-fingerprint, resolve
@@ -190,35 +234,84 @@
        than through the model. Converting such a target is CC-5's backfill (at
        the consolidation boundary) and CC-12's migration (in bulk); it is not
        this writer's to do, and doing it here would put a third writer on the
-       slot the whole slice exists to reduce to one."
+       slot the whole slice exists to reduce to one.
+
+   O8: when it recorded (or tried to record) a claim, it then records the
+   decision as :living-description/tree-enrichment-considered, tagged with
+   the Phase-2 tick, so a researcher that completed that tree can wait for
+   the decision (`await-tree-enrichment`)."
   [{:keys [event] :as context}]
-  (let [{:keys [generated-tree source-sheet-id source-tick-id
-                status tree-fingerprint]} event
-        source-text (logic/emitted-tree-source-text event)]
-    (when (and (some? generated-tree) (some? source-sheet-id) (some? status)
-               (some? tree-fingerprint) (some? source-text))
-      (when-let [class-id (read-models/get-tree-class-for-occurrence
-                            context source-sheet-id source-tick-id)]
-        (let [claims (read-models/learning-claims context :tree-class class-id)
-              legacy-only? (and (some? (read-models/learning-current-description context :tree-class class-id))
-                                (empty? claims))]
-          (if legacy-only?
-            (u/log :ai.obney.orc.ontology.core.todo-processors/enrichment-skipped-legacy-body
-                   :class-id class-id
-                   :note "target still holds a pre-claim body; CC-5/CC-12 convert it")
-            (let [kind (if (= :success status) :strength :weakness)
-                  trait (if (= :success status)
-                          (logic/worked-pattern-trait tree-fingerprint)
-                          (logic/failed-shape-trait tree-fingerprint))]
-              (u/log :ai.obney.orc.ontology.core.todo-processors/enriching-tree-class-with-emitted-dsl
-                     :class-id class-id :source-sheet-id source-sheet-id
-                     :status status :tree-fingerprint tree-fingerprint)
-              (record-claim-deltas-with-retry!
-               context class-id
-               (fn [fresh-claims]
-                 [(logic/shape-delta (logic/shape-claim fresh-claims kind trait)
-                               kind trait source-text
-                               :emitted-artifact-outcome)])))))))))
+  (when-let [{:keys [skip class-id kind trait source-text
+                     tree-fingerprint status source-sheet-id]}
+             (enrichment-plan context event)]
+    (if (= :legacy-body skip)
+      (u/log :ai.obney.orc.ontology.core.todo-processors/enrichment-skipped-legacy-body
+             :class-id class-id
+             :note "target still holds a pre-claim body; CC-5/CC-12 convert it")
+      (do
+        (u/log :ai.obney.orc.ontology.core.todo-processors/enriching-tree-class-with-emitted-dsl
+               :class-id class-id :source-sheet-id source-sheet-id
+               :status status :tree-fingerprint tree-fingerprint)
+        (try
+          (record-claim-deltas-with-retry!
+           context class-id
+           (fn [fresh-claims]
+             [(logic/shape-delta (logic/shape-claim fresh-claims kind trait)
+                           kind trait source-text
+                           :emitted-artifact-outcome)]))
+          (finally
+            (record-enrichment-considered! context (:tick-id event) class-id)))))))
+
+(def default-enrichment-wait-ms
+  "O8: how long a researcher waits for the enrichment decision about the tree
+   it just completed before it goes on without it."
+  3000)
+
+(def ^:private enrichment-poll-ms 20)
+
+(defn- enrichment-considered?
+  [{:keys [event-store tenant-id]} tick-id]
+  (boolean (seq (into [] (es/read event-store
+                                  {:tenant-id tenant-id
+                                   :types #{:living-description/tree-enrichment-considered}
+                                   :tags #{[:enriched-tick tick-id]}})))))
+
+(defn await-tree-enrichment
+  "O8: wait until the enrichment decision about the Phase-2 tree that ran as
+   `tick-id` has been recorded, so a researcher that reads descriptions next
+   reads what its own tree taught. Opts: `:timeout-ms` (default
+   `default-enrichment-wait-ms`), and the injected `:sleep-fn` (default
+   `Thread/sleep`) and `:now-ms-fn` (default `System/currentTimeMillis`).
+
+   Returns `:nothing-to-record` at once when enrichment has nothing to
+   record for that tree, `:considered` once the decision is recorded, and
+   `:timed-out` past the bound (logged as `enrichment-wait-missed`; the caller
+   goes on). It never waits longer than the bound."
+  [context tick-id {:keys [timeout-ms sleep-fn now-ms-fn]
+                    :or {timeout-ms default-enrichment-wait-ms
+                         sleep-fn #(Thread/sleep (long %))
+                         now-ms-fn #(System/currentTimeMillis)}}]
+  (let [bookend (first (into [] (es/read (:event-store context)
+                                         {:tenant-id (:tenant-id context)
+                                          :types #{:sheet/rlm-tree-execution-completed}
+                                          :tags #{[:tick tick-id]}})))
+        plan (when bookend (enrichment-plan context bookend))]
+    (if (or (nil? plan) (:skip plan))
+      :nothing-to-record
+      (let [deadline (+ (long (now-ms-fn)) (long timeout-ms))]
+        (loop []
+          (cond
+            (enrichment-considered? context tick-id) :considered
+
+            (>= (long (now-ms-fn)) deadline)
+            (do (u/log :ai.obney.orc.ontology.core.todo-processors/enrichment-wait-missed
+                       :tick-id tick-id
+                       :class-id (:class-id plan)
+                       :timeout-ms timeout-ms
+                       :note "the researcher went on without the enrichment decision")
+                :timed-out)
+
+            :else (do (sleep-fn enrichment-poll-ms) (recur))))))))
 
 (defn- success-bookend-fingerprints
   "RR-20 + RR-23: distinct :tree-fingerprint values among :success Phase-2
@@ -1337,16 +1430,6 @@
   [context]
   (enrich-tree-class-with-emitted-dsl! context))
 
-(tp/defprocessor :ontology on-campaign-success-corroborate-worked-pattern
-  {:topics (names/name-types :harvest/tree-class-occurrence-recorded)}
-  "RR-20: reinforce a shape's worked-pattern claim when the campaign's
-   durable (RR-19) verdict corroborates it — see
-   `corroborate-worked-patterns-from-occurrence!`. Separate processor,
-   separate topic (the campaign's terminal verdict, not the Phase-2 bookend)
-   from `on-emit-enrich-tree-class` above."
-  [context]
-  (corroborate-worked-patterns-from-occurrence! context))
-
 (tp/defprocessor :ontology on-learning-change-catch-up-indexes
   {:topics ontology-lib/graph-event-types}
   "Keep ORC's learning indexes (the description and family indexes the context defines) caught
@@ -1367,17 +1450,32 @@
 (tp/defprocessor :ontology on-tree-class-check-harvest
   {:topics (into (names/name-types :harvest/tree-class-occurrence-recorded)
                  #{:sheet/node-execution-completed :sheet/rlm-tree-execution-completed})}
-  "EL-4 + RR-19 + RR-21: after a verdict occurrence, (1) report the
+  "EL-4 + RR-19 + RR-21 + O8: after a verdict occurrence, (0) corroborate the
+   occurrence's worked pattern (RR-20), so that harvest copies the class
+   description as the occurrence left it, then (1) report the
    winning-shape coherence measure durably — UNCONDITIONALLY, every
    occurrence, no threshold (the spec's rule ReportSuccessfulShapeCoherence
    has none) — then (2) check whether the class has crossed the conservative
    harvest gate; if so (and not already harvested), crystallize it into a
    durable behavioral-subtree. Only :harvest/tree-class-occurrence-recorded
    identifies a :tree-class target; the other topics are subscribed for
-   symmetry with the threshold processor but are no-ops here."
+   symmetry with the threshold processor but are no-ops here.
+
+   Corroboration ran as its own processor, with nothing ordering it against
+   this one, and a harvest that ran first copied the description from before
+   corroboration. It is a step of this handler now, so the order is a
+   guarantee. The old processor's name was its checkpoint identity; it is
+   removed rather than renamed, and this processor keeps its own name and
+   checkpoint, so no occurrence this processor has already handled is handled
+   again."
   [{:keys [event] :as context}]
   (when (names/same-name? :harvest/tree-class-occurrence-recorded (:event/type event))
     (when-let [class-id (:assigned-tree-id event)]
+      (try
+        (corroborate-worked-patterns-from-occurrence! context)
+        (catch Exception e
+          (u/log :ai.obney.orc.ontology.core.todo-processors/corroboration-error
+                 :class-id class-id :error (.getMessage e))))
       (try
         (report-shape-coherence! context class-id
                                   (:source-sheet-id event) (:source-tick-id event)

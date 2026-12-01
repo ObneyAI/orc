@@ -4510,6 +4510,7 @@
                        attempt-start-ms)
                       recursive-mode?
                       (let [child-tick-id (:trace-id phase2-result)
+                            _ (logic/await-phase2-enrichment! context node child-tick-id)
                             tenant-id (:tenant-id context)
                             event-store (:event-store context)
                             tick-events (when (and event-store child-tick-id)

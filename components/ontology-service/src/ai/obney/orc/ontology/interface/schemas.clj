@@ -744,6 +744,12 @@
     [:claim-ids            {:optional true} [:vector [:maybe :string]]]
     [:recorded-at          :string]]
 
+   :living-description/tree-enrichment-considered
+   [:map
+    [:tick-id       :uuid]
+    [:class-id      :uuid]
+    [:considered-at :string]]
+
    :living-description/promotion-evidence-excluded
    [:map
     [:granularity       description-granularity]
@@ -1000,6 +1006,11 @@
     [:claim-set-version    :int]
     [:model-provenance     {:optional true} [:maybe :map]]
     [:request-id           {:optional true} :uuid]]
+
+   :living-description/record-tree-enrichment-considered
+   [:map
+    [:tick-id  :uuid]
+    [:class-id :uuid]]
 
    :living-description/merge-targets
    [:map
