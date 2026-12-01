@@ -297,12 +297,19 @@ contract DurableOptimizationLifecycle {
         -- only when declared safe to repeat, within its attempt, time and metric
         -- budgets. Unknown unsafe outcomes require explicit recovery attention.
         -- Default limits are three total attempts and five minutes per attempt;
-        -- consumers may configure both. Built-in read-only judges are retry-safe.
+        -- consumers may configure both. Built-in read-only judges are retry-safe:
+        -- when a judge's workflow fails or returns no valid grade, that judge
+        -- alone is graded again against the original workflow output, within
+        -- the attempt and per-attempt time limits, each attempt recorded before
+        -- it runs. A judge's grade, once produced, is never replaced. When a
+        -- judge's attempts are spent, the evaluation fails naming the judge and
+        -- its last failure, and no score is recorded.
 
     @invariant AttemptAccountingSurvivesRecovery
         -- The metric-call count is the number of example evaluations graded,
         -- counted as the reference counts them. Retrying one evaluation, reuse
-        -- after recovery and aggregate publication do not add to it. Every
+        -- after recovery and aggregate publication do not add to it; retrying a
+        -- judge adds to that judge's attempts, never to the metric-call count. Every
         -- public budget view agrees with the durable count. Accounting never
         -- creates an optimization view when no optimization exists in the
         -- caller's tenant; absent views remain absent.
