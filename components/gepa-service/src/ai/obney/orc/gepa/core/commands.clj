@@ -136,8 +136,9 @@
 (defn- tree-target
   "What GEPA optimizes in a workflow: its model components and its dataset contract."
   [context sheet-id trainset valset]
-  (let [nodes (sheet/get-nodes-for-sheet context sheet-id)]
-    {:components (logic/model-components nodes)
+  (let [nodes (sheet/get-nodes-for-sheet context sheet-id)
+        root-node-id (:root-node-id (sheet/get-sheet context sheet-id))]
+    {:components (logic/model-components nodes root-node-id)
      :contract (logic/target-contract nodes (sheet/get-blackboard-for-sheet context sheet-id)
                                       (concat trainset valset))}))
 
@@ -500,6 +501,7 @@
       (throw (ex-info "Completed optimization has no selected candidate"
                       {:optimization-id optimization-id})))
     (let [nodes-by-name (->> (sheet/get-nodes-for-sheet ctx sheet-id)
+                             (filter :type)
                              (map (juxt :name identity))
                              (into {}))
           instructions (:instructions candidate)
@@ -672,6 +674,7 @@
         normalized-valset (mapv normalize-keys valset)
         workflow-fingerprint (logic/workflow-fingerprint
                                (sheet/get-nodes-for-sheet ctx sheet-id)
+                               (:root-node-id (sheet/get-sheet ctx sheet-id))
                                (sheet/get-blackboard-for-sheet ctx sheet-id))
         carried (when-not template-error
                   (continuation-body ctx {:optimization-id optimization-id

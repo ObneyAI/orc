@@ -1067,12 +1067,23 @@ Provide the new instructions within ``` blocks.")
   (or (and (= :leaf (:type node)) (contains? #{:ai :llm :decision} (:executor node)))
       (= :llm-condition (:type node))))
 
+(defn- workflow-nodes
+  "The entries of a node list that are nodes: those with a type. A list may
+   also hold entries a run recorded for a node it does not own; they are not
+   part of the workflow."
+  [nodes]
+  (filter :type nodes))
+
+(defn- nodes-by-id [nodes]
+  (into {} (map (juxt :id identity)) (workflow-nodes nodes)))
+
 (defn model-components
   "The optimizable model instructions of a workflow, as a vector of
-   {:name :instruction} in the order the workflow declares its model nodes."
-  [nodes]
-  (let [by-id (into {} (map (juxt :id identity)) nodes)
-        root (first (filter #(nil? (:parent-id %)) nodes))
+   {:name :instruction} in the order the workflow declares its model nodes,
+   walked from the workflow's recorded root node."
+  [nodes root-node-id]
+  (let [by-id (nodes-by-id nodes)
+        root (get by-id root-node-id)
         walk (fn walk [node]
                (cons node (mapcat #(when-let [child (get by-id %)] (walk child))
                                   (:children-ids node))))]
@@ -1094,7 +1105,7 @@ Provide the new instructions within ``` blocks.")
   (let [declared (into {} (map (juxt :key :schema)) blackboard)
         written (into #{} (comp (mapcat (fn [node] (cons (:output-key node) (:writes node))))
                                 (filter keyword?))
-                      nodes)
+                      (workflow-nodes nodes))
         example-keys (into #{} (mapcat keys) examples)
         input-keys (->> (keys declared)
                         (filter #(and (contains? example-keys (name %))
@@ -1496,9 +1507,9 @@ Provide the new instructions within ``` blocks.")
    and its declared blackboard keys with their schemas. Node ids and the fields
    a run changes (status, last error) are left out, so rebuilding the same
    workflow gives the same fingerprint and any edit gives another."
-  [nodes blackboard]
-  (let [by-id (into {} (map (juxt :id identity)) nodes)
-        root (first (filter #(nil? (:parent-id %)) nodes))
+  [nodes root-node-id blackboard]
+  (let [by-id (nodes-by-id nodes)
+        root (get by-id root-node-id)
         tree (fn tree [node]
                (assoc (apply dissoc node transient-node-keys)
                       :children (mapv #(some-> (get by-id %) tree) (:children-ids node))))]
@@ -1634,7 +1645,10 @@ Provide the new instructions within ``` blocks.")
   "The workflow fingerprint of the workflow an execution ran, from the snapshot
    its start recorded."
   [snapshot]
-  (workflow-fingerprint (vals (:nodes-by-id snapshot)) (vals (:blackboard-entries snapshot))))
+  (let [nodes (vals (:nodes-by-id snapshot))
+        root-id (or (:root-node-id snapshot)
+                    (:id (first (filter #(and (:type %) (nil? (:parent-id %))) nodes))))]
+    (workflow-fingerprint nodes root-id (vals (:blackboard-entries snapshot)))))
 
 (defn- first-created
   "The candidate-created events of a run, the first for each candidate, in order."
@@ -2399,7 +2413,7 @@ Provide the new instructions within ``` blocks.")
    [:fingerprint :string]
    [:gepa-grade {:optional true} (grade-schema output-keys schemas)]
    [:__status {:optional true} [:= :failure]]
-   [:__error {:optional true} :string]])
+   [:__error {:optional true} [:maybe :string]]])
 
 (defn- step-fn [step-name]
   (str "ai.obney.orc.gepa.core."

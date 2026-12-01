@@ -208,7 +208,8 @@
         round (or (logic/unsettled-round state)
                   (let [index (logic/next-round-index state)
                         components (logic/model-components
-                                     (sheet/get-nodes-for-sheet ctx (:sheet-id state)))
+                                     (sheet/get-nodes-for-sheet ctx (:sheet-id state))
+                                     (:root-node-id (sheet/get-sheet ctx (:sheet-id state))))
                         choices (logic/choose-iteration
                                   {:state state
                                    :trainset-fingerprints (mapv logic/example-fingerprint

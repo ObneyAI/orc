@@ -41,7 +41,8 @@
     (let [sheet-id (sheet/build-workflow! ctx (decision-workflow "gepa-decision-extract"))]
       (is (= {"route" "ORIGINAL decision instruction"}
              (into {} (map (juxt (comp str :name) :instruction))
-                   (logic/model-components (sheet/get-nodes-for-sheet ctx sheet-id))))))))
+                   (logic/model-components (sheet/get-nodes-for-sheet ctx sheet-id)
+                                           (:root-node-id (sheet/get-sheet ctx sheet-id)))))))))
 
 (deftest patched-decision-instruction-reaches-the-provider
   (h/with-async-test-context [ctx]

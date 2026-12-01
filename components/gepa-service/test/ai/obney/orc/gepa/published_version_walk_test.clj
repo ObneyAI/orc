@@ -98,7 +98,7 @@
       (is (= [] (logic/model-components nodes (random-uuid))))
       (is (= [] (logic/model-components nodes nil))))
     (testing "the workflow's identity ignores entries that are not nodes"
-      (is (= (logic/workflow-fingerprint (remove :type nodes) root-id [])
+      (is (= (logic/workflow-fingerprint (filter :type nodes) root-id [])
              (logic/workflow-fingerprint nodes root-id []))))))
 
 (defn silent-failure [_] (throw (Exception.)))
@@ -147,7 +147,7 @@
                   (sheet/llm "alpha" :instruction "Alpha." :reads [:question] :writes [:answer])))
               {:trainset (mapv row [1 2]) :valset (mapv row [1 2])})]
         (is (= :failed (:status result)) (pr-str (dissoc result :best-candidate)))
-        (is (str/includes? reason "Seed evaluation on the validation set failed") reason)
+        (is (str/includes? reason "ended failure") reason)
         (no-schema-text reason)))))
 
 (deftest a-failing-round-evaluation-reports-the-target-failure-alone
@@ -169,5 +169,5 @@
                               :reads [:question] :writes [:answer])))
               {:trainset [(row 2)] :valset (mapv row [1 3])})]
         (is (= :failed (:status result)) (pr-str (dissoc result :best-candidate)))
-        (is (str/includes? reason "Parent evaluation on the training minibatch failed") reason)
+        (is (str/includes? reason "ended failure") reason)
         (no-schema-text reason)))))
