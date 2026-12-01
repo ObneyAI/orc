@@ -2753,6 +2753,7 @@ Provide the new instructions within ``` blocks.")
 (def tree-event-types
   #{:gepa/optimization-started
     :gepa/datasets-stored
+    :gepa/run-continued
     :gepa/candidate-created
     :gepa/candidate-scored
     :gepa/round-started
@@ -2916,6 +2917,7 @@ Provide the new instructions within ``` blocks.")
              :sheet-id (:sheet-id event)
              :config (:config event)
              :metric-descriptor (:metric-descriptor event)
+             :workflow-fingerprint (:workflow-fingerprint event)
              :started-at (:started-at event))
 
       :gepa/datasets-stored
@@ -2955,8 +2957,35 @@ Provide the new instructions within ``` blocks.")
                     (update :metric-calls + metric-calls)
                     (update :scored conj (scored-key candidate-id scope round-index)))
           (= :valset scope)
-          (-> (assoc-in [:valset-scores candidate-id] scores)
+          (-> (update-in [:valset-scores candidate-id] merge scores)
               (update :frontier merge-frontier candidate-id scores))))
+
+      :gepa/run-continued
+      (let [candidates (mapv #(select-keys % [:candidate-id :instructions :parent-ids :generation
+                                              :mutation-reason :rotation])
+                             (:candidates event))
+            scores (:valset-scores event)]
+        (cond-> (assoc state
+                       :continuation (select-keys event [:continues :continues-runtime
+                                                         :reused-scores :unidentified-scores
+                                                         :history])
+                       :candidates candidates
+                       :candidate-index (into {} (map-indexed (fn [i c] [(:candidate-id c) i]))
+                                              candidates)
+                       :valset-scores scores
+                       :frontier (reduce (fn [frontier id] (merge-frontier frontier id (get scores id)))
+                                         {} (filter #(contains? scores %) (:programs event)))
+                       :carry-programs (:programs event)
+                       :round-offset (:round-offset event)
+                       :merges-due (:merges-due event)
+                       :merges-tested (:merges-tested event)
+                       :last-iteration-found-new-program?
+                       (:last-iteration-found-new-program? event)
+                       :merges-performed (:merges-performed event)
+                       :carried-metric-calls (:carried-metric-calls event)
+                       :budget-debt (:budget-debt event))
+          (:random-state event) (assoc :random-state (:random-state event))
+          (:sampler event) (assoc :sampler (:sampler event))))
 
       :gepa/round-started
       (cond-> (-> state
@@ -3080,16 +3109,19 @@ Provide the new instructions within ``` blocks.")
   (let [used (:metric-calls state 0)
         budget (get-in state [:config :max-metric-calls] 0)
         best-id (or (:best-candidate-id state) (tree-best-candidate-id state))]
-    {:optimization-id (:optimization-id state)
-     :status (:status state)
-     :progress-percentage (if (pos? budget) (min 100.0 (* 100.0 (/ used budget))) 0.0)
-     :metric-calls {:used used :reserved 0 :available (max 0 (- budget used)) :budget budget}
-     :candidates {:total (count (:candidates state))
-                  :evaluated (count (:valset-scores state))}
-     :frontier {:size (count (into #{} (mapcat :candidate-ids) (vals (:frontier state))))
-                :instances-covered (count (:frontier state))}
-     :best-score (when best-id (candidate-aggregate state best-id))
-     :best-candidate-id best-id}))
+    (cond-> {:optimization-id (:optimization-id state)
+             :status (:status state)
+             :progress-percentage (if (pos? budget) (min 100.0 (* 100.0 (/ used budget))) 0.0)
+             :metric-calls {:used used :reserved 0
+                            :available (max 0 (- budget used (:budget-debt state 0)))
+                            :budget budget}
+             :candidates {:total (count (:candidates state))
+                          :evaluated (count (:valset-scores state))}
+             :frontier {:size (count (into #{} (mapcat :candidate-ids) (vals (:frontier state))))
+                        :instances-covered (count (:frontier state))}
+             :best-score (when best-id (candidate-aggregate state best-id))
+             :best-candidate-id best-id}
+      (:continuation state) (assoc :continues (get-in state [:continuation :continues])))))
 
 (defn tree-frontier-view
   "The frontier of a tree run: for each validation example index, its best
@@ -3099,8 +3131,315 @@ Provide the new instructions within ``` blocks.")
    :best-at (into {} (map (fn [[fp {:keys [candidate-ids]}]] [fp (set candidate-ids)]))
                   (:frontier state))})
 
-(defn tree-budget-reached? [state]
-  (>= (:metric-calls state 0) (get-in state [:config :max-metric-calls] 0)))
+(defn next-round-index
+  "The index of the round a tree run decides next. A run that continues another
+   counts on from the rounds the run it continues decided, as one run would."
+  [state]
+  (+ (:round-offset state 0) (count (:rounds state))))
+
+;; =============================================================================
+;; Continuation
+;; =============================================================================
+
+(def ^:private transient-node-keys
+  [:id :sheet-id :parent-id :children-ids :status :last-error])
+
+(defn workflow-fingerprint
+  "The identity of a workflow's content: its nodes as one nested tree in child
+   order, with every field the workflow declares including its instructions,
+   and its declared blackboard keys with their schemas. Node ids and the fields
+   a run changes (status, last error) are left out, so rebuilding the same
+   workflow gives the same fingerprint and any edit gives another."
+  [nodes blackboard]
+  (let [by-id (into {} (map (juxt :id identity)) nodes)
+        root (first (filter #(nil? (:parent-id %)) nodes))
+        tree (fn tree [node]
+               (assoc (apply dissoc node transient-node-keys)
+                      :children (mapv #(some-> (get by-id %) tree) (:children-ids node))))]
+    (sha256-string
+      (pr-str (canonical-value
+                {:tree (some-> root tree)
+                 :blackboard (->> blackboard
+                                  (map (fn [entry] [(str (:key entry)) (:schema entry)]))
+                                  (sort-by first)
+                                  vec)})))))
+
+(defn metric-identity
+  "What identifies a metric: its kind, id, revision and configuration. The
+   limits a run applies to it do not change what it measures."
+  [descriptor]
+  (select-keys descriptor [:kind :metric-id :revision :configuration]))
+
+(defn- truthy-option [value]
+  (not (contains? #{false "false" :false "no" "off"} value)))
+
+(defn continuation-option
+  "How the caller asked a run to continue another, wherever it passed the
+   option: beside the others or inside :config. {:from uuid-or-nil :previous?
+   boolean :invalid-from? boolean}. :previous? is true unless the caller turned
+   continuation off; :invalid-from? is true when a run was named by something
+   that is not an optimization id."
+  [{:keys [config] :as options}]
+  (let [pick (fn [k] (let [top (get options k)]
+                       (if (some? top) top (get config k))))
+        named (pick :inherit-from)
+        previous (pick :inherit-from-previous)
+        from (cond (uuid? named) named
+                   (string? named) (parse-uuid named))]
+    {:from from
+     :invalid-from? (and (some? named) (nil? from))
+     :previous? (or (nil? previous) (truthy-option previous))}))
+
+(defn without-continuation-options
+  "A run configuration without the options that say what to continue."
+  [config]
+  (dissoc config :inherit-from :inherit-from-previous))
+
+(defn settled-prefix
+  "The events of a run up to the point its last decided round ended: a round
+   that was begun and never settled, and everything after it, is left out."
+  [events]
+  (let [settled (into #{} (comp (filter #(= :gepa/round-settled (:event/type %)))
+                                (map :round-index))
+                      events)
+        open (first (filter #(and (= :gepa/round-started (:event/type %))
+                                  (not (contains? settled (:round-index %))))
+                            events))]
+    (if open
+      (vec (take-while #(not= (:event/id open) (:event/id %)) events))
+      (vec events))))
+
+(defn- first-score-by-fingerprint
+  "The recorded score for each distinct example content: the earliest example's."
+  [scores fingerprints]
+  (reduce (fn [known [index score]]
+            (let [fingerprint (nth fingerprints index nil)]
+              (if (or (nil? fingerprint) (contains? known fingerprint))
+                known
+                (assoc known fingerprint score))))
+          {}
+          (sort-by key scores)))
+
+(defn- scores-for-examples
+  "The scores of known (by example content) that belong to the examples of the
+   run being started, keyed by that run's example index."
+  [known fingerprints]
+  (into {}
+        (keep (fn [[index fingerprint]]
+                (when (contains? known fingerprint)
+                  [index (double (get known fingerprint))])))
+        (map-indexed vector fingerprints)))
+
+(defn- carry-fields [state]
+  (cond-> {:merges-due (:merges-due state 0)
+           :merges-tested (:merges-tested state 0)
+           :last-iteration-found-new-program? (boolean (:last-iteration-found-new-program? state))
+           :merges-performed (:merges-performed state {:ancestors [] :descriptions []})}
+    (:random-state state) (assoc :random-state (:random-state state))
+    (:sampler state) (assoc :sampler (:sampler state))))
+
+(defn carry-over-tree-run
+  "What a run carries over from a tree run it continues, read from that run's
+   events alone: its candidates with their ancestry and rotation, its frontier
+   inputs, the minibatch schedule and random-stream position, the merge
+   counters and the metric calls it spent. A recorded score is carried only
+   for an example identical in content to one of the new run's examples, and
+   only on the same workflow content and the same metric. A run still
+   deciding a round is carried as of its last settled round. Nil when the run
+   evaluated no candidate."
+  [{:keys [continues events valset-fingerprints workflow-fingerprint metric-descriptor]}]
+  (let [source (reduce tree-state nil (settled-prefix events))
+        programs (mapv :candidate-id (evaluated-candidates source))]
+    (when (seq programs)
+      (let [same-evidence? (and (some? workflow-fingerprint)
+                                (= workflow-fingerprint (:workflow-fingerprint source))
+                                (= (metric-identity metric-descriptor)
+                                   (metric-identity (:metric-descriptor source))))
+            carried (into {}
+                          (keep (fn [id]
+                                  (let [scores (when same-evidence?
+                                                 (scores-for-examples
+                                                   (first-score-by-fingerprint
+                                                     (get-in source [:valset-scores id])
+                                                     (:valset-fingerprints source))
+                                                   valset-fingerprints))]
+                                    (when (seq scores) [id scores]))))
+                          programs)
+            recorded (reduce + (map #(count (get-in source [:valset-scores %])) programs))
+            reused (reduce + (map count (vals carried)))
+            spent (:metric-calls source 0)]
+        (merge
+          {:continues continues
+           :continues-runtime :tree
+           :candidates (mapv #(select-keys % [:candidate-id :instructions :parent-ids :generation
+                                              :mutation-reason :rotation])
+                             (:candidates source))
+           :programs programs
+           :valset-scores carried
+           :round-offset (next-round-index source)
+           :carried-metric-calls (+ spent (:carried-metric-calls source 0))
+           :budget-debt (max 0 (- (+ spent (:budget-debt source 0))
+                                  (get-in source [:config :max-metric-calls] 0)))
+           :reused-scores reused
+           :unidentified-scores (- recorded reused)}
+          (carry-fields source))))))
+
+(defn workflow-fingerprint-of-snapshot
+  "The workflow fingerprint of the workflow an execution ran, from the snapshot
+   its start recorded."
+  [snapshot]
+  (workflow-fingerprint (vals (:nodes-by-id snapshot)) (vals (:blackboard-entries snapshot))))
+
+(defn- first-created
+  "The candidate-created events of a run, the first for each candidate, in order."
+  [events]
+  (second (reduce (fn [[seen out] event]
+                    (let [id (:candidate-id event)]
+                      (if (contains? seen id) [seen out] [(conj seen id) (conj out event)])))
+                  [#{} []]
+                  (filter #(= :gepa/candidate-created (:event/type %)) events))))
+
+(defn- legacy-score-evidence
+  "The recorded scores of one earlier-runtime candidate that can be identified:
+   by example index, those whose execution is found, ran the candidate's own
+   instructions and ran the workflow content the new run has."
+  [{:keys [instructions scores trace-ids ticks workflow-fingerprint]}]
+  (into {}
+        (keep (fn [[index score]]
+                (let [tick (get ticks (nth trace-ids index nil))
+                      snapshot (:execution-snapshot tick)]
+                  (when (and snapshot
+                             (= instructions (:instructions tick))
+                             (= workflow-fingerprint
+                                (workflow-fingerprint-of-snapshot snapshot)))
+                    [index score]))))
+        (map-indexed vector scores)))
+
+(defn carry-over-legacy-run
+  "What a run carries over from a run the earlier runtime recorded: its
+   candidates with their ancestry, its mutation and merge history and the
+   merges already performed. It recorded no seeded random stream or round
+   schedule, so the continuing run starts both from its own seed. A recorded
+   score is carried only when its example is found in the run's stored
+   datasets, its metric in the recorded metric identity and its workflow in the
+   execution that produced it, and it equals the new run's example, workflow
+   and metric. Nil when the run evaluated no candidate."
+  [{:keys [continues events ticks valset-fingerprints workflow-fingerprint metric-descriptor]}]
+  (let [started (first (filter #(= :gepa/optimization-started (:event/type %)) events))
+        datasets (first (filter #(= :gepa/datasets-stored (:event/type %)) events))
+        old-fingerprints (mapv example-fingerprint (:valset datasets))
+        created (first-created events)
+        evaluated (into {} (map (juxt :candidate-id identity))
+                        (filter #(= :gepa/candidate-evaluated (:event/type %)) events))
+        gstate (gepa-state {} events)
+        ids (vec (map :candidate-id created))
+        id-of (fn [index] (nth ids index nil))
+        same-metric? (and (:metric-descriptor started)
+                          (= (metric-identity metric-descriptor)
+                             (metric-identity (:metric-descriptor started))))
+        programs (filterv #(contains? evaluated %) ids)]
+    (when (seq programs)
+      (let [carried (into {}
+                          (keep (fn [id]
+                                  (let [evaluation (get evaluated id)
+                                        instructions (some #(when (= id (:candidate-id %))
+                                                              (:instructions %))
+                                                           created)
+                                        scores (when (and same-metric? (some? workflow-fingerprint)
+                                                          (= (count old-fingerprints)
+                                                             (count (:scores evaluation))))
+                                                 (scores-for-examples
+                                                   (first-score-by-fingerprint
+                                                     (legacy-score-evidence
+                                                       {:instructions instructions
+                                                        :scores (:scores evaluation)
+                                                        :trace-ids (:trace-ids evaluation)
+                                                        :ticks ticks
+                                                        :workflow-fingerprint workflow-fingerprint})
+                                                     old-fingerprints)
+                                                   valset-fingerprints))]
+                                    (when (seq scores) [id scores]))))
+                          programs)
+            recorded (reduce + (map #(count (:scores (get evaluated %))) programs))
+            reused (reduce + (map count (vals carried)))
+            mapped (fn [triple] (mapv id-of triple))]
+        {:continues continues
+         :continues-runtime :legacy
+         :candidates (vec (map-indexed
+                            (fn [index event]
+                              {:candidate-id (:candidate-id event)
+                               :instructions (:instructions event)
+                               :parent-ids (vec (:parent-ids event))
+                               :generation (or (:generation event) 0)
+                               :mutation-reason (:mutation-reason event)
+                               :rotation (get-in gstate [:round-robin-state index] 0)})
+                            created))
+         :programs programs
+         :valset-scores carried
+         :round-offset 0
+         :carried-metric-calls 0
+         :budget-debt 0
+         :reused-scores reused
+         :unidentified-scores (- recorded reused)
+         :merges-due 0
+         :merges-tested 0
+         :last-iteration-found-new-program? false
+         :merges-performed
+         {:ancestors (vec (map mapped (get-in gstate [:merge-state :ancestor-logs])))
+          :descriptions (vec (map (fn [[first-id second-id taken]]
+                                    [(id-of first-id) (id-of second-id) (mapv id-of taken)])
+                                  (get-in gstate [:merge-state :merge-descs])))}
+         :history
+         {:mutations (vec (map #(select-keys % [:parent-id :component-updated :proposed-instructions
+                                                :iteration :parent-sum :proposed-sum :accepted?])
+                               (filter #(= :gepa/subsample-evaluated (:event/type %)) events)))
+          :merges (vec (map #(select-keys % [:parent1-id :parent2-id :ancestor-id
+                                             :child-candidate-id :merged-instructions])
+                            (filter #(= :gepa/crossover-performed (:event/type %)) events)))}}))))
+
+(defn carry-missing
+  "The carried programs that lack a score on some validation example of this
+   run, in creation order, with the example indices each lacks."
+  [state]
+  (let [indices (range (count (:valset-fingerprints state)))]
+    (into []
+          (keep (fn [id]
+                  (let [have (get-in state [:valset-scores id])
+                        missing (into [] (remove #(contains? have %)) indices)]
+                    (when (seq missing) [id missing]))))
+          (:carry-programs state))))
+
+(defn seed-covered?
+  "Whether a candidate with exactly these instructions is already in the run."
+  [state instructions]
+  (boolean (some #(= instructions (:instructions %)) (:candidates state))))
+
+(defn with-root-inputs
+  "The plan of a tree run with the inputs its root run starts with, which depend
+   on what the run recorded at its start: the validation examples, the
+   instructions the workflow has now, whether a carried candidate already holds
+   them and whether every carried candidate has its scores."
+  [plan state valset]
+  (let [instructions (into {} (map (juxt :name :instruction)) (:components plan))]
+    (assoc plan
+           :extra-ticks (count (:carry-programs state))
+           :inputs {:gepa-seeded? (seed-covered? state instructions)
+                    :gepa-finished? false
+                    :gepa-carried? (empty? (carry-missing state))
+                    :gepa-valset-items (into []
+                                             (map-indexed
+                                               (fn [index example]
+                                                 {:scope "val" :index index
+                                                  :fingerprint (example-fingerprint example)}))
+                                             valset)
+                    :gepa-candidate-instructions instructions})))
+
+(defn tree-budget-reached?
+  "Whether the run's metric budget is spent. A run spends its own budget; the
+   amount by which the run it continues overshot its own is spent first."
+  [state]
+  (>= (+ (:metric-calls state 0) (:budget-debt state 0))
+      (get-in state [:config :max-metric-calls] 0)))
 
 (defn- py-set-slot
   "The slot CPython's set uses for a non-negative int key: the key's own slot
@@ -3999,10 +4338,42 @@ Provide the new instructions within ``` blocks.")
                reflective-nodes))]
           reflective-nodes)))))
 
+(defn carry-workflow
+  "One step of evaluating the carried candidates: take the first carried candidate
+   that lacks a score on some validation example of the run, evaluate it on those
+   examples and record its scores."
+  [{:keys [evaluate-sheet-id contract config]}]
+  (let [{:keys [output-keys schemas]} contract
+        parallel (get config :parallel 4)
+        workflow-name (str "gepa-carry-" (short-hash [evaluate-sheet-id parallel]))]
+    (sheet/workflow workflow-name
+      (sheet/blackboard
+        {:gepa-optimization-id :uuid
+         :gepa-example example-item-schema
+         :gepa-grade (grade-schema output-keys schemas)
+         :gepa-candidate-instructions [:map-of :string :string]
+         :gepa-carry-candidate :uuid
+         :gepa-carry-items [:vector example-item-schema]
+         :gepa-carry-results [:vector (result-item-schema output-keys schemas)]
+         :gepa-carried? :boolean})
+      (sheet/sequence "carry-step"
+        (sheet/code "carry-begin" :fn (step-fn "carry-begin")
+                    :reads [:gepa-optimization-id]
+                    :writes [:gepa-carry-candidate :gepa-carry-items :gepa-candidate-instructions])
+        (sheet/map-each "evaluate-carried" :from :gepa-carry-items :as :gepa-example
+                        :into :gepa-carry-results :parallel parallel :preserve-failures? true
+          (sheet/delegate "evaluate-carried-example" :target-sheet-id evaluate-sheet-id
+                          :reads [:gepa-optimization-id :gepa-example :gepa-candidate-instructions]
+                          :writes [:gepa-grade]))
+        (sheet/code "carry-record" :fn (step-fn "carry-record")
+                    :reads [:gepa-optimization-id :gepa-carry-candidate :gepa-carry-results]
+                    :writes [:gepa-carried?])))))
+
 (defn optimization-workflow
-  "The root: seed once, then repeat a round until the metric budget is reached,
-   and complete with the best candidate."
-  [{:keys [evaluate-sheet-id round-sheet-id contract config]}]
+  "The root: seed once, evaluate the carried candidates of a run that continues
+   another on the validation examples they have no score for, then repeat a round
+   until the metric budget is reached, and complete with the best candidate."
+  [{:keys [evaluate-sheet-id round-sheet-id carry-sheet-id contract config]}]
   (let [{:keys [output-keys schemas]} contract
         parallel (get config :parallel 4)
         workflow-name (str "gepa-optimization-" (short-hash [evaluate-sheet-id round-sheet-id parallel]))]
@@ -4016,6 +4387,7 @@ Provide the new instructions within ``` blocks.")
          :gepa-grade (grade-schema output-keys schemas)
          :gepa-candidate-instructions [:map-of :string :string]
          :gepa-seed-results [:vector (result-item-schema output-keys schemas)]
+         :gepa-carried? :boolean
          :gepa-round-outcome [:string {:description "How the last round settled"}]
          :gepa-best-candidate-id :uuid})
       (sheet/sequence "optimization"
@@ -4032,6 +4404,14 @@ Provide the new instructions within ``` blocks.")
                         :reads [:gepa-optimization-id :gepa-seed-results
                                 :gepa-candidate-instructions]
                         :writes [:gepa-seeded?])))
+        (sheet/fallback "carried-candidates"
+          (sheet/condition "carried" :check {:key :gepa-carried? :op :equals :value true})
+          (sheet/sequence "carry-next"
+            (sheet/delegate "carry" :target-sheet-id carry-sheet-id
+                            :reads [:gepa-optimization-id]
+                            :writes [:gepa-carried?])
+            (sheet/condition "carry-again" :check {:key :gepa-carried? :op :equals :value true}
+                             :on-fail :running)))
         (sheet/code "account" :fn (step-fn "account")
                     :reads [:gepa-optimization-id] :writes [:gepa-finished?])
         (sheet/fallback "work"

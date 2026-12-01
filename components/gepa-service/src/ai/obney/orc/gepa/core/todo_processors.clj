@@ -1443,6 +1443,33 @@
                                  :candidate-id candidate-id :scope :valset))
     {:gepa-seeded? true}))
 
+(defn tree-carry-begin
+  "Code step: take the first carried candidate that lacks a score on some
+   validation example of this run, with the examples it lacks and its
+   instructions, so those examples are evaluated for it."
+  [{:keys [inputs] :as ctx}]
+  (let [state (tree-state-of ctx)
+        [candidate-id missing] (first (logic/carry-missing state))]
+    {:gepa-carry-candidate candidate-id
+     :gepa-carry-items (mapv (fn [index]
+                               {:scope "val" :index index
+                                :fingerprint (nth (:valset-fingerprints state) index)})
+                             missing)
+     :gepa-candidate-instructions (:instructions (logic/tree-candidate state candidate-id))}))
+
+(defn tree-carry-record
+  "Code step: record a carried candidate's scores on the examples it lacked,
+   once, and whether every carried candidate now has its scores."
+  [{:keys [inputs] :as ctx}]
+  (let [optimization-id (:gepa-optimization-id inputs)
+        results (logic/graded-results "Carried candidate evaluation on the validation set"
+                                      (:gepa-carry-results inputs))]
+    (commands/record-scores!
+      ctx optimization-id (assoc (logic/results->scores results)
+                                 :candidate-id (:gepa-carry-candidate inputs)
+                                 :scope :valset))
+    {:gepa-carried? (empty? (logic/carry-missing (tree-state-of ctx)))}))
+
 (defn tree-account
   "Code step: whether the metric budget or the reflection token budget is
    reached, checked before each round, so before each proposal."
@@ -1467,7 +1494,7 @@
   (let [optimization-id (:gepa-optimization-id inputs)
         state (tree-state-of ctx)
         round (or (logic/unsettled-round state)
-                  (let [index (count (:rounds state))
+                  (let [index (logic/next-round-index state)
                         components (logic/model-components
                                      (sheet/get-nodes-for-sheet ctx (:sheet-id state)))
                         choices (logic/choose-iteration

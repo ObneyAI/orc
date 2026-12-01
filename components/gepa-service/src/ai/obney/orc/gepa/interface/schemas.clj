@@ -127,6 +127,7 @@
     [:metric-descriptor {:optional true} :gepa/metric-descriptor]
     [:optimization-id :uuid]
     [:sheet-id :uuid]
+    [:workflow-fingerprint {:optional true} :string]
     [:config [:map
               [:max-metric-calls :int]
               [:reflection-minibatch-size :int]
@@ -367,6 +368,38 @@
     [:error-message :string]
     [:failed-at :gepa/timestamp]]
 
+   :gepa/run-continued
+   [:map
+    [:optimization-id :uuid]
+    [:continues :uuid]
+    [:continues-runtime [:enum :tree :legacy]]
+    [:candidates [:vector [:map
+                           [:candidate-id :uuid]
+                           [:instructions [:map-of :string :string]]
+                           [:parent-ids [:vector [:maybe :uuid]]]
+                           [:generation :int]
+                           [:mutation-reason [:maybe :string]]
+                           [:rotation :int]]]]
+    [:programs [:vector :uuid]]
+    [:valset-scores [:map-of :uuid [:map-of :int :double]]]
+    [:random-state {:optional true} :gepa/random-state]
+    [:sampler {:optional true} :gepa/sampler-state]
+    [:round-offset :int]
+    [:merges-due :int]
+    [:merges-tested :int]
+    [:last-iteration-found-new-program? :boolean]
+    [:merges-performed [:map
+                        [:ancestors [:vector [:vector :uuid]]]
+                        [:descriptions [:vector [:tuple :uuid :uuid [:vector :uuid]]]]]]
+    [:carried-metric-calls :int]
+    [:budget-debt :int]
+    [:reused-scores :int]
+    [:unidentified-scores :int]
+    [:history {:optional true} [:map
+                                [:mutations [:vector :map]]
+                                [:merges [:vector :map]]]]
+    [:continued-at :gepa/timestamp]]
+
    :gepa/round-started
    [:map
     [:optimization-id :uuid]
@@ -446,7 +479,8 @@
               [:skip-perfect-score {:optional true :default true} :boolean]
               [:perfect-score {:optional true} [:maybe :double]]
               [:pause-after-proposal? {:optional true :default false} :boolean]]]
-    [:inherit-from-previous {:optional true :default true} :boolean]]
+    [:inherit-from-previous {:optional true :default true} :boolean]
+    [:inherit-from {:optional true} [:maybe :uuid]]]
 
    :gepa/start-tree-round
    [:map
