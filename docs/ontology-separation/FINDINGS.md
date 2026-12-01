@@ -1624,3 +1624,14 @@ The r29b set holds 43h's test too: 141 tests, 2457 assertions, 0 failures.
 ## The bounded-reads timing test is flaky on the base too
 `bounded-reads-test` times reads of under half a millisecond (a "large" graph of 84 events in memory). Run back to back, it failed 2 of 6 runs on the library base and 2 of 11 on 43k, each time on a different assertion, including a write test 43k does not touch. Measured per read, 43k does no work that grows with the graph (one store call for a point read where the base makes two). Recorded as a pre-existing flaky test.
 
+## Slice O10's root cause: the live test context, not the product
+- A minted behaviour is found by description search once the host defines the description index. The separation moved that index into the host's context (orc-dev's `ontology-host-context`); the live test context had none, so search returned nothing, which is the decided behaviour without an index. Main's live test passed because its search went through the ColBERT service's own index. orc-dev is ORC's only base, so production is unaffected. Live test contexts now get the indexes as orc-dev builds them, and `det-e2e-102` passes live (the minted behaviour ranks first; the reranker answered).
+- Composing O3 with O10 found a real defect: the sandbox's `mint-behavior!` sent its command with a bare context (no `:cache`), and O3's write path reads Grain read models, so the mint failed (`KVStore get!` on nil). Fixed: the command context carries the host's cache.
+
+## C0: main's four bugs on the consolidation redesign's head (15c9ecdad), live
+- **Resume race (bug 1): present,** in 2 of 4 runs of tier 2a (step r1-marathon fails with "CAS failed"; 2 rejected provider-call reservations; the node holds three `node-execution-started`). Nondeterministic.
+- **Tree-class consolidation (bug 2): present.** The reflection workflow starts and fails 4 times ("Failed Schema Validation" on `:sheet/execution-value-written` at `:recent-events`). Exact cause: `[:recent-events i :researcher-iterations]` is a `clojure.lang.PersistentVector$ChunkedSeq`, a lazy seq, which the durable-value check rejects (vectors, sets and lists only).
+- **Emitted-tree consolidation (bug 3): present.** "Input identity cannot be represented losslessly" on the reflect node, 4 attempts. Exact cause: `[:recent-events 0 :total-usage :by-node]` is a map keyed by vectors (`[{:type :leaf :node-id #uuid …}]`); SIO's input identity accepts only keyword or string keys.
+- **Spaced key in a claim (bug 4): not observed,** but both consolidations that would feed it failed first.
+- The redesign does not fix bugs 2 and 3; the fixes follow the consolidation port (decision 12).
+

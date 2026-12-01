@@ -8,7 +8,7 @@ The user asked for certainty that nothing ORC does with the ontology is lost, th
 | 43i | A batch concept read keeps a stable cache name | 1 | Done |
 | 43j | A read checks the store once; the schema check asks by type; proven on in-memory, SQLite and Postgres | 4 | Done |
 | 43k | Point reads use the ontology's one read model | 6 | Done |
-| 43l | Read options: `:uris` across `:ontology-ids`; `get-concepts` `:order` and `:limit`; `get-relationships` `:concepts` | 9, 2 | In progress |
+| 43l | Read options: `:uris` across `:ontology-ids`; `get-concepts` `:order` and `:limit`; `get-relationships` `:concepts` | 9, 2 | Done |
 | 43m | Search options: `:classes`; graph-signal options mirroring `expand` | 2 | Queued |
 | 43n | A generic `score-texts` over any late-interaction model; the protocol documents the truncation report | 2 | Done |
 | 43o | Host-defined index kinds: an `Indexer` protocol and a public read of an index's entries | 10 | Queued |
@@ -18,19 +18,19 @@ The user asked for certainty that nothing ORC does with the ontology is lost, th
 |---|---|---|---|
 | O1 | Cache capacity: orc-dev reserves a large, configurable LMDB map; test caches reserve a large map | 1 | Done |
 | O2 | `get-description` reads only the target (one point read) | attribution | Done |
-| O3 | A claim decision is written from its delta and ORC's fold, with caller-chosen derived ids on the live path and in cutover | 1 | In progress |
+| O3 | A claim decision is written from its delta and ORC's fold, with caller-chosen derived ids on the live path and in cutover | 1 | Done |
 | O4 | Attribution fixes on existing library reads: walk-down children, harvest's climb (`ancestors`), the legacy whole-tenant children read, family reads, the per-hit family re-read, explicit not-yet-described targets, description search through `search :rerank` where its fallback allows, the Python-bridge shims removed | attribution | Queued |
 | O5 | ORC uses the library additions: search `:classes` and graph options, generic `score-texts`, `:order`/`:limit`, `:concepts`, cross-graph `:uris` for the unqualified `:ontology/get-concept` | 2, 9 | After 43l–43n |
 | O6 | Remove the exact-token shortcut; fix the E2E gate that relied on it | 5 | Done (its live gate waits on O10) |
 | O7 | Remove the phrase-list failure classifier and its tests, with `estimate-severity` and `extract-triggers`, which read only its output | 7 | Done |
 | O9 | Tests that read events by a renamed `:ontology/*` type (D10) read what production emits: 53 test files still name renamed events; the event reads among them (7 are live or real-LLM tests) find nothing on this branch. Found when `det-e2e-102` waited for `:ontology/behavioral-subtree-minted` | D10 | Queued |
-| O10 | A behaviour an agent mints is found by description search: on this branch `search-descriptions` for `:behavioral-subtree` returns nothing after a sandbox `mint-behavior!` (live, `det-e2e-102`); main finds it. Root cause, then fix | regression | In progress |
+| O10 | A behaviour an agent mints is found by description search: on this branch `search-descriptions` for `:behavioral-subtree` returns nothing after a sandbox `mint-behavior!` (live, `det-e2e-102`); main finds it. Root cause: the live test context lacked the host's index (production unaffected); fixed, and the sandbox mint's bare context fixed | regression | Done |
 | O8 | Ordering guarantees: the researcher's next iteration after its tree's enrichment; harvest after corroboration | 3 | After O3 |
 
 ## Consolidation and main's bugs
 | Step | What | Decision | Status |
 |---|---|---|---|
-| C0 | Live check of main's four bugs on the redesign branch's head (tier 2a's scenario, detached worktree) | 12 | In progress |
+| C0 | Live check of main's four bugs on the redesign branch's head (tier 2a's scenario, detached worktree) | 12 | Done: bugs 1–3 present with exact causes (FINDINGS) |
 | C1–C8 | Port the consolidation redesign from `feat/gepa-as-trees` (its latest head), slices S0–S7 of the port map | port | After O3 |
 | C9 | Each bug that remains: diagnosis to the root cause, then a test-first fix; offered to main | 12 | After the port |
 | C10 | A successful tree-class consolidation, proven live | 12 | Last before the gate |
