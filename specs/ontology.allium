@@ -157,9 +157,10 @@ contract ClaimConsolidation {
 
     @invariant FailureIsVisible
         -- A reflection call that fails — provider rejection, timeout,
-        -- exhausted retries, unparseable output, caller interruption —
-        -- leaves a durable failure record carrying the target, the reason
-        -- class, and the attempt count. "Produced no trustworthy knowledge"
+        -- exhausted retries, unparseable output, caller interruption, or an
+        -- invalid consolidator setting refused before any call — leaves a
+        -- durable failure record carrying the target, the reason class, and
+        -- the attempt count. "Produced no trustworthy knowledge"
         -- (ClaimSetUnchanged), "never answered", and "was interrupted before
         -- it could answer" are three different facts and must be recorded as
         -- such.
@@ -177,6 +178,9 @@ contract ClaimConsolidation {
         -- class must carry the distinction rather than leaving it implied by
         -- an attempt count of 1. A permanent provider refusal is not retried,
         -- so it is recorded as provider-rejected with the one attempt made.
+        -- An invalid consolidator setting, such as a request mode ORC does not
+        -- know, is refused before any provider attempt, so it is recorded as an
+        -- invalid setting with no attempts and a message naming the setting.
 
     @invariant FailuresConsumeBudget
         -- The hourly consolidation budget counts failed attempts alongside
