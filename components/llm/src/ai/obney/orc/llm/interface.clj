@@ -6,6 +6,7 @@
 (def predict-stream-v2 core/predict-stream-v2)
 (def decode-provider-value core/decode-provider-value)
 (def register-provider! core/register-provider!)
+(def scripted-provider-requests core/scripted-provider-requests)
 (def quick-setup! core/quick-setup!)
 (def list-providers core/list-providers)
 

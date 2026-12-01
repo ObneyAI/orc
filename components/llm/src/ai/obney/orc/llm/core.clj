@@ -12,14 +12,29 @@
             [litellm.router :as router]
             [litellm.streaming :as streaming]
             [ai.obney.orc.llm.core.partial-json :as partial-json]
+            [ai.obney.orc.llm.core.scripted :as scripted]
             [malli.core :as m]
             [malli.transform :as mt]
             [sio.core :as sio]
             [sio.input-identity :as input-identity]
             [sio.structured-output :as structured-output]))
 
-(defn register-provider! [config-name provider-spec]
-  (router/register! config-name provider-spec))
+(defn register-provider!
+  "Register a provider under a keyword name. A spec of
+   {:provider :scripted :replies [{field value} ...]} registers a provider that
+   answers each request with its next reply and keeps the requests it receives.
+   {:provider :scripted :reply-fn (fn [request] {field value})} answers each
+   request with the reply the function returns for it."
+  [config-name provider-spec]
+  (router/register! config-name (scripted/resolve-spec provider-spec)))
+
+(defn scripted-provider-requests
+  "The requests the scripted provider registered under `config-name` has received."
+  [config-name]
+  (scripted/requests (router/get-config config-name)))
+
+(defn- openrouter-kind? [provider]
+  (= :openrouter (scripted/provider-kind (router/get-config provider))))
 
 (defn quick-setup! []
   (router/quick-setup!))
@@ -971,7 +986,7 @@
                     "response_format" "response-format" "tools" "tool_choice" "tool-choice"
                     "stream" "provider"}
         provider-options (:provider raw)]
-    (when-not (= :openrouter (:provider (router/get-config provider)))
+    (when-not (openrouter-kind? provider)
       (throw (structured-failure "Strict JSON output is implemented for the OpenRouter adapter only"
                                  :schema-validation-failed {:provider (provider-name provider)})))
     (when (or (some #(contains? options %) [:tools :tool-choice :response-format])
@@ -990,7 +1005,7 @@
                     "response_format" "response-format" "tools" "tool_choice" "tool-choice"
                     "stream" "provider"}
         provider-options (:provider raw)]
-    (when-not (= :openrouter (:provider (router/get-config provider)))
+    (when-not (openrouter-kind? provider)
       (throw (structured-failure "Paired function output is implemented for the OpenRouter adapter only"
                                  :schema-validation-failed {:provider (provider-name provider)})))
     (when (or (some #(contains? options %) [:tools :tool-choice :response-format])
@@ -1396,7 +1411,7 @@
    compiled directly and its rejection is reported."
   [provider spec options]
   (try
-    (when (= :openrouter (:provider (router/get-config provider)))
+    (when (openrouter-kind? provider)
       (compile-strict-output provider spec options))
     (catch Exception _ nil)))
 
@@ -1408,8 +1423,12 @@
 (defn- caller-default-mode
   "The mode a caller used before strict mode became the default, for requests
    where strict does not apply. The ORC step runner and researcher name marker
-   through :orc/default-request-mode; a direct predict uses function calling
-   when the provider supports it. This is a default, never an explicit setting."
+   through :orc/default-request-mode. A direct predict asks the router whether
+   the name it was given supports function calling, and uses function calling
+   when it does, marker otherwise. A name registered through register-provider!
+   is a configuration alias, not a provider kind, so the router reports no
+   function calling for it and a direct predict on a registered alias uses
+   marker. This is a default, never an explicit setting."
   [provider options]
   (or (:orc/default-request-mode options)
       (if (try (router/supports-function-calling? provider) (catch Exception _ false))
@@ -1455,12 +1474,14 @@
                        paired-function? (compile-function-output provider spec options))
         function-calling? (= :function mode)
         response (try
-                   (router/completion
+                   (binding [scripted/*compiled* compiled
+                             scripted/*output-mapping* (scripted/output-mapping spec)]
+                    (router/completion
                     provider
                     (cond strict? (json-schema-request request-spec (:values view) options compiled)
                           paired-function? (paired-function-request request-spec (:values view) options compiled)
                           function-calling? (function-request request-spec (:values view) options)
-                          :else (marker-request request-spec (:values view) options)))
+                          :else (marker-request request-spec (:values view) options))))
                    (catch Exception e
                      (throw (call-failure provider e mode))))
         evidence (provider-evidence provider response)
