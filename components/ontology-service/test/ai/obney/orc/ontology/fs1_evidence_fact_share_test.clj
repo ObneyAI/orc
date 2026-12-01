@@ -276,7 +276,9 @@
                        :budget 7000 :share 0})
         sent (:selected result)
         sent-ticks (into #{} (map :tick-id) sent)]
-    (is (= #{2 3} (into #{} (map :index) (:chosen result))) "the failed runs are the old ones")
+    (is (= (into #{} (map :tick-id) [(nth facts 2) (nth facts 3)])
+           (into #{} (map #(get-in % [:run :tick-id])) (:learning-runs (:fit result))))
+        "the failed runs are the old ones")
     (is (every? #(contains? sent-ticks (:tick-id (nth facts %))) [2 3])
         "their facts are sent although the capped facts do not reach them")
     (is (= 2 (count (:learning-runs (:fit result)))) "both runs are admitted")

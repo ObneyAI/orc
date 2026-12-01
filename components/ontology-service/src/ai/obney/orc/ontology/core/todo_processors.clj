@@ -1148,7 +1148,7 @@
         unread (- (count runs) @examined)]
     (assoc (select-keys walked [:selected :predicted-prompt-chars :predicted-prompt-tokens])
            :selected selected
-           :excluded (cond-> (mapv (fn [run] {:timestamp (:at run)}) (take unread runs))
+           :excluded (cond-> (mapv (fn [run] (with-meta {:timestamp (:at run)} {::logic/unread-tick-id (:tick-id run)})) (take unread runs))
                        overflow (conj overflow)))))
 
 (defn- gather-window-facts
