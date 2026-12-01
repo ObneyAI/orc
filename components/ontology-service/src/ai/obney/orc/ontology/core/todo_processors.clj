@@ -717,6 +717,56 @@
 
 ;; --- Consolidator ---
 
+(defn- read-config
+  "Read one piece of operator configuration from its read model; a context that
+   cannot reach the read models (the degraded, cache-less shape) yields nil,
+   LOUDLY."
+  [ctx what target-type target-id]
+  (try (case what
+         :evidence-token-budget (read-models/get-evidence-token-budget ctx)
+         :learning-run-selection (read-models/get-learning-run-selection ctx target-type (logic/on-demand-request? ctx)))
+       (catch Exception e
+         (u/log :ai.obney.orc.ontology.core.consolidator/evidence-budget-config-read-unavailable
+                :config what
+                :target-type target-type
+                :target-id target-id
+                :error (.getMessage e))
+         nil)))
+
+(defn- evidence-budget
+  "The evidence budget for one consolidation: the tenant's
+   :ontology/set-evidence-token-budget when set, else the derived default
+   (`logic/default-evidence-token-budget`). A context that cannot reach the
+   read model falls back to the default, loudly."
+  [ctx target-type target-id]
+  (or (read-config ctx :evidence-token-budget target-type target-id)
+      logic/default-evidence-token-budget))
+
+(defn- record-evidence-exclusion!
+  "Dispatch ONE durable :ontology/reflection-evidence-excluded record. Guarded:
+   an exclusion record that cannot be written must not take the consolidation
+   down with it — the selection result still stands, and the failure is LOUD."
+  [ctx target-type target-id fields]
+  (try
+    (let [result (cp/process-command
+                   (assoc ctx :command
+                          (cond-> (merge {:command/name :ontology/record-reflection-evidence-exclusion
+                                          :command/id (random-uuid)
+                                          :command/timestamp (time/now)
+                                          :target-type target-type
+                                          :target-id target-id}
+                                         fields)
+                            (some? (:consolidation-request-id ctx))
+                            (assoc :request-id (:consolidation-request-id ctx)))))]
+      (when (:cognitect.anomalies/category result)
+        (u/log :ai.obney.orc.ontology.core.consolidator/evidence-exclusion-record-failed
+               :target-type target-type :target-id target-id
+               :anomaly result)))
+    (catch Exception e
+      (u/log :ai.obney.orc.ontology.core.consolidator/evidence-exclusion-record-failed
+             :target-type target-type :target-id target-id
+             :error (.getMessage e)))))
+
 (defn- budgeted-window
   "Apply the BoundedReflectionEvidence selection for one gathered window and
    return its `:selected` half.
@@ -725,18 +775,9 @@
    :ontology/reflection-evidence-excluded event (counts + the excluded
    range's bounds — the excluded set is the contiguous oldest prefix, so the
    bounds identify every member without restating 267-event windows), plus
-   the pre-PR-2 log line. Zero exclusions dispatch NOTHING. The dispatch is
-   guarded: an exclusion record that cannot be written must not take the
-   consolidation down with it — the selection result still stands, and the
-   failure is LOUD."
+   the pre-PR-2 log line. Zero exclusions dispatch NOTHING."
   [ctx target-type target-id events]
-  (let [budget (try (read-models/get-evidence-token-budget ctx)
-                    (catch Exception e
-                      (u/log :ai.obney.orc.ontology.core.consolidator/evidence-budget-config-read-unavailable
-                             :target-type target-type
-                             :target-id target-id
-                             :error (.getMessage e))
-                      logic/default-evidence-token-budget))
+  (let [budget (evidence-budget ctx target-type target-id)
         {:keys [selected excluded predicted-prompt-tokens]}
         (logic/select-evidence-window events
                                 (logic/evidence-density-constants target-type)
@@ -749,30 +790,14 @@
              :selected-count (count selected)
              :excluded-count (count excluded)
              :predicted-prompt-tokens predicted-prompt-tokens)
-      (try
-        (let [result (cp/process-command
-                       (assoc ctx :command
-                              (cond-> {:command/name :ontology/record-reflection-evidence-exclusion
-                                       :command/id (random-uuid)
-                                       :command/timestamp (time/now)
-                                       :target-type target-type
-                                       :target-id target-id
-                                       :budget-tokens budget
-                                       :selected-count (count selected)
-                                       :excluded-count (count excluded)
-                                       :predicted-prompt-tokens predicted-prompt-tokens
-                                       :oldest-excluded-at (:timestamp (first excluded))
-                                       :newest-excluded-at (:timestamp (peek excluded))}
-                                (some? (:consolidation-request-id ctx))
-                                (assoc :request-id (:consolidation-request-id ctx)))))]
-          (when (:cognitect.anomalies/category result)
-            (u/log :ai.obney.orc.ontology.core.consolidator/evidence-exclusion-record-failed
-                   :target-type target-type :target-id target-id
-                   :anomaly result)))
-        (catch Exception e
-          (u/log :ai.obney.orc.ontology.core.consolidator/evidence-exclusion-record-failed
-                 :target-type target-type :target-id target-id
-                 :error (.getMessage e)))))
+      (record-evidence-exclusion!
+        ctx target-type target-id
+        {:budget-tokens budget
+         :selected-count (count selected)
+         :excluded-count (count excluded)
+         :predicted-prompt-tokens predicted-prompt-tokens
+         :oldest-excluded-at (:timestamp (first excluded))
+         :newest-excluded-at (:timestamp (peek excluded))}))
     selected))
 
 (defn- record-consolidation-failure-fact!
@@ -803,8 +828,15 @@
    so operators' existing ::consolidate-execution-failed searches keep
    working. PR-2: carries the consolidation request id from the context so
    the failure ANSWERS the request in the outcome ledger."
-  [context target-type target-id exec-result]
-  (let [{:keys [reason attempts]} (logic/classify-reflection-failure exec-result)]
+  [context target-type target-id exec-result evidence]
+  (let [{:keys [reason attempts]} (logic/classify-reflection-failure exec-result)
+        error (if (logic/context-limit-exceeded? exec-result)
+                (logic/context-limit-failure-message
+                  {:error (:error exec-result)
+                   :model (or (:ontology-consolidator-model context) (:model context))
+                   :predicted-prompt-tokens (:predicted-prompt-tokens evidence)
+                   :budget-tokens (:budget-tokens evidence)})
+                (:error exec-result))]
     (u/log :ai.obney.orc.ontology.core.consolidator/consolidate-execution-failed
            :target-type target-type :target-id target-id
            :status (:status exec-result) :error (:error exec-result)
@@ -813,10 +845,10 @@
       context target-type target-id
       {:reason reason
        :attempts attempts
-       :error (:error exec-result)
+       :error error
        :request-id (:consolidation-request-id context)})))
 
-(defn- gather-recent-tree-class-events
+(defn- gather-tree-class-window-facts
   "C-Loop-1 + Gap-3: for :tree-class targets, gather task-classified
    observations JOINED to their matching
    :sheet/rlm-tree-execution-completed events (by sheet-id) AND any
@@ -833,8 +865,10 @@
 
    Per LIVING-DESCRIPTIONS.md's decoupled-threshold-and-window safeguard the
    window is BOUNDED — since PR-1 by the token budget (newest-first, ADR
-   0030) rather than an event count; aggregate metrics give the LLM the
-   historical baseline to compare against.
+   0030) rather than an event count — by the CALLER; this fn returns every
+   fact, each carrying the raw source event and its judged node ids as
+   metadata (LD-2); aggregate metrics give the LLM the historical baseline to
+   compare against.
 
    RR-23: `task-classifieds` is scoped by the `[:description-target
    target-id]` tag it already carries. Executions, judge scores and
@@ -911,7 +945,8 @@
                              (get iteration-records-by-campaign
                                   [sheet-id tick-id node-id])
                              cleaned-tc (logic/clean-event-for-llm tc)]
-                         (cond-> cleaned-tc
+                         (with-meta
+                          (cond-> cleaned-tc
                            (seq iteration-records)
                            (assoc :researcher-iterations iteration-records)
                            exec (assoc :execution
@@ -930,46 +965,218 @@
                                           (select-keys j [:judge-name :judge-config
                                                           :score :feedback :dimensions
                                                           :emitted-at]))
-                                        judge-events)))))
+                                        judge-events)))
+                          {::raw tc
+                           ::judge-node-ids (into #{} (keep :node-id) judge-events)})))
                      task-classifieds)]
-    (budgeted-window ctx :tree-class target-id joined)))
+    joined))
+
+(defn- gather-window-facts
+  "Every observation of this target as a FACT (the cleaned, shape-projected
+   event, with its joined judge scores), in event-store order (most recent
+   last), UNBUDGETED. Each fact carries, as metadata, the raw source event
+   (`::raw`) and the node ids its judges scored (`::judge-node-ids`) so a
+   chosen run's recorded values can be resolved; metadata is invisible to
+   equality and to the rendered prompt.
+
+   C-Loop-1: :tree-class targets use a join path that pairs task-classified
+   observations with their execution outcomes — see
+   gather-tree-class-window-facts."
+  [ctx target-type target-id]
+  (if (= :tree-class target-type)
+    (gather-tree-class-window-facts ctx target-id)
+    (let [event-type (logic/source-event-type-for-target target-type)
+          source-events (->> (es/read (:event-store ctx)
+                                      {:types #{event-type}
+                                       :tenant-id (:tenant-id ctx)})
+                             (into [])
+                             (filter #(logic/event-matches-target? target-type target-id %)))
+          judge-scores (->> (es/read (:event-store ctx)
+                                     {:types #{:judge/score-emitted}
+                                      :tenant-id (:tenant-id ctx)})
+                            (into [])
+                            (group-by (juxt :sheet-id :tick-id)))]
+      (mapv (fn [event]
+              (let [scores (get judge-scores [(:sheet-id event) (:tick-id event)])]
+                (with-meta
+                  (cond-> (logic/clean-event-for-llm event)
+                    (seq scores)
+                    (assoc :judge-scores
+                           (mapv #(select-keys % [:judge-name :judge-config
+                                                  :score :feedback :dimensions
+                                                  :emitted-at])
+                                 scores)))
+                  {::raw event
+                   ::judge-node-ids (into #{} (keep :node-id) scores)})))
+            source-events))))
+
+(defn- gather-recent-tree-class-events
+  "The :tree-class window as budgeted FACTS — see `gather-tree-class-window-facts`."
+  [ctx target-id]
+  (budgeted-window ctx :tree-class target-id (gather-tree-class-window-facts ctx target-id)))
 
 (defn- gather-recent-events
   "Pull this target's observation window from the event store. Returns a
    vector of cleaned event maps (in event-store order, most recent last),
    selected newest-first within the evidence token budget (PR-1, ADR 0030
-   — see `select-evidence-window`).
-
-   C-Loop-1: :tree-class targets use a join path that pairs
-   task-classified observations with their execution outcomes — see
-   gather-recent-tree-class-events."
+   — see `select-evidence-window`). Facts only; the reflection itself takes
+   `gather-learning-evidence`."
   [ctx target-type target-id]
-  (if (= :tree-class target-type)
-    (gather-recent-tree-class-events ctx target-id)
-    (let [event-type (logic/source-event-type-for-target target-type)]
-      (let [source-events (->> (es/read (:event-store ctx)
-                                        {:types #{event-type}
-                                         :tenant-id (:tenant-id ctx)})
-                               (into [])
-                               (filter #(logic/event-matches-target? target-type target-id %)))
-            judge-scores (->> (es/read (:event-store ctx)
-                                       {:types #{:judge/score-emitted}
-                                        :tenant-id (:tenant-id ctx)})
-                              (into [])
-                              (group-by (juxt :sheet-id :tick-id)))]
-        (->> source-events
-             (map (fn [event]
-                    (let [scores (get judge-scores
-                                      [(:sheet-id event) (:tick-id event)])]
-                      (cond-> (logic/clean-event-for-llm event)
-                        (seq scores)
-                        (assoc :judge-scores
-                               (mapv #(select-keys % [:judge-name :judge-config
-                                                     :score :feedback :dimensions
-                                                     :emitted-at])
-                                     scores))))))
-             vec
-             (budgeted-window ctx target-type target-id))))))
+  (budgeted-window ctx target-type target-id
+                   (gather-window-facts ctx target-type target-id)))
+
+(defn- run-completions
+  "The node completions that make up one run, in event-store order: the
+   observation's own completion for a node target, the source node's
+   completions for a tree-class occurrence, every node of the tick for a
+   tree-fingerprint run."
+  [ctx target-type raw {:keys [sheet-id tick-id node-id]}]
+  (if (contains? #{:node-type :node-instance} target-type)
+    [raw]
+    (->> (es/read (:event-store ctx) {:types #{:sheet/node-execution-completed}
+                                      :tenant-id (:tenant-id ctx)
+                                      :tags #{[:tick tick-id]}})
+         (into [])
+         (filter #(and (= sheet-id (:sheet-id %))
+                       (or (nil? node-id) (= node-id (:node-id %))))))))
+
+(defn- node-record
+  "One node's recorded execution, values resolved VERBATIM through the value
+   log: its inputs, its outputs, its failure, whole."
+  [ctx completion]
+  (let [tenant-id (:tenant-id ctx)
+        tick-id (:tick-id completion)
+        legacy-inputs (into {} (remove (fn [[k _]] (and (keyword? k) (namespace k))))
+                            (when (map? (:inputs completion)) (:inputs completion)))
+        exec-context (into {} (filter (fn [[k _]] (and (keyword? k) (namespace k))))
+                           (when (map? (:inputs completion)) (:inputs completion)))
+        inputs (merge legacy-inputs
+                      (orc/value-log-resolve-reads ctx tenant-id tick-id completion))
+        outputs (orc/value-log-resolve-writes ctx tenant-id tick-id completion)]
+    (cond-> (select-keys completion [:node-id :node-type :status :duration-ms :error
+                                     :failure-kind :model-fallback :decision
+                                     :condition-answer :raw-response :read-keys])
+      (seq (:write-keys completion)) (assoc :write-keys (:write-keys completion))
+      (seq exec-context) (assoc :exec-context exec-context)
+      (seq inputs) (assoc :inputs inputs)
+      (seq outputs) (assoc :outputs outputs))))
+
+(defn- learning-run-candidate
+  "Build one chosen run's candidate for fitting: its identity, class, full
+   record (every node's recorded inputs and outputs in order, read verbatim
+   from the store, with the judge's score and feedback), and — for a run that
+   spans several nodes — the narrowed form."
+  [ctx target-type {:keys [index class]} fact]
+  (let [raw (::raw (meta fact))
+        ref (logic/learning-run-ref target-type raw)
+        nodes (mapv #(node-record ctx %) (run-completions ctx target-type raw ref))
+        status (or (:status fact) (get-in fact [:execution :status]))
+        duration-ms (or (:duration-ms fact) (get-in fact [:execution :duration-ms]))
+        record (cond-> {:class class
+                        :run ref
+                        :nodes nodes}
+                 (some? status) (assoc :status status)
+                 (some? (logic/learning-run-score fact)) (assoc :score (logic/learning-run-score fact))
+                 (some? duration-ms) (assoc :duration-ms duration-ms)
+                 (seq (:judge-scores fact)) (assoc :judge-scores (:judge-scores fact))
+                 (seq (::judge-node-ids (meta fact))) (assoc :judged-node-ids
+                                                              (vec (sort-by str (::judge-node-ids (meta fact))))))
+        narrowed (when (> (count nodes) 1) (logic/narrow-learning-run record))]
+    {:id ref :class class :index index :record record
+     :narrowed-record (when (and narrowed (not= (:nodes narrowed) nodes)) narrowed)}))
+
+(defn gather-learning-evidence
+  "The reflection's evidence (spec contract ClaimConsolidation, invariants
+   ReflectionEvidenceUsesRecordedValues and BoundedReflectionEvidence):
+
+     :recent-events — FACTS for every run in the window, newest-first within
+                      the evidence token budget (excluded runs are recorded);
+     :learning-runs — a few chosen runs (the failed, the lowest scored, the
+                      highest scored; counts event-recorded per target type)
+                      with every node's recorded inputs and outputs, verbatim,
+                      read from the value log; fitted into what the facts leave
+                      of the budget — narrowed, then left out whole, every
+                      narrowing and exclusion recorded.
+
+   Also returns :budget-tokens, :predicted-prompt-tokens, :excluded-runs and
+   :narrowed-runs. ONE durable :ontology/reflection-evidence-excluded record
+   when anything was excluded or narrowed; nothing otherwise."
+  [ctx target-type target-id]
+  (let [facts (gather-window-facts ctx target-type target-id)
+        budget (evidence-budget ctx target-type target-id)
+        constants (logic/evidence-density-constants target-type)
+        {:keys [selected excluded]} (logic/select-evidence-window facts constants budget)
+        counts (or (read-config ctx :learning-run-selection target-type target-id)
+                   (if (logic/on-demand-request? ctx)
+                     logic/default-on-demand-learning-run-counts
+                     logic/default-learning-run-counts))
+        chosen (logic/choose-learning-runs selected counts)
+        built (mapv (fn [c]
+                      (try (learning-run-candidate ctx target-type c (nth selected (:index c)))
+                           (catch Exception e
+                             (u/log :ai.obney.orc.ontology.core.consolidator/learning-run-values-unavailable
+                                    :target-type target-type :target-id target-id
+                                    :class (:class c)
+                                    :error (.getMessage e))
+                             {:unavailable (assoc (logic/learning-run-ref target-type (::raw (meta (nth selected (:index c)))))
+                                                  :class (:class c)
+                                                  :predicted-tokens 0
+                                                  :reason :values-unavailable)})))
+                    chosen)
+        representable? (fn [b] (or (:unavailable b) (m/validate logic/learning-run-schema (:record b))))
+        built (mapv (fn [b]
+                      (if (representable? b)
+                        b
+                        (do (u/log :ai.obney.orc.ontology.core.consolidator/learning-run-values-not-representable
+                                   :target-type target-type :target-id target-id :class (:class b))
+                            {:unavailable (assoc (select-keys (:id b) [:sheet-id :tick-id :node-id])
+                                                 :class (:class b)
+                                                 :predicted-tokens 0
+                                                 :reason :values-not-representable)})))
+                    built)
+        candidates (vec (remove :unavailable built))
+        unavailable (mapv :unavailable (filter :unavailable built))
+        fit (logic/fit-learning-runs selected candidates constants budget)
+        flat (fn [{:keys [id class predicted-tokens]}]
+               (cond-> (assoc (select-keys id [:sheet-id :tick-id :node-id]) :class class)
+                 (some? predicted-tokens) (assoc :predicted-tokens predicted-tokens)))
+        excluded-runs (into unavailable (map flat) (:excluded fit))
+        narrowed-runs (mapv flat (:narrowed fit))]
+    (when (seq excluded)
+      (u/log :ai.obney.orc.ontology.core.consolidator/evidence-window-events-excluded
+             :target-type target-type
+             :target-id target-id
+             :budget-tokens budget
+             :selected-count (count selected)
+             :excluded-count (count excluded)
+             :predicted-prompt-tokens (:predicted-prompt-tokens fit)))
+    (when (or (seq excluded) (seq excluded-runs) (seq narrowed-runs))
+      (u/log :ai.obney.orc.ontology.core.consolidator/learning-runs-excluded-or-narrowed
+             :target-type target-type
+             :target-id target-id
+             :chosen-run-count (count chosen)
+             :excluded-runs (count excluded-runs)
+             :narrowed-runs (count narrowed-runs))
+      (record-evidence-exclusion!
+        ctx target-type target-id
+        {:budget-tokens budget
+         :selected-count (count selected)
+         :excluded-count (count excluded)
+         :predicted-prompt-tokens (:predicted-prompt-tokens fit)
+         :oldest-excluded-at (:timestamp (first excluded))
+         :newest-excluded-at (:timestamp (peek excluded))
+         :chosen-run-count (count chosen)
+         :chosen-runs-included (count (:learning-runs fit))
+         :chosen-runs-excluded (count excluded-runs)
+         :chosen-runs-narrowed (count narrowed-runs)
+         :excluded-runs excluded-runs
+         :narrowed-runs narrowed-runs}))
+    {:recent-events selected
+     :learning-runs (:learning-runs fit)
+     :budget-tokens budget
+     :predicted-prompt-tokens (:predicted-prompt-tokens fit)
+     :excluded-runs excluded-runs
+     :narrowed-runs narrowed-runs}))
 
 (defn- tree-class-aggregate-metrics
   "C-Loop-1: build the cross-observation baseline for a :tree-class
@@ -1311,7 +1518,8 @@
   [context target-type target-id]
   (maybe-backfill-legacy-body! context target-type target-id)
   (let [claims (read-models/get-claims context target-type target-id)
-        recent-events (gather-recent-events context target-type target-id)
+        evidence (gather-learning-evidence context target-type target-id)
+        {recent-events :recent-events learning-runs :learning-runs} evidence
         aggregate-metrics (gather-aggregate-metrics context target-type target-id)
         recent-vs-historical-delta (logic/compute-delta aggregate-metrics recent-events)
         structural-context (logic/gather-structural-context context target-type target-id)
@@ -1324,6 +1532,7 @@
                                          :target-id target-id
                                          :claim-set (logic/render-claim-set claims)
                                          :recent-events recent-events
+                                         :learning-runs learning-runs
                                          :aggregate-metrics aggregate-metrics
                                          :recent-vs-historical-delta recent-vs-historical-delta
                                          :structural-context structural-context})
@@ -1342,7 +1551,7 @@
         operations (get-in exec-result [:outputs :operations])]
     (cond
       (not= :success (:status exec-result))
-      (record-consolidation-failure! context target-type target-id exec-result)
+      (record-consolidation-failure! context target-type target-id exec-result evidence)
 
       (not (sequential? operations))
       (do (u/log :ai.obney.orc.ontology.core.consolidator/claim-reflection-produced-no-operation-list
@@ -1414,7 +1623,8 @@
    a string-matching valve that read every rephrasing as an erasure."
   [context target-type target-id]
   (let [current-description (read-models/get-description context target-type target-id)
-        recent-events (gather-recent-events context target-type target-id)
+        evidence (gather-learning-evidence context target-type target-id)
+        {recent-events :recent-events learning-runs :learning-runs} evidence
         aggregate-metrics (gather-aggregate-metrics context target-type target-id)
         recent-vs-historical-delta (logic/compute-delta aggregate-metrics recent-events)
         structural-context (logic/gather-structural-context context target-type target-id)
@@ -1426,6 +1636,7 @@
                                          :target-id target-id
                                          :current-description current-description
                                          :recent-events recent-events
+                                         :learning-runs learning-runs
                                          :aggregate-metrics aggregate-metrics
                                          :recent-vs-historical-delta recent-vs-historical-delta
                                          :structural-context structural-context})
@@ -1462,7 +1673,7 @@
                                                       current-description body))]
     (cond
       (not= :success (:status exec-result))
-      (record-consolidation-failure! context target-type target-id exec-result)
+      (record-consolidation-failure! context target-type target-id exec-result evidence)
 
       (not (m/validate schemas/description-body body))
       (let [explain (me/humanize (m/explain schemas/description-body body))]
