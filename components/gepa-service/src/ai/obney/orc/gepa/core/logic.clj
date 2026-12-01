@@ -490,6 +490,83 @@ Provide the new instructions within ``` blocks.")
   (java.util.UUID/nameUUIDFromBytes
     (.getBytes (pr-str (vec parts)) java.nio.charset.StandardCharsets/UTF_8)))
 
+(defn unabsorbed-failures
+  "The failed steps of a run family that caused the run not to complete.
+   A fallback tries its branches in order, so two kinds of failure beneath it
+   are the design and not a cause:
+   - a failure the fallback absorbed: it went on to succeed after the failure,
+     whether the failing step is in the fallback's own run or in a run a
+     delegate beneath it started;
+   - a guard that did not hold: a condition's failure, or the same text carried
+     up by the composite around it, in a branch the fallback moved past.
+   `family` is the run family's entries in completion order (ORC's
+   get-execution-family); `nodes-by-sheet` maps a workflow's id to its nodes by
+   id, each node carrying :parent-id and, for a composite, :children-ids."
+  [family nodes-by-sheet]
+  (let [ticks (reduce (fn [acc {:keys [tick-id sheet-id parent-tick-id spawned-by-node-id]}]
+                        (assoc acc tick-id {:sheet-id sheet-id :parent-tick-id parent-tick-id
+                                            :spawned-by spawned-by-node-id}))
+                      {} family)
+        node-of (fn [[tick-id node-id]]
+                  (get-in nodes-by-sheet [(get-in ticks [tick-id :sheet-id]) node-id]))
+        succeeded-after (reduce (fn [acc {:keys [tick-id node-id node-type status event-id]}]
+                                  (if (and (= :fallback node-type) (#{:success :partial} status))
+                                    (update acc [tick-id node-id] (fnil conj []) (str event-id))
+                                    acc))
+                                {} family)
+        guard-messages (into #{} (comp (filter #(and (= :condition (:node-type %)) (:failure %)))
+                                       (keep #(get-in % [:failure :message])))
+                             family)
+        parent-of (fn [[tick-id node-id :as at]]
+                    (if-let [parent-id (:parent-id (node-of at))]
+                      [tick-id parent-id]
+                      (let [{:keys [parent-tick-id spawned-by]} (get ticks tick-id)]
+                        (when (and parent-tick-id spawned-by) [parent-tick-id spawned-by]))))
+        absorbed? (fn [{:keys [tick-id node-id event-id] :as entry}]
+                    (let [guard? (or (= :condition (:node-type entry))
+                                     (contains? guard-messages (get-in entry [:failure :message])))]
+                      (loop [child [tick-id node-id]
+                             at (parent-of [tick-id node-id])]
+                        (cond
+                          (nil? at) false
+                          (some #(pos? (compare % (str event-id))) (get succeeded-after at)) true
+                          (and guard?
+                               (= :fallback (:type (node-of at)))
+                               (not= (second child) (peek (vec (:children-ids (node-of at)))))
+                               (= (first child) (first at))) true
+                          :else (recur at (parent-of at))))))]
+    (into [] (filter #(and (or (:failure %) (#{:failure :timeout} (:status %)))
+                           (not (absorbed? %))))
+          family)))
+
+(defn running-steps
+  "The steps a cut-off run family was in: the model, code and delegate steps
+   that started and had not completed, from the `:sheet/node-execution-started`
+   and `:sheet/node-execution-completed` events of its runs. Leaf steps come
+   first; a delegate is named only when no leaf step was running. Each is
+   {:node-name :sheet-id :node-id :type}. `nodes-by-sheet` maps a workflow's id
+   to its nodes by id."
+  [events nodes-by-sheet]
+  (let [started (filter #(= :sheet/node-execution-started (:event/type %)) events)
+        completed-at (reduce (fn [acc e]
+                               (update acc [(:tick-id e) (:node-id e)]
+                                       (fn [latest] (let [id (str (:event/id e))] (if (and latest (pos? (compare latest id))) latest id)))))
+                             {} (filter #(= :sheet/node-execution-completed (:event/type %)) events))
+        running (->> started
+                     (filter #(pos? (compare (str (:event/id %))
+                                             (get completed-at [(:tick-id %) (:node-id %)] ""))))
+                     (keep (fn [e]
+                             (let [node (get-in nodes-by-sheet [(:sheet-id e) (:node-id e)])]
+                               (when node
+                                 {:node-name (:name node) :sheet-id (:sheet-id e)
+                                  :node-id (:node-id e) :type (:type node)}))))
+                     distinct)
+        composite? #{:sequence :fallback :parallel :map-each}
+        leaves (remove #(or (composite? (:type %)) (= :delegate (:type %))) running)]
+    (vec (if (seq leaves)
+           leaves
+           (filter #(= :delegate (:type %)) running)))))
+
 (defn root-tick-id
   "The identity of a tree run's root execution, derived from the run so that
    starting it again, or looking for it after a restart, finds the same one."

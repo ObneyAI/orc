@@ -88,7 +88,10 @@
           (gepa/resume! ctx optimization-id)
           (let [reason (recorded-reason ctx optimization-id)]
             (is (= :failed (:status (rm/get-tree-state ctx optimization-id))))
-            (is (str/includes? (str reason) "timed out") (pr-str reason))
+            (is (str/includes? (str reason) "timed out in step")
+                (str "the reason says it timed out and names the step it was in: " (pr-str reason)))
+            (is (str/includes? (str reason) "run-target")
+                (str "the step named is the one running when the run was cut off: " (pr-str reason)))
             (is (not (str/includes? (str reason) "Condition")) (pr-str reason))
             (is (not (str/includes? (str reason) "profile")) (pr-str reason))))
         (finally (deliver (:gate world) true))))))

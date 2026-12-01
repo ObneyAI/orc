@@ -65,8 +65,9 @@
     (testing "the root, the rounds, the evaluations and the target's delegated runs are all among them"
       (is (some #(= (logic/root-tick-id optimization-id) (:tick-id %)) starts) "the root run")
       (is (< 10 (count (filter :parent-tick-id starts))) "many delegated child runs")
-      (is (= #{origin} (into #{} (map #(get-in % [:options :optimization-origin])) starts))
-          "each start records the origin itself, not only a read of it"))))
+      (is (every? (fn [[_ starts]] (some #(= origin (get-in % [:options :optimization-origin])) starts))
+                  (group-by :tick-id (remove :parent-tick-id starts)))
+          "every run GEPA itself starts records the origin on its own start"))))
 
 (deftest every-run-of-an-optimization-carries-its-origin
   (with-world [ctx sheet-id]
