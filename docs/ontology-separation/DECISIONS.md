@@ -850,4 +850,5 @@ Two adversarial reviews of the consolidated plan, checked against the code, refi
   4. `get-concepts` takes `:order` (by URI, the default, or by creation, either direction, ties by URI) and `:limit`.
   5. `get-relationships` takes `:concepts`, a collection of URIs, as `:concept` takes one.
 - **ORC-side fixes that follow the attribution rule without a decision:** walk-down children, harvest's climb (`ancestors`), the legacy whole-tenant children read, family reads, the per-hit family re-read, placeholder targets marked explicitly, description search through `search :rerank` where its fallback allows, and deleting the retired Python bridge shims.
+- **Ordering guarantees (decision 3, option A), test-first, after the write-path fix:** a researcher's next iteration reads the description only after its own tree's enrichment decision has landed (a bounded wait; past the bound it continues and logs), and harvest runs after corroboration for the same occurrence (one handler, in order). Red tests reproduce each race deterministically. The same change is offered to main as its own PR.
 

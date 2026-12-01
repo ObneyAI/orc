@@ -1581,3 +1581,21 @@ The r29b set holds 43h's test too: 141 tests, 2457 assertions, 0 failures.
 - Before 43h, each claim had its own stable point-read cache name, so storage grew with the claim count, not its square. 43h traded that for one read per decision without noticing the cache name.
 - Scripts and their outputs: `prototypes/write-cost/` (`claim_decision_breakdown`, `claim_decision_cache_writes`; run with `clojure -M:dev:test <script>`). The earlier orc-dev measurement is `prototypes/parity/claim_write_bench.clj`.
 
+## Lib slice 43i: a batch concept read keeps a stable cache name (merged, lib fb01744)
+- **The fix:** `get-concepts` and `get-concept-map` with `:uris` compose the read from each named concept's own projection, whose cache name follows the concept alone, and apply the ontology's policies once. Each concept's projection keeps only that concept and its incident edges, and every edge change is tagged with both endpoints, so the composed state equals one projection over all the streams.
+- **Red, then green** (`concepts_by_uri_cache_test`, sixty reads, each naming one more concept): 381,432 bytes written and 1,889 events read back (61 stored) before; within the bounds after.
+- **ORC claim decisions on 43i** (in process, in-memory store, one target, median ms): 13.5 for claims 1–80 and 25.5 for claims 81–160 (19.2 and 34.6 before). All 160 decisions succeed; before, decision 152 on failed with the cache full.
+- **What 43i does not solve:** each named concept's projection checks the store for new events separately, so one batch read makes about one store call per named concept. Compared on SQLite, median per read (store calls):
+
+| design | extra concepts | reads 1–80 | reads 81–160 |
+|---|---|---|---|
+| per concept (43i) | 0 | 6.4 ms (42) | 12.8 ms (122) |
+| one whole-ontology projection, selected | 0 | 0.6 ms (3) | 0.9 ms (3) |
+| per concept (43i) | 2,000 | 6.3 ms (42) | 13.0 ms (122) |
+| whole-ontology | 2,000 | 1.8 ms (3) | 2.2 ms (3) |
+| per concept (43i) | 20,000 | 23.9 ms (42) | 30.5 ms (122) |
+| whole-ontology | 20,000 | 14.5 ms (3) | 14.3 ms (3) |
+
+  The whole-ontology design makes constant store calls but grows with the graph, which BoundedReads rules out. Neither is bounded in both dimensions; the next design is open for the user.
+- **Focused runs:** lib `concepts-by-uri-cache-test`, `concepts-by-uri-test`, `projection-generation-test`, `bounded-reads-more-test` pass. `bounded-reads-test` failed one write-cost assertion in 1 of 3 runs on 43i (ratio 2.01, allowed 2.0) and passed 2 of 2 on the base. `concepts-state` has one caller, `get-concepts :uris`; no write path reaches it, so the write assertion cannot depend on this change. The machine was shared with other projects' JVMs. ORC's focused learning set on the merged library: 75 tests, 762 assertions, 0 failures.
+
