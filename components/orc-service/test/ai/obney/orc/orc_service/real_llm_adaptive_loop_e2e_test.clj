@@ -27,6 +27,12 @@
                                :command/timestamp (time/now)}
                               command))))
 
+(defn- events-named
+  "Durable events whose type is the current name or any legacy alias of `event-type`."
+  [ctx event-type]
+  (let [types (sheet/name-types event-type)]
+    (filterv #(contains? types (:event/type %)) (live/events ctx))))
+
 (defn- trace-events [ctx trace-id event-type]
   (filterv #(and (= event-type (:event/type %))
                  (= trace-id (:tick-id %)))
@@ -160,8 +166,8 @@
                 successor (last history)
                 successor-body (:body successor)
                 successor-event (last (filter #(and
-                                                (= :ontology/node-type-description-updated
-                                                   (:event/type %))
+                                                (contains? (sheet/name-types :living-description/node-type-description-updated)
+                                                           (:event/type %))
                                                 (= :repl-researcher (:target-id %)))
                                               (live/events ctx)))
                 second-result (sheet/execute ctx sheet-id
@@ -234,10 +240,10 @@
                     ctx trace-id live/openrouter-strong-model)))
           (is (h/settle-until!
                #(some (fn [e] (= mint-name (:name e)))
-                      (live/events ctx :ontology/behavioral-subtree-minted))
+                      (events-named ctx :classification/behavioral-subtree-minted))
                :timeout-ms 30000))
           (let [audits (filterv #(= mint-name (:name %))
-                                (live/events ctx :ontology/behavioral-subtree-minted))
+                                (events-named ctx :classification/behavioral-subtree-minted))
                 audit (first audits)
                 behavior-id (:target-id audit)]
             (is (seq audits) "the real model must invoke the mint affordance")
@@ -249,7 +255,18 @@
                 "every mint invocation retains its originating workflow")
             (is (not-any? #(= behavior-id (:behavior-id %)) (:behaviors before))
                 "pre-mint classification cannot retrieve the future identity")
-            (let [classified (ontology/classify-behaviors
+            (let [search! #(ontology/search-descriptions
+                            ctx {:query signature
+                                 :granularity :behavioral-subtree
+                                 :k 10
+                                 :model live/openrouter-strong-model})
+                  indexed? (h/settle-until!
+                            #(some (fn [c] (= (str behavior-id)
+                                              (str (-> c :document-metadata :target-id))))
+                                   (search!))
+                            :timeout-ms 60000)
+                  retrieved (search!)
+                  classified (ontology/classify-behaviors
                               ctx {:task-signature signature :threshold 0.6 :top-n 5
                                    :model live/openrouter-strong-model})
                   match (some #(when (= behavior-id (:behavior-id %)) %) 
@@ -268,8 +285,22 @@
                                              (:trace-id later-result))
                   description (ontology/get-description
                                ctx :tree-fingerprint behavior-id)]
-              (is match (pr-str classified))
-              (is (>= (:confidence match) 0.6))
+              (is indexed? "the minted behavior must become retrievable within 60s")
+              (is (and (some? behavior-id)
+                       (= (str behavior-id)
+                          (str (-> retrieved first :document-metadata :target-id))))
+                  (str "retrieval must rank the minted behavior first among behavioral candidates; got "
+                       (pr-str (mapv #(-> % :document-metadata :target-id str) retrieved))))
+              (is (false? (:rerank-fallback? classified))
+                  (str "the reranker fell back, so this run cannot prove a reranker-backed match "
+                       "(classification is :uncertain under a fallback by design): "
+                       (pr-str classified)))
+              (when (false? (:rerank-fallback? classified))
+                (is match (pr-str classified))
+                (is (= :matched (:outcome classified)) (pr-str classified))
+                (is (>= (:confidence match) 0.6))
+                (is (= :reranker (:rerank-source match))
+                    (str "the match must come from the reranker: " (pr-str match))))
               (is (= mint-sentinel (first (str/split (:summary description) #" "))))
               (is (= :success (:status later-result)) (pr-str later-result))
               (is (str/includes? (:rendered-block injected) mint-sentinel))
