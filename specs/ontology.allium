@@ -197,10 +197,14 @@ contract ClaimConsolidation {
         -- The budget derives from the context limit of the model that runs
         -- the consolidation, halved, and the measured time ceiling, the lower
         -- of the two. When the facts and the chosen runs together exceed the
-        -- budget, the facts take at most the evidence fact share of it, half
-        -- unless the tenant sets another share from 0 to 1, and the chosen runs
-        -- are guaranteed the rest; space one side leaves unused goes to the
-        -- other. When the chosen runs do not fit, each is first narrowed
+        -- budget, the facts take at most the evidence fact share of what the
+        -- budget leaves after the reflection's fixed instructions and
+        -- summaries, half unless the tenant sets another share from 0 to 1,
+        -- and the chosen runs are guaranteed the rest; space one side leaves
+        -- unused goes to the other. The chosen runs are chosen from the window
+        -- the whole budget would hold, and a chosen run's facts are sent with
+        -- it even when the capped facts no longer reach that run. When the
+        -- chosen runs do not fit, each is first narrowed
         -- to full values for the nodes that produce what a judged node reads
         -- and for every node that failed, the rest of the run kept as facts;
         -- then whole chosen runs are left out, lowest priority first. A value
@@ -238,7 +242,7 @@ contract ClaimConsolidation {
         -- to contributes its own tree summary, not its runs; an untracked one
         -- contributes its completed nodes to the run where they completed. A
         -- narrowed chosen run carries only the values it keeps; its facts are
-        -- already in the window. For a judged composite, the nodes that produce
+        -- always among the facts sent. For a judged composite, the nodes that produce
         -- its outputs count as the producers of what it reads.
 
     @invariant ReflectionEvidenceUsesRecordedValues
