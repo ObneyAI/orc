@@ -272,6 +272,7 @@
    [:map
     [:optimization-id :uuid]
     [:run-id :uuid]
+    [:judge {:optional true} :keyword]
     [:attempt :int]
     [:started-at :gepa/timestamp]]
 
@@ -351,6 +352,7 @@
    [:map
     [:optimization-id :uuid]
     [:run-id :uuid]
+    [:judge {:optional true} :keyword]
     [:attempt :int]]
 
    :gepa/create-candidate

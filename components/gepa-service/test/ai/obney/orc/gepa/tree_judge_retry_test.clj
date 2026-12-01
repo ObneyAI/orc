@@ -157,8 +157,6 @@
         "each of the two examples was graded twice")
     (is (str/includes? (str (:error (:result run))) "completeness"))))
 
-;; A crash in a judge's second attempt.
-
 (defn- crash-run [fails? park-when]
   (let [world (new-world fails?)
         provider (keyword (str "gepa-judge-retry-crash-" (random-uuid)))
