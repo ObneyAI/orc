@@ -27,6 +27,11 @@ A whole-spec review of `specs/ontology.allium` against the code found these defe
 - `test/ai/obney/ontology/search_weights_test.clj`: an unknown weight key is refused by name; all four signal names are accepted.
 - `specs/ontology.allium` and `specs/test-coverage.json`, tended and passing.
 
+## Confirmed red (the orchestrator's run before this brief)
+- `a-narrower-link-is-refused-wherever-its-broader-link-would-be`: in all three cases the broader form is refused (`incorrect`, `not-found`, `incorrect`) and the narrower form returns no anomaly and advances the revision (3 to 4, 4 to 5, 5 to 6).
+- `a-weight-for-a-name-that-is-no-signal-is-refused-naming-it`: `{:weights {:lexcial 2.0}}` returns ordinary results.
+- `a-valid-narrower-link-reads-as-its-broader-link` passes already. It guards behaviour the fix must keep.
+
 ## Read first
 - `core/commands.clj`: `validate-graph!`, `affected-relationship-keys`, `validate-relationship!`, `create-relationship-change`
 - `core/state.clj`: `put-edge`, `edge-key` and how views are canonicalised
@@ -40,7 +45,7 @@ A whole-spec review of `specs/ontology.allium` against the code found these defe
 
 ## Runs
 - **Focused:** `clojure -M:test ai.obney.ontology.narrower-link-validation-test ai.obney.ontology.search-weights-test ai.obney.ontology.boundary-test ai.obney.ontology.search-test`.
-- **At the end:** the full suite `clojure -M:test`, `./scripts/lint.sh` (0 findings) and `python3 scripts/check_obligations.py` (pass).
+- **At the end:** `./scripts/lint.sh` (0 findings) and `python3 scripts/check_obligations.py` (pass). Do not run the full suite; the orchestrator runs it once, after inspection.
 - **Files:** temporary files only under the worktree, in a directory you delete afterwards, never under `/private/tmp/claude-501/`.
 - **JVMs:** one at a time, and leave none running.
 
