@@ -8389,18 +8389,61 @@ per input candidate."))
         (contains? attributes :description-updated-at)
         (assoc :updated-at (:description-updated-at attributes))))))
 
+(defn- derived-uuid
+  "A UUID that is a function of `parts` alone: the same parts name the same identifier on every
+   path and in every process."
+  [& parts]
+  (java.util.UUID/nameUUIDFromBytes
+   (.getBytes ^String (str/join "\u0001" (cons "orc-learning-ontology" (map str parts))) "UTF-8")))
+
+(defn target-concept-id
+  "The library identifier ORC chooses for the concept of the target at `uri` when it creates
+   it. `retirements` is the number of earlier concepts of the same target that ORC's own
+   lifecycle decisions retired (a merge away, a deletion): the library never reuses a retired
+   identifier, so a target decided again after one gets the next."
+  [uri retirements]
+  (derived-uuid "target" uri retirements))
+
+(defn claim-concept-id
+  "The library identifier ORC chooses for a claim's concept. A claim's identity is its own,
+   whichever target holds it, so a merge leaves it as it is."
+  [claim-uri]
+  (derived-uuid "claim" claim-uri))
+
+(defn claim-relationship-id
+  "The library identifier ORC chooses for the relationship from a target to a claim of one
+   kind. `kind-changes` is the number of times the claim's kind has changed before: a change
+   retracts the relationship and the library never reuses a retracted identifier, so each
+   kind a claim moves to is named by the count that reaches it, a claim that returns to an
+   earlier kind included."
+  [claim-uri kind-changes]
+  (derived-uuid "claim-link" claim-uri kind-changes))
+
+(defn link-relationship-id
+  "The library identifier ORC chooses for a hierarchy, composition or instance link between
+   two targets. `departures` is the number of times the link's object was left as the
+   source's instance-of parent before: the one link ORC retracts (an observed tree's
+   parent) is named anew by that count when the tree returns to a parent it left."
+  [source-uri predicate target-uri departures]
+  (derived-uuid "link" source-uri predicate target-uri departures))
+
 (defn- claim-operations
-  "The operations that bring one stored claim node to the wanted one, or that create it."
-  [oid target-uri stored wanted]
-  (let [create-link (fn [kind]
-                      [:create-relationship {:source-ontology-id oid :source-uri target-uri
-                                             :target-ontology-id oid :target-uri (:uri wanted)
-                                             :predicate (claim-property kind)}])]
+  "The operations that bring one stored claim node to the wanted one, or that create it.
+   With `derive?`, ORC chooses the identifier of everything it creates; `stored` then
+   carries `:kind-changes`, the number of times its kind has changed."
+  [oid target-uri stored wanted derive?]
+  (let [create-link (fn [kind kind-changes]
+                      [:create-relationship (cond-> {:source-ontology-id oid :source-uri target-uri
+                                                     :target-ontology-id oid :target-uri (:uri wanted)
+                                                     :predicate (claim-property kind)}
+                                              derive? (assoc :relationship-id
+                                                             (claim-relationship-id (:uri wanted) kind-changes)))])]
     (if (nil? stored)
-      [[:create-concept {:ontology-id oid :uri (:uri wanted) :label (str (get-in wanted [:attributes :claim-id]))
-                         :description (:description wanted) :entity-type learning/learning-claim-class
-                         :attributes (:attributes wanted)}]
-       (create-link (:kind wanted))]
+      [[:create-concept (cond-> {:ontology-id oid :uri (:uri wanted) :label (str (get-in wanted [:attributes :claim-id]))
+                                 :description (:description wanted) :entity-type learning/learning-claim-class
+                                 :attributes (:attributes wanted)}
+                          derive? (assoc :concept-id (claim-concept-id (:uri wanted))))]
+       (create-link (:kind wanted) 0)]
       (do
         (when (not= (get (:attributes stored) :evidence-basis ::absent)
                     (get (:attributes wanted) :evidence-basis ::absent))
@@ -8417,7 +8460,7 @@ per input candidate."))
 
             (not= (:kind stored) (:kind wanted))
             (into [[:retract-relationship {:ontology-id oid :relationship-id (:relationship-id stored)}]
-                   (create-link (:kind wanted))])))))))
+                   (create-link (:kind wanted) (inc (or (:kind-changes stored) 0)))])))))))
 
 (defn representation-operations
   "The library operations that turn a target's stored representation (`stored`, from
@@ -8428,10 +8471,13 @@ per input candidate."))
    evidence basis would change is an error, since the basis is write-once. A new target
    takes `:class` when given, its granularity's class otherwise, and `:label` and `:description`
    when given. A stored target's label and description are left as they are. An empty value leaves a
-   stored target as it is."
+   stored target as it is. With `:derive-ids?`, ORC chooses the identifier of every concept and
+   relationship it creates (`target-concept-id` of the new target's `:retirements`, and, for a
+   claim, `claim-concept-id` and `claim-relationship-id`), and each stored claim carries
+   `:kind-changes`."
   ([stored granularity target-id value]
    (representation-operations stored granularity target-id value nil))
-  ([stored granularity target-id value {:keys [class label description]}]
+  ([stored granularity target-id value {:keys [class label description derive-ids? retirements]}]
   (let [oid learning/learning-ontology-id
         target (cond-> (target-entry granularity target-id value)
                  label (assoc :label label)
@@ -8440,9 +8486,10 @@ per input candidate."))
         stored-by-uri (into {} (map (juxt :uri identity)) (:claims stored))]
     (into (cond
             (nil? stored)
-            [[:create-concept {:ontology-id oid :uri (:uri target) :label (:label target)
-                               :description (:description target) :entity-type (or class (:class target))
-                               :attributes (:attributes target)}]]
+            [[:create-concept (cond-> {:ontology-id oid :uri (:uri target) :label (:label target)
+                                       :description (:description target) :entity-type (or class (:class target))
+                                       :attributes (:attributes target)}
+                                derive-ids? (assoc :concept-id (target-concept-id (:uri target) (or retirements 0))))]]
 
             (empty? value) []
 
@@ -8451,7 +8498,7 @@ per input candidate."))
                                :changes {:attributes (:attributes target)}}]]
 
             :else [])
-          (mapcat #(claim-operations oid (:uri target) (get stored-by-uri (:uri %)) %))
+          (mapcat #(claim-operations oid (:uri target) (get stored-by-uri (:uri %)) % (boolean derive-ids?)))
           wanted))))
 
 (defn- epoch-millis
@@ -8579,6 +8626,91 @@ per input candidate."))
         state (descriptions {} (filter #(some wanted (touched-targets %)) prior))]
     (into {} (map (fn [target] [target (description-value (get-in state target))])) wanted)))
 
+(def empty-ledger
+  "What ORC has written about its targets so far, as its decision events imply it. Nothing
+   in it is read back from the learning ontology: `:positions` (target URI to claim URI to the
+   creation position the write gave it), `:kinds` (claim URI to the kind last written),
+   `:kind-changes` (claim URI to the number of times that kind changed), `:parents` (an
+   observed tree's URI to the URI of the tree class it was last written an instance of) and
+   `:departures` (`[source-uri predicate target-uri]` to the number of times an instance-of
+   parent was left) and `:retirements` (target URI to the number of its concepts ORC's own
+   lifecycle decisions retired: a merge away and a deletion each retire the one it held)."
+  {:positions {} :kinds {} :kind-changes {} :parents {} :departures {} :retirements {}})
+
+(defn- ledger-target-step
+  "The ledger after a decision left `target` with fold value `value`."
+  [ledger [granularity target-id] value]
+  (let [uri (learning-target-uri granularity target-id)
+        entries (wanted-claim-entries value)
+        known (into [] (map (fn [[claim-uri position]] {:uri claim-uri :attributes {:position position}}))
+                    (get-in ledger [:positions uri]))
+        positions (into {} (map (juxt :uri #(get-in % [:attributes :position]))) (with-positions entries known))
+        ledger (assoc-in ledger [:positions uri] positions)
+        ledger (reduce (fn [ledger {claim-uri :uri kind :kind}]
+                         (let [written (get-in ledger [:kinds claim-uri])]
+                           (cond-> (assoc-in ledger [:kinds claim-uri] kind)
+                             (and written (not= written kind)) (update-in [:kind-changes claim-uri] (fnil inc 0)))))
+                       ledger entries)
+        parent (when (and (= :tree-fingerprint granularity) (some? (:parent-tree-id (:current value))))
+                 (learning-target-uri :tree-class (:parent-tree-id (:current value))))
+        left (get-in ledger [:parents uri])]
+    (cond-> ledger
+      parent (assoc-in [:parents uri] parent)
+      (and parent left (not= parent left)) (update-in [:departures [uri learning/instance-of-property left]] (fnil inc 0)))))
+
+(defn ledger-step
+  "The ledger after `event`, with `state` the description state after it: every target the
+   event is about is brought to the value `state` holds for it, and a lifecycle decision
+   counts the concept it retires. One event is one step, whether it was committed alone or
+   with others."
+  [ledger event state]
+  (let [ledger (reduce (fn [ledger target] (ledger-target-step ledger target (description-value (get-in state target))))
+                       ledger
+                       (touched-targets event))]
+    (case (names/canonical-name (:event/type event))
+      :living-description/targets-merged
+      (update-in ledger [:retirements (learning-target-uri (:granularity event) (:source-identifier event))] (fnil inc 0))
+
+      :living-description/target-deleted
+      (update-in ledger [:retirements (learning-target-uri (:granularity event) (:target-identifier event))] (fnil inc 0))
+
+      ledger)))
+
+(defn learning-ledger-reduce
+  "The reducer of the tenant's learning ledger read model: `{:fold state :ledger ledger}`,
+   `state` being the description state without the versions each node keeps in `:history`
+   (nothing in a learning decision reads them, and the fold goes on from the state without
+   them to the same values), and `ledger` what ORC has written, as `ledger-step` keeps it."
+  [model event]
+  (let [{:keys [fold ledger]} (or (not-empty model) {:fold {} :ledger empty-ledger})
+        after (descriptions* fold event)
+        after (reduce (fn [state target] (cond-> state (get-in state target) (update-in target dissoc :history)))
+                      after
+                      (touched-targets event))]
+    {:fold after :ledger (ledger-step ledger event after)}))
+
+(defn learning-fold
+  "ORC's fold of the learning decision `events`, in order, over `model`, the learning ledger
+   read model's `{:fold state :ledger ledger}` before them. Returns one step per event:
+   `{:event event :values [[target value-after]] :before {target value} :ledger ledger}`, with
+   `value-after` the value of the event's target after it as `description-value` shapes it,
+   `before` its value before it, and `ledger` what ORC had written before the event. A mint
+   names a target's kind and states no value: its target's value is empty before and after."
+  [{:keys [fold ledger]} events]
+  (first
+   (reduce (fn [[steps state ledger] event]
+             (let [target (decision-target event)
+                   after (descriptions* state event)
+                   mint? (contains? learning-mint-events (:event/type event))]
+               [(conj steps {:event event
+                             :values [[target (if mint? {} (description-value (get-in after target)))]]
+                             :before {target (if mint? {} (description-value (get-in state target)))}
+                             :ledger ledger})
+                after
+                (ledger-step ledger event after)]))
+           [[] (or fold {}) (or ledger empty-ledger)]
+           events)))
+
 (def ^:private behavior-class (:behavioral-subtree learning/learning-target-classes))
 
 (defn- id-seq
@@ -8613,15 +8745,39 @@ per input candidate."))
           {:kinds {} :links [] :families {}}
           events))
 
+(defn- stored-representation
+  "What the learning ontology holds of a target before a decision, as ORC's own events say it
+   was written, in the shape `read-representation` reads it: the fold value `value` the target
+   had, each claim at the position, with the identifiers and the kind changes the `ledger`
+   records. Nothing is read from the library but the target's `concept-id`."
+  [ledger granularity target-id value concept-id]
+  (let [target (target-entry granularity target-id value)
+        positions (get-in ledger [:positions (:uri target)] {})]
+    {:target {:uri (:uri target) :concept-id concept-id :attributes (:attributes target)}
+     :claims (mapv (fn [{claim-uri :uri :as entry}]
+                     (let [kind-changes (get-in ledger [:kind-changes claim-uri] 0)]
+                       (-> entry
+                           (assoc-in [:attributes :position] (get positions claim-uri))
+                           (assoc :concept-id (claim-concept-id claim-uri)
+                                  :relationship-id (claim-relationship-id claim-uri kind-changes)
+                                  :kind-changes kind-changes))))
+                   (wanted-claim-entries value))}))
+
 (defn learning-operations
   "The library operations that bring the learning ontology to the state a batch of
    decisions leaves: its targets with their kind, the claims of each, and the links the
    decisions state, in one ordered vector for one prepared batch.
    `values` is an ordered vector of `[[granularity target-id] fold-value]`, each target a
-   decision is about with its value after the decision; `mints` are the mint events among
-   the decisions; `skip-writes` is the set of target URIs whose stored representation
-   already holds their value (a replay resuming). `representation` and `target-state` read
-   a target's stored representation and its stored class and links, as the read models do.
+   decision is about with its value after the decision, and `before` maps each of those targets
+   to its value before it; `mints` are the mint events among the decisions; `skip-writes` is
+   the set of target URIs whose stored representation already holds their value (a replay
+   resuming). Nothing about a target's claims is read from the learning ontology: what it
+   holds of them is what ORC's events say was written (`before` and the `ledger`, see
+   `ledger-step`), and every concept and relationship the operations create is named by ORC
+   (`target-concept-id`, `claim-concept-id`, `claim-relationship-id`, `link-relationship-id`),
+   from the ledger's counts. `target-state`
+   reads a target's concept (its class, label and description) and `target-links` the links it
+   states, only for a target whose links the decisions state, as the read models do.
    A minted family's target carries the mint's domain label and its birth description (the
    default one when the mint has none), set when its target is created, or by an update on a
    stored target that is not yet a domain family. A stored domain family keeps the label and
@@ -8635,20 +8791,30 @@ per input candidate."))
    removed, a restated link writes nothing, and a
    missing endpoint is created as a minimal target of its kind. Concept operations come
    before relationship operations, so every endpoint exists in its kind when its link is
-   made."
-  [{:keys [representation target-state]} {:keys [values mints skip-writes]}]
-  (let [oid learning/learning-ontology-id
+   made. Returns `{:operations ops :carried carried}`: `carried`, the concepts and links
+   these operations leave, passed back as `carried` to the next decision of a batch applied in
+   order, which then finds them as they stand after this one."
+  [{:keys [target-state target-links]} {:keys [values before ledger carried mints skip-writes]}]
+  (let [retirements (:retirements ledger)
+        oid learning/learning-ontology-id
         broader "skos:broader"
         composes learning/composes-into-property
         instance-of learning/instance-of-property
         specific #{learning/learning-domain-family-class behavior-class}
-        states (atom {})
+        states (atom (or (:states carried) {}))
         state-of (fn [{:keys [uri granularity id]}]
                    (if (contains? @states uri)
                      (get @states uri)
                      (let [state (target-state granularity id)]
                        (swap! states assoc uri state)
                        state)))
+        link-cache (atom (or (:links carried) {}))
+        links-of (fn [{:keys [uri granularity id] :as ref}]
+                   (if (contains? @link-cache uri)
+                     (get @link-cache uri)
+                     (let [found (when (state-of ref) (target-links granularity id))]
+                       (swap! link-cache assoc uri found)
+                       found)))
         stored-class (fn [ref] (:class (state-of ref)))
         touched (mapv (fn [[[granularity id] value]] [(target-ref granularity id) value]) values)
         {mint-kinds :kinds mint-links :links mint-families :families} (mint-facts mints)
@@ -8703,8 +8869,15 @@ per input candidate."))
                                     (if (and (contains? skip-writes uri) (state-of ref))
                                       (promote ref)
                                       (into (vec (promote ref))
-                                            (representation-operations (representation granularity id) granularity id value
-                                                                       (assoc (get mint-families uri) :class (resolved ref)))))))
+                                            (representation-operations
+                                             (when-let [state (state-of ref)]
+                                               (stored-representation ledger granularity id
+                                                                      (get before [granularity id] {})
+                                                                      (:concept-id state)))
+                                             granularity id value
+                                             (assoc (get mint-families uri)
+                                                    :class (resolved ref) :derive-ids? true
+                                                    :retirements (get retirements uri 0)))))))
                           touched)
         family-ops (into []
                          (mapcat (fn [[{:keys [uri] :as ref} _]]
@@ -8729,40 +8902,77 @@ per input candidate."))
                                        (promote ref)
                                        [[:create-concept {:ontology-id oid :uri uri :label (str id)
                                                           :description (str (name granularity) " " id)
-                                                          :entity-type (resolved ref) :attributes {}}]])))
+                                                          :entity-type (resolved ref) :attributes {}
+                                                          :concept-id (target-concept-id uri (get retirements uri 0))}]])))
                            (vals endpoints))
         links (let [last-parent (into {} (keep (fn [[s p t]] (when (= p instance-of) [(:uri s) (:uri t)]))) links)]
                 (filterv (fn [[s p t]] (or (not= p instance-of) (= (:uri t) (get last-parent (:uri s))))) links))
         link-ops (into []
                        (mapcat (fn [[s p t]]
-                                 (let [{stored :links ids :link-ids} (state-of s)
-                                       create [:create-relationship {:source-ontology-id oid :source-uri (:uri s)
-                                                                     :target-ontology-id oid :target-uri (:uri t)
-                                                                     :predicate p}]]
+                                 (let [{stored :links ids :link-ids} (links-of s)
+                                       create [:create-relationship
+                                               {:source-ontology-id oid :source-uri (:uri s)
+                                                :target-ontology-id oid :target-uri (:uri t)
+                                                :predicate p
+                                                :relationship-id (link-relationship-id
+                                                                  (:uri s) p (:uri t)
+                                                                  (get-in ledger [:departures [(:uri s) p (:uri t)]] 0))}]]
                                    (concat
                                     (when (= p instance-of)
                                       (for [[stored-predicate stored-target :as key] stored
                                             :when (and (= stored-predicate instance-of) (not= stored-target (:uri t)))]
                                         [:retract-relationship {:ontology-id oid :relationship-id (get ids key)}]))
                                     (when-not (contains? stored [p (:uri t)]) [create])))))
-                       links)]
-        (-> []
-        (into touched-ops)
-        (into family-ops)
-        (into endpoint-ops)
-        (into link-ops))))
+                       links)
+        operations (-> []
+                       (into touched-ops)
+                       (into family-ops)
+                       (into endpoint-ops)
+                       (into link-ops))
+        carried-states (into {}
+                             (map (fn [{:keys [uri granularity id] :as ref}]
+                                    (let [existing (state-of ref)
+                                          family (get mint-families uri)
+                                          renamed? (and family (not= learning/learning-domain-family-class (:class existing)))]
+                                      [uri {:class (resolved ref)
+                                            :concept-id (or (:concept-id existing)
+                                                            (target-concept-id uri (get retirements uri 0)))
+                                            :label (cond renamed? (:label family)
+                                                         existing (:label existing)
+                                                         :else (str id))
+                                            :description (cond renamed? (:description family)
+                                                               existing (:description existing)
+                                                               :else (str (name granularity) " " id))}])))
+                             (concat (map first touched) (vals endpoints)))
+        carried-links (reduce (fn [acc [s p t]]
+                                (let [{stored :links ids :link-ids} (or (get acc (:uri s)) (links-of s))
+                                      kept (if (= p instance-of)
+                                             (into #{} (remove (fn [[sp st]] (and (= sp instance-of) (not= st (:uri t))))) stored)
+                                             stored)]
+                                  (assoc acc (:uri s)
+                                         {:links (conj kept [p (:uri t)])
+                                          :link-ids (assoc (select-keys ids kept) [p (:uri t)]
+                                                           (link-relationship-id (:uri s) p (:uri t)
+                                                                                 (get-in ledger [:departures [(:uri s) p (:uri t)]] 0)))})))
+                              {}
+                              links)]
+    {:operations operations
+     :carried {:states (merge (:states carried) carried-states)
+               :links (merge (:links carried) carried-links)}}))
 
 (defn description-steps
   "Fold an ordered event log with today's description fold, one event at a time. Returns
    one step per event that changed a target or that names a target's kind: `{:event-index
    i :event event :targets {[granularity target-id] value} :touched [[[granularity
-   target-id] value]]}`. `targets` holds the targets whose value the event changed, and
-   `touched` the one target the event is about, with its value after the event. Events the
-   description read model and the kind-naming mints do not concern are skipped."
+   target-id] value]] :before {[granularity target-id] value} :ledger ledger}`. `targets`
+   holds the targets whose value the event changed, `touched` the one target the event is
+   about, with its value after the event, `before` that target's value before it, and
+   `ledger` what ORC had written before it. Events the description read model and the
+   kind-naming mints do not concern are skipped."
   [events]
   (let [subscribed (set/union description-events claim-events learning-mint-events)]
     (first
-     (reduce (fn [[steps state] [i event]]
+     (reduce (fn [[steps state ledger] [i event]]
                (let [after (descriptions* state event)
                      changed (into {}
                                    (for [[granularity by-id] after
@@ -8774,9 +8984,12 @@ per input candidate."))
                  [(cond-> steps
                     (or (seq changed) (contains? learning-mint-events (:event/type event)))
                     (conj {:event-index i :event event :targets changed
-                           :touched [[target (description-value (get-in after target))]]}))
-                  after]))
-             [[] {}]
+                           :touched [[target (description-value (get-in after target))]]
+                           :before {target (description-value (get-in state target))}
+                           :ledger ledger}))
+                  after
+                  (ledger-step ledger event after)]))
+             [[] {} empty-ledger]
              (keep-indexed (fn [i event] (when (contains? subscribed (:event/type event)) [i event])) events)))))
 
 (defn replay-resume-points

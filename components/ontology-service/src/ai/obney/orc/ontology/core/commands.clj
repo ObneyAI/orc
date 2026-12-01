@@ -5,6 +5,7 @@
             [ai.obney.ontology.grain :as grain]
             [ai.obney.grain.command-processor-v2.interface :as cp]
             [ai.obney.grain.event-store-v3.interface :as es]
+            [ai.obney.grain.read-model-processor-v2.interface :as rmp]
             [ai.obney.grain.time.interface :as time]
             [clj-uuid :as uuid]
             [ai.obney.orc.ontology.core.learning-ontology :as learning]
@@ -174,14 +175,16 @@
                                    [target (read-models/learning-description ctx granularity target-id)]))
                          targets)
             resume (logic/replay-resume-points steps stored)]
-        (loop [[{:keys [event event-index touched] changed :targets} & more] steps
+        (loop [[{:keys [event event-index touched before ledger] changed :targets} & more] steps
                batches 0]
           (if (nil? event-index)
             {:batches batches}
-            (let [operations (logic/learning-operations
-                              {:representation #(read-models/read-representation ctx %1 %2)
-                               :target-state #(read-models/read-target-state ctx %1 %2)}
+            (let [{operations :operations} (logic/learning-operations
+                              {:target-state #(read-models/read-target-state ctx %1 %2)
+                               :target-links #(read-models/read-target-links ctx %1 %2)}
                               {:values touched
+                               :before before
+                               :ledger ledger
                                :mints (filterv #(contains? logic/learning-mint-events (:event/type %)) [event])
                                :skip-writes (into #{}
                                                   (keep (fn [[[granularity target-id :as target] _]]
@@ -365,10 +368,12 @@
    minting of a domain family or a behavior), in order, the targets with their kind, their
    claims and the links the decisions state, as one prepared batch. Returns
    `{:command-result/events [...] :command-result/cas guard}`; the events and the guard are
-   empty and nil when nothing in the batch changes the learning ontology. Each decision is
-   applied with today's fold to the target's value in today's read model. An anomaly from
-   the library is returned as it is. A caller that commits several decisions in one append
-   prepares them here together, so a target they all touch is created once."
+   empty and nil when nothing in the batch changes the learning ontology. The decisions are
+   applied one after another, each from the fold and the ledger the learning ledger read model
+   holds with the decisions before it applied, so a batch counts changes as a replay does;
+   nothing is read back from the stored claims. An anomaly from the library is returned as it
+   is. A caller that commits several decisions in one append prepares them here together, so a
+   target they all touch is created once."
   [ctx events]
   (let [category :cognitect.anomalies/category
         decisions (filterv logic/learning-decision-event? events)
@@ -379,16 +384,22 @@
             ensured (learning-ontology! lctx)]
         (if (category ensured)
           ensured
-          (let [targets (distinct (map logic/decision-target decisions))
-                folded (logic/decision-values
-                        (target-events lctx targets)
-                        (filterv #(not (contains? logic/learning-mint-events (:event/type %))) decisions))
-                operations (logic/learning-operations
-                            {:representation #(read-models/read-representation lctx %1 %2)
-                             :target-state #(read-models/read-target-state lctx %1 %2)}
-                            {:values (mapv (fn [target] [target (get folded target {})]) targets)
-                             :mints (filterv #(contains? logic/learning-mint-events (:event/type %)) decisions)
-                             :skip-writes #{}})]
+          (let [steps (logic/learning-fold (rmp/project lctx :living-description/learning-ledger) decisions)
+                {:keys [operations]}
+                (reduce (fn [{:keys [carried operations]} {:keys [event values before ledger]}]
+                          (let [step (logic/learning-operations
+                                      {:target-state #(read-models/read-target-state lctx %1 %2)
+                                       :target-links #(read-models/read-target-links lctx %1 %2)}
+                                      {:values values
+                                       :before before
+                                       :ledger ledger
+                                       :carried carried
+                                       :mints (filterv #(contains? logic/learning-mint-events (:event/type %)) [event])
+                                       :skip-writes #{}})]
+                            {:carried (:carried step)
+                             :operations (into operations (:operations step))}))
+                        {:carried nil :operations []}
+                        steps)]
             (if (empty? operations)
               nothing
               (let [prepared (grain/prepare lctx operations)]

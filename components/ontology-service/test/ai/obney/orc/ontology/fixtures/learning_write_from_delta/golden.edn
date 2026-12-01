@@ -1,0 +1,1917 @@
+{:live
+ {:concepts
+  #{{:uri
+     "learning-target:tree-class:00000000-0000-4000-8000-000000000006",
+     :entity-type "learning:DomainFamily",
+     :label "marathon training plan",
+     :description "Plans marathon training from a runner's history.",
+     :attributes
+     {:living-description
+      {:capabilities ["Plans a marathon block."],
+       :representative-uses [],
+       :avoid-when [],
+       :strengths [],
+       :weaknesses [],
+       :summary "Capabilities: Plans a marathon block..",
+       :version 1,
+       :consolidated-from-event-count 0},
+      :claim-backed? true,
+      :description-updated-at "<instant>"}}
+    {:uri "learning-target:tree-fingerprint:parent-behavior-fixed",
+     :entity-type "learning:BehavioralSubtree",
+     :label "parent-behavior-fixed",
+     :description "tree-fingerprint parent-behavior-fixed",
+     :attributes {}}
+    {:uri "claim:claim-3",
+     :entity-type "learning:DescriptionClaim",
+     :label "claim-3",
+     :description "Struggles with scanned pages.",
+     :attributes
+     {:updated-at "<instant>",
+      :claim-id "claim-3",
+      :content "Struggles with scanned pages.",
+      :support 2,
+      :recommendation nil,
+      :context-guard nil,
+      :status :candidate,
+      :supporting-episodes [],
+      :position 3,
+      :created-at "<instant>",
+      :contradicting-episodes [],
+      :legacy-provenance false,
+      :evidence-basis :classification-signature}}
+    {:uri "claim:claim-5",
+     :entity-type "learning:DescriptionClaim",
+     :label "claim-5",
+     :description "Reconciles payments.",
+     :attributes
+     {:updated-at "<instant>",
+      :claim-id "claim-5",
+      :content "Reconciles payments.",
+      :support 4,
+      :recommendation nil,
+      :context-guard nil,
+      :status :candidate,
+      :supporting-episodes
+      [[#uuid "00000000-0000-4000-8000-000000002035"
+        #uuid "00000000-0000-4000-8000-000000003035"]
+       [#uuid "00000000-0000-4000-8000-000000002039"
+        #uuid "00000000-0000-4000-8000-000000003039"]],
+      :position 1,
+      :created-at "<instant>",
+      :contradicting-episodes [],
+      :legacy-provenance false,
+      :evidence-basis :classification-signature}}
+    {:uri "claim:claim-9",
+     :entity-type "learning:DescriptionClaim",
+     :label "claim-9",
+     :description "Plans a marathon block.",
+     :attributes
+     {:updated-at "<instant>",
+      :claim-id "claim-9",
+      :content "Plans a marathon block.",
+      :support 2,
+      :recommendation nil,
+      :context-guard nil,
+      :status :candidate,
+      :supporting-episodes [],
+      :position 0,
+      :created-at "<instant>",
+      :contradicting-episodes [],
+      :legacy-provenance false,
+      :evidence-basis :classification-signature}}
+    {:uri "learning-target:tree-fingerprint:sha-fixed",
+     :entity-type "learning:TreeFingerprint",
+     :label "sha-fixed",
+     :description "tree-fingerprint sha-fixed",
+     :attributes
+     {:living-description
+      {:capabilities ["a capability"],
+       :strengths [],
+       :avoid-when ["a guard"],
+       :parent-tree-id #uuid "00000000-0000-4000-8000-000000000011",
+       :weaknesses [],
+       :summary "an observed tree",
+       :representative-uses ["a use"],
+       :behavioral-subtree-ids
+       [#uuid "00000000-0000-4000-8000-000000000013"],
+       :version 3,
+       :consolidated-from-event-count 0}}}
+    {:uri
+     "learning-target:tree-class:00000000-0000-4000-8000-000000000001",
+     :entity-type "learning:TreeClass",
+     :label "00000000-0000-4000-8000-000000000001",
+     :description "tree-class 00000000-0000-4000-8000-000000000001",
+     :attributes
+     {:living-description
+      {:capabilities ["Posts supplier invoices."],
+       :representative-uses [],
+       :avoid-when [],
+       :strengths
+       [{:trait "Reads a spreadsheet.",
+         :confidence 0.625,
+         :evidence-count 3,
+         :first-observed-at "<instant>",
+         :last-reinforced-at "<instant>"}],
+       :weaknesses
+       [{:trait "Struggles with scanned pages.",
+         :confidence 0.4,
+         :evidence-count 0,
+         :first-observed-at "<instant>",
+         :last-reinforced-at "<instant>"}],
+       :summary
+       "Capabilities: Posts supplier invoices.. Strengths: Reads a spreadsheet.. Known weaknesses: Struggles with scanned pages..",
+       :version 10,
+       :consolidated-from-event-count 0},
+      :claim-backed? true,
+      :description-updated-at "<instant>"}}
+    {:uri
+     "learning-target:tree-class:00000000-0000-4000-8000-000000000005",
+     :entity-type "learning:TreeClass",
+     :label "00000000-0000-4000-8000-000000000005",
+     :description "tree-class 00000000-0000-4000-8000-000000000005",
+     :attributes
+     {:living-description
+      {:capabilities ["A claim of the target decided again."],
+       :representative-uses [],
+       :avoid-when [],
+       :strengths [],
+       :weaknesses [],
+       :summary "Capabilities: A claim of the target decided again..",
+       :version 1,
+       :consolidated-from-event-count 0},
+      :claim-backed? true,
+      :description-updated-at "<instant>"}}
+    {:uri "claim:claim-6",
+     :entity-type "learning:DescriptionClaim",
+     :label "claim-6",
+     :description "Flags duplicate payments.",
+     :attributes
+     {:updated-at "<instant>",
+      :claim-id "claim-6",
+      :content "Flags duplicate payments.",
+      :support 2,
+      :recommendation nil,
+      :context-guard nil,
+      :status :candidate,
+      :supporting-episodes [],
+      :position 2,
+      :created-at "<instant>",
+      :contradicting-episodes [],
+      :legacy-provenance false,
+      :evidence-basis :classification-signature}}
+    {:uri
+     "learning-target:tree-class:00000000-0000-4000-8000-000000000011",
+     :entity-type "learning:TreeClass",
+     :label "00000000-0000-4000-8000-000000000011",
+     :description "tree-class 00000000-0000-4000-8000-000000000011",
+     :attributes {}}
+    {:uri
+     "learning-target:tree-class:00000000-0000-4000-8000-000000000002",
+     :entity-type "learning:TreeClass",
+     :label "00000000-0000-4000-8000-000000000002",
+     :description "tree-class 00000000-0000-4000-8000-000000000002",
+     :attributes
+     {:living-description
+      {:capabilities ["a capability"],
+       :strengths [],
+       :weaknesses [],
+       :representative-uses ["a use"],
+       :avoid-when ["a guard"],
+       :summary "a tree class",
+       :version 1,
+       :consolidated-from-event-count 0}}}
+    {:uri "claim:claim-8",
+     :entity-type "learning:DescriptionClaim",
+     :label "claim-8",
+     :description "A claim of the target decided again.",
+     :attributes
+     {:updated-at "<instant>",
+      :claim-id "claim-8",
+      :content "A claim of the target decided again.",
+      :support 2,
+      :recommendation nil,
+      :context-guard nil,
+      :status :candidate,
+      :supporting-episodes [],
+      :position 0,
+      :created-at "<instant>",
+      :contradicting-episodes [],
+      :legacy-provenance false,
+      :evidence-basis :classification-signature}}
+    {:uri "learning-target:node-type::llm",
+     :entity-type "learning:NodeType",
+     :label ":llm",
+     :description "node-type :llm",
+     :attributes
+     {:living-description
+      {:capabilities ["a capability"],
+       :strengths [],
+       :weaknesses [],
+       :representative-uses ["a use"],
+       :avoid-when ["a guard"],
+       :summary "llm node type",
+       :version 1,
+       :consolidated-from-event-count 0}}}
+    {:uri "learning-target:tree-fingerprint:<minted-behavior>",
+     :entity-type "learning:BehavioralSubtree",
+     :label "<minted-behavior>",
+     :description "tree-fingerprint <minted-behavior>",
+     :attributes
+     {:living-description
+      {:capabilities ["a capability"],
+       :strengths [],
+       :avoid-when ["a guard"],
+       :composes-into
+       [#uuid "00000000-0000-4000-8000-000000000014"
+        #uuid "00000000-0000-4000-8000-000000000015"],
+       :weaknesses [],
+       :scope :behavioral-subtree,
+       :summary "a minted behavior",
+       :representative-uses ["a use"],
+       :version 2,
+       :consolidated-from-event-count 0}}}
+    {:uri
+     "learning-target:tree-class:00000000-0000-4000-8000-000000000014",
+     :entity-type "learning:TreeClass",
+     :label "00000000-0000-4000-8000-000000000014",
+     :description "tree-class 00000000-0000-4000-8000-000000000014",
+     :attributes {}}
+    {:uri "claim:claim-1",
+     :entity-type "learning:DescriptionClaim",
+     :label "claim-1",
+     :description "Posts supplier invoices.",
+     :attributes
+     {:updated-at "<instant>",
+      :claim-id "claim-1",
+      :content "Posts supplier invoices.",
+      :support 3,
+      :recommendation nil,
+      :context-guard nil,
+      :status :candidate,
+      :supporting-episodes
+      [[#uuid "00000000-0000-4000-8000-000000002013"
+        #uuid "00000000-0000-4000-8000-000000003013"]],
+      :position 1,
+      :created-at "<instant>",
+      :contradicting-episodes [],
+      :legacy-provenance false,
+      :evidence-basis :classification-signature}}
+    {:uri
+     "learning-target:tree-fingerprint:00000000-0000-4000-8000-000000000013",
+     :entity-type "learning:BehavioralSubtree",
+     :label "00000000-0000-4000-8000-000000000013",
+     :description
+     "tree-fingerprint 00000000-0000-4000-8000-000000000013",
+     :attributes {}}
+    {:uri "claim:claim-4",
+     :entity-type "learning:DescriptionClaim",
+     :label "claim-4",
+     :description "Posts supplier invoices.",
+     :attributes
+     {:updated-at "<instant>",
+      :claim-id "claim-4",
+      :content "Posts supplier invoices.",
+      :support 2,
+      :recommendation nil,
+      :context-guard nil,
+      :status :candidate,
+      :supporting-episodes [],
+      :position 0,
+      :created-at "<instant>",
+      :contradicting-episodes [],
+      :legacy-provenance false,
+      :evidence-basis :classification-signature}}
+    {:uri
+     "learning-target:tree-class:00000000-0000-4000-8000-000000000012",
+     :entity-type "learning:TreeClass",
+     :label "00000000-0000-4000-8000-000000000012",
+     :description "tree-class 00000000-0000-4000-8000-000000000012",
+     :attributes {}}
+    {:uri "claim:claim-2",
+     :entity-type "learning:DescriptionClaim",
+     :label "claim-2",
+     :description "Avoid when offline.",
+     :attributes
+     {:updated-at "<instant>",
+      :retirement
+      {:reason :support-exhausted, :retired-at "<instant>"},
+      :claim-id "claim-2",
+      :content "Avoid when offline.",
+      :retirement-position 0,
+      :support 1,
+      :retired? true,
+      :recommendation nil,
+      :context-guard nil,
+      :status :candidate,
+      :supporting-episodes [],
+      :position 2,
+      :created-at "<instant>",
+      :contradicting-episodes
+      [[#uuid "00000000-0000-4000-8000-000000002016"
+        #uuid "00000000-0000-4000-8000-000000003016"]
+       [#uuid "00000000-0000-4000-8000-000000002019"
+        #uuid "00000000-0000-4000-8000-000000003019"]],
+      :legacy-provenance false,
+      :evidence-basis :classification-signature}}
+    {:uri
+     "learning-target:tree-class:00000000-0000-4000-8000-000000000004",
+     :entity-type "learning:TreeClass",
+     :label "00000000-0000-4000-8000-000000000004",
+     :description "tree-class 00000000-0000-4000-8000-000000000004",
+     :attributes
+     {:living-description
+      {:capabilities
+       ["Reconciles payments." "Posts supplier invoices."],
+       :representative-uses [],
+       :avoid-when [],
+       :strengths
+       [{:trait "Flags duplicate payments.",
+         :confidence 0.4,
+         :evidence-count 0,
+         :first-observed-at "<instant>",
+         :last-reinforced-at "<instant>"}],
+       :weaknesses
+       [{:trait "Misses partial payments.",
+         :confidence 0.4,
+         :evidence-count 0,
+         :first-observed-at "<instant>",
+         :last-reinforced-at "<instant>"}],
+       :summary
+       "Capabilities: Reconciles payments.; Posts supplier invoices.. Strengths: Flags duplicate payments.. Known weaknesses: Misses partial payments..",
+       :version 4,
+       :consolidated-from-event-count 0},
+      :claim-backed? true,
+      :description-updated-at "<instant>"}}
+    {:uri "claim:claim-7",
+     :entity-type "learning:DescriptionClaim",
+     :label "claim-7",
+     :description "Misses partial payments.",
+     :attributes
+     {:updated-at "<instant>",
+      :claim-id "claim-7",
+      :content "Misses partial payments.",
+      :support 2,
+      :recommendation nil,
+      :context-guard nil,
+      :status :candidate,
+      :supporting-episodes [],
+      :position 3,
+      :created-at "<instant>",
+      :contradicting-episodes [],
+      :legacy-provenance false,
+      :evidence-basis :classification-signature}}
+    {:uri "claim:claim-0",
+     :entity-type "learning:DescriptionClaim",
+     :label "claim-0",
+     :description "Reads a spreadsheet.",
+     :attributes
+     {:updated-at "<instant>",
+      :claim-id "claim-0",
+      :content "Reads a spreadsheet.",
+      :support 5,
+      :recommendation nil,
+      :context-guard nil,
+      :status :validated,
+      :supporting-episodes
+      [[#uuid "00000000-0000-4000-8000-000000002004"
+        #uuid "00000000-0000-4000-8000-000000003004"]
+       [#uuid "00000000-0000-4000-8000-000000002007"
+        #uuid "00000000-0000-4000-8000-000000003007"]
+       [#uuid "00000000-0000-4000-8000-000000002010"
+        #uuid "00000000-0000-4000-8000-000000003010"]],
+      :position 0,
+      :created-at "<instant>",
+      :contradicting-episodes [],
+      :legacy-provenance false,
+      :evidence-basis :classification-signature}}
+    {:uri
+     "learning-target:tree-class:00000000-0000-4000-8000-000000000015",
+     :entity-type "learning:TreeClass",
+     :label "00000000-0000-4000-8000-000000000015",
+     :description "tree-class 00000000-0000-4000-8000-000000000015",
+     :attributes {}}},
+  :relationships
+  #{["learning-target:tree-class:00000000-0000-4000-8000-000000000005"
+     "learning:hasCapability"
+     "claim:claim-8"]
+    ["learning-target:tree-class:00000000-0000-4000-8000-000000000004"
+     "learning:hasWeakness"
+     "claim:claim-7"]
+    ["learning-target:tree-class:00000000-0000-4000-8000-000000000001"
+     "learning:hasGuard"
+     "claim:claim-2"]
+    ["learning-target:tree-class:00000000-0000-4000-8000-000000000004"
+     "learning:hasCapability"
+     "claim:claim-4"]
+    ["learning-target:tree-fingerprint:sha-fixed"
+     "learning:instanceOf"
+     "learning-target:tree-class:00000000-0000-4000-8000-000000000011"]
+    ["learning-target:tree-fingerprint:00000000-0000-4000-8000-000000000013"
+     "learning:composesInto"
+     "learning-target:tree-fingerprint:sha-fixed"]
+    ["learning-target:tree-fingerprint:parent-behavior-fixed"
+     "skos:narrower"
+     "learning-target:tree-fingerprint:<minted-behavior>"]
+    ["learning-target:tree-class:00000000-0000-4000-8000-000000000004"
+     "learning:hasStrength"
+     "claim:claim-6"]
+    ["learning-target:tree-fingerprint:sha-fixed"
+     "learning:composedOf"
+     "learning-target:tree-fingerprint:00000000-0000-4000-8000-000000000013"]
+    ["learning-target:tree-class:00000000-0000-4000-8000-000000000014"
+     "learning:composedOf"
+     "learning-target:tree-fingerprint:<minted-behavior>"]
+    ["learning-target:tree-class:00000000-0000-4000-8000-000000000006"
+     "learning:hasCapability"
+     "claim:claim-9"]
+    ["learning-target:tree-fingerprint:<minted-behavior>"
+     "learning:composesInto"
+     "learning-target:tree-class:00000000-0000-4000-8000-000000000015"]
+    ["learning-target:tree-class:00000000-0000-4000-8000-000000000002"
+     "skos:narrower"
+     "learning-target:tree-class:00000000-0000-4000-8000-000000000006"]
+    ["learning-target:tree-class:00000000-0000-4000-8000-000000000001"
+     "learning:hasCapability"
+     "claim:claim-1"]
+    ["learning-target:tree-class:00000000-0000-4000-8000-000000000011"
+     "learning:hasInstance"
+     "learning-target:tree-fingerprint:sha-fixed"]
+    ["learning-target:tree-fingerprint:<minted-behavior>"
+     "skos:broader"
+     "learning-target:tree-fingerprint:parent-behavior-fixed"]
+    ["learning-target:tree-class:00000000-0000-4000-8000-000000000001"
+     "learning:hasWeakness"
+     "claim:claim-3"]
+    ["learning-target:tree-class:00000000-0000-4000-8000-000000000004"
+     "learning:hasCapability"
+     "claim:claim-5"]
+    ["learning-target:tree-fingerprint:<minted-behavior>"
+     "learning:composesInto"
+     "learning-target:tree-class:00000000-0000-4000-8000-000000000014"]
+    ["learning-target:tree-class:00000000-0000-4000-8000-000000000015"
+     "learning:composedOf"
+     "learning-target:tree-fingerprint:<minted-behavior>"]
+    ["learning-target:tree-class:00000000-0000-4000-8000-000000000001"
+     "learning:hasStrength"
+     "claim:claim-0"]
+    ["learning-target:tree-class:00000000-0000-4000-8000-000000000006"
+     "skos:broader"
+     "learning-target:tree-class:00000000-0000-4000-8000-000000000002"]}},
+ :cut-over
+ {"a-consolidator-claim-path.edn"
+  {:concepts
+   #{{:uri
+      "learning-target:tree-class:4965b137-7380-43b5-8177-ccf6d3dcd057",
+      :entity-type "learning:TreeClass",
+      :label "4965b137-7380-43b5-8177-ccf6d3dcd057",
+      :description "tree-class 4965b137-7380-43b5-8177-ccf6d3dcd057",
+      :attributes
+      {:living-description
+       {:capabilities ["edits clojure source files"],
+        :representative-uses ["fixing a failing unit test"],
+        :avoid-when [],
+        :strengths
+        [{:trait "verifies with a real command",
+          :confidence 0.4,
+          :evidence-count 3,
+          :first-observed-at "<instant>",
+          :last-reinforced-at "<instant>"}],
+        :weaknesses
+        [{:trait "claims success on an empty diff",
+          :confidence 0.4,
+          :evidence-count 3,
+          :first-observed-at "<instant>",
+          :last-reinforced-at "<instant>"}
+         {:trait "skips the verification command on trivial edits",
+          :confidence 0.4,
+          :evidence-count 7,
+          :first-observed-at "<instant>",
+          :last-reinforced-at "<instant>"}],
+        :summary
+        "Capabilities: edits clojure source files. Representative uses: fixing a failing unit test. Strengths: verifies with a real command. Known weaknesses: claims success on an empty diff; skips the verification command on trivial edits.",
+        :version 3,
+        :consolidated-from-event-count 7},
+       :claim-backed? true,
+       :description-updated-at "<instant>"}}
+     {:uri "claim:claim-4",
+      :entity-type "learning:DescriptionClaim",
+      :label "claim-4",
+      :description "skips the verification command on trivial edits",
+      :attributes
+      {:updated-at "<instant>",
+       :claim-id "claim-4",
+       :content "skips the verification command on trivial edits",
+       :support 2,
+       :recommendation nil,
+       :context-guard nil,
+       :status :candidate,
+       :supporting-episodes
+       [[#uuid "a6992704-fd7f-4910-a053-055fd8d08a75"
+         #uuid "a9b33d96-87d0-41fa-a088-879a3766a3f2"]
+        [#uuid "30239ee8-0077-4f0e-ba72-0c58ef181697"
+         #uuid "32020cb3-ca79-4086-9c56-5cfa733def3d"]
+        [#uuid "aabed095-7181-4f84-91bf-675296564ad8"
+         #uuid "e5b0a057-0d9b-41d4-a158-066542759f21"]
+        [#uuid "59544201-12d7-4e23-a8ca-d929695f73e3"
+         #uuid "c93c8dc0-dfa4-4a49-92e0-876a689272a9"]
+        [#uuid "2aad3a89-ffc5-41cc-b6eb-d3e9952fbd62"
+         #uuid "02d3592d-cae0-4574-8924-053b4eb3807b"]
+        [#uuid "9714ffaa-2958-4414-b2c9-844285fe5c48"
+         #uuid "0d9d3598-61ba-48c2-843a-ec441b2219e9"]
+        [#uuid "cdae3c24-e605-4f07-bd7e-2c818c95b25e"
+         #uuid "e9d3ec75-f8c6-4001-83fa-d455ba3bdd4f"]],
+       :position 4,
+       :created-at "<instant>",
+       :contradicting-episodes [],
+       :legacy-provenance false,
+       :evidence-basis :judged-occurrences}}
+     {:uri "claim:claim-2",
+      :entity-type "learning:DescriptionClaim",
+      :label "claim-2",
+      :description "edits clojure source files",
+      :attributes
+      {:updated-at "<instant>",
+       :claim-id "claim-2",
+       :content "edits clojure source files",
+       :support 2,
+       :recommendation nil,
+       :context-guard nil,
+       :status :candidate,
+       :supporting-episodes
+       [[#uuid "a6992704-fd7f-4910-a053-055fd8d08a75"
+         #uuid "a9b33d96-87d0-41fa-a088-879a3766a3f2"]
+        [#uuid "30239ee8-0077-4f0e-ba72-0c58ef181697"
+         #uuid "32020cb3-ca79-4086-9c56-5cfa733def3d"]
+        [#uuid "aabed095-7181-4f84-91bf-675296564ad8"
+         #uuid "e5b0a057-0d9b-41d4-a158-066542759f21"]],
+       :position 2,
+       :created-at "<instant>",
+       :contradicting-episodes [],
+       :legacy-provenance false,
+       :evidence-basis :judged-occurrences}}
+     {:uri "claim:claim-1",
+      :entity-type "learning:DescriptionClaim",
+      :label "claim-1",
+      :description "verifies with a real command",
+      :attributes
+      {:updated-at "<instant>",
+       :claim-id "claim-1",
+       :content "verifies with a real command",
+       :support 2,
+       :recommendation nil,
+       :context-guard nil,
+       :status :candidate,
+       :supporting-episodes
+       [[#uuid "a6992704-fd7f-4910-a053-055fd8d08a75"
+         #uuid "a9b33d96-87d0-41fa-a088-879a3766a3f2"]
+        [#uuid "30239ee8-0077-4f0e-ba72-0c58ef181697"
+         #uuid "32020cb3-ca79-4086-9c56-5cfa733def3d"]
+        [#uuid "aabed095-7181-4f84-91bf-675296564ad8"
+         #uuid "e5b0a057-0d9b-41d4-a158-066542759f21"]],
+       :position 1,
+       :created-at "<instant>",
+       :contradicting-episodes [],
+       :legacy-provenance false,
+       :evidence-basis :judged-occurrences}}
+     {:uri "claim:claim-3",
+      :entity-type "learning:DescriptionClaim",
+      :label "claim-3",
+      :description "fixing a failing unit test",
+      :attributes
+      {:updated-at "<instant>",
+       :claim-id "claim-3",
+       :content "fixing a failing unit test",
+       :support 2,
+       :recommendation nil,
+       :context-guard nil,
+       :status :candidate,
+       :supporting-episodes
+       [[#uuid "a6992704-fd7f-4910-a053-055fd8d08a75"
+         #uuid "a9b33d96-87d0-41fa-a088-879a3766a3f2"]
+        [#uuid "30239ee8-0077-4f0e-ba72-0c58ef181697"
+         #uuid "32020cb3-ca79-4086-9c56-5cfa733def3d"]
+        [#uuid "aabed095-7181-4f84-91bf-675296564ad8"
+         #uuid "e5b0a057-0d9b-41d4-a158-066542759f21"]],
+       :position 3,
+       :created-at "<instant>",
+       :contradicting-episodes [],
+       :legacy-provenance false,
+       :evidence-basis :judged-occurrences}}
+     {:uri "claim:claim-0",
+      :entity-type "learning:DescriptionClaim",
+      :label "claim-0",
+      :description "claims success on an empty diff",
+      :attributes
+      {:updated-at "<instant>",
+       :claim-id "claim-0",
+       :content "claims success on an empty diff",
+       :support 2,
+       :recommendation nil,
+       :context-guard nil,
+       :status :candidate,
+       :supporting-episodes
+       [[#uuid "a6992704-fd7f-4910-a053-055fd8d08a75"
+         #uuid "a9b33d96-87d0-41fa-a088-879a3766a3f2"]
+        [#uuid "30239ee8-0077-4f0e-ba72-0c58ef181697"
+         #uuid "32020cb3-ca79-4086-9c56-5cfa733def3d"]
+        [#uuid "aabed095-7181-4f84-91bf-675296564ad8"
+         #uuid "e5b0a057-0d9b-41d4-a158-066542759f21"]],
+       :position 0,
+       :created-at "<instant>",
+       :contradicting-episodes [],
+       :legacy-provenance false,
+       :evidence-basis :judged-occurrences}}},
+   :relationships
+   #{["learning-target:tree-class:4965b137-7380-43b5-8177-ccf6d3dcd057"
+      "learning:hasCapability"
+      "claim:claim-2"]
+     ["learning-target:tree-class:4965b137-7380-43b5-8177-ccf6d3dcd057"
+      "learning:hasStrength"
+      "claim:claim-1"]
+     ["learning-target:tree-class:4965b137-7380-43b5-8177-ccf6d3dcd057"
+      "learning:hasRepresentativeUse"
+      "claim:claim-3"]
+     ["learning-target:tree-class:4965b137-7380-43b5-8177-ccf6d3dcd057"
+      "learning:hasWeakness"
+      "claim:claim-0"]
+     ["learning-target:tree-class:4965b137-7380-43b5-8177-ccf6d3dcd057"
+      "learning:hasWeakness"
+      "claim:claim-4"]}},
+  "b-legacy-backfill.edn"
+  {:concepts
+   #{{:uri "claim:claim-2",
+      :entity-type "learning:DescriptionClaim",
+      :label "claim-2",
+      :description "tasks that need network access",
+      :attributes
+      {:updated-at "<instant>",
+       :claim-id "claim-2",
+       :content "tasks that need network access",
+       :support 2,
+       :recommendation nil,
+       :context-guard nil,
+       :status :candidate,
+       :supporting-episodes [],
+       :position 2,
+       :created-at "<instant>",
+       :contradicting-episodes [],
+       :legacy-provenance true,
+       :evidence-basis nil}}
+     {:uri
+      "learning-target:tree-class:fc3a8398-aa90-4acd-8b9c-ea5f290094fe",
+      :entity-type "learning:TreeClass",
+      :label "fc3a8398-aa90-4acd-8b9c-ea5f290094fe",
+      :description "tree-class fc3a8398-aa90-4acd-8b9c-ea5f290094fe",
+      :attributes
+      {:living-description
+       {:capabilities ["reads and edits clojure namespaces"],
+        :representative-uses ["repairing a failing unit test"],
+        :avoid-when ["tasks that need network access"],
+        :strengths
+        [{:trait "runs the test namespace after each edit",
+          :confidence 0.4,
+          :evidence-count 0,
+          :good-when "the change touches logic with unit tests",
+          :recommended-pattern "edit, then run the single test ns",
+          :first-observed-at "<instant>",
+          :last-reinforced-at "<instant>"}
+         {:trait "pastes the verification output",
+          :confidence 0.4,
+          :evidence-count 2,
+          :first-observed-at "<instant>",
+          :last-reinforced-at "<instant>"}],
+        :weaknesses
+        [{:trait "reports success without running anything",
+          :confidence 0.4,
+          :evidence-count 0,
+          :avoid-when "the task asks for verified output",
+          :recommended-alternative "always paste the command output",
+          :first-observed-at "<instant>",
+          :last-reinforced-at "<instant>"}],
+        :summary
+        "Capabilities: reads and edits clojure namespaces. Representative uses: repairing a failing unit test. Strengths: runs the test namespace after each edit; pastes the verification output. Known weaknesses: reports success without running anything. Avoid when: tasks that need network access.",
+        :version 5,
+        :consolidated-from-event-count 2},
+       :claim-backed? true,
+       :description-updated-at "<instant>"}}
+     {:uri "claim:claim-4",
+      :entity-type "learning:DescriptionClaim",
+      :label "claim-4",
+      :description "reports success without running anything",
+      :attributes
+      {:updated-at "<instant>",
+       :claim-id "claim-4",
+       :content "reports success without running anything",
+       :support 2,
+       :recommendation "always paste the command output",
+       :context-guard "the task asks for verified output",
+       :status :candidate,
+       :supporting-episodes [],
+       :position 4,
+       :created-at "<instant>",
+       :contradicting-episodes [],
+       :legacy-provenance true,
+       :evidence-basis nil}}
+     {:uri "claim:claim-5",
+      :entity-type "learning:DescriptionClaim",
+      :label "claim-5",
+      :description "pastes the verification output",
+      :attributes
+      {:updated-at "<instant>",
+       :claim-id "claim-5",
+       :content "pastes the verification output",
+       :support 2,
+       :recommendation nil,
+       :context-guard nil,
+       :status :candidate,
+       :supporting-episodes
+       [[#uuid "b1264976-b45c-4d93-8433-889cd65f2096"
+         #uuid "594028d6-c0b0-4d8d-a9e9-2fab881e9635"]
+        [#uuid "e2541cdc-d133-4279-849c-88895272ecd8"
+         #uuid "78a9fc4e-9bbf-4bf1-a32a-1fbd3f69407c"]],
+       :position 5,
+       :created-at "<instant>",
+       :contradicting-episodes [],
+       :legacy-provenance false,
+       :evidence-basis :judged-occurrences}}
+     {:uri "claim:claim-3",
+      :entity-type "learning:DescriptionClaim",
+      :label "claim-3",
+      :description "runs the test namespace after each edit",
+      :attributes
+      {:updated-at "<instant>",
+       :claim-id "claim-3",
+       :content "runs the test namespace after each edit",
+       :support 2,
+       :recommendation "edit, then run the single test ns",
+       :context-guard "the change touches logic with unit tests",
+       :status :candidate,
+       :supporting-episodes [],
+       :position 3,
+       :created-at "<instant>",
+       :contradicting-episodes [],
+       :legacy-provenance true,
+       :evidence-basis nil}}
+     {:uri "claim:claim-0",
+      :entity-type "learning:DescriptionClaim",
+      :label "claim-0",
+      :description "reads and edits clojure namespaces",
+      :attributes
+      {:updated-at "<instant>",
+       :claim-id "claim-0",
+       :content "reads and edits clojure namespaces",
+       :support 2,
+       :recommendation nil,
+       :context-guard nil,
+       :status :candidate,
+       :supporting-episodes [],
+       :position 0,
+       :created-at "<instant>",
+       :contradicting-episodes [],
+       :legacy-provenance true,
+       :evidence-basis nil}}
+     {:uri "claim:claim-1",
+      :entity-type "learning:DescriptionClaim",
+      :label "claim-1",
+      :description "repairing a failing unit test",
+      :attributes
+      {:updated-at "<instant>",
+       :claim-id "claim-1",
+       :content "repairing a failing unit test",
+       :support 2,
+       :recommendation nil,
+       :context-guard nil,
+       :status :candidate,
+       :supporting-episodes [],
+       :position 1,
+       :created-at "<instant>",
+       :contradicting-episodes [],
+       :legacy-provenance true,
+       :evidence-basis nil}}},
+   :relationships
+   #{["learning-target:tree-class:fc3a8398-aa90-4acd-8b9c-ea5f290094fe"
+      "learning:hasStrength"
+      "claim:claim-5"]
+     ["learning-target:tree-class:fc3a8398-aa90-4acd-8b9c-ea5f290094fe"
+      "learning:hasWeakness"
+      "claim:claim-4"]
+     ["learning-target:tree-class:fc3a8398-aa90-4acd-8b9c-ea5f290094fe"
+      "learning:hasStrength"
+      "claim:claim-3"]
+     ["learning-target:tree-class:fc3a8398-aa90-4acd-8b9c-ea5f290094fe"
+      "learning:hasRepresentativeUse"
+      "claim:claim-1"]
+     ["learning-target:tree-class:fc3a8398-aa90-4acd-8b9c-ea5f290094fe"
+      "learning:hasCapability"
+      "claim:claim-0"]
+     ["learning-target:tree-class:fc3a8398-aa90-4acd-8b9c-ea5f290094fe"
+      "learning:hasGuard"
+      "claim:claim-2"]}},
+  "c-classification-time-deltas.edn"
+  {:concepts
+   #{{:uri
+      "learning-target:tree-class:b3cf5dcc-ccd9-4d98-b781-100ba151b6e9",
+      :entity-type "learning:TreeClass",
+      :label "b3cf5dcc-ccd9-4d98-b781-100ba151b6e9",
+      :description "tree-class b3cf5dcc-ccd9-4d98-b781-100ba151b6e9",
+      :attributes
+      {:living-description
+       {:capabilities [],
+        :representative-uses
+        ["task: repair a failing clojure unit test in util.clj"
+         "task: add a missing test for the parser"],
+        :avoid-when [],
+        :strengths [],
+        :weaknesses [],
+        :summary
+        "Representative uses: task: repair a failing clojure unit test in util.clj; task: add a missing test for the parser.",
+        :version 2,
+        :consolidated-from-event-count 0},
+       :claim-backed? true,
+       :description-updated-at "<instant>"}}
+     {:uri "claim:claim-1",
+      :entity-type "learning:DescriptionClaim",
+      :label "claim-1",
+      :description "task: extract line items from a pdf invoice",
+      :attributes
+      {:updated-at "<instant>",
+       :claim-id "claim-1",
+       :content "task: extract line items from a pdf invoice",
+       :support 2,
+       :recommendation nil,
+       :context-guard nil,
+       :status :candidate,
+       :supporting-episodes [],
+       :position 1,
+       :created-at "<instant>",
+       :contradicting-episodes [],
+       :legacy-provenance false,
+       :evidence-basis :classification-signature}}
+     {:uri "claim:claim-3",
+      :entity-type "learning:DescriptionClaim",
+      :label "claim-3",
+      :description "task: add a missing test for the parser",
+      :attributes
+      {:updated-at "<instant>",
+       :claim-id "claim-3",
+       :content "task: add a missing test for the parser",
+       :support 2,
+       :recommendation nil,
+       :context-guard nil,
+       :status :candidate,
+       :supporting-episodes [],
+       :position 1,
+       :created-at "<instant>",
+       :contradicting-episodes [],
+       :legacy-provenance false,
+       :evidence-basis :classification-signature}}
+     {:uri "claim:claim-0",
+      :entity-type "learning:DescriptionClaim",
+      :label "claim-0",
+      :description
+      "Domain family born for a task whose subject matter, material and output kind are: subject matter: invoices; material: pdf; output: json",
+      :attributes
+      {:updated-at "<instant>",
+       :claim-id "claim-0",
+       :content
+       "Domain family born for a task whose subject matter, material and output kind are: subject matter: invoices; material: pdf; output: json",
+       :support 2,
+       :recommendation nil,
+       :context-guard nil,
+       :status :candidate,
+       :supporting-episodes [],
+       :position 0,
+       :created-at "<instant>",
+       :contradicting-episodes [],
+       :legacy-provenance false,
+       :evidence-basis :classification-signature}}
+     {:uri "claim:claim-2",
+      :entity-type "learning:DescriptionClaim",
+      :label "claim-2",
+      :description
+      "task: repair a failing clojure unit test in util.clj",
+      :attributes
+      {:updated-at "<instant>",
+       :claim-id "claim-2",
+       :content "task: repair a failing clojure unit test in util.clj",
+       :support 2,
+       :recommendation nil,
+       :context-guard nil,
+       :status :candidate,
+       :supporting-episodes [],
+       :position 0,
+       :created-at "<instant>",
+       :contradicting-episodes [],
+       :legacy-provenance false,
+       :evidence-basis :classification-signature}}
+     {:uri
+      "learning-target:tree-class:a3b5dce8-b4cf-46af-a976-413ccd57bbc6",
+      :entity-type "learning:TreeClass",
+      :label "a3b5dce8-b4cf-46af-a976-413ccd57bbc6",
+      :description "tree-class a3b5dce8-b4cf-46af-a976-413ccd57bbc6",
+      :attributes
+      {:living-description
+       {:capabilities
+        ["Domain family born for a task whose subject matter, material and output kind are: subject matter: invoices; material: pdf; output: json"],
+        :representative-uses
+        ["task: extract line items from a pdf invoice"],
+        :avoid-when [],
+        :strengths [],
+        :weaknesses [],
+        :summary
+        "Capabilities: Domain family born for a task whose subject matter, material and output kind are: subject matter: invoices; material: pdf; output: json. Representative uses: task: extract line items from a pdf invoice.",
+        :version 1,
+        :consolidated-from-event-count 0},
+       :claim-backed? true,
+       :description-updated-at "<instant>"}}},
+   :relationships
+   #{["learning-target:tree-class:a3b5dce8-b4cf-46af-a976-413ccd57bbc6"
+      "learning:hasRepresentativeUse"
+      "claim:claim-1"]
+     ["learning-target:tree-class:b3cf5dcc-ccd9-4d98-b781-100ba151b6e9"
+      "learning:hasRepresentativeUse"
+      "claim:claim-2"]
+     ["learning-target:tree-class:a3b5dce8-b4cf-46af-a976-413ccd57bbc6"
+      "learning:hasCapability"
+      "claim:claim-0"]
+     ["learning-target:tree-class:b3cf5dcc-ccd9-4d98-b781-100ba151b6e9"
+      "learning:hasRepresentativeUse"
+      "claim:claim-3"]}},
+  "d-emitted-tree-enrichment-and-corroboration.edn"
+  {:concepts
+   #{{:uri "claim:claim-1",
+      :entity-type "learning:DescriptionClaim",
+      :label "claim-1",
+      :description
+      "emitted the fp-failed tree for tasks of this class and it failed",
+      :attributes
+      {:updated-at "<instant>",
+       :claim-id "claim-1",
+       :content
+       "emitted the fp-failed tree for tasks of this class and it failed",
+       :support 2,
+       :recommendation "(llm \"one-shot\")",
+       :context-guard nil,
+       :status :candidate,
+       :supporting-episodes [],
+       :position 1,
+       :created-at "<instant>",
+       :contradicting-episodes [],
+       :legacy-provenance false,
+       :evidence-basis :emitted-artifact-outcome}}
+     {:uri
+      "learning-target:tree-class:cf3c4321-b5e2-4425-8cf1-eb045a32e9a3",
+      :entity-type "learning:TreeClass",
+      :label "cf3c4321-b5e2-4425-8cf1-eb045a32e9a3",
+      :description "tree-class cf3c4321-b5e2-4425-8cf1-eb045a32e9a3",
+      :attributes
+      {:living-description
+       {:capabilities [],
+        :representative-uses [],
+        :avoid-when [],
+        :strengths
+        [{:trait
+          "emits the fp-worked worked tree for tasks of this class",
+          :confidence 0.4,
+          :evidence-count 0,
+          :recommended-pattern
+          "(sequence (llm \"plan\") (llm \"act\"))",
+          :first-observed-at "<instant>",
+          :last-reinforced-at "<instant>"}],
+        :weaknesses
+        [{:trait
+          "emitted the fp-failed tree for tasks of this class and it failed",
+          :confidence 0.4,
+          :evidence-count 0,
+          :recommended-alternative "(llm \"one-shot\")",
+          :first-observed-at "<instant>",
+          :last-reinforced-at "<instant>"}],
+        :summary
+        "Strengths: emits the fp-worked worked tree for tasks of this class. Known weaknesses: emitted the fp-failed tree for tasks of this class and it failed.",
+        :version 7,
+        :consolidated-from-event-count 0},
+       :claim-backed? true,
+       :description-updated-at "<instant>"}}
+     {:uri "claim:claim-0",
+      :entity-type "learning:DescriptionClaim",
+      :label "claim-0",
+      :description
+      "emits the fp-worked worked tree for tasks of this class",
+      :attributes
+      {:updated-at "<instant>",
+       :claim-id "claim-0",
+       :content
+       "emits the fp-worked worked tree for tasks of this class",
+       :support 2,
+       :recommendation "(sequence (llm \"plan\") (llm \"act\"))",
+       :context-guard nil,
+       :status :candidate,
+       :supporting-episodes [],
+       :position 0,
+       :created-at "<instant>",
+       :contradicting-episodes [],
+       :legacy-provenance false,
+       :evidence-basis :emitted-artifact-outcome}}},
+   :relationships
+   #{["learning-target:tree-class:cf3c4321-b5e2-4425-8cf1-eb045a32e9a3"
+      "learning:hasWeakness"
+      "claim:claim-1"]
+     ["learning-target:tree-class:cf3c4321-b5e2-4425-8cf1-eb045a32e9a3"
+      "learning:hasStrength"
+      "claim:claim-0"]}},
+  "e-claim-lifecycle-edges.edn"
+  {:concepts
+   #{{:uri "claim:claim-4",
+      :entity-type "learning:DescriptionClaim",
+      :label "claim-4",
+      :description "kept grounded insight",
+      :attributes
+      {:updated-at "<instant>",
+       :claim-id "claim-4",
+       :content "kept grounded insight",
+       :support 2,
+       :recommendation nil,
+       :context-guard nil,
+       :status :candidate,
+       :supporting-episodes
+       [[#uuid "e6d0d0c6-19b3-410a-b8a2-1c9328efe9f7"
+         #uuid "4ea0a2b2-46ea-4a7e-8aa2-2d8f51f49c83"]],
+       :position 4,
+       :created-at "<instant>",
+       :contradicting-episodes [],
+       :legacy-provenance false,
+       :evidence-basis :judged-occurrences}}
+     {:uri "claim:claim-2",
+      :entity-type "learning:DescriptionClaim",
+      :label "claim-2",
+      :description "never touch the production config",
+      :attributes
+      {:updated-at "<instant>",
+       :claim-id "claim-2",
+       :content "never touch the production config",
+       :support 2,
+       :recommendation nil,
+       :context-guard nil,
+       :status :validated,
+       :supporting-episodes [],
+       :position 2,
+       :created-at "<instant>",
+       :contradicting-episodes [],
+       :legacy-provenance false,
+       :evidence-basis :authored}}
+     {:uri
+      "learning-target:tree-class:b76f4c91-e7b6-4e10-985d-872c88bec871",
+      :entity-type "learning:TreeClass",
+      :label "b76f4c91-e7b6-4e10-985d-872c88bec871",
+      :description "tree-class b76f4c91-e7b6-4e10-985d-872c88bec871",
+      :attributes
+      {:living-description
+       {:capabilities ["reads large diffs"],
+        :representative-uses [],
+        :avoid-when
+        ["do not use on binary files"
+         "never touch the production config"],
+        :strengths
+        [{:trait "kept grounded insight",
+          :confidence 0.4,
+          :evidence-count 1,
+          :first-observed-at "<instant>",
+          :last-reinforced-at "<instant>"}],
+        :weaknesses
+        [{:trait "loops on ambiguous tasks",
+          :confidence 0.4,
+          :evidence-count 1,
+          :first-observed-at "<instant>",
+          :last-reinforced-at "<instant>"}],
+        :summary
+        "Capabilities: reads large diffs. Strengths: kept grounded insight. Known weaknesses: loops on ambiguous tasks. Avoid when: do not use on binary files; never touch the production config.",
+        :version 13,
+        :consolidated-from-event-count 0},
+       :claim-backed? true,
+       :description-updated-at "<instant>"}}
+     {:uri "claim:claim-0",
+      :entity-type "learning:DescriptionClaim",
+      :label "claim-0",
+      :description "do not use on binary files",
+      :attributes
+      {:updated-at "<instant>",
+       :claim-id "claim-0",
+       :content "do not use on binary files",
+       :support 2,
+       :recommendation nil,
+       :context-guard nil,
+       :status :candidate,
+       :supporting-episodes
+       [[#uuid "a5200c96-de63-4912-b612-9ee4dad5e639"
+         #uuid "ea7e2c83-0fd0-4a0e-97be-45e3c93bb5cd"]],
+       :position 0,
+       :created-at "<instant>",
+       :contradicting-episodes [],
+       :legacy-provenance false,
+       :evidence-basis :judged-occurrences}}
+     {:uri "claim:claim-3",
+      :entity-type "learning:DescriptionClaim",
+      :label "claim-3",
+      :description "reads large diffs",
+      :attributes
+      {:updated-at "<instant>",
+       :claim-id "claim-3",
+       :content "reads large diffs",
+       :support 2,
+       :recommendation nil,
+       :context-guard nil,
+       :status :candidate,
+       :supporting-episodes
+       [[#uuid "a5200c96-de63-4912-b612-9ee4dad5e639"
+         #uuid "ea7e2c83-0fd0-4a0e-97be-45e3c93bb5cd"]],
+       :position 3,
+       :created-at "<instant>",
+       :contradicting-episodes [],
+       :legacy-provenance false,
+       :evidence-basis :judged-occurrences}}
+     {:uri "claim:claim-1",
+      :entity-type "learning:DescriptionClaim",
+      :label "claim-1",
+      :description "loops on ambiguous tasks",
+      :attributes
+      {:updated-at "<instant>",
+       :claim-id "claim-1",
+       :content "loops on ambiguous tasks",
+       :support 2,
+       :recommendation nil,
+       :context-guard nil,
+       :status :candidate,
+       :supporting-episodes
+       [[#uuid "a5200c96-de63-4912-b612-9ee4dad5e639"
+         #uuid "ea7e2c83-0fd0-4a0e-97be-45e3c93bb5cd"]],
+       :position 1,
+       :created-at "<instant>",
+       :contradicting-episodes [],
+       :legacy-provenance false,
+       :evidence-basis :judged-occurrences}}},
+   :relationships
+   #{["learning-target:tree-class:b76f4c91-e7b6-4e10-985d-872c88bec871"
+      "learning:hasCapability"
+      "claim:claim-3"]
+     ["learning-target:tree-class:b76f4c91-e7b6-4e10-985d-872c88bec871"
+      "learning:hasGuard"
+      "claim:claim-2"]
+     ["learning-target:tree-class:b76f4c91-e7b6-4e10-985d-872c88bec871"
+      "learning:hasStrength"
+      "claim:claim-4"]
+     ["learning-target:tree-class:b76f4c91-e7b6-4e10-985d-872c88bec871"
+      "learning:hasGuard"
+      "claim:claim-0"]
+     ["learning-target:tree-class:b76f4c91-e7b6-4e10-985d-872c88bec871"
+      "learning:hasWeakness"
+      "claim:claim-1"]}},
+  "f-wholesale-bodies-mints-and-seeds.edn"
+  {:concepts
+   #{{:uri "learning-target:tree-class:seed:tree:FallbackRecovery",
+      :entity-type "learning:TreeClass",
+      :label "seed:tree:FallbackRecovery",
+      :description "tree-class seed:tree:FallbackRecovery",
+      :attributes {}}
+     {:uri
+      "learning-target:tree-class:c571a4ce-2c5b-4dd0-aabf-69d6c0316a61",
+      :entity-type "learning:DomainFamily",
+      :label "oracle domain family",
+      :description
+      "Domain child of f8e965e9-2d62-47c9-92fa-aa2f9e119d38",
+      :attributes {}}
+     {:uri
+      "learning-target:node-instance:[#uuid \"c1db9b1c-b546-48f7-8e2a-75c57d96aac0\" #uuid \"d4933b71-732b-4fa6-84ac-1ef75b8616c5\"]",
+      :entity-type "learning:NodeInstance",
+      :label
+      "[#uuid \"c1db9b1c-b546-48f7-8e2a-75c57d96aac0\" #uuid \"d4933b71-732b-4fa6-84ac-1ef75b8616c5\"]",
+      :description
+      "node-instance [#uuid \"c1db9b1c-b546-48f7-8e2a-75c57d96aac0\" #uuid \"d4933b71-732b-4fa6-84ac-1ef75b8616c5\"]",
+      :attributes
+      {:living-description
+       {:capabilities ["a capability"],
+        :strengths [],
+        :weaknesses [],
+        :representative-uses ["a use"],
+        :avoid-when ["a guard"],
+        :summary "one llm node instance",
+        :version 1,
+        :consolidated-from-event-count 0}}}
+     {:uri
+      "learning-target:tree-class:f8e965e9-2d62-47c9-92fa-aa2f9e119d38",
+      :entity-type "learning:TreeClass",
+      :label "f8e965e9-2d62-47c9-92fa-aa2f9e119d38",
+      :description "tree-class f8e965e9-2d62-47c9-92fa-aa2f9e119d38",
+      :attributes {}}
+     {:uri
+      "learning-target:tree-fingerprint:00000000-c1c1-4001-b001-d0c0a0a0a0a1",
+      :entity-type "learning:TreeFingerprint",
+      :label "00000000-c1c1-4001-b001-d0c0a0a0a0a1",
+      :description
+      "tree-fingerprint 00000000-c1c1-4001-b001-d0c0a0a0a0a1",
+      :attributes
+      {:living-description
+       {:capabilities
+        ["extracts structured information (summary, dates, entities) from a long single-document input"
+         "natural fit for chunked-extraction tree shape: chunk-document → map-each → aggregate → :llm synth"
+         "produces three independent output keys (summary, key-dates, entities) consumed by downstream nodes"],
+        :strengths
+        [{:trait
+          "chunked-extraction with bounded :max-concurrency reliably extracts entities from large documents",
+          :good-when
+          "input is a single document >5KB with extractable entities AND output is a structured triple (summary + dates + entities)",
+          :recommended-pattern
+          "[:sequence [:chunk-document {:from :document :size 5000 :into :chunks}] [:map-each {:from :chunks :as :chunk :into :results :max-concurrency 3} [:llm {:reads [:chunk] :writes [:entities :dates] :output-schemas {:entities [:vector :string] :dates [:vector :string]}}]] [:aggregate {:from :results :writes [:entities :dates]}] [:llm {:reads [:document] :writes [:summary]}] [:final {:keys [:summary :entities :dates]}]]",
+          :confidence 1.0,
+          :evidence-count 1,
+          :first-observed-at "<instant>",
+          :last-reinforced-at "<instant>"}
+         {:trait
+          "parallel summary + entity extraction reduces wall-time when downstream nodes are independent",
+          :good-when
+          "the document size justifies chunking AND summary doesn't need to consume entity-extraction output",
+          :recommended-pattern
+          "[:parallel [:llm {:reads [:document] :writes [:summary]}] [:sequence [:chunk-document {:from :document :size 5000 :into :chunks}] [:map-each {:from :chunks :as :chunk :into :results :max-concurrency 3} [:llm {:reads [:chunk] :writes [:risks]}]] [:aggregate {:from :results :writes [:risks]}]]]",
+          :confidence 1.0,
+          :evidence-count 1,
+          :first-observed-at "<instant>",
+          :last-reinforced-at "<instant>"}],
+        :avoid-when
+        ["input is a small (<5KB) document — single :llm call is simpler"
+         "output is a single field (just :summary or just :entities) — don't add aggregation overhead"
+         "the document is binary (image, PDF) — use the predict-rlm-pdf or predict-rlm-image-tools brick first to extract text"],
+        :parent-tree-id #uuid "00000000-c1c1-4001-b005-d0c0a0a0a0a5",
+        :weaknesses
+        [{:trait
+          "unbounded :max-concurrency on per-chunk :llm calls exhausts rate limits on documents with 6+ chunks",
+          :avoid-when
+          "input is a large document AND :max-concurrency is unset on the :map-each",
+          :recommended-alternative
+          "always set :max-concurrency to 3 on the :map-each parent of per-chunk :llm calls",
+          :confidence 1.0,
+          :evidence-count 1,
+          :first-observed-at "<instant>",
+          :last-reinforced-at "<instant>"}
+         {:trait
+          "single-shot :llm on a >50KB document either truncates or burns token budget without yielding good output",
+          :avoid-when
+          "the document is >5KB and the tree is a single :llm without chunking",
+          :recommended-alternative
+          "always chunk first (use :chunk-document) for documents above ~5KB",
+          :confidence 1.0,
+          :evidence-count 1,
+          :first-observed-at "<instant>",
+          :last-reinforced-at "<instant>"}],
+        :summary
+        "Document-analysis trees extract summary + key-dates + entities from a large single-document input. The proven shape is chunked-extraction: :chunk-document → :map-each (bounded :max-concurrency 3) over per-chunk :llm → :aggregate → final synthesis :llm. Always chunk for documents above ~5KB. Always bound :max-concurrency to avoid sub-LLM rate-limit exhaustion. For independent summary + entity extraction, use :parallel to reduce wall-time.",
+        :representative-uses
+        ["large RFP-style document extraction (a real public-sector RFP, ~280K chars, is the canonical exercise — produces summary + dates + entities triple)"
+         "any large structured document extraction (RFP, contract, regulatory filing)"],
+        :version 1,
+        :consolidated-from-event-count 0}}}
+     {:uri "learning-target:tree-fingerprint:behavioral-oracle-1",
+      :entity-type "learning:BehavioralSubtree",
+      :label "behavioral-oracle-1",
+      :description "tree-fingerprint behavioral-oracle-1",
+      :attributes
+      {:living-description
+       {:capabilities ["a capability"],
+        :strengths [],
+        :avoid-when ["a guard"],
+        :weaknesses [],
+        :scope :behavioral-subtree,
+        :summary "a behavioural subtree",
+        :representative-uses ["a use"],
+        :version 1,
+        :consolidated-from-event-count 0}}}
+     {:uri "learning-target:tree-fingerprint:sha-structural-1",
+      :entity-type "learning:TreeFingerprint",
+      :label "sha-structural-1",
+      :description "tree-fingerprint sha-structural-1",
+      :attributes
+      {:living-description
+       {:capabilities ["a capability"],
+        :strengths [],
+        :weaknesses [],
+        :representative-uses ["a use"],
+        :avoid-when ["a guard"],
+        :summary "a structural fingerprint",
+        :version 1,
+        :consolidated-from-event-count 0}}}
+     {:uri
+      "learning-target:tree-class:seed:tree:ResearchThenSynthesize",
+      :entity-type "learning:TreeClass",
+      :label "seed:tree:ResearchThenSynthesize",
+      :description "tree-class seed:tree:ResearchThenSynthesize",
+      :attributes {}}
+     {:uri "learning-target:node-type::llm",
+      :entity-type "learning:NodeType",
+      :label ":llm",
+      :description "node-type :llm",
+      :attributes
+      {:living-description
+       {:capabilities
+        ["produces structured or free-form text output from instruction + reads"
+         "per-chunk extraction inside :map-each parents"
+         "classification / labeling with bounded output schema"
+         "short-form synthesis where the output fits within model max-tokens"],
+        :strengths
+        [{:trait
+          "produces stable structured output when :output-schemas is declared",
+          :good-when
+          "the output is structured (vector/map) and the model honors :output-schemas",
+          :recommended-pattern
+          "[:llm {:reads [:chunk] :writes [:entities] :output-schemas {:entities [:vector :string]}}]",
+          :confidence 1.0,
+          :evidence-count 1,
+          :first-observed-at "<instant>",
+          :last-reinforced-at "<instant>"}
+         {:trait
+          "succeeds reliably on bounded per-item work inside :map-each",
+          :good-when
+          "input is a single chunk / item and the output is concise",
+          :recommended-pattern
+          "[:map-each {:from :chunks :as :chunk :into :results :max-concurrency 3} [:llm {:reads [:chunk] :writes [:result]}]]",
+          :confidence 1.0,
+          :evidence-count 1,
+          :first-observed-at "<instant>",
+          :last-reinforced-at "<instant>"}],
+        :weaknesses
+        [{:trait
+          "free-form long output can truncate mid-response, breaking downstream consumers",
+          :avoid-when
+          "an :llm node is asked to produce many KB of free-form prose AND a downstream :code consumer parses the response",
+          :recommended-alternative
+          "use :output-schemas to constrain shape; or split the work into smaller per-chunk :llm calls under a :map-each",
+          :confidence 1.0,
+          :evidence-count 1,
+          :first-observed-at "<instant>",
+          :last-reinforced-at "<instant>"}
+         {:trait
+          "rate-limit exhaustion when many :llm nodes run in unbounded parallel",
+          :avoid-when
+          "input has >6 parallel :llm sub-calls AND :max-concurrency is unset on the parent :map-each",
+          :recommended-alternative
+          "set :max-concurrency to 3 on the :map-each parent",
+          :confidence 1.0,
+          :evidence-count 1,
+          :first-observed-at "<instant>",
+          :last-reinforced-at "<instant>"}],
+        :representative-uses
+        ["per-chunk entity extraction in document-analysis"
+         "per-section classification in legal-issue-detection"
+         "executive summary synthesis as the final step in chunked-extraction trees"],
+        :avoid-when
+        ["the work is deterministic (counts, joins, regex) — use :code instead"
+         "the output is non-textual binary — use a different node type"],
+        :summary
+        "The :llm node calls a sub-LLM with instruction + reads → writes. It is the workhorse of Phase 2 trees: reliable for per-chunk extraction, classification, and bounded synthesis. Prefer :output-schemas for structured outputs to avoid downstream parsing fragility. Inside :map-each, bound :max-concurrency to ~3 to avoid sub-LLM rate-limit exhaustion.",
+        :version 1,
+        :consolidated-from-event-count 0}}}
+     {:uri
+      "learning-target:tree-fingerprint:8ad38e72-05e4-3201-bac7-3ed9c54a2791",
+      :entity-type "learning:BehavioralSubtree",
+      :label "8ad38e72-05e4-3201-bac7-3ed9c54a2791",
+      :description
+      "tree-fingerprint 8ad38e72-05e4-3201-bac7-3ed9c54a2791",
+      :attributes
+      {:living-description
+       {:capabilities
+        ["formulate one or more search/retrieval queries from the task goal, fan out queries, collect raw source material into a named :writes key"
+         "natural fit at the start of a tree when the task needs evidence the model doesn't already have in context"
+         "outputs are typically a vector of source snippets or a map of source-id → raw content for downstream extraction/synthesis"],
+        :strengths
+        [{:trait
+          "fan out independent queries with :parallel (or :map-each over queries) so wall-time stays bounded by the slowest single query, not the sum",
+          :good-when
+          "queries are independent (no need to read result A before issuing query B) AND each query is cheap relative to the task budget",
+          :recommended-pattern
+          "[:parallel [:llm {:reads [:goal] :writes [:result-a]}] [:llm {:reads [:goal] :writes [:result-b]}]]",
+          :confidence 1.0,
+          :evidence-count 1,
+          :first-observed-at "<instant>",
+          :last-reinforced-at "<instant>"}
+         {:trait
+          "declare the source-type and shape in the :reads of downstream nodes so synthesis/analysis can branch on source provenance without re-inferring it from raw text",
+          :good-when
+          "downstream stages need to attribute findings to specific sources OR weight sources by trust",
+          :recommended-pattern
+          "[:llm {:reads [:goal] :writes [:sources] :output-schemas {:sources [:vector [:map [:source-id :string] [:trust :double] [:content :string]]]}}]",
+          :confidence 1.0,
+          :evidence-count 1,
+          :first-observed-at "<instant>",
+          :last-reinforced-at "<instant>"}],
+        :avoid-when
+        ["all needed material is already in :reads — skip research; go directly to extraction or analysis"
+         "the task is purely computational/structural with no external grounding need"
+         "retrieval would happen via a deterministic tool call (search index, DB lookup) — that's a :code node, not a behavioral research subtree"],
+        :composes-into
+        [#uuid "153f1c69-e1d8-3592-8e62-391a7fab2dac"
+         "seed:tree:ResearchThenSynthesize"
+         "seed:tree:FallbackRecovery"],
+        :weaknesses
+        [{:trait
+          "issuing one giant 'find everything relevant' query forces the model to compress in retrieval AND lose source attribution — downstream stages can't backtrack",
+          :avoid-when "the task needs traceable evidence per finding",
+          :recommended-alternative
+          "decompose the goal into 2-4 narrower queries (each scoped to a sub-aspect), fan them out in :parallel, preserve source-id per snippet for downstream attribution",
+          :confidence 1.0,
+          :evidence-count 1,
+          :first-observed-at "<instant>",
+          :last-reinforced-at "<instant>"}
+         {:trait
+          "research without a fallback path silently fails open when external sources timeout or refuse — downstream stages see :sources nil and silently produce vacuous output",
+          :avoid-when
+          "external retrieval is on the critical path AND the rest of the tree can't degrade gracefully",
+          :recommended-alternative
+          "wrap the primary retrieval in :fallback with a secondary source OR a 'use only model's prior knowledge with explicit low-confidence flag' branch",
+          :confidence 1.0,
+          :evidence-count 1,
+          :first-observed-at "<instant>",
+          :last-reinforced-at "<instant>"}],
+        :scope :behavioral-subtree,
+        :summary
+        "Research gathers raw external/contextual material to seed downstream behaviors. Best implemented as :parallel fan-out over 2-4 narrower queries (preserving source-id for downstream attribution) rather than one giant retrieve-everything query. ALWAYS provide a fallback path when retrieval is on the critical path — silent failure of external sources produces vacuous downstream output. Naturally composes into research-then-synthesize shells (sequential research → synthesis), briefing-generation (with structured per-source output), and fallback-recovery shells (primary source + backup). Avoid when all material is already in :reads or the task is purely structural.",
+        :representative-uses
+        ["pre-analysis fact gathering: 'find recent rulings on X' → top-N case snippets with citations"
+         "pre-synthesis briefing: 'collect what's known about company Y' → multi-source dossier"
+         "pre-classification grounding: 'lookup definitions of these terms' → controlled-vocabulary anchors"],
+        :version 1,
+        :consolidated-from-event-count 0}}}
+     {:uri
+      "learning-target:tree-class:00000000-c1c1-4001-b005-d0c0a0a0a0a5",
+      :entity-type "learning:TreeClass",
+      :label "00000000-c1c1-4001-b005-d0c0a0a0a0a5",
+      :description "tree-class 00000000-c1c1-4001-b005-d0c0a0a0a0a5",
+      :attributes {}}
+     {:uri
+      "learning-target:tree-class:00000000-c1c1-4001-b001-d0c0a0a0a0a1",
+      :entity-type "learning:TreeClass",
+      :label "00000000-c1c1-4001-b001-d0c0a0a0a0a1",
+      :description "tree-class 00000000-c1c1-4001-b001-d0c0a0a0a0a1",
+      :attributes
+      {:living-description
+       {:capabilities
+        ["extracts structured information (summary, dates, entities) from a long single-document input"
+         "natural fit for chunked-extraction tree shape: chunk-document → map-each → aggregate → :llm synth"
+         "produces three independent output keys (summary, key-dates, entities) consumed by downstream nodes"],
+        :strengths
+        [{:trait
+          "chunked-extraction with bounded :max-concurrency reliably extracts entities from large documents",
+          :good-when
+          "input is a single document >5KB with extractable entities AND output is a structured triple (summary + dates + entities)",
+          :recommended-pattern
+          "[:sequence [:chunk-document {:from :document :size 5000 :into :chunks}] [:map-each {:from :chunks :as :chunk :into :results :max-concurrency 3} [:llm {:reads [:chunk] :writes [:entities :dates] :output-schemas {:entities [:vector :string] :dates [:vector :string]}}]] [:aggregate {:from :results :writes [:entities :dates]}] [:llm {:reads [:document] :writes [:summary]}] [:final {:keys [:summary :entities :dates]}]]",
+          :confidence 1.0,
+          :evidence-count 1,
+          :first-observed-at "<instant>",
+          :last-reinforced-at "<instant>"}
+         {:trait
+          "parallel summary + entity extraction reduces wall-time when downstream nodes are independent",
+          :good-when
+          "the document size justifies chunking AND summary doesn't need to consume entity-extraction output",
+          :recommended-pattern
+          "[:parallel [:llm {:reads [:document] :writes [:summary]}] [:sequence [:chunk-document {:from :document :size 5000 :into :chunks}] [:map-each {:from :chunks :as :chunk :into :results :max-concurrency 3} [:llm {:reads [:chunk] :writes [:risks]}]] [:aggregate {:from :results :writes [:risks]}]]]",
+          :confidence 1.0,
+          :evidence-count 1,
+          :first-observed-at "<instant>",
+          :last-reinforced-at "<instant>"}],
+        :avoid-when
+        ["input is a small (<5KB) document — single :llm call is simpler"
+         "output is a single field (just :summary or just :entities) — don't add aggregation overhead"
+         "the document is binary (image, PDF) — use the predict-rlm-pdf or predict-rlm-image-tools brick first to extract text"],
+        :parent-tree-id #uuid "00000000-c1c1-4001-b005-d0c0a0a0a0a5",
+        :weaknesses
+        [{:trait
+          "unbounded :max-concurrency on per-chunk :llm calls exhausts rate limits on documents with 6+ chunks",
+          :avoid-when
+          "input is a large document AND :max-concurrency is unset on the :map-each",
+          :recommended-alternative
+          "always set :max-concurrency to 3 on the :map-each parent of per-chunk :llm calls",
+          :confidence 1.0,
+          :evidence-count 1,
+          :first-observed-at "<instant>",
+          :last-reinforced-at "<instant>"}
+         {:trait
+          "single-shot :llm on a >50KB document either truncates or burns token budget without yielding good output",
+          :avoid-when
+          "the document is >5KB and the tree is a single :llm without chunking",
+          :recommended-alternative
+          "always chunk first (use :chunk-document) for documents above ~5KB",
+          :confidence 1.0,
+          :evidence-count 1,
+          :first-observed-at "<instant>",
+          :last-reinforced-at "<instant>"}],
+        :summary
+        "Document-analysis trees extract summary + key-dates + entities from a large single-document input. The proven shape is chunked-extraction: :chunk-document → :map-each (bounded :max-concurrency 3) over per-chunk :llm → :aggregate → final synthesis :llm. Always chunk for documents above ~5KB. Always bound :max-concurrency to avoid sub-LLM rate-limit exhaustion. For independent summary + entity extraction, use :parallel to reduce wall-time.",
+        :representative-uses
+        ["large RFP-style document extraction (a real public-sector RFP, ~280K chars, is the canonical exercise — produces summary + dates + entities triple)"
+         "any large structured document extraction (RFP, contract, regulatory filing)"],
+        :version 1,
+        :consolidated-from-event-count 0}}}
+     {:uri
+      "learning-target:tree-fingerprint:bf47c816-2833-320e-9fbd-6ae109275ab0",
+      :entity-type "learning:BehavioralSubtree",
+      :label "bf47c816-2833-320e-9fbd-6ae109275ab0",
+      :description
+      "tree-fingerprint bf47c816-2833-320e-9fbd-6ae109275ab0",
+      :attributes {}}
+     {:uri
+      "learning-target:tree-class:153f1c69-e1d8-3592-8e62-391a7fab2dac",
+      :entity-type "learning:TreeClass",
+      :label "153f1c69-e1d8-3592-8e62-391a7fab2dac",
+      :description "tree-class 153f1c69-e1d8-3592-8e62-391a7fab2dac",
+      :attributes {}}
+     {:uri
+      "learning-target:tree-fingerprint:b638e3fa-50c0-3fb8-b306-11d067550afe",
+      :entity-type "learning:BehavioralSubtree",
+      :label "b638e3fa-50c0-3fb8-b306-11d067550afe",
+      :description
+      "tree-fingerprint b638e3fa-50c0-3fb8-b306-11d067550afe",
+      :attributes
+      {:living-description
+       {:capabilities
+        ["given a dependency/library to introduce + the call sites that must use it, edit the manifest (deps.edn / package.json / pom) AND the consuming source so the new dependency is declared and actually exercised"
+         "natural fit when a task says 'add library X and use it in Y' — a coordinated edit spanning a manifest and one or more source files, not a per-row data transformation"
+         "outputs are typically a small set of file edits (manifest + consumers) that compile/resolve together, not a restructured data value"],
+        :strengths
+        [{:trait
+          "edit the dependency manifest and at least one real consumer in the SAME change so the dependency is declared AND exercised — a declared-but-unused dep (or a use with no declaration) is a broken half-edit",
+          :good-when
+          "the task is 'add library X and use it to do Y' (deps.edn + the export/import writer that calls it)",
+          :recommended-pattern
+          "[:sequence [:llm {:reads [:goal :manifest] :writes [:manifest-edit]}] [:llm {:reads [:goal :consumer-src :manifest-edit] :writes [:consumer-edit]}] [:final {:keys [:manifest-edit :consumer-edit]}]]",
+          :confidence 0.7,
+          :evidence-count 1}
+         {:trait
+          "verify the wiring with a resolve/compile/load step after the edit rather than trusting the diff — wiring bugs (version skew, wrong artifact coordinate, missing import) surface only at resolution time",
+          :good-when
+          "a deterministic resolve/compile/test command is available to gate the edit",
+          :recommended-pattern
+          "[:sequence [:llm {:writes [:edits]}] [:code {:reads [:edits] :writes [:resolve-result] :fn (fn [{:keys [inputs]}] {:resolve-result :ran-build})}] [:final {:keys [:edits :resolve-result]}]]",
+          :confidence 0.7,
+          :evidence-count 1}],
+        :avoid-when
+        ["the dependency is already declared and the task is only to call it — that is plain code-building, not a wiring edit"
+         "the change is a pure in-memory data reshape with no new dependency — that is the Transformation parent"],
+        :weaknesses
+        [{:trait
+          "treating dependency-wiring as a pure :code data transformation (the Transformation parent's default) drops the cross-file coordination — the manifest gets the dep but no consumer calls it, or a consumer imports a dep that was never declared",
+          :avoid-when
+          "the task touches BOTH a manifest and consuming source — a single-stage reshape can't keep them in sync",
+          :recommended-alternative
+          "split into a manifest-edit stage and a consumer-edit stage that reads the manifest-edit, then gate on a resolve/compile step",
+          :confidence 0.7,
+          :evidence-count 1}
+         {:trait
+          "wiring a dependency without pinning/checking the version produces non-reproducible builds — a floating version resolves differently across machines and CI",
+          :avoid-when
+          "the ecosystem expects pinned versions (deps.edn :mvn/version, package.json exact)",
+          :recommended-alternative
+          "resolve and pin a concrete version in the manifest edit; surface the chosen version in the output so it is reviewable",
+          :confidence 0.7,
+          :evidence-count 1}],
+        :scope :behavioral-subtree,
+        :summary
+        "Code-edit dependency-wiring introduces a library and wires it into real call sites — a coordinated CODE EDIT spanning a manifest (deps.edn / package.json) AND consuming source, not a data reshape. The load-bearing constraint is keeping the declaration and the use in sync (a declared-but-unused dep, or a use with no declaration, is a broken half-edit), then gating on a resolve/compile step and pinning the version for reproducibility. Prefer this over the broad Transformation parent whenever the task is 'add library X and use it to do Y': Transformation's 'reshape it in :code' shape drops the cross-file coordination. Avoid when the dependency already exists (plain code-building) or there is no new dependency (the Transformation parent).",
+        :representative-uses
+        ["add the cheshire JSON dependency to deps.edn and use it in the export writer to serialize the report map to a .json file"
+         "introduce a retry library and wrap the flaky HTTP client call site with it"],
+        :parent-behavior #uuid "86275302-0c3d-35ae-b74e-abd4f27984eb",
+        :version 1,
+        :consolidated-from-event-count 0}}}
+     {:uri
+      "learning-target:tree-class:3644f717-ef95-4751-a310-a3bf695d0768",
+      :entity-type "learning:TreeClass",
+      :label "3644f717-ef95-4751-a310-a3bf695d0768",
+      :description "tree-class 3644f717-ef95-4751-a310-a3bf695d0768",
+      :attributes
+      {:living-description
+       {:capabilities ["a capability"],
+        :strengths [],
+        :weaknesses [],
+        :representative-uses ["a use"],
+        :avoid-when ["a guard"],
+        :summary "a tree-class",
+        :version 1,
+        :consolidated-from-event-count 0}}}
+     {:uri
+      "learning-target:tree-fingerprint:86275302-0c3d-35ae-b74e-abd4f27984eb",
+      :entity-type "learning:BehavioralSubtree",
+      :label "86275302-0c3d-35ae-b74e-abd4f27984eb",
+      :description
+      "tree-fingerprint 86275302-0c3d-35ae-b74e-abd4f27984eb",
+      :attributes {}}
+     {:uri "learning-target:node-type::code",
+      :entity-type "learning:NodeType",
+      :label ":code",
+      :description "node-type :code",
+      :attributes
+      {:living-description
+       {:capabilities
+        ["pure Clojure transform: :reads → :fn → :writes (no LLM call)"
+         "deterministic aggregation of :map-each results"
+         "format conversion (JSON ⇄ Clojure data, vector ⇄ map, scalar ⇄ wrapped)"
+         "cheap counts / joins / regex / dedup / filter operations"],
+        :strengths
+        [{:trait
+          "spends zero tokens on deterministic work that an LLM would otherwise do",
+          :good-when
+          "the transform is mechanical (counting, joining, deduping, regex extracting)",
+          :recommended-pattern
+          "[:code {:reads [:items] :writes [:total] :output-schemas {:total :int} :fn (fn [{:keys [items]}] {:total (count items)})}]",
+          :confidence 1.0,
+          :evidence-count 1,
+          :first-observed-at "<instant>",
+          :last-reinforced-at "<instant>"}
+         {:trait
+          "consolidates :map-each results into a single shape downstream consumers can use",
+          :good-when
+          "a :map-each writes a vector of per-item results and a downstream node needs a flat map / single value",
+          :recommended-pattern
+          "[:code {:reads [:per-chunk-results] :writes [:all-entities] :fn (fn [{:keys [per-chunk-results]}] {:all-entities (vec (mapcat :entities per-chunk-results))})}]",
+          :confidence 1.0,
+          :evidence-count 1,
+          :first-observed-at "<instant>",
+          :last-reinforced-at "<instant>"}],
+        :weaknesses
+        [{:trait
+          "exceptions in the inline :fn crash the node with no LLM-style retry",
+          :avoid-when
+          "the transform depends on the input shape and the input is not schema-guaranteed (e.g. :reads receives an LLM-generated vector whose elements might be nil)",
+          :recommended-alternative
+          "defensive destructuring + nil-handling inside :fn; OR upstream :llm node should use :output-schemas to guarantee shape",
+          :confidence 1.0,
+          :evidence-count 1,
+          :first-observed-at "<instant>",
+          :last-reinforced-at "<instant>"}
+         {:trait
+          "the inline :fn must be SCI-safe — no dynamic require, no Java interop outside the SCI whitelist",
+          :avoid-when
+          "the transform requires a library not on the SCI whitelist OR uses dynamic resolution",
+          :recommended-alternative
+          "use a qualified-symbol :fn ('my.ns/transform) to reference a real Clojure fn instead of an inline lambda",
+          :confidence 1.0,
+          :evidence-count 1,
+          :first-observed-at "<instant>",
+          :last-reinforced-at "<instant>"}],
+        :representative-uses
+        ["counting / aggregating :map-each results in document-analysis"
+         "joining per-chunk extractions into a flat entity list"
+         "regex-extracting structured fields from semi-structured LLM output"
+         "format conversion between vector-of-maps and map-of-vectors shapes"],
+        :avoid-when
+        ["the work requires natural-language understanding — use :llm instead"
+         "the work involves non-deterministic / external I/O (network, files) — :code is in-process pure compute only"],
+        :summary
+        "The :code node runs a pure Clojure :fn over :reads to produce :writes — no LLM call, no tokens spent. It is the right tool for deterministic transforms (counts, joins, regex, dedup, aggregation of :map-each results). Inline :fn must be SCI-safe; defensive nil-handling is critical because input shape may not be guaranteed. Prefer :code over :llm whenever the work is mechanical.",
+        :version 1,
+        :consolidated-from-event-count 0}}}
+     {:uri
+      "learning-target:tree-fingerprint:d78187aa-376b-3d60-a360-939e1f1f3ff2",
+      :entity-type "learning:BehavioralSubtree",
+      :label "d78187aa-376b-3d60-a360-939e1f1f3ff2",
+      :description
+      "tree-fingerprint d78187aa-376b-3d60-a360-939e1f1f3ff2",
+      :attributes
+      {:living-description
+       {:capabilities ["a capability"],
+        :strengths [],
+        :avoid-when ["a guard"],
+        :weaknesses [],
+        :scope :behavioral-subtree,
+        :summary "a minted subbehavior",
+        :representative-uses ["a use"],
+        :parent-behavior "bf47c816-2833-320e-9fbd-6ae109275ab0",
+        :version 1,
+        :consolidated-from-event-count 0}}}},
+   :relationships
+   #{["learning-target:tree-class:c571a4ce-2c5b-4dd0-aabf-69d6c0316a61"
+      "skos:broader"
+      "learning-target:tree-class:f8e965e9-2d62-47c9-92fa-aa2f9e119d38"]
+     ["learning-target:tree-fingerprint:bf47c816-2833-320e-9fbd-6ae109275ab0"
+      "skos:narrower"
+      "learning-target:tree-fingerprint:d78187aa-376b-3d60-a360-939e1f1f3ff2"]
+     ["learning-target:tree-fingerprint:8ad38e72-05e4-3201-bac7-3ed9c54a2791"
+      "learning:composesInto"
+      "learning-target:tree-class:seed:tree:ResearchThenSynthesize"]
+     ["learning-target:tree-class:00000000-c1c1-4001-b005-d0c0a0a0a0a5"
+      "learning:hasInstance"
+      "learning-target:tree-fingerprint:00000000-c1c1-4001-b001-d0c0a0a0a0a1"]
+     ["learning-target:tree-class:seed:tree:FallbackRecovery"
+      "learning:composedOf"
+      "learning-target:tree-fingerprint:8ad38e72-05e4-3201-bac7-3ed9c54a2791"]
+     ["learning-target:tree-fingerprint:86275302-0c3d-35ae-b74e-abd4f27984eb"
+      "skos:narrower"
+      "learning-target:tree-fingerprint:b638e3fa-50c0-3fb8-b306-11d067550afe"]
+     ["learning-target:tree-fingerprint:8ad38e72-05e4-3201-bac7-3ed9c54a2791"
+      "learning:composesInto"
+      "learning-target:tree-class:seed:tree:FallbackRecovery"]
+     ["learning-target:tree-fingerprint:d78187aa-376b-3d60-a360-939e1f1f3ff2"
+      "skos:broader"
+      "learning-target:tree-fingerprint:bf47c816-2833-320e-9fbd-6ae109275ab0"]
+     ["learning-target:tree-fingerprint:00000000-c1c1-4001-b001-d0c0a0a0a0a1"
+      "learning:instanceOf"
+      "learning-target:tree-class:00000000-c1c1-4001-b005-d0c0a0a0a0a5"]
+     ["learning-target:tree-fingerprint:8ad38e72-05e4-3201-bac7-3ed9c54a2791"
+      "learning:composesInto"
+      "learning-target:tree-class:153f1c69-e1d8-3592-8e62-391a7fab2dac"]
+     ["learning-target:tree-class:153f1c69-e1d8-3592-8e62-391a7fab2dac"
+      "learning:composedOf"
+      "learning-target:tree-fingerprint:8ad38e72-05e4-3201-bac7-3ed9c54a2791"]
+     ["learning-target:tree-class:seed:tree:ResearchThenSynthesize"
+      "learning:composedOf"
+      "learning-target:tree-fingerprint:8ad38e72-05e4-3201-bac7-3ed9c54a2791"]
+     ["learning-target:tree-fingerprint:b638e3fa-50c0-3fb8-b306-11d067550afe"
+      "skos:broader"
+      "learning-target:tree-fingerprint:86275302-0c3d-35ae-b74e-abd4f27984eb"]
+     ["learning-target:tree-class:f8e965e9-2d62-47c9-92fa-aa2f9e119d38"
+      "skos:narrower"
+      "learning-target:tree-class:c571a4ce-2c5b-4dd0-aabf-69d6c0316a61"]}},
+  "g-interleaved-targets-history.edn"
+  {:concepts
+   #{{:uri "claim:claim-1",
+      :entity-type "learning:DescriptionClaim",
+      :label "claim-1",
+      :description "t1 first strength",
+      :attributes
+      {:updated-at "<instant>",
+       :claim-id "claim-1",
+       :content "t1 first strength",
+       :support 2,
+       :recommendation nil,
+       :context-guard nil,
+       :status :candidate,
+       :supporting-episodes
+       [[#uuid "a5fce1bb-d43e-4d26-b130-1f83498c77e6"
+         #uuid "214da2c3-0906-472e-904b-f49f791d582c"]
+        [#uuid "ccb97124-6879-46fa-8121-1b802095cacc"
+         #uuid "cbd500ac-2564-4037-a7bc-ef9aac77caa5"]],
+       :position 0,
+       :created-at "<instant>",
+       :contradicting-episodes [],
+       :legacy-provenance false,
+       :evidence-basis :judged-occurrences}}
+     {:uri "learning-target:tree-fingerprint:fp-mixed",
+      :entity-type "learning:TreeFingerprint",
+      :label "fp-mixed",
+      :description "tree-fingerprint fp-mixed",
+      :attributes
+      {:living-description
+       {:capabilities ["a capability"],
+        :strengths [],
+        :weaknesses [],
+        :representative-uses ["a use"],
+        :avoid-when ["a guard"],
+        :summary "fingerprint body v2",
+        :version 2,
+        :consolidated-from-event-count 0},
+       :claim-backed? true,
+       :description-updated-at "<instant>"}}
+     {:uri
+      "learning-target:tree-class:c51524e0-f827-4ee1-9de2-b60e13dd4fc7",
+      :entity-type "learning:TreeClass",
+      :label "c51524e0-f827-4ee1-9de2-b60e13dd4fc7",
+      :description "tree-class c51524e0-f827-4ee1-9de2-b60e13dd4fc7",
+      :attributes
+      {:living-description
+       {:capabilities ["t2 first capability"],
+        :representative-uses [],
+        :avoid-when [],
+        :strengths [],
+        :weaknesses [],
+        :summary "Capabilities: t2 first capability.",
+        :version 2,
+        :consolidated-from-event-count 3},
+       :claim-backed? true,
+       :description-updated-at "<instant>"}}
+     {:uri "claim:claim-3",
+      :entity-type "learning:DescriptionClaim",
+      :label "claim-3",
+      :description "t1 first weakness",
+      :attributes
+      {:updated-at "<instant>",
+       :claim-id "claim-3",
+       :content "t1 first weakness",
+       :support 2,
+       :recommendation nil,
+       :context-guard nil,
+       :status :candidate,
+       :supporting-episodes
+       [[#uuid "a5fce1bb-d43e-4d26-b130-1f83498c77e6"
+         #uuid "214da2c3-0906-472e-904b-f49f791d582c"]
+        [#uuid "ccb97124-6879-46fa-8121-1b802095cacc"
+         #uuid "cbd500ac-2564-4037-a7bc-ef9aac77caa5"]
+        [#uuid "864c639a-b681-4122-a3f4-d10663308223"
+         #uuid "c9d91a8f-a6fa-4d59-98e8-667ace690e28"]],
+       :position 2,
+       :created-at "<instant>",
+       :contradicting-episodes [],
+       :legacy-provenance false,
+       :evidence-basis :judged-occurrences}}
+     {:uri "claim:claim-0",
+      :entity-type "learning:DescriptionClaim",
+      :label "claim-0",
+      :description "t2 first capability",
+      :attributes
+      {:updated-at "<instant>",
+       :claim-id "claim-0",
+       :content "t2 first capability",
+       :support 2,
+       :recommendation nil,
+       :context-guard nil,
+       :status :candidate,
+       :supporting-episodes
+       [[#uuid "9b3d9f2a-a194-4e71-b6e4-c3b3e63000df"
+         #uuid "9a920e62-f153-4c59-9e56-be8e62c5dacb"]
+        [#uuid "cd61900f-87f6-4410-9b05-259f3a2ca910"
+         #uuid "57b938e3-63cb-47a2-8951-b83c76b40f92"]],
+       :position 0,
+       :created-at "<instant>",
+       :contradicting-episodes [],
+       :legacy-provenance false,
+       :evidence-basis :judged-occurrences}}
+     {:uri "claim:claim-2",
+      :entity-type "learning:DescriptionClaim",
+      :label "claim-2",
+      :description "t1 first guard",
+      :attributes
+      {:updated-at "<instant>",
+       :claim-id "claim-2",
+       :content "t1 first guard",
+       :support 2,
+       :recommendation nil,
+       :context-guard nil,
+       :status :candidate,
+       :supporting-episodes
+       [[#uuid "a5fce1bb-d43e-4d26-b130-1f83498c77e6"
+         #uuid "214da2c3-0906-472e-904b-f49f791d582c"]
+        [#uuid "ccb97124-6879-46fa-8121-1b802095cacc"
+         #uuid "cbd500ac-2564-4037-a7bc-ef9aac77caa5"]],
+       :position 1,
+       :created-at "<instant>",
+       :contradicting-episodes [],
+       :legacy-provenance false,
+       :evidence-basis :judged-occurrences}}
+     {:uri
+      "learning-target:tree-class:d1ff57bb-83b8-4936-9137-c9c62a7c2f20",
+      :entity-type "learning:TreeClass",
+      :label "d1ff57bb-83b8-4936-9137-c9c62a7c2f20",
+      :description "tree-class d1ff57bb-83b8-4936-9137-c9c62a7c2f20",
+      :attributes
+      {:living-description
+       {:capabilities [],
+        :representative-uses [],
+        :avoid-when ["t1 first guard"],
+        :strengths
+        [{:trait "t1 first strength",
+          :confidence 0.4,
+          :evidence-count 2,
+          :first-observed-at "<instant>",
+          :last-reinforced-at "<instant>"}],
+        :weaknesses
+        [{:trait "t1 first weakness",
+          :confidence 0.4,
+          :evidence-count 3,
+          :first-observed-at "<instant>",
+          :last-reinforced-at "<instant>"}],
+        :summary
+        "Strengths: t1 first strength. Known weaknesses: t1 first weakness. Avoid when: t1 first guard.",
+        :version 10,
+        :consolidated-from-event-count 4},
+       :claim-backed? true,
+       :description-updated-at "<instant>"}}
+     {:uri "claim:claim-4",
+      :entity-type "learning:DescriptionClaim",
+      :label "claim-4",
+      :description "curated guard on a fingerprint",
+      :attributes
+      {:updated-at "<instant>",
+       :claim-id "claim-4",
+       :content "curated guard on a fingerprint",
+       :support 2,
+       :recommendation nil,
+       :context-guard nil,
+       :status :validated,
+       :supporting-episodes [],
+       :position 0,
+       :created-at "<instant>",
+       :contradicting-episodes [],
+       :legacy-provenance false,
+       :evidence-basis :authored}}},
+   :relationships
+   #{["learning-target:tree-class:d1ff57bb-83b8-4936-9137-c9c62a7c2f20"
+      "learning:hasStrength"
+      "claim:claim-1"]
+     ["learning-target:tree-class:c51524e0-f827-4ee1-9de2-b60e13dd4fc7"
+      "learning:hasCapability"
+      "claim:claim-0"]
+     ["learning-target:tree-class:d1ff57bb-83b8-4936-9137-c9c62a7c2f20"
+      "learning:hasGuard"
+      "claim:claim-2"]
+     ["learning-target:tree-fingerprint:fp-mixed"
+      "learning:hasGuard"
+      "claim:claim-4"]
+     ["learning-target:tree-class:d1ff57bb-83b8-4936-9137-c9c62a7c2f20"
+      "learning:hasWeakness"
+      "claim:claim-3"]}}}}
