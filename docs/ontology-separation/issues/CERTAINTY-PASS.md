@@ -23,6 +23,7 @@ The user asked for certainty that nothing ORC does with the ontology is lost, th
 | O5 | ORC uses the library additions: search `:classes` and graph options, generic `score-texts`, `:order`/`:limit`, `:concepts`, cross-graph `:uris` for the unqualified `:ontology/get-concept` | 2, 9 | After 43l–43n |
 | O6 | Remove the exact-token shortcut; fix the E2E gate that relied on it | 5 | In progress |
 | O7 | Remove the phrase-list failure classifier and its tests, with `estimate-severity` and `extract-triggers`, which read only its output | 7 | Done |
+| O9 | Tests that read events by a renamed `:ontology/*` type (D10) read what production emits: 53 test files still name renamed events; the event reads among them (7 are live or real-LLM tests) find nothing on this branch. Found when `det-e2e-102` waited for `:ontology/behavioral-subtree-minted` | D10 | Queued |
 | O8 | Ordering guarantees: the researcher's next iteration after its tree's enrichment; harvest after corroboration | 3 | After O3 |
 
 ## Consolidation and main's bugs
