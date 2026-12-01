@@ -13738,6 +13738,30 @@ per input candidate."))
 
     []))
 
+(def ^:private rolling-window-size
+  "How many recent executions a baseline keeps (the size the rolling-metrics read
+   model keeps)."
+  100)
+
+(defn rolling-metrics-of
+  "The baseline of a :node-type or :tree-fingerprint target over its source
+   events, in the shape of the cross-sheet rolling-metrics read model's entry:
+   the success and failure counts, the total duration and the most recent
+   executions. Nil when there is no event."
+  [target-type target-id events]
+  (when (seq events)
+    (let [success? #(= :success (:status %))]
+      {target-type target-id
+       :executions (->> events
+                        (mapv (fn [e] {:status (:status e)
+                                       :duration-ms (:duration-ms e)
+                                       :timestamp (str (:event/timestamp e))}))
+                        (take-last rolling-window-size)
+                        vec)
+       :success-count (count (filter success? events))
+       :failure-count (count (remove success? events))
+       :total-duration (transduce (map #(or (:duration-ms %) 0)) + 0 events)})))
+
 (defn learning-source-tick-ids
   "The runs a source event belongs to, whose recorded origins decide whether it
    may count: the run it completed in and, for a tree or occurrence, the
