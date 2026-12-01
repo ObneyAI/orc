@@ -134,7 +134,3 @@
 ;; Read Model Helpers
 ;; =============================================================================
 
-(defn get-concept-count
-  "Get the number of concepts in the event store."
-  [ctx]
-  (count (logic/get-concept-map ctx)))

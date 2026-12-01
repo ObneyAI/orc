@@ -463,7 +463,7 @@
 
 (defn read-target-state
   "A target's stored concept, read through the library's public point read: its class, label,
-   description and `:concept-id`. Nil when the target has no concept. Its claims and links
+   description, attributes and `:concept-id`. Nil when the target has no concept. Its claims and links
    are not read (see `read-target-links`)."
   [ctx granularity target-id]
   (let [concept (ontology-lib/get-concept-by-uri ctx learning/learning-ontology-id
@@ -472,6 +472,7 @@
       {:class (:entity-type concept)
        :label (:label concept)
        :description (:description concept)
+       :attributes (:attributes concept)
        :concept-id (:concept-id concept)})))
 
 (defn read-target-links

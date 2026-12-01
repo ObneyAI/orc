@@ -12,7 +12,6 @@
             [ai.obney.orc.ontology.core.logic :as logic]
             [ai.obney.orc.ontology.core.read-models :as read-models]
             [ai.obney.orc.ontology.interface.schemas :as schemas]
-            [clojure.data.json :as json]
             [clojure.set :as set]
             [clojure.string :as str]
             [com.brunobonacci.mulog :as u]
@@ -138,7 +137,7 @@
         avoid-when (vec (distinct (concat (:avoid-when body) per-weakness-guards)))
         enforcing (when source
                     (enforcing-avoid-strings ctx (:granularity source) (:target-id source)))
-        existing-children (when (= "tree-class" (logic/granularity-name granularity))
+        existing-children (when (= :tree-class granularity)
                             (logic/existing-domain-child-labels ctx target-id))]
     (cond-> c
       (seq existing-children) (assoc :existing-domain-children existing-children)
@@ -279,7 +278,8 @@
   "The row the retired ColBERT description index gave for one hit of the library's index:
    the best passage's text as `:content`, the raw MaxSim as `:score`, the 1-based `:rank`, and
    the document id and metadata `build-document-collection` makes of the description's record,
-   its metadata through the JSON round trip the old index's artifact applied."
+   its target id as `search-target-id` gives it. The row carries the concept record of its hit
+   as metadata (`search-hit-key`), for `family-candidate?`."
   [ctx rank hit]
   (let [[granularity target-id] (logic/learning-target-ref (:uri hit))
         history (read-models/get-description-history ctx granularity target-id)
@@ -288,14 +288,13 @@
          [{:granularity granularity :target-id target-id
            :body (get-in hit [:attributes :living-description])
            :recorded-at (:recorded-at (last history))}])]
-    (logic/normalize-search-result
-     {:content (get-in hit [:best-passage :text])
-      :score (get-in hit [:signal-scores :late-interaction])
-      :rank rank
-      :document-id (first document-ids)
-      :document-metadata (-> (first document-metadatas)
-                             json/write-str
-                             (json/read-str :key-fn keyword))})))
+    (with-meta
+      {:content (get-in hit [:best-passage :text])
+       :score (get-in hit [:signal-scores :late-interaction])
+       :rank rank
+       :document-id (first document-ids)
+       :document-metadata (update (first document-metadatas) :target-id logic/search-target-id)}
+      {logic/search-hit-key (select-keys hit [:uri :entity-type :label :attributes])})))
 
 (defn recall-descriptions
   "The top-`k` Living Descriptions for `query`, recalled from the learning ontology through the
@@ -383,13 +382,12 @@
    (if-let [raw-results (recall-descriptions ctx {:query query :k fetch-k})]
     (let [allowed-names (cond
                           (= granularity :all) nil
-                          (set? granularity)   (into #{} (map logic/granularity-name) granularity)
-                          :else                #{(logic/granularity-name granularity)})
+                          (set? granularity)   granularity
+                          :else                #{granularity})
           granularity-filtered (if (nil? allowed-names)
                                   raw-results
                                   (filterv #(contains? allowed-names
-                                                       (logic/granularity-name
-                                                         (-> % :document-metadata :granularity)))
+                                                       (-> % :document-metadata :granularity))
                                            raw-results))
           filtered (if exclude?
                      (let [seen (atom {})
@@ -804,12 +802,8 @@
    rather than creating an orphan."
   [ctx class-id]
   (when-let [behavior-id (latest-classified-behavior-id ctx class-id)]
-    (loop [id behavior-id
-           seen #{}]
-      (let [parent-id (logic/learning-behavior-parent-id ctx id)]
-        (if (and parent-id (not (contains? seen parent-id)))
-          (recur parent-id (conj seen (str id)))
-          id)))))
+    (or (peek (logic/learning-behavior-ancestor-ids ctx behavior-id))
+        behavior-id)))
 
 (defn already-harvested?
   "Fire-once guard, keyed on the STABLE class-id (independent of any name or
