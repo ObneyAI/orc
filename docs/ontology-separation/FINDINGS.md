@@ -1616,3 +1616,11 @@ The r29b set holds 43h's test too: 141 tests, 2457 assertions, 0 failures.
 - **ORC on the merged library:** focused learning set 93 tests, 886 assertions, 0 failures. A claim decision takes 7.4 ms (claims 1–80) and 11.3 ms (81–160), from 19.2 and 34.6 before 43i. Every decision succeeds.
 - **Found while inspecting: Grain's in-process cache sorts itself on every insert once full.** `l1_cache.clj` `put-entry!` sorts every entry by last access to evict the oldest whenever the cache holds more than 10,000 entries. The library's per-concept point projections are one entry per concept read, so at 20,000 concepts with writes between reads a point read takes 5.5 ms, almost all in that sort (8,000 concepts: 0.37 ms). This predates 43j. Open for the user.
 
+## Found by O6's live gate: an agent-minted behaviour is not found by description search
+- `det-e2e-102` on this branch: a live researcher's `mint-behavior!` is recorded (`:classification/behavioral-subtree-minted`) and `get-description` returns the behaviour's summary, but `search-descriptions` with `:granularity :behavioral-subtree` returns nothing, even after a 60-second wait. `classify-behaviors` then finds no candidate. Main passes this gate.
+- First, the gate itself was blind: it waited for `:ontology/behavioral-subtree-minted`, which this branch emits as `:classification/behavioral-subtree-minted`. 53 test files still name renamed events (slice O9).
+- Agent-minted behaviours were the one learning path the parity runs never exercised. Root cause and fix: slice O10.
+
+## The bounded-reads timing test is flaky on the base too
+`bounded-reads-test` times reads of under half a millisecond (a "large" graph of 84 events in memory). Run back to back, it failed 2 of 6 runs on the library base and 2 of 11 on 43k, each time on a different assertion, including a write test 43k does not touch. Measured per read, 43k does no work that grows with the graph (one store call for a point read where the base makes two). Recorded as a pre-existing flaky test.
+
