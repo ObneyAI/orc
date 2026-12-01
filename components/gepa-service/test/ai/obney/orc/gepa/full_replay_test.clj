@@ -35,10 +35,6 @@
             [hato.client :as http]
             [litellm.router :as router]))
 
-;; ---------------------------------------------------------------------------
-;; The task
-;; ---------------------------------------------------------------------------
-
 (def ^:private vocabulary ["verify" "cite" "units" "round" "sign" "order"])
 (def ^:private components ["planner" "writer"])
 
@@ -95,10 +91,6 @@
     (sheet/sequence "task"
       (sheet/llm "planner" :instruction (get seed "planner") :reads [:input] :writes [:planner-covers])
       (sheet/llm "writer" :instruction (get seed "writer") :reads [:input] :writes [:writer-covers]))))
-
-;; ---------------------------------------------------------------------------
-;; The scripted provider
-;; ---------------------------------------------------------------------------
 
 (defn- calls-of
   "Every reflection call of the golden run in call order: its index, the
@@ -161,10 +153,6 @@
 
           :else (completion {"writer-covers" (covers (instruction-of text))}))))))
 
-;; ---------------------------------------------------------------------------
-;; Running a golden run through optimize!
-;; ---------------------------------------------------------------------------
-
 (defn- config-of [kwargs]
   (cond-> {:seed (get kwargs "seed" 0)
            :max-metric-calls (get kwargs "max_metric_calls")
@@ -210,10 +198,6 @@
              :best (gepa/get-best-candidate ctx optimization-id)})))
       (finally (router/unregister! provider)))))
 
-;; ---------------------------------------------------------------------------
-;; Reading GEPA's record
-;; ---------------------------------------------------------------------------
-
 (defn- of-type [events event-type]
   (filterv #(= event-type (:event/type %)) events))
 
@@ -242,10 +226,6 @@
 (defn- valset-vector [scores size]
   (mapv #(get scores %) (range size)))
 
-;; ---------------------------------------------------------------------------
-;; The examples a proposal request carries
-;; ---------------------------------------------------------------------------
-
 (defn- parse-outputs
   "The library's outputs string as the two keys the target's steps write."
   [text]
@@ -265,10 +245,6 @@
 (defn- request-parts [text]
   (let [[_ instruction examples] (re-find #"(?s)current-instruction: (.*?)\n\nexamples-with-feedback: (.*?)\n\nOutput contract" text)]
     {:instruction instruction :examples examples}))
-
-;; ---------------------------------------------------------------------------
-;; The replay
-;; ---------------------------------------------------------------------------
 
 (defn- compare-run [run-name]
   (let [run (load-run run-name)
@@ -304,7 +280,6 @@
                   golden-merge (get iteration "merge")]]
       (is (some? started) (label iteration "round started"))
       (is (some? settled) (label iteration "round settled"))
-      ;; the round kind and whether a merge was tried
       (is (= (if merge? :merge :reflective) (:kind started)) (label iteration "kind"))
       (is (= (some? golden-merge) (boolean (or (= :merge (:kind started)) (:merge-attempted? started))))
           (label iteration "a merge was invoked"))
@@ -312,7 +287,6 @@
       (is (= (get iteration "total_metric_calls_after") (get spent-after round-index))
           (label iteration "metric calls after the round"))
       (if merge?
-        ;; ----- a merge round
         (let [child-id (:child-id settled)
               child (get created child-id)
               accepted? (= "merge_accepted" outcome)
@@ -351,7 +325,6 @@
                 (label iteration "validation scores"))
             (is (= (get-in iteration ["valset_evaluation" "candidate_index"]) (index-of child-id))
                 (label iteration "new program number"))))
-        ;; ----- a reflective round
         (let [skipped? (some? (get iteration "skipped"))
               ids (get iteration "minibatch_ids")
               parent-id (:parent-id started)
@@ -374,7 +347,6 @@
           (is (:consistent? parent-scores) (label iteration "minibatch positions agree"))
           (is (= (:map parent-scores) (:scores parent-event)) (label iteration "parent's minibatch scores"))
           (is (= (count ids) (:metric-calls parent-event)) (label iteration "parent's minibatch metric calls"))
-          ;; the examples each proposal request carried
           (let [calls (filter #(= (get iteration "iteration") (:iteration %)) golden-calls)]
             (is (= (count calls)
                    (count (filter #(= (get iteration "iteration") (by-call (:index %))) provider-calls)))
@@ -418,7 +390,6 @@
                 (is (= :skipped (:outcome settled)) (label iteration "no proposal settles skipped"))
                 (is (false? (:perfect? settled)) (label iteration "not perfect"))
                 (is (nil? child-id) (label iteration "no child")))))))
-    ;; ----- the end of the run
     (let [final (get run "final")
           candidates (into {} (map (juxt :candidate-id identity)) (:candidates population))
           members (mapv candidates programs)]
