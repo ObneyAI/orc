@@ -21,6 +21,8 @@
             [ai.obney.grain.pubsub.interface :as pubsub]
             [ai.obney.grain.todo-processor-v2.interface :as tp]
             [ai.obney.grain.kv-store.interface :as kv]
+            [ai.obney.orc.ontology.interface :as ontology]
+            [ai.obney.grain.time.interface :as time]
             [ai.obney.grain.kv-store-lmdb.interface :as lmdb]))
 
 (def ^:private body-reply
@@ -104,18 +106,51 @@
                (:workflow-name (logic/claim-reflection-workflow nil :marker))]]
     (is (= (count names) (count (set names))) "each request mode owns its own workflow name")))
 
-(deftest an-invalid-request-mode-fails-the-consolidation-naming-the-setting
+(defn- request-consolidation! [ctx target-type target-id]
+  (cp/process-command
+    (assoc ctx :command {:command/name :ontology/request-consolidation
+                         :command/id (random-uuid) :command/timestamp (time/now)
+                         :target-type target-type :target-id target-id
+                         :on-demand? true}))
+  (->> (es/read (:event-store ctx) {:types #{:ontology/consolidation-requested}
+                                    :tenant-id (:tenant-id ctx)})
+       (into [])
+       (filter #(= target-id (:target-id %)))
+       last
+       :event/id))
+
+(defn- await-outcome [ctx rid]
+  (let [deadline (+ (System/currentTimeMillis) 20000)]
+    (loop []
+      (let [outcome (ontology/get-consolidation-outcome ctx rid)]
+        (if (or (not= :none (:status outcome)) (> (System/currentTimeMillis) deadline))
+          outcome
+          (do (Thread/sleep 50) (recur)))))))
+
+(defn- failures-of [ctx rid]
+  (->> (es/read (:event-store ctx) {:types #{:ontology/description-consolidation-failed}
+                                    :tenant-id (:tenant-id ctx)})
+       (into [])
+       (filter #(= rid (:request-id %)))))
+
+(deftest an-invalid-request-mode-ends-the-request-in-one-invalid-setting-outcome
   (doseq [target-type [:node-type :workflow :tree-class]]
     (let [provider (keyword (str "crm-" (random-uuid)))
           _ (llm/register-provider! provider {:provider :scripted :reply-fn (fn [_] body-reply)})
-          ctx (create-context {:llm-provider provider :ontology-consolidator-output-mode :bogus})]
+          ctx (create-context {:llm-provider provider :ontology-consolidator-output-mode :bogus})
+          target (if (= :tree-class target-type) (random-uuid) :crm-node)]
       (try
-        (let [message (try (processors/consolidate! ctx target-type
-                                                    (if (= :tree-class target-type) (random-uuid) :crm-node))
-                           nil
-                           (catch Throwable t (ex-message t)))]
-          (is (some? message) (str target-type " fails loudly"))
-          (is (str/includes? (str message) ":ontology-consolidator-output-mode"))
-          (is (str/includes? (str message) ":bogus"))
-          (is (empty? (llm/scripted-provider-requests provider)) "no model call was made"))
+        (let [rid (request-consolidation! ctx target-type target)
+              outcome (await-outcome ctx rid)
+              [failure :as failures] (failures-of ctx rid)]
+          (is (= :failed (:status outcome)) (str target-type " " (pr-str outcome)))
+          (is (= 1 (count failures)) (str target-type " exactly one failure record"))
+          (is (= :invalid-setting (:reason failure)))
+          (is (= 0 (:attempts failure)))
+          (is (str/includes? (str (:error failure)) ":ontology-consolidator-output-mode"))
+          (is (str/includes? (str (:error failure)) ":bogus"))
+          (is (empty? (llm/scripted-provider-requests provider)) "no model call was made")
+          (processors/sweep-orphaned-consolidation-requests! ctx {:older-than-ms 0})
+          (is (= 1 (count (failures-of ctx rid))) "the sweep adds no second outcome")
+          (is (= 1 (count (:events (ontology/get-consolidation-outcome ctx rid))))))
         (finally (stop-context ctx))))))
