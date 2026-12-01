@@ -220,12 +220,22 @@ contract ClaimConsolidation {
         -- A workflow has a tree summary only while tree tracking is switched
         -- on for it and the learning setting is on; judging some of its nodes
         -- alone gives only those nodes summaries. A tree summary reads the
-        -- workflow's node summaries, a line of facts for every node of each
-        -- run in its window, its chosen runs in full, and the feedback of a
-        -- judge attached to its root when there is one. It is consolidated
-        -- again when one of its node summaries changes, not on every run. A
-        -- tracked workflow it delegates to contributes its own tree summary,
-        -- not its runs.
+        -- workflow's node summaries, a line of facts for every node that
+        -- completed in each run in its window, its chosen runs in full, and the
+        -- feedback of a judge attached to its root when there is one. Its window
+        -- holds the workflow's finished runs, successful, failed or timed out,
+        -- never runs under an assessment or optimization origin, read newest
+        -- first only as far as the window can hold. A run's score is the mean
+        -- of the scores of judges attached to its root when there are any,
+        -- else the mean of its learning-judge scores. Tree tracking is a
+        -- per-workflow switch, off until switched on, recorded per tenant. The
+        -- tree summary is consolidated again each time one of its node
+        -- summaries changes, not on every run. A tracked workflow it delegates
+        -- to contributes its own tree summary, not its runs; an untracked one
+        -- contributes its completed nodes to the run where they completed. A
+        -- narrowed chosen run carries only the values it keeps; its facts are
+        -- already in the window. For a judged composite, the nodes that produce
+        -- its outputs count as the producers of what it reads.
 
     @invariant ReflectionEvidenceUsesRecordedValues
         -- Every run in a reflection's window contributes facts: which nodes
