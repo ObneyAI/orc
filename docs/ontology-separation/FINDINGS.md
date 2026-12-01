@@ -1638,3 +1638,13 @@ The r29b set holds 43h's test too: 141 tests, 2457 assertions, 0 failures.
 ## The library's certainty-pass slices, integrated (lib caa1b51)
 Lib slices 43i to 43o are merged: a stable batch-read cache (43i); one check per read and a schema check by type (43j); point reads from the ontology's one read model (43k); named concepts across graphs, ordering and limit, relationships of several concepts (43l); search `:classes` and graph-signal options, `get-concepts` `:classes` (43m); a generic `score-texts` (43n); host-defined index kinds and an index-entries read (43o). The full verification of the merged branch, with Postgres: 528 tests, 3,374 assertions, 0 failures; both companion suites; the 500-trial property campaign; mutants 17 of 17; obligations pass (512 referenced tests).
 
+## The two ordering guarantees (O8)
+- **The wait works on the production path.** Grain's tenant poller runs each tenant-and-processor pair as its own task on a shared pool, so the enrichment processor runs while a researcher's handler waits. The guarantee does not rely on the test harness's pubsub transport.
+- **Where no ontology processors run, a researcher waits the full bound** (3 s by default, `[:rlm :timeouts :enrichment-ms]`) after each Phase-2 tree whose class has something to record. Production and orc-dev always run them; the integrated gate measures the test-suite effect.
+- **Corroboration is not idempotent per occurrence (pre-existing, unchanged).** A re-delivered occurrence (a crash before the batch checkpoint) corroborates twice. The separate processor it replaces had the same exposure.
+- **Enrichment against corroboration stays unordered (pre-existing).** Corroboration reinforces only an existing shape claim and does nothing when the enrichment's claim has not landed yet. The researcher's wait narrows this; it is not proven closed.
+
+## O5's two deferred items
+- **Nearest families** needed a floor and a window per signal that `search` lacked; library slice 43q adds them (`:min-scores`, `:windows`), and `score-texts` reports `:query-rows`, which removes the domain penalty's model wrapper.
+- **Description search narrowing** changes results in the under-fetch case and the old goldens' ranks: decision 14, open for the user.
+

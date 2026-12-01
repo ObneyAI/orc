@@ -11,7 +11,8 @@ The user asked for certainty that nothing ORC does with the ontology is lost, th
 | 43l | Read options: `:uris` across `:ontology-ids`; `get-concepts` `:order` and `:limit`; `get-relationships` `:concepts` | 9, 2 | Done |
 | 43m | Search options: `:classes`; graph-signal options mirroring `expand`; `get-concepts` `:classes` | 2 | Done |
 | 43n | A generic `score-texts` over any late-interaction model; the protocol documents the truncation report | 2 | Done |
-| 43p | The bounded-read tests measure work (store calls, events read and applied), not wall time; the timing version failed about 1 run in 3 on an unchanged tree | quality | In progress |
+| 43p | The bounded-read tests measure work (store calls, events read and applied), not wall time; the timing version failed about 1 run in 3 on an unchanged tree | quality | Done |
+| 43q | `search` takes a floor and a window per signal (`:min-scores`, `:windows`); `score-texts` reports `:query-rows` | attribution | In progress |
 | 43o | Host-defined index kinds: an `Indexer` protocol and a public read of an index's entries; catch-up reads touched concepts in one read | 10 | Done |
 
 ## ORC slices
@@ -21,12 +22,12 @@ The user asked for certainty that nothing ORC does with the ontology is lost, th
 | O2 | `get-description` reads only the target (one point read) | attribution | Done |
 | O3 | A claim decision is written from its delta and ORC's fold, with caller-chosen derived ids on the live path and in cutover | 1 | Done |
 | O4 | Attribution fixes on existing library reads: walk-down children, harvest's climb (`ancestors`), the legacy whole-tenant children read, family reads, the per-hit family re-read, explicit not-yet-described targets, description search through `search :rerank` where its fallback allows, the Python-bridge shims removed | attribution | Done |
-| O5 | ORC uses the library additions: search `:classes` and graph options, generic `score-texts`, `:order`/`:limit`, `:concepts`, cross-graph `:uris` for the unqualified `:ontology/get-concept` | 2, 9 | In progress |
+| O5 | ORC uses the library additions: search `:classes` and graph options, generic `score-texts`, `:order`/`:limit`, `:concepts`, cross-graph `:uris` for the unqualified `:ontology/get-concept` | 2, 9 | Done except nearest families (after 43q) and description search (decision 14) |
 | O6 | Remove the exact-token shortcut; fix the E2E gate that relied on it | 5 | Done (its live gate waits on O10) |
 | O7 | Remove the phrase-list failure classifier and its tests, with `estimate-severity` and `extract-triggers`, which read only its output | 7 | Done |
 | O9 | Tests that read events by a renamed `:ontology/*` type (D10) read what production emits: 53 test files still name renamed events; the event reads among them (7 are live or real-LLM tests) find nothing on this branch. Found when `det-e2e-102` waited for `:ontology/behavioral-subtree-minted` | D10 | Done (four vacuous guards fixed) |
 | O10 | A behaviour an agent mints is found by description search: on this branch `search-descriptions` for `:behavioral-subtree` returns nothing after a sandbox `mint-behavior!` (live, `det-e2e-102`); main finds it. Root cause: the live test context lacked the host's index (production unaffected); fixed, and the sandbox mint's bare context fixed | regression | Done |
-| O8 | Ordering guarantees: the researcher's next iteration after its tree's enrichment; harvest after corroboration | 3 | In progress |
+| O8 | Ordering guarantees: the researcher's next iteration after its tree's enrichment; harvest after corroboration | 3 | Done |
 
 ## Consolidation and main's bugs
 | Step | What | Decision | Status |

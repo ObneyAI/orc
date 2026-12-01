@@ -498,6 +498,21 @@ contract LearningOntology {
         -- claims back before it writes, and its cost does not grow with the
         -- number of claims its target holds.
 
+    @invariant ResearcherReadsWhatItsTreeTaught
+        -- When a researcher's tree completes, the decision about recording that
+        -- tree on its tree class is itself recorded, whether a claim was written
+        -- or the write failed. Before the researcher's next iteration reads
+        -- descriptions, it waits for that decision, for a bounded time. When
+        -- there is nothing to record for the tree, it does not wait. Past the
+        -- bound it continues, and the miss is logged against the tree. So,
+        -- within the bound, the next iteration reads what its own tree taught.
+
+    @invariant HarvestCopiesCorroboratedDescriptions
+        -- For one recorded tree-class occurrence, the campaign verdict's
+        -- corroboration of the class's worked patterns lands before harvest
+        -- copies the class's description into a behaviour. A harvested
+        -- behaviour therefore carries the support that the verdict earned.
+
     @invariant LivingDescriptionIsDerived
         -- Moving descriptions into the learning ontology preserves today's
         -- behaviour exactly. Every claim decision re-assembles the Living
