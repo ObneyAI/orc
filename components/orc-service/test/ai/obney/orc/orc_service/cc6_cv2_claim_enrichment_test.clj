@@ -165,7 +165,7 @@
 (defn- tree-class-body-writes [ctx class-id]
   (->> (es/read (:event-store ctx)
                 {:tenant-id (:tenant-id ctx)
-                 :types #{:ontology/tree-description-updated}})
+                 :types #{:living-description/tree-description-updated}})
        (into [])
        (filterv #(and (= :tree-class (:target-type %))
                       (= class-id (:target-id %))))))

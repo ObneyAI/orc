@@ -104,7 +104,7 @@
                                   :minted-by-sheet-id sheet-id
                                   :minted-by-tick-id tick-id})
                 behavior-id (->> (:command-result/events mint-result)
-                                 (some #(when (= :ontology/behavioral-subtree-minted
+                                 (some #(when (= :classification/behavioral-subtree-minted
                                                  (:event/type %))
                                           (:target-id %))))
                 optimization (gepa/optimize!

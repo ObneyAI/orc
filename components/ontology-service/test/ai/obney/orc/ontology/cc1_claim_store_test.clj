@@ -258,12 +258,14 @@
       (record-deltas! ctx target [(add-delta "a real first claim")] 0)
       (let [version-before (count (into [] (es/read (:event-store ctx)
                                                     {:tenant-id (:tenant-id ctx)
-                                                     :types #{:ontology/claim-deltas-recorded}})))]
+                                                     :types #{:living-description/claim-deltas-recorded}})))]
+        (is (= 1 version-before)
+            "the first batch IS durable under the current name — the count below is not an empty-equals-empty pass")
         (record-deltas! ctx target [] 1)
         (is (= version-before
                (count (into [] (es/read (:event-store ctx)
                                         {:tenant-id (:tenant-id ctx)
-                                         :types #{:ontology/claim-deltas-recorded}}))))
+                                         :types #{:living-description/claim-deltas-recorded}}))))
             "an empty batch appends NO :claim-deltas-recorded — a consolidation
              that proposed nothing must not look like one that learned")
         (is (= 1 (count (ontology/get-claims ctx :tree-class target)))

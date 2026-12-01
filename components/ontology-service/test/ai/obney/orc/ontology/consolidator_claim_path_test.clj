@@ -118,9 +118,9 @@
 
 (defn- body-events [ctx]
   (into [] (es/read (:event-store ctx)
-                    {:types #{:ontology/tree-description-updated
-                              :ontology/node-type-description-updated
-                              :ontology/node-instance-description-updated}
+                    {:types #{:living-description/tree-description-updated
+                              :living-description/node-type-description-updated
+                              :living-description/node-instance-description-updated}
                      :tenant-id (:tenant-id ctx)})))
 
 
