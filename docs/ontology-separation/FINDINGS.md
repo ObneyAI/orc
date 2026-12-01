@@ -1512,3 +1512,20 @@ Every step matches the previous gate:
 - spec: 0 errors, 34 warnings, 109 info.
 
 The r29b set grows by slice 43e's two tests, to 140 tests and 2455 assertions, all passing.
+
+## The branch's claim-write cost (lib 43g, ORC 43h)
+- **Measured** (`prototypes/parity/claim_write_bench.clj`): one `record-claim-deltas` per claim, on one seeded tree class, orc-dev in-memory store, median ms.
+
+| | First claim | Claims 1–80 | Claims 81–160 |
+|---|---|---|---|
+| Main | 1.6 | 0.3 | 0.3 |
+| Branch before 43h | 22 | 24 | 65 |
+| Branch after 43h | 19 | 13.5 | 37 |
+
+- **Profile before 43h:** about 80% of the time was in `read-representation`'s one library point read per claim (`get-concept-by-uri` → `point-state`, each rebuilding the ontology's policy state).
+- **After 43h:**
+  - The claims are read in one `get-concepts :uris` read. A decision now makes the same number of point reads at 4 claims and at 17 (5 against 18 before).
+  - About two thirds of the time is in that batch read. Its projection is keyed by the set of URIs, which changes with every decision, so each decision replays all the target's claim events.
+  - A decision still does work proportional to the target's claim set. Each decision re-assembles the derived Living Description, which needs every claim, and diffs the full claim set against what is stored.
+  - Main does none of this when it writes. It folds claims when a description is read, with a cache.
+- **Open for the user:** closing the rest of the gap means writing a decision from its delta and ORC's own cached fold, with deterministic library identifiers, instead of reading back the whole claim set. That changes how D2's derived field is maintained.

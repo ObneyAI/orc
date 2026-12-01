@@ -428,7 +428,8 @@
 
 (defn read-representation
   "A target's stored representation, read through the library's public reads: the target
-   concept and, through the general claim relationship, every claim node of every kind.
+   concept and, through the general claim relationship, every claim node of every kind
+   (all claim concepts in one read).
    Nil when the target has no concept. Each entry also carries the library identifiers
    (`:concept-id`, and `:relationship-id` for a claim) that operations name."
   [ctx granularity target-id]
@@ -436,21 +437,25 @@
         uri (logic/learning-target-uri granularity target-id)
         concept (ontology-lib/get-concept-by-uri ctx oid uri)]
     (when (and (map? concept) (not (:cognitect.anomalies/category concept)))
-      {:target {:uri uri
-                :concept-id (:concept-id concept)
-                :attributes (:attributes concept)}
-       :claims (into []
-                     (keep (fn [relationship]
-                             (let [claim (ontology-lib/get-concept-by-uri ctx oid (:target-uri relationship))]
-                               (when (map? claim)
+      (let [relationships (ontology-lib/get-relationships ctx oid {:property learning/description-claim-property
+                                                                    :concept uri})
+            claim-uris (into [] (comp (keep :target-uri) (distinct)) relationships)
+            concepts (when (seq claim-uris)
+                       (ontology-lib/get-concepts ctx {:ontology-id oid :uris claim-uris}))
+            claims-by-uri (when (sequential? concepts) (into {} (map (juxt :uri identity)) concepts))]
+        {:target {:uri uri
+                  :concept-id (:concept-id concept)
+                  :attributes (:attributes concept)}
+         :claims (into []
+                       (keep (fn [relationship]
+                               (when-let [claim (get claims-by-uri (:target-uri relationship))]
                                  {:uri (:uri claim)
                                   :kind (get claim-kinds-by-predicate (:predicate relationship))
                                   :description (:description claim)
                                   :attributes (:attributes claim)
                                   :concept-id (:concept-id claim)
-                                  :relationship-id (:relationship-id relationship)}))))
-                     (ontology-lib/get-relationships ctx oid {:property learning/description-claim-property
-                                                              :concept uri}))})))
+                                  :relationship-id (:relationship-id relationship)})))
+                       relationships)}))))
 
 (defn read-target-state
   "A target's stored class and stored links, read through the library's public reads: the

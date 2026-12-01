@@ -816,3 +816,13 @@ Two adversarial reviews of the consolidated plan, checked against the code, refi
 - **Decided (preserve behaviour by default):** a new claim's identity is a version 7 layout UUID. Its time field is the deciding command's timestamp, its next twelve bits are the delta's position, and its remaining bits come from a hash of the target, the command and the position. It is still known before commit, deterministic for the same command, and carried in the decision event as D2 decided. It sorts after earlier claims, by position within one decision, and among migrated `<event-id>#<position>` identities by time.
   - One deliberate difference: within one main event, positions past nine sorted lexically (`#10` before `#2`). They now sort by position.
 - Spec: `ClaimIdentitiesSortInCreationOrder` (LearningOntology). Tests: `claim-identities-sort-in-the-order-claims-are-created` and `equally-supported-claims-keep-the-order-they-were-created-in` (`learning_live_path_test`).
+
+## Found by the behaviour-parity harness: a claim decision reads its claims in one read (lib 43g, ORC 43h)
+- **What was found:** every learning decision reads the target's stored claims through `read-representation`, which made one library point read per claim.
+  - On orc-dev a claim decision took 24 ms median for a target's first 80 claims and 65 ms for the next 80. On main it took 0.3 ms throughout.
+  - The cost grew with every claim the target held.
+  - The extra latency also changed which of ORC's unordered background writes lands first (FINDINGS tier 2a: within-run enrichment, harvest against corroboration).
+- **Decided (P1 and P2):**
+  - The library gains a general batch read: `get-concepts` and `get-concept-map` take `:uris`, the named concepts of one ontology, read in one projection with the ontology's policies applied once. Each record equals the point read. It narrows like the other filters, and is refused without `:ontology-id`, with `:ontology-ids`, when not a collection, or with a blank URI.
+  - ORC's `read-representation` reads a target's claims with it.
+- Spec: lib `BoundedReads` (a host reads n named concepts in one read). Tests: lib `concepts-by-uri-test`, and the bounded-read case "a target and its claims by URI, in one read"; ORC `a-claim-decision-reads-its-targets-claims-in-one-read-however-many-it-holds`.

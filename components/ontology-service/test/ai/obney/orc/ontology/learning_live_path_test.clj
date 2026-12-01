@@ -325,6 +325,30 @@
       (is (= contents (filterv (set contents) (map :trait (:strengths (ontology/get-description ctx :tree-class target)))))
           "the Living Description lists equally supported strengths in creation order"))))
 
+;; --- A claim decision reads its claims in one read ---
+
+(deftest a-claim-decision-reads-its-targets-claims-in-one-read-however-many-it-holds
+  (with-ctx [ctx]
+    (let [target (random-uuid)
+          add! (fn [i] (record-deltas! ctx target [{:operation :add :kind :strength :content (str "claim " i)
+                                                     :episodes [] :from-legacy-corpus false
+                                                     :evidence-basis :classification-signature}]))
+          point-reads-during (fn [i]
+                               (let [n (atom 0)
+                                     point-read ai.obney.ontology.interface/get-concept-by-uri]
+                                 (with-redefs [ai.obney.ontology.interface/get-concept-by-uri
+                                               (fn [& args] (swap! n inc) (apply point-read args))]
+                                   (add! i))
+                                 @n))]
+      (dotimes [i 3] (add! i))
+      (let [at-four (point-reads-during 3)]
+        (doseq [i (range 4 16)] (add! i))
+        (let [at-seventeen (point-reads-during 16)]
+          (is (= 17 (count (ontology/get-claims ctx :tree-class target))) "the fixture holds seventeen claims")
+          (is (= at-four at-seventeen)
+              (str "the library point reads one decision makes do not grow with the claim set: "
+                   at-four " at four claims, " at-seventeen " at seventeen")))))))
+
 (defn- revision [ctx]
   (:revision (ai.obney.ontology.interface/get-ontology
               ctx ai.obney.orc.ontology.core.learning-ontology/learning-ontology-id)))
