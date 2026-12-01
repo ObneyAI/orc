@@ -146,7 +146,10 @@
                        (cond-> {:command/name :sheet/tick-tree :sheet-id (:sheet-id task)
                                 :tick-id (:trace-id task) :inputs (:input task)}
                          (some? (:instructions task))
-                         (assoc :instructions (:instructions task)))))
+                         (assoc :instructions (:instructions task))
+                         (:optimization-id owner)
+                         (assoc :options {:optimization-origin
+                                          {:optimization-id (:optimization-id owner)}}))))
             timeout-ms (long (or (:gepa/workflow-timeout-ms ctx) 300000))
             deadline (+ (System/nanoTime) (* timeout-ms 1000000))]
         (if (:cognitect.anomalies/category result)
@@ -307,7 +310,9 @@
                           input-map
                           :tick-id trace-id
                           :timeout-ms 300000
-                          :instructions instructions)
+                          :instructions instructions
+                          :optimization-origin (when optimization-id
+                                                 {:optimization-id optimization-id}))
                         :trace-id trace-id)
                  (catch Exception e
                    {:status :failure

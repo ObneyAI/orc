@@ -210,6 +210,7 @@
                          :correlation-id optimization-id
                          :inputs (assoc inputs :gepa-optimization-id optimization-id)
                          :options {:store-trace? true
+                                   :optimization-origin {:optimization-id optimization-id}
                                    :max-ticks (+ 2 (:max-metric-calls config) (or extra-ticks 0))}}))]
     (when (and (::anom/category result) (not= ::anom/conflict (::anom/category result)))
       result)))
@@ -224,16 +225,50 @@
                              :error-message message})))
 
 (defn- root-failure-message
+  "Why the root run did not complete: the failed steps whose failure no fallback
+   absorbed, or, for a run that timed out, that it timed out, with the step it
+   was in and that step's limit when it has one. A fallback whose first branch
+   fails and whose next branch succeeds is the design, not a cause."
   [context result]
-  (let [reasons (when (:trace-id result)
-                  (->> (sheet/get-execution-family context (:trace-id result))
-                       (remove #(= :condition (:node-type %)))
-                       (keep #(get-in % [:failure :message]))
-                       distinct))]
-    (str "The optimization workflow ended " (name (or (:status result) :unknown))
-         (cond
-           (seq reasons) (str ": " (str/join "; " reasons))
-           (:error result) (str ": " (:error result))))))
+  (let [family (when (:trace-id result)
+                 (sheet/get-execution-family context (:trace-id result)))
+        nodes-by-sheet (into {}
+                             (map (fn [sheet-id]
+                                    [sheet-id (into {} (map (juxt :id identity))
+                                                    (sheet/get-nodes-for-sheet context sheet-id))]))
+                             (distinct (keep :sheet-id family)))
+        failed (logic/unabsorbed-failures family nodes-by-sheet)
+        step-text (fn [{:keys [sheet-id node-id node-name]}]
+                    (let [node (get-in nodes-by-sheet [sheet-id node-id])
+                          limit (or (:delegate-timeout-ms node) (get-in node [:options :timeout-ms]))]
+                      (str "step " (pr-str node-name) (when limit (str " (limit " limit " ms)")))))]
+    (if (= :timeout (:status result))
+      (let [tick-ids (into #{(:trace-id result)} (keep :tick-id) family)
+            events (into [] (mapcat #(event-store/read (:event-store context)
+                                       {:tenant-id (:tenant-id context)
+                                        :types #{:sheet/node-execution-started
+                                                 :sheet/node-execution-completed}
+                                        :tags #{[:tick %]}}))
+                         tick-ids)
+            nodes-by-sheet (reduce (fn [acc sheet-id]
+                                     (if (contains? acc sheet-id)
+                                       acc
+                                       (assoc acc sheet-id
+                                              (into {} (map (juxt :id identity))
+                                                    (sheet/get-nodes-for-sheet context sheet-id)))))
+                                   nodes-by-sheet (keep :sheet-id events))
+            steps (->> (concat (filter #(= :timeout (:status %)) failed)
+                               (logic/running-steps events nodes-by-sheet))
+                       (map step-text)
+                       distinct)]
+        (str "The optimization workflow timed out"
+             (when (seq steps) (str " in " (str/join "; " steps)))
+             (when-let [error (some-> (:error result) str not-empty)] (str ": " error))))
+      (let [reasons (->> failed (keep #(get-in % [:failure :message])) distinct)]
+        (str "The optimization workflow ended " (name (or (:status result) :unknown))
+             (cond
+               (seq reasons) (str ": " (str/join "; " reasons))
+               (:error result) (str ": " (:error result))))))))
 
 (defn fail-unfinished-root!
   "A root run that ended without completing the optimization: record the
