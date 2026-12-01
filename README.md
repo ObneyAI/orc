@@ -104,7 +104,7 @@ version-1 cache could return state computed by a previous reducer. Keep the old
 cache available for rollback. Stop the old processors before starting the new
 ones and verify the rebuilt state through the public queries.
 
-The ontology package now persists graph contributions through the pinned standalone graph library. Pre-extraction graph events and source registries require a source rebuild or an explicit transformation into current contributions before the new graph queries can serve them. Preserve the source records during migration. [Ontology migration](docs/ONTOLOGY-EXTRACTION.md)
+The ontology package uses the standalone ontology library through its public API only. An existing store's learning history is cut over once; see [the cutover](docs/ontology-separation/CUTOVER.md). The renamed events and commands (`:living-description/*`, `:classification/*`, `:harvest/*`) keep legacy `:ontology/*` history readable. [The ontology boundary](docs/ONTOLOGY-EXTRACTION.md)
 
 Consumers that require `ai.obney.orc.orc-service.interface.read-models` should
 use `ai.obney.orc.orc-service.interface.projections`. The corresponding replacement
@@ -115,7 +115,7 @@ ORC read-model versions are fixed at 1. Key the projection cache directory by
 ORC release, for example `<cache-root>/<orc-sha>/`. Each upgrade then starts a
 fresh cache rebuilt from the event store, and the previous directory remains
 for rollback. See
-[ADR 0009](docs/adr/0009-projection-caches-are-invalidated-at-the-deployment-boundary.md).
+the ADR [projection caches are invalidated at the deployment boundary](docs/adr/0009-projection-caches-are-invalidated-at-the-deployment-boundary.md).
 
 Living Description consolidation now runs in every application that includes
 the ontology package. Before, its handler was never loaded outside tests. On
@@ -337,7 +337,7 @@ and [Tracing and Correlation](docs/ORC-SERVICE-GUIDE.md#tracing-correlation-and-
 | [GEPA Guide](docs/GEPA-GUIDE.md) | Prompt optimization with GEPA |
 | [Evaluation](docs/EVALUATION-COMPONENT.md) | LLM-as-judge evaluation framework |
 | [ColBERT Integration](docs/COLBERT-INTEGRATION.md) | The library's late-interaction companion and how ORC's indexes use it |
-| [Ontology](docs/ONTOLOGY.md) | The learning ontology, the ontology library's search and indexes, and source imports |
+| [Ontology](docs/ONTOLOGY.md) | The learning ontology, the ontology library's search and indexes, description claims and the cutover |
 | [MCP Sheet Builder](docs/MCP-SHEET-BUILDER-GUIDE.md) | Dynamic workflow generation |
 | [Self-Improving Loop](docs/SELF-IMPROVING-LOOP.md) | Alpha-stage: auto-classify, pattern evolution, behavior minting |
 | [Event Store Patterns](docs/EVENT-STORE-PATTERNS.md) | Grain event sourcing patterns |

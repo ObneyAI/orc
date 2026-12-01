@@ -13,7 +13,7 @@ Use `projects/orc-service` for workflow execution. The other packages add judges
 | 3 | GEPA Pareto-frontier instruction optimization | `gepa-service`, `evaluation-service` | Uses the LLM adapter and judges. No DJL. |
 | 4 | Dense embeddings for the library's vector indexes and the classifier's `:embedding` penalty backend | `ontology-service` with the library's `embed-djl` companion | DJL PyTorch and Hugging Face tokenizers. |
 | 5 | ColBERT late-interaction retrieval and reranking | The ontology library's `colbert` companion, added by the host. No ORC brick. | DJL OnnxRuntime and Hugging Face tokenizers run the `answerai-colbert-small-v1` checkpoint on the JVM. [ColBERT integration](COLBERT-INTEGRATION.md) |
-| 6 | Graph contributions, revision snapshots and source extraction from CSV, JSON, SQL, text or N-Triples | `ontology-service` uses the standalone `ai.obney/ontology` library | The graph library validates, persists and exports contributions without DJL. ORC supplies extraction workflows and model adapters. |
+| 6 | Graph contributions and revision snapshots | `ontology-service` uses the standalone `ai.obney/ontology` library | The graph library validates, persists and exports contributions without DJL. ORC holds no extraction workflows. |
 | 7 | Self-improving loop, including execution classification, pattern evolution and behavior minting | `orc-service`, `evaluation-service` and `ontology-service`, with the library's `colbert` companion for the late-interaction signal | The ontology library's embedding and ColBERT signals supply the model-backed retrieval. [Self-improving loop](SELF-IMPROVING-LOOP.md) |
 | 8 | Generate behavior trees from MCP tool schemas | `mcp-sheet-builder` | Uses the engine and LLM adapter. No DJL. |
 
@@ -24,7 +24,7 @@ Use `projects/orc-service` for workflow execution. The other packages add judges
 | `projects/orc-service` | Engine, LLM adapter, Langfuse adapter, the file-store protocol and integration registry |
 | `projects/orc-evaluation` | Engine and judges |
 | `projects/orc-gepa` | Engine, judges and GEPA optimization |
-| `projects/orc-ontology` | Engine, the standalone graph library with its `embed-djl` companion, the learning ontology and the evolutionary builder. The host adds the library's `colbert` companion for the late-interaction signal. |
+| `projects/orc-ontology` | Engine, the standalone graph library with its `embed-djl` companion, the learning ontology and the self-improving write side. The host adds the library's `colbert` companion for the late-interaction signal. |
 | `projects/orc-mcp-sheet-builder` | Engine and MCP sheet generation |
 | `projects/orc` | All of the standalone packages above, including local and S3 file-store backends |
 

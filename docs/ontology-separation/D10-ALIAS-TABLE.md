@@ -5,7 +5,7 @@ This table is the authority for slice 22. Each row maps today's name to its new 
 - **New writes use the new names.** History recorded under the legacy names stays readable permanently: replay, counting and guards treat both names alike.
 - **Legacy command names stay registered** as aliases of the new commands, because orc-sessions still sends them.
 
-Inventory source: every `:ontology/` keyword in ORC source after slice 36, 91 in total.
+Inventory source: every `:ontology/` keyword in ORC source. The tables below list the renamed names. The last section lists the names that keep `:ontology/*`.
 
 ## `:living-description/*`
 
@@ -75,17 +75,12 @@ The tree-class description event and any other `:*-description-updated` variants
 | event | `:ontology/shape-coherence-reported` | `:harvest/shape-coherence-reported` |
 | read model | `:ontology/tree-class-judge-averages` | `:harvest/tree-class-judge-averages` |
 
-## Unchanged in this slice
+## Names that keep `:ontology/*`
 
-- **Lib-owned names, removed later.** These keep `:ontology/*` until their slices delete them:
-  - embedder: `configure-embedding-model`, `embed-concept`, `embed-concepts-batch`, `concept-embedded`, `embedding-model-configured`, `evaluation-embedded`, read models `embedding-config` and `ontology-embedding-state` (D11, slices 15 and 26)
-  - index: `set-reindex-config`, `reindex-config-set`, `mark-mint-reindex-forced`, `mint-reindex-forced`, read models `reindex-config`, `reindex-state` and `ontology-colbert-indexes` (slices 24 and 31)
-  - reads: the queries `get-concept` and `get-concepts`, plus `hybrid-search`, `semantic-search` and `get-concept-embedding`
-  - the lib's own names: `ontology-created`, `concept-created`, `create-relationship`
-- **Evaluation.** The judge switch already moved in slice 20. Its legacy `:ontology/set-living-description-enabled` command alias and the `:ontology/living-description-enabled-set` event it folds stay as they are.
+- **Queries.** The queries `:ontology/get-concept` and `:ontology/get-concepts` keep their names.
+- **Evaluation.** The learning-judges switch is evaluation's. Its legacy `:ontology/set-living-description-enabled` command alias and the `:ontology/living-description-enabled-set` event it folds keep their names.
 - **Legacy-only events of deleted features.** These keep their names with readable schemas and no writers: `tree-weakness-recorded`, `tree-strength-recorded`, `tree-problem-mapping-created`, `tree-problem-mapping-updated`, `node-pattern-learned`, `learned-rule-extracted`, `failure-subtype-discovered`, `domain-knowledge-added`, plus `anti-recency-rejection` and `anti-recency-clamp-applied`.
-  - **Corrected after slice 23:** `tree-profile-embedded` had a schema here, but slice 23 deleted it with the other embedding events (`concept-embedded`, `evaluation-embedded`, `embedding-model-configured`). Legacy events of those types still read, because Grain validates events only on append.
-- **Processor names.** The 10 `:ontology/*` processors keep their names in this slice, unless the implementer proves that Grain's processor checkpoint carries over a rename.
-  - A processor's name may be its checkpoint identity. Renaming one could replay its side effects from the start of history (consolidations, harvests, enrichments), or skip events.
-  - Today the processors are named `consolidate-on-request`, `on-execution-completed-check-threshold`, `on-emit-enrich-tree-class`, `on-researcher-campaign-terminal`, `on-campaign-success-corroborate-worked-pattern`, `on-tree-class-check-harvest`, `on-description-updated-maybe-reindex`, `on-behavioral-subtree-minted-force-rebuild`, `on-tree-description-updated-project-concept` and `on-behavioral-subtree-description-updated-project-concept`.
+  - The embedding events (`concept-embedded`, `evaluation-embedded`, `embedding-model-configured`) and `tree-profile-embedded` have no schema. Legacy events of those types still read, because Grain validates events only on append.
+- **Processor names.** The `:ontology` processors keep their names. A processor's name can be its checkpoint identity, and renaming one could replay its side effects from the start of history (consolidations, harvests, enrichments), or skip events.
+  - The processors are `on-researcher-campaign-terminal`, `on-execution-completed-check-threshold`, `on-emit-enrich-tree-class`, `on-campaign-success-corroborate-worked-pattern`, `on-learning-change-catch-up-indexes`, `on-tree-class-check-harvest` and `consolidate-on-request`.
   - Their **topics** are event types and do follow the table.

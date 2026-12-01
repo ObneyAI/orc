@@ -10,7 +10,7 @@ ColBERT is an optional companion of the ontology library (`ai.obney/ontology`). 
 
 - **A late-interaction index model.** It implements the library's `LateInteractionModel` protocol. An index built on it holds each concept's text as token rows.
 - **A MaxSim reranker.** It scores each candidate's text against the query and ranks by that score.
-- **Text scoring.** `score-texts` returns the MaxSim of a query against a list of texts.
+- **Text scoring.** `score-texts` returns `{:scores [...] :truncation report}`: the MaxSim of a query against each text in a list, aligned with the list, and the query's truncation report.
 
 **MaxSim** is the late-interaction score: each query token takes its best-matching candidate token, and those best matches are summed. The library scores exactly, over every passage of an indexed concept. There is no approximate index structure.
 

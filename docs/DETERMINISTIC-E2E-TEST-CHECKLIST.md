@@ -477,14 +477,6 @@ Record unexpected outcomes even when the final returned status is successful.
   - **Purpose:** Prove that server schema drift is visible and cannot silently reinterpret a published workflow contract.
   - **Falsifiable predictions:** The published workflow retains its captured schema fingerprint after the server changes; execution either succeeds against that captured compatible contract or terminates with an explicit schema/transport mismatch naming the changed field/type; no coerced or undeclared value reaches the blackboard; regeneration captures the new fingerprint and produces a distinct workflow/version identity; the original published definition and prior traces remain unchanged.
 
-- [x] **DET-E2E-115 — REAL-LLM: Multi-source ontology build with duplicate and failure recovery.**
-  - **Purpose:** Prove that a real LLM-backed batch ontology build handles heterogeneous overlap, duplicate registration, and extraction failure without publishing partial state.
-  - **Falsifiable predictions:** The exact duplicate source produces one registered-source identity and one effective extraction; each successful extraction records `google/gemini-3.6-flash`, source identity, and non-empty structured output; the induced transport failure produces one failed build with no new current snapshot; retry reuses successful durable work where supported and reaches one completed build; overlapping concepts resolve to one canonical identity with mappings to every contributing source; the final Turtle parses, is byte-stable on repeat export, and contains no duplicate concept caused by the duplicate input.
-
-- [x] **DET-E2E-116 — REAL-LLM: Incremental ontology build preserves canonical identity.**
-  - **Purpose:** Prove that real LLM extraction can extend an ontology incrementally without losing canonical identities or historical provenance.
-  - **Falsifiable predictions:** Baseline and incremental extractions record `google/gemini-3.6-flash` and their distinct source/build IDs; the renamed concept resolves to the baseline canonical ID rather than creating an unlinked duplicate; the extended concept retains its ID and gains only the intended new attributes/edges; exactly one new canonical concept is introduced for the truly novel item; prior source mappings remain queryable; replay reproduces the same normalized graph and byte-identical Turtle export.
-
 - [x] **DET-E2E-118 — Observability outage does not corrupt execution.**
   - **Purpose:** Prove that exporter blocking, partial acceptance, and failure remain isolated from workflow execution while preserving export integrity and bounded resource use.
   - **Falsifiable predictions:** All workflows return the same normalized outputs/statuses as an exporter-disabled control; durable trace event counts and order are unchanged; every acknowledged exported event appears exactly once by stable event ID and preserves correlation order; unacknowledged events are either retried or reported dropped according to the configured policy, never silently marked accepted; exporter failure is observable; queue/buffer occupancy never exceeds its configured bound; stopping the exporter/workflows terminates within a stated timeout.
@@ -504,10 +496,6 @@ Record unexpected outcomes even when the final returned status is successful.
 - [x] **DET-E2E-122 — Custom ontology tenant isolation under colliding identities.**
   - **Purpose:** Prove every lifecycle mutation and lookup remains tenant-scoped even when ontology UUIDs, names, base URIs, and concept URIs collide.
   - **Falsifiable predictions:** Each tenant reads only its own ontology and concept state; a foreign ontology cannot be used for create, update, or relationship endpoints; a relationship cannot bridge tenant state; scoped URI lookup is deterministic; unscoped collision lookup returns no concept; replay preserves isolation.
-
-- [x] **DET-E2E-123 — Manual ontology evolves through the unified graph lifecycle.**
-  - **Purpose:** Prove an initially empty manually created ontology can be evolved from sources without losing or duplicating manually authored concepts.
-  - **Falsifiable predictions:** Evolve recognizes lifecycle-only ontology state; manual concepts participate in URI deduplication and are preferred as existing canonical identities; extracted concepts and relationships join the same public graph; origin metadata distinguishes manual and extracted concepts; replay reconstructs the same unified graph.
 
 - [x] **DET-E2E-124 — Per-run liveness: a wedged run fails distinctly and is never retried.**
   - **Purpose:** Prove that a run whose engine goes silent past its budget plus the engine's own result-delivery grace yields a bounded, distinct, attributable, non-retryable failure at every run-promise deref seam (`runtime/execute`, `streaming/execute-stream`, `rlm-tree-executor/execute-tree`), while a live over-budget run keeps the retryable `:timeout` contract, a nested wedged run surfaces attributably to its outer run, and a subsequent run in the same process is not starved.
@@ -797,18 +785,9 @@ prove isolation, lineage, terminal fencing, or durable recovery.
 - Existing unit/integration coverage may supply helpers, but each checked item
   must prove its complete workflow-level contract.
 
-## Standalone ontology extraction
+## Learning ontology over the standalone graph
 
-- [x] Public queries and single and batched hybrid retrieval preserve graph identity, parent links and stored metadata when two graphs share a URI.
-- [x] Static initialization and domain-child birth are visible through the standalone UUID, URI and hierarchy queries. Replaying the command preserves graph revision.
-- [x] Source extraction submits tenant/ontology-scoped contributions through the standalone API and preserves schema, instances and source provenance.
-- [x] Build start is durable before extraction; a later source failure records failure while retaining earlier accepted contributions.
-- [x] ORC embedding generation persists qualified vectors in standalone concepts and scoped queries retrieve them.
 - [x] ORC claims, tree-class hierarchy and behavioral composition retain their behavior over the standalone graph.
-
-Extraction verification: standalone 20 tests / 123 assertions; ORC focused
-regression 156 tests / 836 assertions, all passing. All 76 ontology test
-namespaces load. Live model execution was not part of this extraction check.
 
 ## Reconciled experiment runtime
 

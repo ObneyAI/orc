@@ -1074,7 +1074,7 @@ The general judge system — declaring judges, attaching them to leaf or repl-re
 
 ### 5 default judges auto-attach to `:repl-researcher`
 
-When the Living Description opt-in flag is on, every `:repl-researcher` node that DOESN'T have an explicit `:judges` field set gets these 5 default judges automatically:
+When the learning-judges switch is on, every `:repl-researcher` node that DOESN'T have an explicit `:judges` field set gets these 5 default judges automatically:
 
 | Judge | What it grades | Implementation |
 |---|---|---|

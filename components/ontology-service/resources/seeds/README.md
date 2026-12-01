@@ -34,7 +34,7 @@ fixes + representative-uses + a prose summary.
 ;; => vec of command-results, one per dispatch (68 total — see below)
 ```
 
-`seed-baseline-corpus!` dispatches the appropriate `:ontology/record-*-description`
+`seed-baseline-corpus!` dispatches the appropriate `:living-description/record-*-description`
 command per seed. The 23 tree-class seeds are dual-emitted under both
 `:tree-fingerprint` and `:tree-class` scopes so the R-Inject prepend
 assembler's body-fetch hits from bootstrap onward. Total dispatches:
@@ -44,7 +44,7 @@ assembler's body-fetch hits from bootstrap onward. Total dispatches:
 ```
 
 The call is idempotent — re-running appends new
-`:tree-description-updated` events with the same body. The descriptions
+`:living-description/tree-description-updated` events with the same body. The descriptions
 read-model projects the latest as `:current` while preserving `:history`
 for audit.
 
@@ -63,7 +63,7 @@ shapes, hand-author seeds for them on top of the baseline:
   ;; Then your app-specific seeds via the same command path:
   (cp/process-command
     (assoc ctx :command
-      {:command/name :ontology/record-tree-description
+      {:command/name :living-description/record-tree-description
        :command/id (random-uuid)
        :command/timestamp (now)
        :target-id your-task-class-uuid

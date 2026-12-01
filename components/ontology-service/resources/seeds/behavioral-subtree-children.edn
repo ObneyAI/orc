@@ -6,7 +6,7 @@
 ;;
 ;; These are AUTHORED durable seeds (curation at bootstrap), NOT runtime
 ;; volitional mints. seed-baseline-corpus! loops each entry through the
-;; :ontology/mint-behavioral-subtree command, which:
+;; :classification/mint-behavioral-subtree command, which:
 ;;   - derives the STABLE id  nameUUIDFromBytes("mint:" + name + ":" + parent)
 ;;     so the same logical child always lands at the same identity (accrues,
 ;;     doesn't scatter — a random-uuid here would be a FAIL),

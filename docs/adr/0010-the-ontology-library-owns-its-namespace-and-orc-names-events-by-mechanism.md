@@ -14,7 +14,7 @@ None of these collided at the time. Collisions were imminent, though:
 - The library's planned embedder lifecycle wanted names ORC already used.
 - The evolutionary builder redefined the library's own create commands.
 
-Under ADR 0009, one append holds both ORC's decision and the library's graph change. A shared namespace would hide which part is which. Grain has no event upcasting.
+Under the ADR "learning knowledge lives in one declared learning ontology" (0009-learning-knowledge-lives-in-one-declared-learning-ontology.md), one append holds both ORC's decision and the library's graph change. A shared namespace would hide which part is which. Grain has no event upcasting.
 
 ## Decision
 

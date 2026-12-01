@@ -44,7 +44,7 @@ obneyai/orc-evaluation                  ;; lib name = the package name
 | **`projects/orc-service`** | The engine: behavior-tree DSL, runtime, idempotent restart recovery, streaming, bounded telemetry export, RLM (`:repl-researcher`), inline value storage, and the external-storage protocol | No |
 | **`projects/orc-evaluation`** | Engine + LLM-as-judge evaluation (grounding, reasoning, completeness, instruction-following) | No |
 | **`projects/orc-gepa`** | Engine + evaluation + GEPA prompt optimization (Pareto + reflective mutation) | No |
-| **`projects/orc-ontology`** | Engine + the ontology library, its `embed-djl` companion, the learning ontology, source extraction, self-improving write-side | **Yes** (DJL, in-JVM) |
+| **`projects/orc-ontology`** | Engine + the ontology library, its `embed-djl` companion, the learning ontology, the self-improving write side | **Yes** (DJL, in-JVM) |
 | **`projects/orc-mcp-sheet-builder`** | Engine + dynamic tree generation from MCP tool schemas (Layer 8, standalone) | No |
 | **`projects/orc`** | The umbrella — everything above. The full self-improving loop. | Yes |
 
@@ -106,29 +106,25 @@ obneyai/orc-gepa {:git/url "https://github.com/ObneyAI/orc.git"
 
 The engine plus the ORC application layer over the standalone `ai.obney/ontology` library:
 DJL embeddings (in-JVM, through the library's `embed-djl` companion: `all-MiniLM-L6-v2` by default, any HuggingFace
-sentence-transformer via `:model-id`), a supported custom graph lifecycle, the
-evolutionary builder (ingest CSV/JSON/SQL/text or deterministic N-Triples RDF),
-and the self-improving loop's write-side (consolidator, Living Descriptions,
+sentence-transformer via `:model-id`), the library's graph lifecycle,
+the learning ontology,
+and the self-improving loop's write side (consolidator, Living Descriptions,
 classifier). The library's `search` combines selectable signals (graph, lexical,
 embedding, late-interaction) by weighted reciprocal rank fusion. The package pulls the
 library's `embed-djl` companion for the embedding signal. The ColBERT signal comes from the
 library's `colbert` companion, which the host adds and declares in its indexes
 ([COLBERT-INTEGRATION.md](COLBERT-INTEGRATION.md)).
 
-Every evolutionary public read is tenant-scoped through the caller context,
-including source/concept/history/statistics queries. Learned descriptions and
-source extractions retain model provenance when model evidence is available.
-The public lifecycle API creates empty ontologies, validates concept/update/relationship
-mutations, returns stable identities, and supports retry reconciliation through a stable `:request-id`.
-`evolve` extracts sources and submits versioned contributions to those ontologies.
+ORC holds no ontology builder and no source extraction. The builder is a separate project
+that writes to the library's public API.
 
 The standalone library owns graph persistence, resolution, predicates, scoped
-search and RDF snapshots. ORC retains
-source extraction workflows, model adapters, task classification, claims,
-Living Descriptions and harvesting. The graph library and its `embed-djl` companion are
-declared in the [ontology component](../components/ontology-service/deps.edn).
-Old evolutionary graph events and registry APIs are not replayed. See
-[the migration boundary](ONTOLOGY-EXTRACTION.md).
+search, graph contributions and RDF snapshots. ORC retains
+task classification, claims, Living Descriptions and harvesting. The graph library and
+its `embed-djl` companion are declared in the
+[ontology component](../components/ontology-service/deps.edn).
+An existing store's learning history is cut over once. See
+[the cutover](ontology-separation/CUTOVER.md) and [the library boundary](ONTOLOGY-EXTRACTION.md).
 
 ```clojure
 obneyai/orc-ontology {:git/url "https://github.com/ObneyAI/orc.git"

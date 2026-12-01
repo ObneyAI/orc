@@ -174,7 +174,7 @@ Each has two forms, chosen by the rubric:
 
 A feedback judge whose feedback comes back blank or absent is asked once more, as a malformed answer. If it is still missing, the assessment fails with `:missing-feedback`. A band outside the rubric fails with `:invalid-result`.
 
-A fifth type, `:heuristic-structural`, is deterministic and uses no model. It grades the shape of a tree a researcher produced. It is one of the five default judges attached to `:repl-researcher` nodes when the Living Description flag is on; that flag gates only those defaults, never an attachment you make yourself.
+A fifth type, `:heuristic-structural`, is deterministic and uses no model. It grades the shape of a tree a researcher produced. It is one of the five default judges attached to `:repl-researcher` nodes when the learning-judges switch is on; that switch gates only those defaults, never an attachment you make yourself.
 
 ## Custom judges
 

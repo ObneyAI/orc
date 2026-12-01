@@ -972,6 +972,7 @@ attempt ordinal and the ownership epoch that minted it; provenance distinguishes
 first-attempt mint from a late fallback; a replayed iteration neither re-mints nor forces
 a second reindex; and the derived concept id is stable across attempts and replays.
 Independent inspection probed pre-slice mints, replay-vs-winner provenance and handler re-delivery, and ratified the at-most-once forced-reindex marker with the threshold reindex as its backstop. the contract namespace 5 tests / 30 assertions, the sandbox-mint, effect-claim, reindex, deterministic-ontology and bounded-campaign seams 107 tests / 779 assertions, the adversarial probe 3 / 6, all 0 failures; the ontology brick passes in both owning
+The ontology separation (decision D11) deleted the forced-reindex processor and marker; the description index catches up on read.
 graphs; the complete two-project `orc-service` brick passes with exit 0 in
 69 minutes 25 seconds under `-J-Djava.awt.headless=true`.
 
@@ -1055,6 +1056,7 @@ emitted; RR-32 deleted the feeder processor, the discovery reader and its comman
 dimension names instead of emitting a URI-less failure, and unified the two dimension dictionaries. Tree profiles remain
 fed by the consumer-facing recording commands; judge feedback reaches the loop through living descriptions. Coverage
 `4 obligations, 4 covered, 0 uncovered`. On the final tree (RR-32 and RR-33 together, nothing else in flight) the complete two-project `orc-service` brick passes with exit 0 in 67 minutes 28 seconds under `-J-Djava.awt.headless=true` with a 3 GB heap cap (130 namespaces, 1060 tests / 5924 assertions per graph, 0 failures, 0 errors); the evaluation brick passes in both of its projects (143 tests / 573 assertions per project); and the ontology brick passes in each owning project graph run as its own JVM (78 namespaces, 675 tests / 3823 assertions each, 0 failures).
+The ontology separation (decision D7) deleted tree profiles and their recording commands.
 
 ## Judges are told the producer's contract
 
@@ -1186,7 +1188,7 @@ obligation, one covered, zero uncovered).
 The standalone mutation and scoped lookup contracts cover ORC graph writes,
 including vocabulary prepared for a single commit with a domain birth and a
 researcher checkpoint. The ORC `ScopedMemory` guarantee covers queries, graph
-traversal, embedding search and fusion across graphs with a common URI.
+traversal and scoped lookup across graphs with a common URI. Search and fusion belong to the library.
 
 The public-boundary witnesses are `grain-test` in the ontology library and
 `custom-ontology-lifecycle-test`, `rs3-domain-child-birth-test`,
@@ -1194,33 +1196,25 @@ The public-boundary witnesses are `grain-test` in the ontology library and
 combined Allium check reports 38 warnings, 203 informational diagnostics and
 zero errors. Combined analysis reports zero process findings.
 
-## Ontology extraction ownership (18 September 2026)
+## Ontology library ownership
 
 Graph lifecycle, tenant-qualified identity, predicate policy, source versions,
 contribution idempotency/revision, canonical resolution/merge, deterministic RDF,
-scoped search and export now belong to the [standalone ontology specification](https://github.com/ObneyAI/ontology). ORC's ontology specification retains
-all claim, description, classification, recurrence, consolidation, harvest,
-proven-pattern and extraction/build obligations. Each completed source extraction requests its own graph contribution import
-immediately. Build completion follows final export after all sources are
-committed or skipped; extraction does not mutate library projections directly. Source hashes no longer globally suppress a new
-interpretation. Caller extraction policy and graph contribution retry identity
-are separate responsibilities. No backward compatibility is required.
+scoped search and export belong to the [standalone ontology specification](https://github.com/ObneyAI/ontology). ORC's ontology specification holds
+the claim, description, classification, recurrence, consolidation, harvest and
+proven-pattern obligations. ORC holds no extraction or build obligations.
 
-From the ORC repository root, resolve the graph specification from the same Git dependency used by the published ontology package. Then validate both modules.
+ORC depends on the library by `:local/root` at `../ontology-orc-support`. From the ORC repository root, copy the graph specification from that checkout. Then validate both modules.
 
 ```sh
-graph_root=$(cd projects/orc-ontology && clojure -M -e '(require (quote clojure.java.basis)) (print (get-in (clojure.java.basis/current-basis) [:libs (quote ai.obney/ontology) :deps/root]))')
+graph_root=../ontology-orc-support
 mkdir -p target/ontology-spec
 cp "$graph_root/specs/ontology.allium" target/ontology-spec/ontology.allium
 allium check specs target/ontology-spec
 allium analyse specs target/ontology-spec
 ```
 
-Verification with the pinned dependency covers 13 specs and reports 203 informational
-diagnostics, 38 warnings, zero errors and zero process findings.
-
-During the ontology separation, ORC builds against the library's separation branch through
-`:local/root` (slice 22b). With that branch's graph specification refreshed into
+With the library checkout's graph specification refreshed into
 `target/ontology-spec`, `allium check` and `allium analyse` over the 13 specs report 109
 informational diagnostics, 38 warnings, zero errors and zero process findings. The one
 informational diagnostic added against the earlier pin is the library's new
@@ -1233,8 +1227,7 @@ for 49 diagnostics (44 information and 5 warnings). The library contributed
 fields are descriptive/provenance output, and its caller is intentionally
 application-independent. The ORC ontology residuals comprise 26 unused fields,
 18 externally supplied learning triggers, 3 unused value declarations and
-2 unused entities. The extraction/build completion triggers now have an explicit
-provider surface. The previous ontology module had 69 diagnostics (62
+2 unused entities. The previous ontology module had 69 diagnostics (62
 information and 7 warnings). Earlier whole-repository baselines above are
 historical and must not be quoted as the current result.
 
@@ -1250,6 +1243,7 @@ after all source contributions are committed or skipped. Extraction audit uses
 the contribution's original input plus opaque full producer model provenance,
 including resolved models, trace identity and per-call usage. Resolution that
 would collapse distinct existing graph identities is rejected by the library.
+The ontology separation (decision D6) deleted ORC's source extraction and build; the builder is a separate project.
 
 The earlier extraction run measured 232 diagnostics across 13 modules: 198
 information, 34 warnings, 0 errors; analyse reports 0 findings. At that point the ORC ontology

@@ -12,8 +12,8 @@
 
         ;; The ontology / general-memory stack — explicitly self-describing:
         ;;   ontology    → event-sourced concept graph + DJL embeddings +
-        ;;                 evolutionary builder + self-improving write-side
-        ;;   orc-service → the engine its discovery/builder sheets run on
+        ;;                 learning ontology + self-improving write side
+        ;;   orc-service → the engine the ontology's trees run on
         ;;   langfuse    → orc-service's tracing layer
         ;; NO colbert, NO Python. Retrieval runs on graph BFS + DJL embeddings.
         ;; ColBERT is the ontology library's companion: a host adds it and

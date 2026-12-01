@@ -6,7 +6,7 @@ Status: ready-for-agent
 - `specs/ontology.allium` (the `LearningOntology` contract and the `SemanticMemory` surface guarantees)
 - the standalone library's `specs/ontology.allium`, once tended
 - `docs/ontology-separation/DECISIONS.md`
-- ADRs 0002 (amended), 0009 and 0010
+- ADR 0002 (amended), the ADRs [learning knowledge lives in one declared learning ontology](../adr/0009-learning-knowledge-lives-in-one-declared-learning-ontology.md) and [the ontology library owns its namespace and ORC names events by mechanism](../adr/0010-the-ontology-library-owns-its-namespace-and-orc-names-events-by-mechanism.md)
 
 Load-bearing invariants are listed by name here and specified only in the specs.
 

@@ -169,16 +169,16 @@ and what does *not*:**
 - `:recursive? true` is what turns on **iteration and mid-tree
   failure recovery** (Phase 1 ↔ Phase 2 looping). Without it the
   researcher emits one tree and returns the Phase-2 result directly.
-- The **write side** — judges firing, strength/weakness counts
-  incrementing, and the consolidator rewriting a pattern body — is gated
-  *separately* by a system-level boolean opt-in,
+- The **learning-judges switch** is a system-level boolean,
   `get-learning-judges-enabled?` in the evaluation component (set via the
   `:evaluation/set-learning-judges-enabled` command; default `false`; the
   legacy `:ontology/set-living-description-enabled` name is still accepted).
+  It gates only whether the five default learning judges run for
+  `:repl-researcher` nodes. Claim recording and consolidation do not check
+  it. Consolidation fires on its counters, threshold, request and budget.
   Reading (`:auto-classify?`) and writing (Living Descriptions) are
   independent: you can prepend from the corpus without evolving it, or
-  evolve it without a researcher reading from it. The full loop needs
-  both turned on.
+  evolve it without a researcher reading from it.
 - Nothing fires for nodes **other than** `:repl-researcher`. A static
   `:llm` node in the same tree is untouched by `:auto-classify?` — that's
   GEPA's territory (see
@@ -933,7 +933,7 @@ strengths or weaknesses.
 
 1. Are judges firing? Check the event store for `:judge/score-emitted`
    events tagged with the sheet's tick. If no judge events exist,
-   the Living Description opt-in may not be on, or the judges may not
+   the learning-judges switch may be off, or the judges may not
    be auto-attached.
 2. Has the consolidation threshold been hit? The default is ~10 events
    accumulated per pattern target before a consolidation cycle fires.

@@ -7,12 +7,16 @@
    3. Problem Ontology - What types of problems exist (classification, retrieval, generation)
 
    Main capabilities:
-   - Static ontology initialization from predefined concepts
-   - Event-sourced concept graph with relationships
-   - Tree profile tracking (strengths, weaknesses, problem mappings)
-   - Node-type pattern learning aggregation
-   - Evaluation classification to failure URIs
-   - TTL/SKOS/OWL serialization for graph database export"
+   - Static failure, success and problem concepts, and evaluation
+     classification to failure URIs
+   - The learning ontology: description targets, description claims and the
+     Living Description, held in a graph of the ontology library
+     (`ai.obney.ontology`), which ORC reaches through its public API only
+   - Task and behavior classification, and description search over a library
+     index
+   - Consolidation and harvest settings and records
+   - Index definitions and settings for the host context
+   - Legacy-name aliases and the one-time `cut-over!` of an existing store"
   (:require [ai.obney.ontology.grain :as ontology-grain]
             [ai.obney.orc.integrations.interface :as integrations]
             [ai.obney.orc.ontology.core.commands :as commands]

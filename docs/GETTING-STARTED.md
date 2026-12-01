@@ -1086,7 +1086,7 @@ graphs stay distinct.
 
 `:auto-classify?` prepends patterns from the seed corpus to the researcher's context.
 Before it can retrieve anything, the corpus must be seeded. The baseline seed corpus
-ships with the `ontology` component — 68 hand-authored descriptions covering common
+ships with the `ontology` component — 68 description dispatches over about 45 hand-authored seeds covering common
 node types, structural tree-classes, and behavioral subtrees.
 
 Call `seed-baseline-corpus!` on first application start (idempotent — safe to call
@@ -1095,7 +1095,8 @@ on every start):
 ```clojure
 (require '[ai.obney.orc.ontology.interface :as ontology])
 
-;; Source-verified: interface.clj:132-151 (seed-baseline-corpus! docstring).
+;; Source-verified: the `seed-baseline-corpus!` docstring in
+;; components/ontology-service/src/ai/obney/orc/ontology/interface.clj.
 ;; Without this, the R-Inject classifier has nothing to retrieve against and
 ;; the Living Description consolidator has no seed bodies to refine.
 ;; Total dispatches: 68 (23 structural tree-class seeds, node-type seeds,
