@@ -1,6 +1,6 @@
 (ns ai.obney.orc.gepa.tree-recovery-test
   "Generated from specs/gepa.allium: ResumeFromRecordedBoundary,
-   ExclusiveEvaluationOwnership, RecoverOriginalExecution, AutomaticTaskRecovery,
+   ExclusiveEvaluationOwnership, RecoverOriginalExecution, AutomaticRecovery,
    PreserveMetricIdentity, BoundedSafeMetricRecovery,
    AttemptAccountingSurvivesRecovery and CompleteComparisonsOnly for the tree
    runtime. Every test drives the public gepa/optimize!, ORC's
