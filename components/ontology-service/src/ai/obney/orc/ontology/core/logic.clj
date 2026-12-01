@@ -7611,29 +7611,74 @@ per input candidate."))
 
 (defmethod consolidation-delta-counters* :default [state _] state)
 
-(defmethod consolidation-delta-counters* :sheet/node-execution-completed
+(defmethod consolidation-delta-counters* :living-description/relevant-learning-event-recorded
   [state event]
-  (let [node-type (:node-type event)
-        sheet-id  (:sheet-id event)
-        node-id   (:node-id event)]
-    (cond-> state
-      (some? node-type)
-      (bump-counter [:node-type node-type])
+  (bump-counter state [(:target-type event) (:target-id event)]))
 
-      (and (some? sheet-id) (some? node-id))
-      (bump-counter [:node-instance [sheet-id node-id]]))))
-
-(defmethod consolidation-delta-counters* :sheet/rlm-tree-execution-completed
+(defn tree-class-occurrence-totals*
+  "Apply one verdict occurrence to `{tree-class-id lifetime-occurrences}`. The
+   count is of occurrences, whatever the learning setting: harvest and the
+   retrieval gate read it."
   [state event]
-  (if-let [fp (:tree-fingerprint event)]
-    (bump-counter state [:tree-fingerprint fp])
+  (if-let [tree-class-id (and (names/same-name? :harvest/tree-class-occurrence-recorded
+                                                (:event/type event))
+                              (:assigned-tree-id event))]
+    (update state tree-class-id (fnil inc 0))
     state))
 
-(defmethod consolidation-delta-counters* :harvest/tree-class-occurrence-recorded
-  [state event]
-  (if-let [tree-class-id (:assigned-tree-id event)]
-    (bump-counter state [:tree-class tree-class-id])
-    state))
+(defn learning-setting-on?
+  "The tenant's learning setting (`:evaluation/learning-judges-enabled`), read
+   through ORC's evaluation capability. It reads as off when evaluation is not
+   loaded: nothing then counts and a threshold request ends in a skip."
+  [context]
+  (if-let [enabled? (integrations/capability :evaluation :learning-judges-enabled?)]
+    (boolean (enabled? context))
+    false))
+
+(defn relevant-learning-targets
+  "The description targets a source event counts toward, as `[target-type
+   target-id]` pairs, or [] when it counts toward none. Only the learning setting
+   being on and the run carrying no origin let a pair count (decided by the
+   caller); this says which targets the event itself is relevant to.
+
+   A completion of a REPL researcher counts toward its node type and its node in
+   its workflow; a completion of the tree it emitted counts toward the tree; a
+   verdict occurrence counts toward its tree class. A completion of any other
+   node counts toward nothing; a learning judge's scored result that carries
+   feedback counts toward the judged node in its workflow."
+  [event]
+  (case (names/canonical-name (:event/type event))
+    :sheet/node-execution-completed
+    (if (= :repl-researcher (:node-type event))
+      (cond-> [[:node-type :repl-researcher]]
+        (and (some? (:sheet-id event)) (some? (:node-id event)))
+        (conj [:node-instance [(:sheet-id event) (:node-id event)]]))
+      [])
+
+    :sheet/rlm-tree-execution-completed
+    (if-let [fingerprint (:tree-fingerprint event)]
+      [[:tree-fingerprint fingerprint]]
+      [])
+
+    :harvest/tree-class-occurrence-recorded
+    (if-let [tree-class-id (:assigned-tree-id event)]
+      [[:tree-class tree-class-id]]
+      [])
+
+    :judge/score-emitted
+    (if (and (some? (:feedback event)) (some? (:sheet-id event)) (some? (:node-id event)))
+      [[:node-instance [(:sheet-id event) (:node-id event)]]]
+      [])
+
+    []))
+
+(defn learning-source-tick-ids
+  "The runs a source event belongs to, whose recorded origins decide whether it
+   may count: the run it completed in and, for a tree or occurrence, the
+   researcher run it was done for."
+  [event]
+  (into [] (comp (keep identity) (distinct))
+        [(:tick-id event) (:source-tick-id event)]))
 
 (defmethod consolidation-delta-counters* :living-description/consolidation-requested
   [state event]
@@ -7792,6 +7837,11 @@ per input candidate."))
    keyword, tree-fingerprint hash)."
   [v]
   (java.util.UUID/nameUUIDFromBytes (.getBytes (str v) "UTF-8")))
+
+(defn relevant-learning-target-uuid
+  "The stable `:description-target` tag value of a counted target."
+  [target-type target-id]
+  (stable-uuid-from (str (name target-type) ":" target-id)))
 
 (defn researcher-logical-action-tag
   "Stable event-store tag for one researcher-owned ontology action."

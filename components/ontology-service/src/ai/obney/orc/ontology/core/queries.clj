@@ -834,9 +834,14 @@
 ;; --- Task classifier ---
 
 (defn get-consolidation-total*
+  "The count the retrieval evidence gate reads for a target. A `:tree-class`
+   target is counted by its verdict occurrences, whatever the learning setting
+   (not by the relevant learning events that trigger a consolidation)."
   [ctx target-type target-id]
-  (#'read-models/get-consolidation-total
-   ctx target-type target-id))
+  (if (= :tree-class target-type)
+    (read-models/get-tree-class-occurrence-total ctx target-id)
+    (#'read-models/get-consolidation-total
+     ctx target-type target-id)))
 
 (defn- gate-candidates
   "EL-1b Part 2 — EVIDENCE GATE. Filter the candidate set so a RUNTIME-EMERGENT
@@ -844,7 +849,7 @@
    retrieval gate.
 
    The discriminator is the lifetime consolidation total on the
-   instruction-aware :tree-class axis (the SAME counter the consolidator reads,
+   instruction-aware :tree-class axis (the occurrence total harvest reads,
    ticked on every verdict occurrence — :harvest/tree-class-occurrence-recorded,
    RR-19 — not on classification; recurrence is counted at outcome, never at
    intent). The filter band is the half-open interval (0, retrieval-gate):

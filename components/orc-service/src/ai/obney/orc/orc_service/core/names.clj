@@ -71,7 +71,6 @@
    {:ontology/descriptions                                       :living-description/descriptions
     :ontology/claim-guard                                        :living-description/claim-guard
     :ontology/consolidation-budgets                              :living-description/consolidation-budgets
-    :ontology/consolidation-delta-counters                       :living-description/consolidation-delta-counters
     :ontology/consolidation-request-ledger                       :living-description/consolidation-request-ledger
     :ontology/consolidation-thresholds                           :living-description/consolidation-thresholds
     :ontology/evidence-token-budget                              :living-description/evidence-token-budget

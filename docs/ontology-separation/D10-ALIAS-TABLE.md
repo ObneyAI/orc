@@ -41,7 +41,7 @@ Inventory source: every `:ontology/` keyword in ORC source. The tables below lis
 | read model | `:ontology/descriptions` | `:living-description/descriptions` |
 | read model | `:ontology/claim-guard` | `:living-description/claim-guard` |
 | read model | `:ontology/consolidation-budgets` | `:living-description/consolidation-budgets` |
-| read model | `:ontology/consolidation-delta-counters` | `:living-description/consolidation-delta-counters` |
+| read model | `:ontology/consolidation-delta-counters` | replaced by `:living-description/relevant-learning-counters`, which counts relevant learning events instead of every completion (the learning gate); no alias |
 | read model | `:ontology/consolidation-request-ledger` | `:living-description/consolidation-request-ledger` |
 | read model | `:ontology/consolidation-thresholds` | `:living-description/consolidation-thresholds` |
 | read model | `:ontology/evidence-token-budget` | `:living-description/evidence-token-budget` |
