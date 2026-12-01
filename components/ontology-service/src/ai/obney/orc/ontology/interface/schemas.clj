@@ -177,9 +177,13 @@
        surfaces as an InterruptedException whose .getMessage is nil).
        Distinct from :retries-exhausted by the spec's AttemptCountIsEvidenced
        — 'was interrupted before it could answer' is its own fact, not
-       something to be implied by an attempt count of 1"
+       something to be implied by an attempt count of 1
+     :invalid-setting   — the consolidator's own configuration was refused
+       before any provider attempt (for example a request mode ORC does not
+       know), so the record carries zero attempts and a message naming the
+       setting"
   [:enum :provider-rejected :timeout :retries-exhausted :unparseable
-   :caller-interrupted])
+   :caller-interrupted :invalid-setting])
 
 (def consolidation-target-identifier
   "The FULL identity range `consolidate!` accepts, one shape per
