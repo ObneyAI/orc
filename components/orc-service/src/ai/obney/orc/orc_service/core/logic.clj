@@ -9555,7 +9555,13 @@
 
 (defn reservation-decision
   "Consume the dedicated root stream once. Duplicates cannot masquerade as
-   exhaustion; canonical ownership and terminal fences are inside the CAS."
+   exhaustion; canonical ownership and terminal fences are inside the CAS.
+
+   An ordinary node's reservation must name the node's latest start. A
+   campaign's must name any start recorded for its execution: delivery is
+   at-least-once, so a duplicate start that lost its frontier claim stays in
+   the history and may be the latest, and the ownership epoch (not the start)
+   is what fences a stale owner."
   [{:keys [budget-sheet-id budget-tick-id sheet-id tick-id node-id node-start-id
            exec-context admission-kind campaign-sheet-id campaign-tick-id
            campaign-node-id iteration-index invocation-identity ownership-epoch model-configuration-id model-logical-action-id]
@@ -9574,9 +9580,14 @@
                       :sheet/tree-tick-completed
                       (if (= :running (:root-status event)) state (update state :terminals conj (:tick-id event)))
                       :sheet/node-execution-started
-                      (-> state (assoc-in [:node-starts node-key] event) (update :node-completed disj node-key))
+                      (-> state (assoc-in [:node-starts node-key] event)
+                          (update-in [:node-start-ids node-key] (fnil conj #{}) (:event/id event))
+                          (update :node-completed disj node-key))
                       :sheet/node-execution-completed
-                      (if (= :tree-generated (:completion-kind event)) state (update state :node-completed conj node-key))
+                      (if (= :tree-generated (:completion-kind event))
+                        state
+                        (-> state (update :node-completed conj node-key)
+                            (update :node-start-ids dissoc node-key)))
                       :rlm/researcher-frontier-claimed
                       (if (and (= campaign-sheet-id (:sheet-id event)) (= campaign-tick-id (:tick-id event))
                                (= campaign-node-id (:node-id event)))
@@ -9589,7 +9600,7 @@
                       (-> state (update :count inc)
                           (update :duplicate? #(or % (= invocation-identity (:invocation-identity event)))))
                       state)))
-                {:starts {} :node-starts {} :node-completed #{} :terminals #{}
+                {:starts {} :node-starts {} :node-start-ids {} :node-completed #{} :terminals #{}
                  :epoch 0 :iterations #{} :count 0 :duplicate? false} events)
         starts (:starts state)
         root (get starts budget-tick-id)
@@ -9610,7 +9621,7 @@
                            (not (true? (get-in invoking [:options :checkpointed-campaign?])))
                            (not (contains? (:node-completed state) execution-key)))
                       (and campaign campaign-path
-                           start (= node-start-id (:event/id start))
+                           start (contains? (get-in state [:node-start-ids execution-key]) node-start-id)
                            (= sheet-id (:sheet-id start))
                            (not (contains? (:node-completed state) execution-key))
                            (= campaign-sheet-id (:sheet-id campaign))
