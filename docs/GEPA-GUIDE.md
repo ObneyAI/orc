@@ -201,7 +201,7 @@ A grade is never invented: a metric that throws, times out or returns something 
 
 ### Built-in judges
 
-`:judges` takes a weight map (the keys are judge dimensions and the weights are normalized), a set of dimensions (default weights for those), or `{:weights {...} :task "..." :model "..."}`.
+`:judges` takes a weight map (the keys are judge dimensions and the weights are normalized), a set of dimensions (default weights for those), or `{:weights {...} :task "..." :model "..." :output-mode :marker}`. `:output-mode` is the request mode every judge asks in: `:json-schema` (strict), `:function-calling` or `:marker`. Absent, the judges ask the way any model step does. Anthropic models may refuse strict mode (the reply is empty and the call fails); `:marker` or `:function-calling` avoids that.
 
 ```clojure
 {:judges {:grounding 0.6 :completeness 0.4}}                       ;; factual Q&A
@@ -210,9 +210,10 @@ A grade is never invented: a metric that throws, times out or returns something 
           :reasoning 0.20 :completeness 0.20}}                     ;; all four
 {:judges {:weights {:grounding 1.0} :task "Answer from the ticket only."
           :model "openrouter/anthropic/claude-sonnet-4"}}          ;; fixed task and judge model
+{:judges {:weights {:grounding 1.0} :output-mode :function-calling}} ;; judges ask through a function call
 ```
 
-The judges grade against a stable task, not against the candidate's own instruction, so an instruction that tells the model to say something absurd cannot grade itself well. Each judge reasons before it scores on a 1 to 5 band scale mapped to 0.0 through 1.0; see [EVALUATION-COMPONENT.md](EVALUATION-COMPONENT.md#rubrics-and-bands). Each judge is a traced child workflow of the evaluation, and a judge that does not produce a grade fails the example. The weights, the task and the model are the metric's identity: they are recorded when the run starts. Judge results are not assessments, and the evaluation of an optimization is never assessed automatically.
+The judges grade against a stable task, not against the candidate's own instruction, so an instruction that tells the model to say something absurd cannot grade itself well. Each judge reasons before it scores on a 1 to 5 band scale mapped to 0.0 through 1.0; see [EVALUATION-COMPONENT.md](EVALUATION-COMPONENT.md#rubrics-and-bands). Each judge is a traced child workflow of the evaluation, and a judge that does not produce a grade fails the example. The weights, the task, the model and the request mode are the metric's identity: they are recorded when the run starts. Judge results are not assessments, and the evaluation of an optimization is never assessed automatically.
 
 To see what a judge scores and the feedback it gives, call `eval/run-judge` with the evidence (`:inputs`, `:outputs`, `:instruction`); it returns the outcome and records nothing.
 

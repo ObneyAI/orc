@@ -162,7 +162,9 @@
 
 (def build-judge-workflow!
   "Build (idempotently, by content) a built-in judge's workflow and return
-   {:sheet-id :blackboard}. A host workflow runs it as a delegate step."
+   {:sheet-id :blackboard}. A host workflow runs it as a delegate step. Takes
+   the context, the judge type, the declared model (or nil) and optionally the
+   declared request mode (:marker, :json-schema or :function-calling)."
   logic/build-judge-workflow!)
 
 (def run-judge

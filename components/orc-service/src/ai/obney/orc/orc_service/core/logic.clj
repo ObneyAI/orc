@@ -793,10 +793,27 @@
     (= :none (:feedback rubric)) #{:monitoring}
     :else all-purposes))
 
+(def request-modes
+  "The request modes a model step may declare as its :output-mode: strict
+   (:json-schema), function (:function-calling) and marker (:marker)."
+  #{:marker :json-schema :function-calling})
+
+(defn request-mode-error
+  "nil when `value` is a request mode, else a message naming `setting`, the
+   offending value and the allowed modes."
+  [setting value]
+  (when-not (contains? request-modes value)
+    (str setting " must be one of " (pr-str (vec (sort request-modes)))
+         ", got " (pr-str value))))
+
 (defn config-error
   "nil when the judge config is a valid definition, else a message."
   [{:keys [purposes rubric timeout-ms alert] :as config}]
   (cond
+    (and (contains? config :output-mode)
+         (request-mode-error "judge :output-mode" (:output-mode config)))
+    (request-mode-error "judge :output-mode" (:output-mode config))
+
     (and (contains? config :assess-failures?) (not (boolean? (:assess-failures? config))))
     (str "judge :assess-failures? must be a boolean, got " (pr-str (:assess-failures? config)))
 
@@ -5181,6 +5198,11 @@
                    :learning judge must require feedback.
      :model      - model id or registered provider name; absent resolves like
                    any ORC model node (declared model, else runtime provider)
+     :output-mode - the judge's request mode, :json-schema (strict),
+                   :function-calling or :marker; absent asks the way any model
+                   step does. A built-in judge declaring one grades through its
+                   own behaviour. Anthropic models may refuse strict mode;
+                   :marker or :function-calling avoids that.
      :timeout-ms - positive integer
      :assess-failures? - boolean, default false. A completion that failed,
                    timed out or blocked is recorded ungradable (:subject-failed)

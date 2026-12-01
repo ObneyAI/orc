@@ -101,12 +101,13 @@ A judge is declared under a name. Fields of its config:
 | `:criteria` | on a built-in judge without a `:rubric`: replaces the default rubric's criterion |
 | `:purposes` | a non-empty subset of `#{:monitoring :learning}`. Default: both, or only `:monitoring` when the rubric's feedback is `:none` |
 | `:model` | a model id or a registered provider name |
+| `:output-mode` | a built-in judge's request mode: `:json-schema` (strict), `:function-calling` or `:marker`. Absent, the judge asks the way any model step does. Judges that differ only in request mode are different behaviours |
 | `:timeout-ms` | a positive integer; default 60000 |
 | `:weight` | the judge's relative weight in the composite of a node's learning judges |
 | `:alert` | `{:below :window :min-coverage}`, see [Performance and alerts](#performance-and-alerts) |
 | `:assess-failures?` | a boolean; default false. A completion that failed, timed out or blocked is recorded ungradable (`:subject-failed`) without running the judge; true judges it like any other |
 
-A declaration is rejected when a learning judge's rubric does not require feedback, when a rubric is malformed, or when an alert is malformed. A judge's `:provider` field has no effect and is logged when present: the runtime provider executes every node, so a model is chosen with `:model`.
+A declaration is rejected when a learning judge's rubric does not require feedback, when a rubric is malformed, when an alert is malformed, or when `:output-mode` is not one of `:json-schema`, `:function-calling` and `:marker`. A judge's `:provider` field has no effect and is logged when present: the runtime provider executes every node, so a model is chosen with `:model`.
 
 Judges can attach to any node: leaf, composite, delegate or the root of a tree. Runs of published versions are judged through the draft node's attachments.
 
@@ -377,6 +378,8 @@ Rebuild the workflow under the same name with a changed definition. The judge is
 ## Models and providers
 
 A judge's model resolves like any node's: the declared `:model` (a model id or a registered provider name), otherwise the runtime's provider. The engine has no built-in judge model. If neither resolves, the assessment fails with `:judge-model-unresolved` and a message saying to declare a `:model` or configure the runtime provider.
+
+A built-in judge may also declare its request mode, `:output-mode`, beside its model: `:json-schema` (strict), `:function-calling` or `:marker`. A judge that declares none uses the request mode the provider chooses for any model step. Anthropic models may refuse strict mode (the reply is empty and the call fails); `:marker` or `:function-calling` avoids that. Both the feedback form and the score-only form honour the declared mode.
 
 Because a judge is a workflow, its model calls are budgeted, retried and accounted like any other node, and each outcome carries `:model-provenance`.
 

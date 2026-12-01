@@ -98,10 +98,10 @@
       "the spec's FailureIsVisible now names caller interruption as a fact the
        durable record must be able to state — the closed enum must admit it")
   (is (= #{:provider-rejected :timeout :retries-exhausted :unparseable
-           :caller-interrupted}
+           :caller-interrupted :invalid-setting}
          (set (rest ontology-schemas/consolidation-failure-reason)))
-      "the set stays CLOSED at exactly five classes — this slice mints one
-       named class, it does not open the enum")
+      "the set stays CLOSED at exactly six classes: caller interruption and an
+       invalid consolidator setting are each a named class, the enum is not open")
   (is (not (m/validate ontology-schemas/consolidation-failure-reason :interrupted))
       "and no near-miss spelling sneaks in — a closed set that accepts
        synonyms is not closed"))

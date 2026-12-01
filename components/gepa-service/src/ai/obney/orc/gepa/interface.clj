@@ -161,7 +161,13 @@
                     {:score 0.0-1.0 :feedback string}). Give it a stable
                     :metric-id so a restarted process finds it again.
      - :judges - Alternative: grade with the built-in judge workflows,
-                 {:grounding 0.35 ...}
+                 {:grounding 0.35 ...}, or {:weights {:grounding 0.35 ...}
+                 :task \"...\" :model \"...\" :output-mode :marker}. :model is the
+                 model every judge runs on; :output-mode is the request mode
+                 every judge asks in, :json-schema (strict), :function-calling
+                 or :marker, and absent asks the way any model step does.
+                 Anthropic models may refuse strict mode; :marker or
+                 :function-calling avoids that.
      - :config - GEPA options (see this namespace's docstring)
      - :inherit-from-previous - Continue the latest completed run of the
                                 workflow (default true)

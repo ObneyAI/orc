@@ -46,8 +46,11 @@
                         :original-task (logic/host-value (or (:original-task evidence) {}))
                         :rubric (logic/rubric-value rubric)}
                  iterations? (assoc :host-iterations (logic/coerce-source-string iterations)))
-        sheet-id (logic/build-behaviour! ctx judge-type form {:model (:model judge-config)
-                                                        :iterations? iterations?})
+        sheet-id (logic/build-behaviour! ctx judge-type form
+                                         (cond-> {:model (:model judge-config)
+                                                  :iterations? iterations?}
+                                           (:output-mode judge-config)
+                                           (assoc :output-mode (:output-mode judge-config))))
         result (logic/execute-workflow ctx sheet-id inputs timeout-ms origin)]
     (finish ctx result {:judge-type judge-type :rubric rubric
                         :timeout-ms timeout-ms :provider provider})))

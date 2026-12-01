@@ -1737,7 +1737,8 @@
         episodes (logic/evidence-window-episodes recent-events)
         model (or (:ontology-consolidator-model context)
                   (:model context))
-        sheet-id (orc/build-workflow! context (logic/claim-reflection-workflow model))
+        output-mode (logic/consolidator-output-mode context)
+        sheet-id (orc/build-workflow! context (logic/claim-reflection-workflow model output-mode))
         exec-result (logic/execute-reflection context sheet-id
                                         {:target-type target-type
                                          :target-id target-id
@@ -1841,10 +1842,11 @@
         structural-context (logic/gather-structural-context context target-type target-id)
         model (or (:ontology-consolidator-model context)
                   (:model context))
+        output-mode (logic/consolidator-output-mode context)
         workflow? (= :workflow target-type)
         sheet-id (orc/build-workflow! context (if workflow?
-                                                (logic/workflow-reflection-workflow model)
-                                                (logic/reflection-workflow model)))
+                                                (logic/workflow-reflection-workflow model output-mode)
+                                                (logic/reflection-workflow model output-mode)))
         exec-result (logic/execute-reflection context sheet-id
                                         (cond-> {:target-type target-type
                                                  :target-id target-id
@@ -1959,9 +1961,16 @@
                           :recent-count recent-count}
                    (some? (:consolidation-request-id context))
                    (assoc :request-id (:consolidation-request-id context))))))
-      (if (logic/claim-path-target-type? target-type)
-        (consolidate-claims! context target-type target-id)
-        (consolidate-body! context target-type target-id)))))
+      (if-let [error (logic/consolidator-output-mode-error context)]
+        (record-consolidation-failure-fact!
+          context target-type target-id
+          {:reason :invalid-setting
+           :attempts 0
+           :error error
+           :request-id (:consolidation-request-id context)})
+        (if (logic/claim-path-target-type? target-type)
+          (consolidate-claims! context target-type target-id)
+          (consolidate-body! context target-type target-id))))))
 
 (defn sweep-orphaned-consolidation-requests!
   "PR-2, the CLOSED half of EveryConsolidationRequestYieldsAnOutcome: find

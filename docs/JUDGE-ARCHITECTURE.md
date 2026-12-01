@@ -33,7 +33,7 @@ Monitoring judges tell you how a node version is performing. Learning judges als
 
 ### Every judge is a behaviour
 
-A judge is an ordinary ORC workflow, whether it ships with ORC or you wrote it. Its model call is therefore budgeted, retried, accounted and model-selectable like any other node, and a judge may delegate, run parallel checks and call tools. The earlier design called the model from plain code outside node accounting, which left two execution paths for judges and doubled every assessment feature. There is now one run path.
+A judge is an ordinary ORC workflow, whether it ships with ORC or you wrote it. Its model call is therefore budgeted, retried, accounted and model-selectable like any other node, and a judge may delegate, run parallel checks and call tools. A built-in judge may declare its request mode (`:output-mode`: strict `:json-schema`, `:function-calling` or `:marker`) beside its model, and judges that differ only in request mode are different behaviours. The earlier design called the model from plain code outside node accounting, which left two execution paths for judges and doubled every assessment feature. There is now one run path.
 
 ### Every judgment is a durable assessment
 
