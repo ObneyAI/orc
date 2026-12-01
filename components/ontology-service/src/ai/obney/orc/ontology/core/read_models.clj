@@ -495,9 +495,15 @@
   (some-> (read-representation ctx granularity target-id) logic/representation->description))
 
 (defn learning-current-description
-  "A target's current description body from the learning ontology, nil when it holds none."
+  "A target's current description body from the learning ontology, nil when it holds none.
+   The body is the target concept's stored `:living-description`, so this is one library
+   point read of the target: the claims are not read. It answers what
+   `(:current (learning-description ...))` answers."
   [ctx granularity target-id]
-  (:current (learning-description ctx granularity target-id)))
+  (let [concept (ontology-lib/get-concept-by-uri ctx learning/learning-ontology-id
+                                                 (logic/learning-target-uri granularity target-id))]
+    (when (and (map? concept) (not (:cognitect.anomalies/category concept)))
+      (:current (logic/representation->description {:target {:attributes (:attributes concept)}})))))
 
 (defn learning-claims
   "A target's claim set from the learning ontology, in creation order; `[]` when it holds none."
