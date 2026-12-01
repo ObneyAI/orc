@@ -13,7 +13,8 @@
             [ai.obney.orc.gepa.core.commands]
             [ai.obney.orc.gepa.core.read-models]
             [ai.obney.orc.gepa.core.todo-processors]
-            [ai.obney.grain.read-model-processor-v2.interface :as rmp]))
+            [ai.obney.grain.read-model-processor-v2.interface :as rmp]
+            [ai.obney.grain.todo-processor-v2.interface :as tp]))
 
 (use-fixtures :each evidence/capture-test)
 
@@ -104,20 +105,34 @@
   (let [base (dissoc ctx :processors)]
     (assoc base :processors (h/start-test-processors base))))
 
-(defn crash-and-restart-processors
-  "Simulate the death of the process that runs ctx and the start of another
-   against the same store: the old processors stop and their in-flight work is
-   forgotten (it would otherwise stay live and keep renewing its leases, which
-   a dead process's does not). The new instance's clock is past the default
-   lease, so the old leases are expired, and short of the executions' own
-   deadlines."
+(defn- start-poller!
   [ctx]
-  (let [base (h/crash-test-processors! ctx)]
-    (rmp/l1-clear!)
-    (let [recovered (assoc base
-                           :orc/instance-id (random-uuid)
-                           :orc/clock-fn #(.plusSeconds (java.time.Instant/now) 100))]
-      (assoc recovered :processors (h/start-test-processors recovered)))))
+  (tp/start-tenant-poller {:event-store (:event-store ctx)
+                           :tenant-ids #{(:tenant-id ctx)}
+                           :context (dissoc ctx :tenant-id :event-store)
+                           :poll-interval-ms 50}))
+
+(defn- poller-context
+  [options]
+  (let [ctx (h/create-async-test-context options)]
+    (h/stop-test-processors! ctx)
+    (dissoc ctx :processors)))
+
+(defn crash-and-restart-poller
+  "Simulate the death of the process whose tenant poller is `poller` and the
+   start of another against the same store, as in production: the old poller
+   stops and its in-flight work is forgotten, and a new instance whose clock is
+   past the default lease and short of the executions' own deadlines starts a
+   new poller that resumes from the durable checkpoints. Returns the new
+   context and poller."
+  [ctx poller]
+  (tp/stop-tenant-poller poller)
+  (h/forget-process-work!)
+  (rmp/l1-clear!)
+  (let [recovered (assoc ctx
+                         :orc/instance-id (random-uuid)
+                         :orc/clock-fn #(.plusSeconds (java.time.Instant/now) 100))]
+    {:ctx recovered :poller (start-poller! recovered)}))
 
 (defn- await-resume-terminal!
   [ctx optimization-id timeout-ms]
@@ -268,8 +283,11 @@
 (deftest det-e2e-111-real-llm-gepa-failure-and-resumability-boundary
   (live/with-real-openrouter
     (live/register-openrouter-model! live/openrouter-model {:timeout 120000})
-    (h/with-async-test-context [original-ctx]
+    (let [original-ctx (poller-context {})
+          poller (atom nil)]
+      (try
       (let [ctx (assoc original-ctx :llm-provider :openrouter)
+            _ (reset! poller (start-poller! ctx))
             sheet-id (sheet/build-workflow! ctx (live-gepa-workflow))
             budget 20
             start (gepa/optimize!
@@ -293,9 +311,9 @@
         (is (h/settle-until! #(seq (proposer-calls-of ctx)) :timeout-ms 300000)
             "A real proposal must become durable before interruption")
         (let [before-proposer-ids (set (map :call-id (proposer-calls-of ctx)))
-              rebuilt (crash-and-restart-processors ctx)]
-          (try
-            (let [resume-result (gepa/resume! rebuilt optimization-id)
+              {rebuilt :ctx new-poller :poller} (crash-and-restart-poller ctx @poller)
+              _ (reset! poller new-poller)]
+          (let [resume-result (gepa/resume! rebuilt optimization-id)
                   final-state (await-resume-terminal! rebuilt optimization-id 600000)
                   after-events (optimization-events rebuilt optimization-id)
                   proposer-calls (proposer-calls-of rebuilt)
@@ -310,6 +328,7 @@
               (is (every? (set (map :call-id proposer-calls)) before-proposer-ids))
               (doseq [call proposer-calls]
                 (when (:model call) (live/assert-pinned-model! call)))
-              (is (<= (:total-metric-calls final-state) (+ budget round-overshoot))))
-            (finally
-              (h/stop-test-processors! rebuilt))))))))
+              (is (<= (:total-metric-calls final-state) (+ budget round-overshoot))))))
+      (finally
+        (when @poller (tp/stop-tenant-poller @poller))
+        (h/stop-async-context original-ctx))))))
