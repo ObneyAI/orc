@@ -22,7 +22,7 @@ Status comes from FINDINGS.md, which records each slice as it merged.
 
 | # | Slice | Type | Lane | Blocked by | Status |
 |---|---|---|---|---|---|
-| 01 | [Step 0: agree the breaking lib changes](01-step0-coordination.md) | HITL | both | — | Open: no answers recorded in DECISIONS.md |
+| 01 | [Step 0: agree the breaking lib changes](01-step0-coordination.md) | HITL | both | — | Skipped by decision 13 |
 | 02 | [Lib ADRs and lib specification](02-lib-spec-and-adrs.md) | AFK, orchestrator | lib | 01 | Done |
 | 03 | [Caller-chosen identifiers; unknown keys rejected](03-lib-caller-ids.md) | AFK | lib | 02 | Done |
 | 04 | [Relationship lifecycle](04-lib-relationship-lifecycle.md) | AFK | lib | 03 | Done |
@@ -61,8 +61,8 @@ Status comes from FINDINGS.md, which records each slice as it merged.
 | 35 | [Retire `:context`](35-orc-retire-context.md) | AFK | orc | — | Done |
 | 36 | [Delete dead groups](36-orc-delete-dead-groups.md) | AFK | orc | — | Done |
 | 37 | [Docs and skill pins](37-orc-docs-and-skill-pins.md) | AFK | orc | 31, 34–36 | Done |
-| 38 | [Migrate sormo](38-sormo-migration.md) | HITL | sormo | 01, 15 | Open: the coworker's migration |
-| 39 | [Migrate orc-sessions](39-orc-sessions-migration.md) | HITL | orc-sessions | 01, 22, 24, 34 | Open: the coworker's migration |
+| 38 | [Migrate sormo](38-sormo-migration.md) | HITL | sormo | 01, 15 | Out of scope (user's call) |
+| 39 | [Migrate orc-sessions](39-orc-sessions-migration.md) | HITL | orc-sessions | 01, 22, 24, 34 | Out of scope (user's call) |
 | 40 | [Builder landing proof (E7)](40-builder-landing-proof.md) | AFK | both | 07, 10, 14 | Done |
 | 41 | [Builder port dossier](41-builder-port-dossier.md) | AFK, orchestrator | docs | 40 | Done; under revision (the builder audit found stale rows) |
 | 42 | [`orc-ontology-graph` skill and E4](42-orc-ontology-graph-skill.md) | AFK | orc | 12, 15 | Done |
