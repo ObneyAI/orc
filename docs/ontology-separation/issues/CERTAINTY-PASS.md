@@ -1,0 +1,37 @@
+# The certainty pass: decided work, in build order
+
+The user asked for certainty that nothing ORC does with the ontology is lost, that the library holds everything ORC and the builder need, and that nothing in ORC works around the library. The decisions are in DECISIONS.md ("Decided with the user …" and decisions 2 to 13). This is the order the work lands in. One implementation slice runs a JVM at a time; each is test-first and inspected before it merges.
+
+## Library slices
+| Slice | What | Decision | Status |
+|---|---|---|---|
+| 43i | A batch concept read keeps a stable cache name | 1 | Done |
+| 43j | A read checks the store once; the schema check asks by type; proven on in-memory, SQLite and Postgres | 4 | Done |
+| 43k | Point reads use the ontology's one read model | 6 | In progress |
+| 43l | Read options: `:uris` across `:ontology-ids`; `get-concepts` `:order` and `:limit`; `get-relationships` `:concepts` | 9, 2 | Next |
+| 43m | Search options: `:classes`; graph-signal options mirroring `expand` | 2 | Queued |
+| 43n | A generic `score-texts` over any late-interaction model; the protocol documents the truncation report | 2 | Queued |
+| 43o | Host-defined index kinds: an `Indexer` protocol and a public read of an index's entries | 10 | Queued |
+
+## ORC slices
+| Slice | What | Decision | Status |
+|---|---|---|---|
+| O1 | Cache capacity: orc-dev reserves a large, configurable LMDB map; test caches reserve a large map | 1 | Queued |
+| O2 | `get-description` reads only the target (one point read) | attribution | Queued |
+| O3 | A claim decision is written from its delta and ORC's fold, with caller-chosen derived ids on the live path and in cutover | 1 | Queued |
+| O4 | Attribution fixes on existing library reads: walk-down children, harvest's climb (`ancestors`), the legacy whole-tenant children read, family reads, the per-hit family re-read, explicit not-yet-described targets, description search through `search :rerank` where its fallback allows, the Python-bridge shims removed | attribution | Queued |
+| O5 | ORC uses the library additions: search `:classes` and graph options, generic `score-texts`, `:order`/`:limit`, `:concepts`, cross-graph `:uris` for the unqualified `:ontology/get-concept` | 2, 9 | After 43l–43n |
+| O6 | Remove the exact-token shortcut; fix the E2E gate that relied on it | 5 | Queued |
+| O7 | Remove the phrase-list failure classifier and its tests | 7 | Queued |
+| O8 | Ordering guarantees: the researcher's next iteration after its tree's enrichment; harvest after corroboration | 3 | After O3 |
+
+## Consolidation and main's bugs
+| Step | What | Decision | Status |
+|---|---|---|---|
+| C0 | Live check of main's four bugs on the redesign branch's head (tier 2a's scenario, detached worktree) | 12 | Next JVM slot after 43k |
+| C1–C8 | Port the consolidation redesign from `feat/gepa-as-trees` (its latest head), slices S0–S7 of the port map | port | After O3 |
+| C9 | Each bug that remains: diagnosis to the root cause, then a test-first fix; offered to main | 12 | After the port |
+| C10 | A successful tree-class consolidation, proven live | 12 | Last before the gate |
+
+## Close
+- Parity re-run on the result (tiers 1, 2b, 2a), the enrichment race re-measured, the integrated gate once, then release slice 44.
