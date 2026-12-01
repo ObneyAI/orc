@@ -185,7 +185,7 @@
           (is (= :openrouter (:provider proposal)))
           (is (pos? (get-in proposal [:usage :total-tokens] 0)))
           (is (string? (:response proposal)))
-          (is (= 64 (count (:prompt-sha256 proposal))))
+          (is (uuid? (:proposal-tick-id proposal)) "the call references the run that holds its prompt")
           (is (= 64 (count (:response-sha256 proposal)))))
         (is (= (reduce + (map #(get-in % [:usage :total-tokens] 0) proposals))
                (get-in progress [:reflection-tokens :used]))

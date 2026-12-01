@@ -7,12 +7,14 @@
   (:require [ai.obney.grain.time.interface :as time]
             [ai.obney.orc.gepa.core.logic :as logic]
             [ai.obney.orc.gepa.core.read-models :as rm]
+            [ai.obney.orc.gepa.core.todo-processors :as processors]
             [ai.obney.orc.gepa.interface :as gepa]
             [ai.obney.orc.grain-test-utils.interface :as tu]
             [ai.obney.orc.orc-service.interface :as sheet]
             [ai.obney.orc.orc-service.test-helpers :as h]
             [clojure.string :as str]
-            [clojure.test :refer [deftest is testing]]))
+            [clojure.test :refer [deftest is testing]]
+            [malli.core :as m]))
 
 (defn- request-text [request]
   (let [content (get-in request [:messages 0 :content])]
@@ -556,3 +558,172 @@
       (is (= #{0 1 2 3} (set (keys (:best-at frontier)))))
       (is (= 4 (get-in (:query/result (gepa/get-progress ctx (:optimization-id result)))
                        [:frontier :instances-covered]))))))
+
+(deftest a-zero-budget-evaluates-the-seed-and-starts-no-round
+  (with-world [ctx sheet-id provider] {:proposal improving}
+    (let [valset (mapv row [1 2 3])
+          result (optimize! ctx sheet-id {:trainset valset :valset valset
+                                          :config {:max-metric-calls 0}})
+          optimization-id (:optimization-id result)]
+      (is (= :completed (:status result)) (pr-str (dissoc result :best-candidate)))
+      (is (= 1 (count (gepa-events ctx optimization-id :gepa/candidate-created))))
+      (is (= [:valset] (mapv :scope (gepa-events ctx optimization-id :gepa/candidate-scored))))
+      (is (empty? (gepa-events ctx optimization-id :gepa/round-started)))
+      (is (empty? (proposal-requests provider))))))
+
+(deftest a-negative-budget-or-a-non-positive-minibatch-size-is-refused-before-any-event
+  (with-world [ctx sheet-id provider] {:proposal improving}
+    (doseq [[setting config] [["max-metric-calls" {:max-metric-calls -3}]
+                              ["reflection-minibatch-size" {:max-metric-calls 5 :reflection-minibatch-size 0}]
+                              ["reflection-minibatch-size" {:max-metric-calls 5 :reflection-minibatch-size -2}]]]
+      (let [result (gepa/optimize! ctx {:sheet-id sheet-id
+                                        :trainset [(row 1)] :valset [(row 1)]
+                                        :metric-fn metric :config config
+                                        :inherit-from-previous false})]
+        (is (= :cognitect.anomalies/incorrect (:cognitect.anomalies/category result))
+            (pr-str config result))
+        (is (str/includes? (str (:cognitect.anomalies/message result)) setting)
+            (str "the refusal names " setting ": " (pr-str result)))))
+    (is (empty? (all-gepa-events ctx)) "no GEPA event was recorded")
+    (is (empty? (proposal-requests provider)))))
+
+(deftest acceptance-sums-the-way-python-does
+  (testing "parent 0.3 0.3 0.0 against child 0.1 0.2 0.3: both sums are exactly 0.6 in CPython 3.12"
+    (is (not (logic/strictly-improves? [0.3 0.3 0.0] [0.1 0.2 0.3])))
+    (is (not (logic/strictly-improves? [0.3 0.0 0.3] [0.3 0.1 0.2])))
+    (is (not (logic/strictly-improves? [0.0 0.3 0.3] [0.2 0.1 0.3]))))
+  (testing "a real improvement and a real loss still decide"
+    (is (logic/strictly-improves? [0.3 0.3 0.0] [0.1 0.2 0.4]))
+    (is (not (logic/strictly-improves? [0.3 0.3 0.1] [0.1 0.2 0.3])))))
+
+(defn- python-tie-metric
+  "Parent scores 0.3 0.3 0.0 and the child 0.1 0.2 0.3 on questions 1 2 3."
+  [input output]
+  (let [question (parse-long (get input "question"))
+        actual (parse-long (str (or (:answer output) (get output "answer"))))
+        child? (= actual (* 3 question))]
+    {:score (get-in {1 [0.3 0.1] 2 [0.3 0.2] 3 [0.0 0.3]} [question (if child? 1 0)])
+     :feedback (str "expected " (get input "answer") " but the assistant said " actual)}))
+
+(deftest a-child-whose-python-sum-ties-the-parents-is-rejected-in-a-run
+  (with-world [ctx sheet-id provider] {:proposal improving}
+    (let [rows (mapv row [1 2 3])
+          result (gepa/optimize! ctx {:sheet-id sheet-id :trainset rows :valset rows
+                                      :metric-fn python-tie-metric
+                                      :config {:max-metric-calls 8 :reflection-minibatch-size 3}
+                                      :inherit-from-previous false :block? true :timeout-ms 30000})
+          optimization-id (:optimization-id result)
+          minibatch (filterv #(= :minibatch (:scope %))
+                             (gepa-events ctx optimization-id :gepa/candidate-scored))
+          settled (gepa-events ctx optimization-id :gepa/round-settled)]
+      (is (= :completed (:status result)) (pr-str (dissoc result :best-candidate)))
+      (is (= #{[0.3 0.3 0.0] [0.3 0.2 0.1]}
+             (into #{} (map #(vec (sort > (vals (:scores %))))) minibatch))
+          "the scripted scores reached the round")
+      (is (= [:rejected] (mapv :outcome settled)) (pr-str settled)))))
+
+(deftest progress-counts-the-non-dominated-candidates-like-the-public-frontier
+  (with-world [ctx sheet-id provider] {:proposal improving}
+    (let [tied {"question" "0" "answer" "0"}
+          result (optimize! ctx sheet-id {:trainset (mapv row [1 2 3]) :valset [tied (row 4) (row 5) (row 6)]
+                                          :config {:max-metric-calls 5 :reflection-minibatch-size 3}})
+          optimization-id (:optimization-id result)
+          frontier (:query/result (gepa/get-pareto-frontier ctx optimization-id))
+          progress (:query/result (gepa/get-progress ctx optimization-id))]
+      (is (= :completed (:status result)))
+      (is (= 2 (count (gepa-events ctx optimization-id :gepa/candidate-created)))
+          "the seed ties the child on one example and is dominated by it")
+      (is (= 1 (:frontier-size frontier)))
+      (is (= (:frontier-size frontier) (get-in progress [:frontier :size])))
+      (is (= 4 (get-in progress [:frontier :instances-covered]))))))
+
+(deftest a-write-that-races-a-terminal-outcome-is-refused-and-records-nothing
+  (with-world [ctx sheet-id provider] {:proposal improving}
+    (let [result (optimize! ctx sheet-id {:trainset (mapv row [1 2 3]) :valset (mapv row [4 5 6 7])
+                                          :config {:max-metric-calls 5 :reflection-minibatch-size 3}})
+          optimization-id (:optimization-id result)
+          [seed] (gepa-events ctx optimization-id :gepa/candidate-created)
+          [seed-scores] (gepa-events ctx optimization-id :gepa/candidate-scored)
+          [round] (gepa-events ctx optimization-id :gepa/round-started)
+          [call] (gepa-events ctx optimization-id :gepa/proposer-call-completed)
+          fresh-candidate (random-uuid)
+          commands [{:command/name :gepa/create-candidate :optimization-id optimization-id
+                     :candidate-id fresh-candidate :instructions {"answer" "late"}
+                     :parent-ids [(:candidate-id seed)] :mutation-reason "late"}
+                    (-> seed-scores
+                        (select-keys [:optimization-id :candidate-id :scores :run-ids :fingerprints
+                                      :metric-calls])
+                        (assoc :command/name :gepa/record-candidate-scores
+                               :scope :minibatch :round-index 99))
+                    (-> round
+                        (select-keys [:optimization-id :parent-id :component :minibatch :random-state])
+                        (assoc :command/name :gepa/start-tree-round :round-index 99))
+                    (-> call
+                        (select-keys [:optimization-id :parent-candidate-id :component :provider
+                                      :model :usage :response :response-sha256])
+                        (assoc :command/name :gepa/record-proposer-call :call-id (random-uuid)))]
+          count-events #(count (all-gepa-events ctx))
+          before (count-events)
+          stale (assoc (rm/get-tree-state ctx optimization-id) :status :running)]
+      (is (= :completed (:status result)))
+      (testing "a write the run's own read sees as terminal is refused"
+        (doseq [command commands]
+          (is (= :cognitect.anomalies/conflict
+                 (:cognitect.anomalies/category (command! ctx command)))
+              (pr-str (:command/name command))))
+        (is (= before (count-events))))
+      (testing "a write that read the run before it became terminal is refused when it commits"
+        (with-redefs [rm/get-tree-state (fn [_ _] stale)]
+          (doseq [command commands]
+            (is (= :cognitect.anomalies/conflict
+                   (:cognitect.anomalies/category (command! ctx command)))
+                (pr-str (:command/name command)))))
+        (is (= before (count-events)) "nothing was recorded")))))
+
+(deftest a-proposal-records-the-run-that-holds-its-prompt-and-reply
+  (with-world [ctx sheet-id provider] {:proposal improving}
+    (let [result (optimize! ctx sheet-id {:trainset (mapv row [1 2 3]) :valset (mapv row [4 5 6 7])
+                                          :config {:max-metric-calls 5 :reflection-minibatch-size 3}})
+          [call] (gepa-events ctx (:optimization-id result) :gepa/proposer-call-completed)
+          model-calls (filterv #(and (= :sheet/node-execution-completed (:event/type %))
+                                     (= (:proposal-tick-id call) (:tick-id %))
+                                     (= (:proposal-node-id call) (:node-id %)))
+                               (h/read-all-events ctx))]
+      (is (= :completed (:status result)))
+      (is (some? call))
+      (is (uuid? (:proposal-tick-id call)))
+      (is (uuid? (:proposal-node-id call)))
+      (is (seq model-calls) "the reference names a recorded model call of the proposal step")
+      (is (every? #(= (:model call) (:model %)) model-calls))
+      (is (not (contains? call :prompt)) "no stand-in prompt is recorded")
+      (is (not (contains? call :prompt-sha256))))))
+
+(deftest a-proposal-whose-model-call-left-no-record-fails-its-round-with-a-reason
+  (with-world [ctx sheet-id provider] {:proposal improving}
+    (with-redefs-fn {#'processors/trace-model-provenance (fn [_ _] nil)}
+      (fn []
+      (let [result (optimize! ctx sheet-id {:trainset (mapv row [1 2 3]) :valset (mapv row [4 5 6 7])
+                                            :config {:max-metric-calls 8 :reflection-minibatch-size 3}})
+            optimization-id (:optimization-id result)
+            reasons (filterv #(str/includes? (pr-str %) "left no record of its model")
+                             (h/read-all-events ctx))]
+        (is (= :completed (:status result)))
+        (is (every? #(= :skipped %) (map :outcome (gepa-events ctx optimization-id :gepa/round-settled))))
+        (is (seq (gepa-events ctx optimization-id :gepa/round-settled)))
+        (is (empty? (gepa-events ctx optimization-id :gepa/proposer-call-completed)))
+        (is (seq reasons) "the failed step's record carries the reason")
+        (is (some #(and (str/includes? (pr-str %) (str optimization-id))
+                        (str/includes? (pr-str %) "round 0"))
+                  reasons)
+            "the reason names the optimization and the round"))))))
+
+(deftest an-earlier-proposer-event-with-a-prompt-stays-valid
+  (let [event {:optimization-id (random-uuid) :parent-candidate-id (random-uuid) :component "answer"
+               :call-id (random-uuid) :provider :scripted :model "m"
+               :usage {:prompt-tokens 1 :completion-tokens 1 :total-tokens 2}
+               :prompt "p" :response "r" :prompt-sha256 (logic/sha256-string "p")
+               :response-sha256 (logic/sha256-string "r") :completed-at (time/now)}]
+    (is (m/validate :gepa/proposer-call-completed event))
+    (is (m/validate :gepa/proposer-call-completed
+                    (-> event (dissoc :prompt :prompt-sha256)
+                        (assoc :proposal-tick-id (random-uuid) :proposal-node-id (random-uuid)))))))

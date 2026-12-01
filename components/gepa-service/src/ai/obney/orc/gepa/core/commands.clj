@@ -350,7 +350,7 @@
         config (logic/without-continuation-options config)
         refusal (or judges-error
                     (when invalid-from? "inherit-from is not an optimization id")
-                    (logic/tree-refusal (:components target) trainset valset (:contract target))
+                    (logic/tree-refusal (:components target) trainset valset (:contract target) config)
                     (logic/invalid-reflection-template (:reflection-prompt-template config))
                     (logic/invalid-merge-config config))]
     (if refusal
@@ -765,40 +765,63 @@
                            :mutation-reason mutation-reason
                            :created-at (time/now)}})]
          :command-result/cas
-         {:types #{:gepa/candidate-created}
-          :tags #{[:candidate candidate-id]}
-          :predicate-fn (fn [current] (empty? (into [] current)))}
+         {:types #{:gepa/candidate-created :gepa/optimization-completed :gepa/optimization-failed}
+          :tags #{[:optimization optimization-id]}
+          :predicate-fn (fn [current]
+                          (let [facts (into [] current)]
+                            (and (logic/no-terminal-outcome? facts)
+                                 (not-any? #(= candidate-id (:candidate-id %)) facts))))}
          :command/result {:candidate-id candidate-id
                           :generation generation}}))))
 
 (defcommand :gepa record-proposer-call
   "Persist an actual reflection-model call independently of whether its
    proposal is later accepted. Rejected proposals still consume budget and
-   must remain attributable during replay and auditing."
+   must remain attributable during replay and auditing. The call is recorded
+   with its model, usage and a reference to the run that holds its prompt and
+   reply, and only while the optimization is running."
   [{{:keys [optimization-id parent-candidate-id component model provider usage
-            prompt response prompt-sha256 response-sha256 call-id]} :command
-    :keys [event-store tenant-id]}]
-  (if (some #(= call-id (:call-id %))
+            prompt response prompt-sha256 response-sha256 call-id
+            proposal-tick-id proposal-node-id]} :command
+    :keys [event-store tenant-id]
+    :as ctx}]
+  (let [state (rm/get-tree-state ctx optimization-id)]
+    (cond
+      (some #(= call-id (:call-id %))
             (into [] (event-store/read event-store {:tenant-id tenant-id
-                                           :types #{:gepa/proposer-call-completed}})))
-    {:command-result/events [] :command/result {:call-id call-id :reused? true}}
-    {:command-result/events
-     [(->event {:type :gepa/proposer-call-completed
-              :tags #{[:optimization optimization-id]
-                      [:parent parent-candidate-id]}
-              :body {:optimization-id optimization-id
-                     :parent-candidate-id parent-candidate-id
-                     :component component
-                     :call-id call-id
-                     :provider provider
-                     :model model
-                     :usage usage
-                     :prompt prompt
-                     :response response
-                     :prompt-sha256 prompt-sha256
-                     :response-sha256 response-sha256
-                     :completed-at (time/now)}})]
-     :command/result {:call-id call-id}}))
+                                                    :types #{:gepa/proposer-call-completed}})))
+      {:command-result/events [] :command/result {:call-id call-id :reused? true}}
+
+      (logic/tree-run-problem state) (logic/tree-run-problem state)
+
+      :else
+      {:command-result/events
+       [(->event {:type :gepa/proposer-call-completed
+                  :tags #{[:optimization optimization-id]
+                          [:parent parent-candidate-id]}
+                  :body (cond-> {:optimization-id optimization-id
+                                 :parent-candidate-id parent-candidate-id
+                                 :component component
+                                 :call-id call-id
+                                 :provider provider
+                                 :model model
+                                 :usage usage
+                                 :response response
+                                 :response-sha256 response-sha256
+                                 :completed-at (time/now)}
+                          prompt (assoc :prompt prompt)
+                          prompt-sha256 (assoc :prompt-sha256 prompt-sha256)
+                          proposal-tick-id (assoc :proposal-tick-id proposal-tick-id)
+                          proposal-node-id (assoc :proposal-node-id proposal-node-id))})]
+       :command-result/cas
+       {:types #{:gepa/proposer-call-completed
+                 :gepa/optimization-completed :gepa/optimization-failed}
+        :tags #{[:optimization optimization-id]}
+        :predicate-fn (fn [current]
+                        (let [facts (into [] current)]
+                          (and (logic/no-terminal-outcome? facts)
+                               (not-any? #(= call-id (:call-id %)) facts))))}
+       :command/result {:call-id call-id}})))
 
 
 (defcommand :gepa record-winner-application
@@ -898,13 +921,15 @@
                                                          parent-subsample-scores)
                           merge-attempted? (assoc :merge-attempted? true))})]
        :command-result/cas
-       {:types #{:gepa/round-started :gepa/round-settled}
+       {:types #{:gepa/round-started :gepa/round-settled
+                 :gepa/optimization-completed :gepa/optimization-failed}
         :tags #{[:optimization optimization-id]}
         :predicate-fn (fn [current]
                         (let [facts (into [] current)
                               started (filter #(= :gepa/round-started (:event/type %)) facts)
                               settled (filter #(= :gepa/round-settled (:event/type %)) facts)]
-                          (and (not-any? #(= round-index (:round-index %)) started)
+                          (and (logic/no-terminal-outcome? facts)
+                               (not-any? #(= round-index (:round-index %)) started)
                                (= (count started) (count settled)))))}
        :command/result {:round-index round-index}})))
 
@@ -941,11 +966,16 @@
                                  :scored-at (time/now)}
                           round-index (assoc :round-index round-index))})]
        :command-result/cas
-       {:types #{:gepa/candidate-scored}
-        :tags #{[:optimization optimization-id] [:candidate candidate-id]}
+       {:types #{:gepa/candidate-scored :gepa/optimization-completed :gepa/optimization-failed}
+        :tags #{[:optimization optimization-id]}
         :predicate-fn (fn [current]
-                        (not-any? #(and (= scope (:scope %)) (= round-index (:round-index %)))
-                                  (into [] current)))}
+                        (let [facts (into [] current)]
+                          (and (logic/no-terminal-outcome? facts)
+                               (not-any? #(and (= :gepa/candidate-scored (:event/type %))
+                                               (= candidate-id (:candidate-id %))
+                                               (= scope (:scope %))
+                                               (= round-index (:round-index %)))
+                                         facts))))}
        :command/result {:candidate-id candidate-id :scope scope}})))
 
 (defcommand :gepa settle-tree-round

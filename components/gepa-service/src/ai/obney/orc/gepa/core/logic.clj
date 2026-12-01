@@ -1123,17 +1123,33 @@ Provide the new instructions within ``` blocks.")
      :output-keys output-keys
      :schemas (select-keys declared (concat input-keys output-keys))}))
 
+(defn- invalid-budget-setting
+  "The message for the first of the settings that is set and out of range, or
+   nil. A budget of zero is allowed: it evaluates the seed and starts no round.
+   A minibatch size must be positive."
+  [config]
+  (some (fn [[setting minimum]]
+          (let [value (get config setting)]
+            (when (and (some? value) (not (and (number? value) (>= value minimum))))
+              (if (zero? minimum)
+                (str "The setting " (name setting) " must not be negative, got " (pr-str value))
+                (str "The setting " (name setting) " must be greater than zero, got " (pr-str value))))))
+        [[:max-metric-calls 0] [:reflection-minibatch-size 1]]))
+
 (defn tree-refusal
   "The reason a workflow cannot be optimized, or nil."
-  [components trainset valset contract]
-  (cond
-    (empty? components)
-    "The workflow has no model step, model decision or model-backed condition with an instruction to optimize"
-    (empty? valset) "A validation set is required"
-    (empty? trainset) "A training set is required"
-    (empty? (:input-keys contract))
-    "No dataset field matches a declared blackboard key that no node writes"
-    (empty? (:output-keys contract)) "The workflow declares no output key that a node writes"))
+  ([components trainset valset contract]
+   (tree-refusal components trainset valset contract nil))
+  ([components trainset valset contract config]
+   (cond
+     (empty? components)
+     "The workflow has no model step, model decision or model-backed condition with an instruction to optimize"
+     (empty? valset) "A validation set is required"
+     (empty? trainset) "A training set is required"
+     (invalid-budget-setting config) (invalid-budget-setting config)
+     (empty? (:input-keys contract))
+     "No dataset field matches a declared blackboard key that no node writes"
+     (empty? (:output-keys contract)) "The workflow declares no output key that a node writes")))
 
 (defn unsettled-round [state]
   (->> (sort-by key (:rounds state))
@@ -1404,26 +1420,6 @@ Provide the new instructions within ``` blocks.")
              :aggregate-score (candidate-aggregate state candidate-id)
              :scores (get-in state [:valset-scores candidate-id])))))
 
-(defn tree-progress
-  "The progress view of a tree run."
-  [state]
-  (let [used (:metric-calls state 0)
-        budget (get-in state [:config :max-metric-calls] 0)
-        best-id (or (:best-candidate-id state) (tree-best-candidate-id state))]
-    (cond-> {:optimization-id (:optimization-id state)
-             :status (:status state)
-             :progress-percentage (if (pos? budget) (min 100.0 (* 100.0 (/ used budget))) 0.0)
-             :metric-calls {:used used :reserved 0
-                            :available (max 0 (- budget used (:budget-debt state 0)))
-                            :budget budget}
-             :candidates {:total (count (:candidates state))
-                          :evaluated (count (:valset-scores state))}
-             :frontier {:size (count (into #{} (mapcat :candidate-ids) (vals (:frontier state))))
-                        :instances-covered (count (:frontier state))}
-             :best-score (when best-id (candidate-aggregate state best-id))
-             :best-candidate-id best-id}
-      (:continuation state) (assoc :continues (get-in state [:continuation :continues])))))
-
 (defn tree-summary
   "The overall state of a run: status, configuration, metric, best candidate and
    the metric calls spent. Nil for a run that was never started."
@@ -1523,6 +1519,26 @@ Provide the new instructions within ``` blocks.")
                                         (filter #(== (get max-scores index) (at (get all-scores %) index)))
                                         members)]))
                     indices)}))
+
+(defn tree-progress
+  "The progress view of a tree run."
+  [state]
+  (let [used (:metric-calls state 0)
+        budget (get-in state [:config :max-metric-calls] 0)
+        best-id (or (:best-candidate-id state) (tree-best-candidate-id state))]
+    (cond-> {:optimization-id (:optimization-id state)
+             :status (:status state)
+             :progress-percentage (if (pos? budget) (min 100.0 (* 100.0 (/ used budget))) 0.0)
+             :metric-calls {:used used :reserved 0
+                            :available (max 0 (- budget used (:budget-debt state 0)))
+                            :budget budget}
+             :candidates {:total (count (:candidates state))
+                          :evaluated (count (:valset-scores state))}
+             :frontier {:size (count (:members (tree-pareto-view state)))
+                        :instances-covered (count (:frontier state))}
+             :best-score (when best-id (candidate-aggregate state best-id))
+             :best-candidate-id best-id}
+      (:continuation state) (assoc :continues (get-in state [:continuation :continues])))))
 
 (defn next-round-index
   "The index of the round a tree run decides next. A run that continues another
@@ -2331,7 +2347,7 @@ Provide the new instructions within ``` blocks.")
   "The reference's acceptance rule: the child's score sum on the minibatch is
    strictly greater than the parent's on the same examples."
   [parent-scores child-scores]
-  (> (reduce + 0.0 child-scores) (reduce + 0.0 parent-scores)))
+  (> (py-float-sum child-scores) (py-float-sum parent-scores)))
 
 (def proposal-closing-line
   "The library template's last line. It asks for a fenced reply, which the
@@ -2863,6 +2879,12 @@ Provide the new instructions within ``` blocks.")
   "A dataset example with string keys."
   [example]
   (into {} (map (fn [[k v]] [(name k) v])) example))
+
+(defn no-terminal-outcome?
+  "True when the facts a command's compare-and-set read hold no terminal
+   outcome of the optimization."
+  [facts]
+  (not-any? #(#{:gepa/optimization-completed :gepa/optimization-failed} (:event/type %)) facts))
 
 (defn tree-run-problem
   "The anomaly that stops a fact being recorded on this tree run, or nil."

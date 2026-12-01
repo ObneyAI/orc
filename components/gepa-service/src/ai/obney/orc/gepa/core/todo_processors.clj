@@ -25,6 +25,8 @@
                                        :types #{:sheet/node-execution-completed}}))]
     (when (seq calls)
       {:model (:model (first calls))
+       :tick-id trace-id
+       :node-id (:node-id (first calls))
        :usage (reduce (fn [total call]
                         (merge-with + total (logic/normalize-usage (:usage call))))
                       {:prompt-tokens 0 :completion-tokens 0 :total-tokens 0}
@@ -301,19 +303,22 @@
         round (logic/round-of state inputs)
         provenance (trace-model-provenance ctx tick-id)
         response (str (:new-instruction inputs))]
-    (when provenance
-      (commands/record-proposal!
-        ctx optimization-id
-        {:round-index (:round-index round)
-         :parent-candidate-id (:parent-id round)
-         :component (str (:component round))
-         :provider (or (:llm-provider ctx) :unknown)
-         :model (:model provenance)
-         :usage (:usage provenance)
-         :prompt ""
-         :response response
-         :prompt-sha256 (logic/sha256-string "")
-         :response-sha256 (logic/sha256-string response)}))
+    (when-not provenance
+      (throw (ex-info (str "Optimization " optimization-id " round " (:round-index round)
+                           ": the proposal's model call left no record of its model and usage")
+                      {:optimization-id optimization-id :round-index (:round-index round)})))
+    (commands/record-proposal!
+      ctx optimization-id
+      {:round-index (:round-index round)
+       :parent-candidate-id (:parent-id round)
+       :component (str (:component round))
+       :provider (or (:llm-provider ctx) :unknown)
+       :model (:model provenance)
+       :usage (:usage provenance)
+       :response response
+       :response-sha256 (logic/sha256-string response)
+       :proposal-tick-id (:tick-id provenance)
+       :proposal-node-id (:node-id provenance)})
     {:gepa-proposed? true}))
 
 (defn tree-child
