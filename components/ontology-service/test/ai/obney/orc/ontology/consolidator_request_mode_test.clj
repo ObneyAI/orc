@@ -1,0 +1,121 @@
+(ns ai.obney.orc.ontology.consolidator-request-mode-test
+  "A consolidation's reflection runs in the configured consolidator request
+   mode (:marker, :json-schema or :function-calling), else the request mode the
+   provider would choose for any model step. The mode is read from the scripted
+   provider's received requests; with none configured the reflection workflows
+   are exactly those built without the setting."
+  (:require [ai.obney.orc.ontology.core.todo-processors :as processors]
+            [ai.obney.orc.ontology.core.read-models]
+            [ai.obney.orc.ontology.core.commands]
+            [ai.obney.orc.ontology.core.logic :as logic]
+            [ai.obney.orc.orc-service.interface :as orc]
+            [clojure.string :as str]
+            [clojure.test :refer [deftest is testing]]
+            [ai.obney.orc.llm.interface :as llm]
+            [ai.obney.orc.ontology.interface.schemas]
+            [ai.obney.orc.evaluation.interface.schemas]
+            [ai.obney.orc.evaluation.core.commands]
+            [ai.obney.grain.command-processor-v2.interface :as cp]
+            [ai.obney.grain.event-store-v3.interface :as es]
+            [ai.obney.grain.query-processor.interface :as qp]
+            [ai.obney.grain.pubsub.interface :as pubsub]
+            [ai.obney.grain.todo-processor-v2.interface :as tp]
+            [ai.obney.grain.kv-store.interface :as kv]
+            [ai.obney.grain.kv-store-lmdb.interface :as lmdb]))
+
+(def ^:private body-reply
+  {:capabilities ["c"] :strengths [] :weaknesses []
+   :representative-uses ["u"] :avoid-when ["a"] :summary "scripted summary"})
+
+(def ^:private claim-reply {:operations []})
+
+(defn- create-context [overrides]
+  (let [ps (pubsub/start {:type :core-async :topic-fn :event/type})
+        event-store (es/start {:conn {:type :in-memory} :event-pubsub ps :logger nil})
+        cache-dir (str "/tmp/crm-test-" (random-uuid))
+        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test"}))
+        base-ctx (merge {:event-store event-store :cache cache :tenant-id (random-uuid)
+                         :event-pubsub ps
+                         :command-registry (cp/global-command-registry)
+                         :query-registry (qp/global-query-registry)
+                         ::cache-dir cache-dir}
+                        overrides)
+        processors (reduce-kv (fn [acc n {:keys [handler-fn topics]}]
+                                (assoc acc n (tp/start {:event-pubsub ps :topics topics
+                                                        :handler-fn handler-fn :context base-ctx})))
+                              {} @tp/processor-registry*)]
+    (assoc base-ctx :processors processors)))
+
+(defn- stop-context [ctx]
+  (doseq [[_ p] (:processors ctx)] (tp/stop p))
+  (when-let [ps (:event-pubsub ctx)] (pubsub/stop ps))
+  (when-let [c (:cache ctx)] (kv/stop c))
+  (when-let [e (:event-store ctx)] (es/stop e))
+  (when-let [dir (::cache-dir ctx)]
+    (let [f (java.io.File. dir)]
+      (when (.exists f) (doseq [c (.listFiles f)] (.delete c)) (.delete f)))))
+
+(defn- wire-mode [request]
+  (cond (get-in request [:response-format :type]) :strict
+        (seq (:tools request)) :function
+        :else :marker))
+
+(defn- consolidated-wire-modes
+  "Consolidate one target of `target-type` on a scripted provider with the
+   context overrides, returning the set of request modes the reflection used."
+  [target-type reply overrides]
+  (let [provider (keyword (str "crm-" (random-uuid)))
+        _ (llm/register-provider! provider {:provider :scripted :reply-fn (fn [_] reply)})
+        ctx (create-context (merge {:llm-provider provider} overrides))]
+    (try
+      (processors/consolidate! ctx target-type (if (= :tree-class target-type) (random-uuid) :crm-node))
+      (let [requests (llm/scripted-provider-requests provider)]
+        (is (seq requests) "the reflection reached the model")
+        (set (map wire-mode requests)))
+      (finally (stop-context ctx)))))
+
+(deftest a-node-summary-reflects-in-the-configured-request-mode
+  (is (= #{:marker} (consolidated-wire-modes :node-type body-reply
+                                             {:ontology-consolidator-output-mode :marker})))
+  (is (= #{:function} (consolidated-wire-modes :node-type body-reply
+                                               {:ontology-consolidator-output-mode :function-calling}))))
+
+(deftest a-tree-summary-reflects-in-the-configured-request-mode
+  (is (= #{:marker} (consolidated-wire-modes :workflow body-reply
+                                             {:ontology-consolidator-output-mode :marker}))))
+
+(deftest a-claim-reflection-uses-the-configured-request-mode
+  (is (= #{:marker} (consolidated-wire-modes :tree-class claim-reply
+                                             {:ontology-consolidator-output-mode :marker}))))
+
+(deftest with-no-request-mode-configured-the-reflection-asks-the-way-any-model-step-does
+  (is (= #{:strict} (consolidated-wire-modes :node-type body-reply {})))
+  (is (= #{:strict} (consolidated-wire-modes :tree-class claim-reply {}))))
+
+(deftest with-no-request-mode-the-reflection-workflows-are-the-ones-built-without-the-setting
+  (doseq [model [nil "model-a"]]
+    (is (= (logic/reflection-workflow model) (logic/reflection-workflow model nil)))
+    (is (= (logic/workflow-reflection-workflow model) (logic/workflow-reflection-workflow model nil)))
+    (is (= (logic/claim-reflection-workflow model) (logic/claim-reflection-workflow model nil))))
+  (let [names [(:workflow-name (logic/reflection-workflow nil nil))
+               (:workflow-name (logic/reflection-workflow nil :marker))
+               (:workflow-name (logic/reflection-workflow nil :function-calling))
+               (:workflow-name (logic/workflow-reflection-workflow nil :marker))
+               (:workflow-name (logic/claim-reflection-workflow nil :marker))]]
+    (is (= (count names) (count (set names))) "each request mode owns its own workflow name")))
+
+(deftest an-invalid-request-mode-fails-the-consolidation-naming-the-setting
+  (doseq [target-type [:node-type :workflow :tree-class]]
+    (let [provider (keyword (str "crm-" (random-uuid)))
+          _ (llm/register-provider! provider {:provider :scripted :reply-fn (fn [_] body-reply)})
+          ctx (create-context {:llm-provider provider :ontology-consolidator-output-mode :bogus})]
+      (try
+        (let [message (try (processors/consolidate! ctx target-type
+                                                    (if (= :tree-class target-type) (random-uuid) :crm-node))
+                           nil
+                           (catch Throwable t (ex-message t)))]
+          (is (some? message) (str target-type " fails loudly"))
+          (is (str/includes? (str message) ":ontology-consolidator-output-mode"))
+          (is (str/includes? (str message) ":bogus"))
+          (is (empty? (llm/scripted-provider-requests provider)) "no model call was made"))
+        (finally (stop-context ctx))))))
