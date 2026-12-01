@@ -1529,3 +1529,17 @@ The r29b set grows by slice 43e's two tests, to 140 tests and 2455 assertions, a
   - A decision still does work proportional to the target's claim set. Each decision re-assembles the derived Living Description, which needs every claim, and diffs the full claim set against what is stored.
   - Main does none of this when it writes. It folds claims when a description is read, with a cache.
 - **Open for the user:** closing the rest of the gap means writing a decision from its delta and ORC's own cached fold, with deterministic library identifiers, instead of reading back the whole claim set. That changes how D2's derived field is maintained.
+
+## Integrated ORC gate after 43g and 43h
+Against the library at `d145fbf`, every step matches the previous gate:
+- lint and the script tests;
+- `poly check`;
+- the focused set: 208 tests, 1145 assertions;
+- 0 of 386 namespaces fail to load;
+- wide: 93 namespaces, 5358 assertions;
+- port: 8 namespaces, 1437 assertions;
+- arc: 246 assertions;
+- main-changed: 64 namespaces, 4419 assertions;
+- spec: 0 errors, 34 warnings, 109 info.
+
+The r29b set holds 43h's test too: 141 tests, 2457 assertions, 0 failures.

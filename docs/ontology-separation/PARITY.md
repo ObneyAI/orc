@@ -82,6 +82,11 @@ Each run logs how often each synchronization waited and whether it timed out.
 - **Fixed (slice 43e):** equally supported claims were ordered differently, because the separation's claim identities were not time-ordered. New identities sort in creation order (DECISIONS: D2 refinement).
 - **Observed, no exercised effect:** a learning read with the string form of a uuid target id returns the target's description on the branch and nothing on main (9 reads in tier 1, 13 in tier 2a). Every prompt matched, so no exercised path reads that way.
 
+**Write cost (fixed in part by lib 43g and ORC 43h):** a claim decision on the branch reads back the target's claims to rewrite the derived Living Description.
+- Median claim-write time on orc-dev: main 0.3 ms; branch 24 ms (claims 1–80) and 65 ms (claims 81–160) before the fix, 13.5 ms and 37 ms after.
+- Each write growing with the claim set is what changes which background write lands first in the races below.
+- The rest of the gap needs a change in how the derived field is maintained (FINDINGS; open for the user).
+
 **Found in main, alike on both sides:**
 - Tree-class consolidation fails in tier 2a, because its evidence holds a value ORC cannot store (the durable-value check).
 - Emitted-tree consolidation fails with "Input identity cannot be represented losslessly".
