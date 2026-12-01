@@ -176,7 +176,7 @@
 
 (defn- kept [run] (into #{} (comp (filter :outputs) (map :node-id)) (:nodes run)))
 
-(defn- has-values? [node] (or (contains? node :inputs) (contains? node :outputs) (contains? node :error)))
+(defn- has-values? [node] (boolean (or (seq (:inputs node)) (seq (:outputs node)) (:error node))))
 
 (deftest narrowing-keeps-judged-nodes-their-producers-and-failures-full
   (let [narrowed (logic/narrow-workflow-run chosen-run)]

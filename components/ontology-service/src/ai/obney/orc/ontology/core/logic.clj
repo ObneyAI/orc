@@ -10678,6 +10678,34 @@ per input candidate."))
             (result selected (vec (reverse remaining)) sum-chars n)))
         (result selected [] sum-chars n)))))
 
+(defn walk-evidence-window
+  "PURE, LAZY counterpart of `select-evidence-window` for a window whose runs are
+   costly to read. `facts-newest-first` is a (lazy) sequence, newest first; it is
+   consumed only as far as the first fact that does not fit, which is the last
+   one realised. Same arithmetic, so the same newest suffix is selected.
+   Returns {:selected (oldest first) :overflow (the first fact that did not fit,
+   or nil) :predicted-prompt-chars :predicted-prompt-tokens}."
+  [facts-newest-first {:keys [chars-per-token overhead-chars]} budget-tokens]
+  (let [predict-tokens (fn [chars] (long (Math/ceil (/ (double chars) (double chars-per-token)))))
+        window-chars (fn [sum-chars n] (if (zero? n) 2 (+ sum-chars n 1)))
+        result (fn [selected overflow sum-chars n]
+                 (let [chars (+ overhead-chars (window-chars sum-chars n))]
+                   {:selected (vec selected)
+                    :overflow overflow
+                    :predicted-prompt-chars chars
+                    :predicted-prompt-tokens (predict-tokens chars)}))]
+    (loop [remaining facts-newest-first
+           selected ()
+           sum-chars 0
+           n 0]
+      (if-let [fact (first remaining)]
+        (let [sum' (+ sum-chars (count (pr-str fact)))
+              n' (inc n)]
+          (if (<= (predict-tokens (+ overhead-chars (window-chars sum' n'))) budget-tokens)
+            (recur (rest remaining) (cons fact selected) sum' n')
+            (result selected fact sum-chars n)))
+        (result selected nil sum-chars n)))))
+
 (def ^:private reflection-instruction
   "Instruction text for the reflection LLM. The model is asked to
    synthesize a principle-shaped description body from the inputs."
@@ -11068,8 +11096,9 @@ per input candidate."))
        ":root-node-id is feedback on the WHOLE run. The run's score is the root judge's when there is one, "
        "else the mean of its judges' scores.\n"
        "  :learning-runs — chosen complete runs (failed, lowest scored, highest scored) with every node's "
-       "recorded inputs and outputs in order. A run marked :narrowed? keeps values only for the judged "
-       "nodes, the nodes that produce what they read and the failed nodes; its other nodes are facts.\n"
+       "recorded inputs and outputs in order. A run marked :narrowed? lists only the nodes whose values it "
+       "keeps — the judged nodes, the nodes that produce what they read and the failed nodes; the facts "
+       "of its other nodes are in :recent-events under the same :tick-id.\n"
        "WHAT TO WRITE: how the workflow performs and where it is weak, CONNECTING CAUSES ACROSS NODES — "
        "for example an unjudged node whose failures, odd output shapes or slowness precede a judged "
        "node's low scores. Name nodes by their :node-name. State patterns and causes, never recorded "
@@ -11354,10 +11383,13 @@ per input candidate."))
 (def ^:private composite-node-types #{:sequence :fallback :parallel :map-each})
 
 (defn narrow-workflow-run
-  "PURE narrowing of a chosen run of a workflow: full recorded values stay for
-   every node that failed, for the judged nodes, and for the nodes that produce
-   what a judged node reads; every other node is kept as FACTS (status,
-   duration, key names) with no values. A judged composite (the root, say)
+  "PURE narrowing of a chosen run of a workflow: it keeps ONLY the nodes with
+   full recorded values — every node that failed, the judged nodes, and the nodes
+   that produce what a judged node reads — in execution order. The other nodes
+   are dropped from the record, not repeated as facts: the window already carries
+   a line of facts for every node of the run, and the record refers to that run
+   by its tick id. A kept node with nothing recorded (a judged composite) is
+   dropped too. A judged composite (the root, say)
    reads nothing itself — it grades the whole — so what it reads is what it
    writes: the producers of the workflow's outputs keep their values. `run`
    carries `:nodes` (each with :node-id :node-type :status :read-keys
@@ -11374,7 +11406,10 @@ per input candidate."))
                                (some judged-reads (:write-keys n))))]
     (assoc run
            :narrowed? true
-           :nodes (mapv (fn [n] (if (keep-full? n) n (dissoc n :inputs :outputs))) nodes))))
+           :nodes (into []
+                        (filter (fn [n] (and (keep-full? n)
+                                             (or (seq (:inputs n)) (seq (:outputs n)) (:error n)))))
+                        nodes))))
 
 (defn fit-learning-runs
   "PURE fitting of the chosen runs into what the facts leave of the budget

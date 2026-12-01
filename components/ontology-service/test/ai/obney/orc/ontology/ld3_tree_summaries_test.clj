@@ -502,9 +502,10 @@
                   [run :as runs] (:learning-runs ev)]
               (is (= 1 (count runs)))
               (is (true? (:narrowed? run)))
-              (is (= ["draft" "finish"] (mapv :node-name (:nodes run))))
-              (is (every? #(or (contains? % :inputs) (contains? % :outputs) (contains? % :error))
-                          (:nodes run)))
+              (is (= ["draft" "finish" "root"] (mapv :node-name (:nodes run)))
+                  "the llm producer, the judged node and the judged root (whose output is the workflow's answer)")
+              (is (every? #(or (seq (:inputs %)) (seq (:outputs %)) (:error %)) (:nodes run))
+                  "no node entry without values")
               (is (= (:tick-id (:run run)) (:tick-id (first (:recent-events ev))))
                   "it refers to its run, whose every node's facts are in the window")
               (is (= 5 (count (:nodes (first (:recent-events ev))))))))))))
@@ -592,6 +593,7 @@
             all (processors/gather-workflow-window-facts ctx sheet)
             budget (:predicted-prompt-tokens
                      (logic/select-evidence-window (take-last 4 all) constants 100000000))
+            budget (+ budget 5)
             expected (logic/select-evidence-window all constants budget)]
         (is (= 200 (count all)) "the reference reads every run")
         (is (= 4 (count (:selected expected))) "the budget holds a handful")
@@ -671,6 +673,12 @@
           (is (= 8 (count (:recent-events ev))))
           (is (every? #(= 45 (count (:nodes %))) (:recent-events ev))
               "a line of facts for every one of the 45 nodes, judged or not")
+          (testing "at 60000 tokens"
+            (command! ctx {:command/name :ontology/set-evidence-token-budget :budget-tokens 60000})
+            (is (h/settle-until! #(= 60000 (ontology/get-evidence-token-budget ctx))))
+            (let [tight (measure-both! ctx "large tree, 60000-token budget" sheet)]
+              (is (<= (:predicted-prompt-tokens tight) 60000)
+                  "the facts of six runs fill this budget, leaving no room for a chosen run")))
           (testing "under a tighter budget the 45-node runs are narrowed to the judged nodes, their producers and failures"
             (command! ctx {:command/name :ontology/set-evidence-token-budget :budget-tokens 100000})
             (is (h/settle-until! #(= 100000 (ontology/get-evidence-token-budget ctx))))

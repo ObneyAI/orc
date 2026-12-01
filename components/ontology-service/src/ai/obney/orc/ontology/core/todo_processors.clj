@@ -1044,49 +1044,95 @@
    blocked or still running tick is not an outcome the workflow produced."
   #{:success :failure :timeout})
 
-(defn- gather-workflow-window-facts
-  "Every finished run of the workflow `sheet-id` as a FACT, oldest first (a run
-   is finished by its tick's terminal `:sheet/tree-tick-completed`; a composite
-   root that no judge is attached to records no completion of its own): a
-   line of facts for every node of the run (the nodes of an untracked delegated
-   workflow included, a tracked one summarised by its own tree summary) joined to
-   the learning-judge results of the run's ticks. Runs done for an assessment or
-   an optimization are not part of the window. Each fact carries, as metadata,
-   the run's completions (`::raw`) and the node ids its judges scored
-   (`::judge-node-ids`) so a chosen run's recorded values can be resolved."
+(defn- finished-workflow-runs
+  "The finished runs of the workflow, oldest first, each `{:tick-id :status :at}`
+   from its tick's terminal `:sheet/tree-tick-completed` — one small event per
+   run, the index the window is walked through."
+  [ctx sheet-id]
+  (->> (es/read (:event-store ctx) {:types #{:sheet/tree-tick-completed}
+                                    :tenant-id (:tenant-id ctx)
+                                    :tags #{[:sheet sheet-id]}})
+       (into [])
+       (filter #(contains? learnable-run-statuses (:root-status %)))
+       (reduce (fn [acc event]
+                 (if (contains? (:seen acc) (:tick-id event))
+                   acc
+                   (-> acc
+                       (update :seen conj (:tick-id event))
+                       (update :runs conj {:tick-id (:tick-id event) :status (:root-status event)
+                                           :at (str (:event/timestamp event))}))))
+               {:seen #{} :runs []})
+       :runs))
+
+(defn- workflow-run-fact-of
+  "The fact of ONE finished run (the expensive read: its completions, its delegated
+   children and its judge results), or nil for a run done for an assessment or an
+   optimization. `:on-workflow-run-examined` on the context, when present, is
+   told each tick whose run is read."
+  [ctx sheet-id root-id names-of {:keys [tick-id status]}]
+  (when-let [examined (:on-workflow-run-examined ctx)] (examined tick-id))
+  (when-not (under-origin-tick? ctx tick-id)
+    (let [own (filterv #(= sheet-id (:sheet-id %)) (tick-node-completions ctx tick-id))
+          {:keys [completions tick-ids tracked-delegates]} (delegate-run-family ctx tick-id own)
+          scores (into []
+                       (mapcat #(into [] (es/read (:event-store ctx)
+                                                  {:types #{:judge/score-emitted}
+                                                   :tenant-id (:tenant-id ctx)
+                                                   :tags #{[:tick %]}})))
+                       tick-ids)
+          node-names (into {} (mapcat names-of) (distinct (map :sheet-id completions)))]
+      (with-meta
+        (logic/workflow-run-fact {:sheet-id sheet-id :tick-id tick-id :root-node-id root-id
+                                  :run-status status
+                                  :completions completions :node-names node-names
+                                  :tracked-delegates tracked-delegates :scores scores})
+        {::raw {:sheet-id sheet-id :tick-id tick-id :completions completions
+                :node-names node-names}
+         ::judge-node-ids (into #{} (keep :node-id) scores)}))))
+
+(defn- workflow-run-reader
+  "A function from a finished run to its fact (or nil), for the workflow."
   [ctx sheet-id]
   (let [root-id (:id (orc/get-root-node ctx sheet-id))
-        names-of (memoize (fn [sid] (into {} (map (juxt :id :name)) (orc/get-nodes-for-sheet ctx sid))))
-        terminal (->> (es/read (:event-store ctx) {:types #{:sheet/tree-tick-completed}
-                                                   :tenant-id (:tenant-id ctx)
-                                                   :tags #{[:sheet sheet-id]}})
-                      (into [])
-                      (filter #(contains? learnable-run-statuses (:root-status %))))
-        finished (into {} (map (juxt :tick-id :root-status)) terminal)
-        tick-ids (distinct (map :tick-id terminal))]
-    (into []
-          (keep (fn [tick-id]
-                  (let [own (filterv #(= sheet-id (:sheet-id %)) (tick-node-completions ctx tick-id))]
-                    (when (and root-id
-                               (not (under-origin-tick? ctx tick-id)))
-                      (let [{:keys [completions tick-ids tracked-delegates]}
-                            (delegate-run-family ctx tick-id own)
-                            scores (into []
-                                         (mapcat #(into [] (es/read (:event-store ctx)
-                                                                    {:types #{:judge/score-emitted}
-                                                                     :tenant-id (:tenant-id ctx)
-                                                                     :tags #{[:tick %]}})))
-                                         tick-ids)
-                            node-names (into {} (mapcat names-of) (distinct (map :sheet-id completions)))]
-                        (with-meta
-                          (logic/workflow-run-fact {:sheet-id sheet-id :tick-id tick-id :root-node-id root-id
-                                                    :run-status (get finished tick-id)
-                                                    :completions completions :node-names node-names
-                                                    :tracked-delegates tracked-delegates :scores scores})
-                          {::raw {:sheet-id sheet-id :tick-id tick-id :completions completions
-                                  :node-names node-names}
-                           ::judge-node-ids (into #{} (keep :node-id) scores)}))))))
-          tick-ids)))
+        names-of (memoize (fn [sid] (into {} (map (juxt :id :name)) (orc/get-nodes-for-sheet ctx sid))))]
+    (fn [run] (when root-id (workflow-run-fact-of ctx sheet-id root-id names-of run)))))
+
+(defn gather-workflow-window-facts
+  "Every finished run of the workflow `sheet-id` as a FACT, oldest first, reading
+   ALL of them (a run is finished by its tick's terminal
+   `:sheet/tree-tick-completed`; a composite root that no judge is attached to
+   records no completion of its own): a line of facts for every node of the run
+   (the nodes of an untracked delegated workflow included, a tracked one
+   summarised by its own tree summary) joined to the learning-judge results of
+   the run's ticks. Runs done for an assessment or an optimization are not part of
+   the window. Each fact carries, as metadata, the run's completions (`::raw`)
+   and the node ids its judges scored (`::judge-node-ids`) so a chosen run's
+   recorded values can be resolved. The consolidation does not use this: it walks
+   the runs newest first and stops when the window is full
+   (`bounded-workflow-window`); this is the whole history, the reference the
+   bounded window is the newest suffix of."
+  [ctx sheet-id]
+  (into [] (keep (workflow-run-reader ctx sheet-id)) (finished-workflow-runs ctx sheet-id)))
+
+(defn- bounded-workflow-window
+  "The evidence window of a workflow, selected as `logic/select-evidence-window`
+   would from `gather-workflow-window-facts`, reading only the runs the window
+   holds and the first one that overflows it: the runs are walked newest first.
+   Older runs are not read; they are returned among `:excluded` as stand-ins
+   carrying only their completion time, so the exclusion record still counts and
+   dates them (a run of that history done under an origin is counted too, since it
+   is not examined)."
+  [ctx sheet-id constants budget]
+  (let [runs (finished-workflow-runs ctx sheet-id)
+        read-fact (workflow-run-reader ctx sheet-id)
+        examined (atom 0)
+        newest-first (keep (fn [run] (swap! examined inc) (read-fact run)) (rseq runs))
+        {:keys [selected overflow] :as walked} (logic/walk-evidence-window newest-first constants budget)
+        unread (- (count runs) @examined)]
+    (assoc (select-keys walked [:selected :predicted-prompt-chars :predicted-prompt-tokens])
+           :selected selected
+           :excluded (cond-> (mapv (fn [run] {:timestamp (:at run)}) (take unread runs))
+                       overflow (conj overflow)))))
 
 (defn- gather-window-facts
   "Every observation of this target as a FACT (the cleaned, shape-projected
@@ -1260,12 +1306,15 @@
    :narrowed-runs. ONE durable :ontology/reflection-evidence-excluded record
    when anything was excluded or narrowed; nothing otherwise."
   [ctx target-type target-id]
-  (let [facts (gather-window-facts ctx target-type target-id)
-        budget (evidence-budget ctx target-type target-id)
+  (let [budget (evidence-budget ctx target-type target-id)
         summaries (when (= :workflow target-type) (workflow-summaries ctx target-id))
         constants (cond-> (logic/evidence-density-constants target-type)
                     summaries (update :overhead-chars + (count (pr-str summaries))))
-        {:keys [selected excluded]} (logic/select-evidence-window facts constants budget)
+        {:keys [selected excluded]} (if (= :workflow target-type)
+                                      (bounded-workflow-window ctx target-id constants budget)
+                                      (logic/select-evidence-window
+                                        (gather-window-facts ctx target-type target-id)
+                                        constants budget))
         counts (or (read-config ctx :learning-run-selection target-type target-id)
                    (if (logic/on-demand-request? ctx)
                      logic/default-on-demand-learning-run-counts
