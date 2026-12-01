@@ -164,7 +164,8 @@ contract ReflectiveInstructionProposer {
         -- Each proposal is a model step in a workflow. Its instruction is the
         -- reflection template's task text; its inputs are the current
         -- instruction and the reflective examples rendered as the reference
-        -- renders them, each described by the template's own wording. It
+        -- renders them, each described by the library template's framing
+        -- sentence; a custom reflection template supplies the instruction. It
         -- writes its reasoning first and then the new instruction, and it is
         -- traced like any model step.
 
@@ -208,7 +209,10 @@ contract ParetoPopulationSelection {
         -- The frontier retains every candidate tied for the best score on each
         -- validation example. A parent is drawn after removing programs
         -- dominated across examples, weighted by the number of examples on
-        -- which it is among the best, as the reference draws it.
+        -- which it is among the best, as the reference draws it. The frontier
+        -- a consumer reads holds the candidates that no other candidate
+        -- dominates, and each example's best candidates among them; the
+        -- frontier that keeps every tie serves parent selection.
 
     @invariant SeededChoicesMatchTheReference
         -- With the same seed, data, workflow outputs and grades, a run makes
@@ -423,7 +427,7 @@ contract DurableOptimizationLifecycle {
 enum OptimizationStatus { running | completed | failed }
 
 enum CandidateStatus {
-    created | subsample_evaluated | evaluated | rejected
+    created | evaluated
 }
 
 ------------------------------------------------------------
@@ -468,17 +472,19 @@ entity InstructionCandidate {
     status: CandidateStatus
     instructions: Any
     generation: Integer
+    -- A continuing run copies the candidates it carries, with their identity
+    -- and ancestry, into itself, so every parent of a candidate belongs to the
+    -- same run and source_optimization stays null.
     source_optimization: OptimizationRun?
     evaluation: CandidateEvaluation?
     subsample_evaluation: CandidateEvaluation?
     mutation_reason: String?
 
+    -- A child whose subsample does not improve on its parent keeps the
+    -- created status; its round's outcome records the rejection.
     transitions status {
         created -> evaluated
-        created -> subsample_evaluated
-        subsample_evaluated -> evaluated
-        subsample_evaluated -> rejected
-        terminal: evaluated, rejected
+        terminal: evaluated
     }
 
     parents: CandidateParent with child = this
@@ -584,7 +590,6 @@ rule RecordImprovingSubsample {
     requires: candidate.status = created
     requires: score_sum(evaluation) > score_sum(parent_evaluation)
 
-    ensures: candidate.status = subsample_evaluated
     ensures: candidate.subsample_evaluation = evaluation
     ensures: FullEvaluationRequested(candidate: candidate)
 }
@@ -594,7 +599,6 @@ rule RejectNonImprovingSubsample {
     requires: candidate.status = created
     requires: score_sum(evaluation) <= score_sum(parent_evaluation)
 
-    ensures: candidate.status = rejected
     ensures: candidate.subsample_evaluation = evaluation
 }
 
@@ -719,17 +723,19 @@ rule CompleteOptimization {
     requires: round_in_progress_settled(optimization)
     requires: publishable_evaluations_recorded(optimization)
 
+    requires: fully_evaluated_candidate_exists(optimization)
+
     ensures: optimization.completed_at = now
-    ensures:
-        if fully_evaluated_candidate_exists(optimization):
-            optimization.status = completed
-            BestCandidateReturned(
-                optimization: optimization,
-                candidate: best_aggregate_candidate(optimization.candidates)
-            )
-        else:
-            optimization.status = failed
-            optimization.failure_reason = "Metric budget exhausted before a complete candidate evaluation"
+    ensures: optimization.status = completed
+    ensures: BestCandidateReturned(
+        optimization: optimization,
+        candidate: best_aggregate_candidate(optimization.candidates)
+    )
+    @guidance
+        -- The seed is fully evaluated before the first budget check, so a run
+        -- that reaches its budget always has a fully evaluated candidate. A
+        -- seed that cannot be evaluated fails the run through
+        -- FailOptimization, naming the cause.
 }
 
 rule CompleteOptimizationAtReflectionBudget {
@@ -740,17 +746,14 @@ rule CompleteOptimizationAtReflectionBudget {
     requires: round_in_progress_settled(optimization)
     requires: publishable_evaluations_recorded(optimization)
 
+    requires: fully_evaluated_candidate_exists(optimization)
+
     ensures: optimization.completed_at = now
-    ensures:
-        if fully_evaluated_candidate_exists(optimization):
-            optimization.status = completed
-            BestCandidateReturned(
-                optimization: optimization,
-                candidate: best_aggregate_candidate(optimization.candidates)
-            )
-        else:
-            optimization.status = failed
-            optimization.failure_reason = "Reflection token budget exhausted before a complete candidate evaluation"
+    ensures: optimization.status = completed
+    ensures: BestCandidateReturned(
+        optimization: optimization,
+        candidate: best_aggregate_candidate(optimization.candidates)
+    )
 }
 
 rule FailOptimization {
@@ -817,12 +820,12 @@ surface PromptOptimization {
         ResumeOptimization(consumer, optimization)
         ApplyOptimizationWinner(consumer, optimization, source_version)
 
+    -- Merge attempts and model-call evidence are recorded with the run and
+    -- read through its events; no query exposes them on their own.
     exposes:
         OptimizationRun
         InstructionCandidate
         ParetoEntry
-        MergeAttempt
-        ModelCallEvidence
 
     contracts:
         demands CandidateMetric
