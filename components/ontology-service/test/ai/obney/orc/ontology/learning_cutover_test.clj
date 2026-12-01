@@ -294,6 +294,17 @@
           (first (filter #(seq (get-in expected (conj (vec %) :claims))) (targets expected)))
           own (count (filter #(some #{target} (logic/touched-targets %)) (all-events ctx)))
           total (count (filter (comp learning-types :event/type) (all-events ctx)))
+          warm-up (cp/process-command
+                   (assoc ctx :command
+                          {:command/name :living-description/record-claim-deltas :command/id (random-uuid)
+                           :command/timestamp (time/now) :granularity granularity :target-identifier target-id
+                           :evidence-event-count 0
+                           :claim-set-version (ontology/get-claim-set-version ctx granularity target-id)
+                           :deltas [{:operation :add :kind :capability :content "A first claim after the cutover."
+                                     :context-guard nil :recommendation nil :episodes []
+                                     :from-legacy-corpus false :evidence-basis :classification-signature}]}))
+          _ (is (not (category warm-up)) "the first decision after the cutover builds the tenant's learning read model once")
+          own (count (filter #(some #{target} (logic/touched-targets %)) (all-events ctx)))
           version (ontology/get-claim-set-version ctx granularity target-id)
           reads (learning-events-read-during
                  #(cp/process-command
@@ -307,7 +318,7 @@
                                      :from-legacy-corpus false :evidence-basis :classification-signature}]})))]
       (is (< (inc (* 2 own)) total) "the history holds many more events than the decided target's")
       (is (<= reads (inc (* 2 own)))
-          "a decision after the cutover reads its own target's events, never the tenant's whole history"))))
+          "once the process holds the tenant's learning read model, a decision reads only what is new, never the tenant's whole history"))))
 
 (deftest concurrent-cutovers-all-succeed
   (testing "several decisions start at once on a tenant not yet cut over: every one of them

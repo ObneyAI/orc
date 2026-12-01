@@ -33,6 +33,10 @@
   {:events (set/union logic/description-events logic/claim-events logic/lifecycle-events), :version 1}
   [state event] (logic/descriptions* state event))
 
+(rmp/defreadmodel :living-description learning-ledger
+  {:events (set/union logic/description-events logic/claim-events logic/lifecycle-events), :version 1}
+  [state event] (logic/learning-ledger-reduce state event))
+
 (defn get-description
   "Return the CURRENT description body for the (granularity, target-id)
    target, or nil if no description exists.
@@ -458,34 +462,37 @@
                        relationships)}))))
 
 (defn read-target-state
-  "A target's stored class and stored links, read through the library's public reads: the
-   class of its concept and the `[predicate target-uri]` of every hierarchy and composition
-   link it states, with the relationship identifier of each as `:link-ids`. Nil when the
-   target has no concept."
+  "A target's stored concept, read through the library's public point read: its class, label,
+   description and `:concept-id`. Nil when the target has no concept. Its claims and links
+   are not read (see `read-target-links`)."
   [ctx granularity target-id]
-  (let [oid learning/learning-ontology-id
-        uri (logic/learning-target-uri granularity target-id)
-        concept (ontology-lib/get-concept-by-uri ctx oid uri)
-        linked #{"skos:broader" learning/composes-into-property learning/instance-of-property}
-        relationships (when (and (map? concept) (not (:cognitect.anomalies/category concept)))
-                        (ontology-lib/get-relationships ctx oid {:concept uri :direction :outgoing}))]
+  (let [concept (ontology-lib/get-concept-by-uri ctx learning/learning-ontology-id
+                                                 (logic/learning-target-uri granularity target-id))]
     (when (and (map? concept) (not (:cognitect.anomalies/category concept)))
       {:class (:entity-type concept)
        :label (:label concept)
        :description (:description concept)
-       :concept-id (:concept-id concept)
-       :link-ids (if (sequential? relationships)
-                   (into {} (comp (filter #(= uri (:source-uri %)))
-                                  (filter #(contains? linked (:predicate %)))
-                                  (map (juxt (juxt :predicate :target-uri) :relationship-id)))
-                         relationships)
-                   {})
-       :links (if (sequential? relationships)
-                (into #{} (comp (filter #(= uri (:source-uri %)))
-                                (filter #(contains? linked (:predicate %)))
-                                (map (juxt :predicate :target-uri)))
-                      relationships)
-                #{})})))
+       :concept-id (:concept-id concept)})))
+
+(defn read-target-links
+  "A target's stored links, read through the library's public reads, one per link predicate: the
+   `[predicate target-uri]` of every hierarchy and composition link it states, with the
+   relationship identifier of each as `:link-ids`. A read of a link predicate returns the
+   links alone, never the target's claims."
+  [ctx granularity target-id]
+  (let [oid learning/learning-ontology-id
+        uri (logic/learning-target-uri granularity target-id)
+        predicates ["skos:broader" learning/composes-into-property learning/instance-of-property]
+        stated (into []
+                     (comp (mapcat (fn [property]
+                                     (let [found (ontology-lib/get-relationships
+                                                  ctx oid {:property property :concept uri :direction :outgoing})]
+                                       (when (sequential? found) found))))
+                           (filter #(= uri (:source-uri %)))
+                           (filter #(contains? (set predicates) (:predicate %))))
+                     predicates)]
+    {:link-ids (into {} (map (juxt (juxt :predicate :target-uri) :relationship-id)) stated)
+     :links (into #{} (map (juxt :predicate :target-uri)) stated)}))
 
 (defn learning-description
   "A target's description as the learning ontology holds it, shaped as today's fold
