@@ -1648,3 +1648,8 @@ Lib slices 43i to 43o are merged: a stable batch-read cache (43i); one check per
 - **Nearest families** needed a floor and a window per signal that `search` lacked; library slice 43q adds them (`:min-scores`, `:windows`), and `score-texts` reports `:query-rows`, which removes the domain penalty's model wrapper.
 - **Description search narrowing** changes results in the under-fetch case and the old goldens' ranks: decision 14, open for the user.
 
+## A native LMDB crash, seen once (unreproduced)
+- During port slice S0, one combined test run crashed the JVM inside LMDB's `mdb_txn_end`, partway through `scripted-provider-strict-test`. The crash log was not kept.
+- The same seven namespaces then passed in five further runs (two by the slice's agent, three by me), with no crash.
+- Not root-caused. A crash in `mdb_txn_end` usually means a transaction ended after its environment closed, for example a cache stopped at test teardown while another thread still used it. That is a hypothesis to check if it recurs, not a finding. The integrated gate watches for `hs_err_pid*.log` files.
+

@@ -40,6 +40,11 @@ Each change below comes from a recorded decision, and each has a proving experim
 
 ## Changes that only appear to change behaviour
 
+**The nearest-families golden records the search's fused list, without ranks.**
+- Nearest families is one library `search` (O5b) instead of `expand`, a late-interaction search and `fuse`.
+- The golden harness recorded `fuse`'s output (`:uri`, `:score`, `:ranks`); it now records `search`'s results, which carry `:uri` and `:score` but no `:ranks`.
+- Checked before the change: for both calls the search returns the same four URIs with identical scores as the old fused list, both family answers equal the golden, and the recorded calls are equal. Only the eight `:ranks` entries were removed from the golden.
+
 **A description with a blank summary is no longer a search document.**
 - The old reindex indexed every current body's `:summary`, with an empty one as `""`.
 - The library's index never indexes blank text.
