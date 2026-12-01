@@ -212,7 +212,9 @@ contract ClaimConsolidation {
         -- description is kept for a node type other than the researcher's.
         -- Work done for an assessment or an optimization, every child run of
         -- it, and a consolidation's own reflection never count. An on-demand
-        -- request is an explicit ask and is not held back by the threshold.
+        -- request is an explicit ask: it consolidates any node, with or
+        -- without judges, whether or not the learning setting is on, and is
+        -- not held back by the threshold.
 
     @invariant TreeSummariesAreSwitchedOnPerWorkflow
         -- A workflow has a tree summary only while tree tracking is switched
@@ -231,8 +233,12 @@ contract ClaimConsolidation {
         -- ran, failure messages and the shapes of values. A few chosen runs,
         -- the lowest scored, the highest scored and the failed, contribute
         -- every node's recorded inputs and outputs in order, read verbatim from
-        -- the store. A reflection describes patterns and causes; it never
-        -- copies recorded data into a description.
+        -- the store. An automatic reflection takes a configured small number
+        -- of runs from each of those classes; an on-demand reflection fills
+        -- its budget with complete runs in priority order, failed, lowest
+        -- scored, highest scored, then most recent. A reflection describes
+        -- patterns and causes; it never copies recorded data into a
+        -- description.
 
     @invariant EveryConsolidationRequestYieldsAnOutcome
         -- A consolidation request terminates in exactly one durable outcome
