@@ -198,7 +198,7 @@ Provide the new instructions within ``` blocks.")
    :completeness 0.25})
 
 (defn- structured-judges? [judges]
-  (and (map? judges) (some #(contains? judges %) [:weights :task :model :input-keys])))
+  (and (map? judges) (some #(contains? judges %) [:weights :task :model :output-mode :input-keys])))
 
 (defn- judge-weights-of [judges]
   (let [raw (cond
@@ -211,11 +211,14 @@ Provide the new instructions within ``` blocks.")
 (defn judges-config-error
   "Why a :judges value cannot configure the built-in judges, or nil: an unknown
    dimension, a weight that is not a non-negative number, weights that sum to
-   zero, or a model that is not a non-blank string."
+   zero, a model that is not a non-blank string, or a request mode that is not
+   one of :marker, :json-schema and :function-calling."
   [judges]
   (let [weights (judge-weights-of judges)
         unknown (remove evaluation/judge-types (keys weights))
-        model (when (structured-judges? judges) (:model judges))]
+        model (when (structured-judges? judges) (:model judges))
+        mode-error (when (and (structured-judges? judges) (contains? judges :output-mode))
+                     (sheet/request-mode-error "The judges' :output-mode" (:output-mode judges)))]
     (cond
       (seq unknown) (str "Unknown judge dimension " (pr-str (vec unknown))
                          "; the built-in judges are " (pr-str (vec (sort evaluation/judge-types))))
@@ -223,11 +226,13 @@ Provide the new instructions within ``` blocks.")
       "Judge weights must be non-negative numbers"
       (not (pos? (reduce + 0.0 (vals weights)))) "Judge weights must have a positive sum"
       (and (some? model) (or (not (string? model)) (str/blank? model)))
-      "The judges' model must be a non-blank string")))
+      "The judges' model must be a non-blank string"
+      (some? mode-error) mode-error)))
 
 (defn normalize-judge-config
   "Normalize the :judges value into {:weights {dim -> w} :task string}, with
-   :model (the model every built-in judge runs on) and :input-keys when given.
+   :model (the model every built-in judge runs on), :output-mode (the request
+   mode every built-in judge asks in) and :input-keys when given.
 
    Accepts:
    - a weight map {:grounding 0.3 ..}                  (task defaults)
@@ -241,6 +246,7 @@ Provide the new instructions within ``` blocks.")
     (cond-> {:weights (judge-weights-of judges)
              :task (or (:task structured) default-judge-task)}
       (some? (:model structured)) (assoc :model (:model structured))
+      (some? (:output-mode structured)) (assoc :output-mode (:output-mode structured))
       (seq (:input-keys structured)) (assoc :input-keys (vec (:input-keys structured))))))
 
 (defn make-judge-metric
@@ -250,14 +256,15 @@ Provide the new instructions within ``` blocks.")
    workflows as steps of its own workflows. The result is a function only in
    name: called directly it refuses, because it grades inside an optimization."
   [judges]
-  (let [{:keys [weights task model]} (normalize-judge-config judges)]
+  (let [{:keys [weights task model output-mode]} (normalize-judge-config judges)]
     (with-meta (fn [_input _output]
                  (throw (ex-info "A judge metric grades only inside an optimization"
                                  {:reason :judge-metric-grades-inside-an-optimization})))
       {:ai.obney.orc.gepa.core.metrics/descriptor
        {:kind :judges
         :configuration (cond-> {:weights weights :task task}
-                         model (assoc :model model))}})))
+                         model (assoc :model model)
+                         output-mode (assoc :output-mode output-mode))}})))
 
 (def default-max-attempts 3)
 

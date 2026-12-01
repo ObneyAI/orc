@@ -24,6 +24,7 @@ A **judge** is a behaviour (an ordinary ORC workflow) that grades an **assessmen
 
 - a **rubric**: the criterion, the reviewer's stance, a described **band** for every level, and whether feedback is required (`:feedback :required` or `:none`);
 - a model (`:model`: a model id or a registered provider name; absent, it runs on the runtime provider);
+- for a built-in judge, optionally a request mode (`:output-mode`: `:json-schema` for strict, `:function-calling` or `:marker`; absent, it asks the way any model step does). Anthropic models may refuse strict mode (the reply is empty and the call fails); `:marker` or `:function-calling` avoids that.
 - **purposes**: `:monitoring`, `:learning`, or both. A **learning judge** must require feedback. A rubric with `:feedback :none` can only monitor. If you declare no purposes, a judge gets both, or only `:monitoring` when its rubric needs no feedback;
 - optionally an `:alert` (see Performance below).
 

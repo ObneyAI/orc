@@ -48,7 +48,11 @@
    request asked for its answer: the second request, after the host's."
   [judge-config]
   (let [provider (keyword (str "judge-request-mode-" (random-uuid)))]
-    (sheet/register-provider! provider {:provider :scripted :reply-fn (fn [_] reply)})
+    (sheet/register-provider! provider
+                              {:provider :scripted
+                               :reply-fn (fn [_] (if (= :none (get-in judge-config [:rubric :feedback]))
+                                                   (assoc reply :band "2")
+                                                   reply))})
     (h/with-async-test-context [ctx {:context {:llm-provider provider}}]
       (let [sheet-id (sheet/build-workflow! ctx (workflow judge-config))
             result (sheet/execute ctx sheet-id {:ticket-message "URGENT: billing error."})
@@ -70,6 +74,17 @@
 
 (deftest a-judge-declaring-function-mode-asks-through-a-function-call
   (is (= :function (judge-wire-mode {:output-mode :function-calling}))))
+
+(def ^:private score-only {:rubric (assoc feedback-rubric :feedback :none) :purposes #{:monitoring}})
+
+(deftest a-score-only-judge-declaring-no-request-mode-decides-through-a-native-function
+  (is (= :function (judge-wire-mode score-only))))
+
+(deftest a-score-only-judge-honours-a-declared-marker-mode
+  (is (= :marker (judge-wire-mode (assoc score-only :output-mode :marker)))))
+
+(deftest a-score-only-judge-honours-a-declared-strict-mode
+  (is (= :strict (judge-wire-mode (assoc score-only :output-mode :json-schema)))))
 
 (deftest a-judge-declaring-an-unknown-request-mode-is-refused-up-front
   (h/with-async-test-context [ctx {}]
@@ -93,6 +108,10 @@
                (:workflow-name (logic/behaviour :instruction-following :feedback {}))))
         (is (= "judge-instruction-following-score-only"
                (:workflow-name (logic/behaviour :instruction-following :score-only {})))))
+      (testing "no declaration puts no request mode in the definition"
+        (doseq [form [:feedback :score-only]]
+          (is (not (str/includes? (pr-str (logic/behaviour :instruction-following form {}))
+                                  "output-mode")))))
       (testing "the feedback node carries the declared mode as its own option"
         (let [sheet-id (build :feedback :marker)
               node (first (filter #(= "grade" (:name %)) (sheet/get-nodes-for-sheet ctx sheet-id)))]

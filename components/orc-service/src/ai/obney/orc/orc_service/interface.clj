@@ -314,6 +314,10 @@
 
 (def judges logic/dsl-judges)
 
+(def request-modes logic/request-modes)
+
+(def request-mode-error logic/request-mode-error)
+
 (def workflow logic/workflow)
 
 (def build-workflow! commands/build-workflow!)

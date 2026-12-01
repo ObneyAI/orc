@@ -11040,11 +11040,35 @@ per input candidate."))
   (assoc workflow-def :workflow-name
          (str base-name "-" (subs (sha256 (pr-str (assoc workflow-def :workflow-name base-name))) 0 12))))
 
+(defn- reflection-options
+  "The executor options of a reflection node: its retries, and the consolidator
+   request mode when one is configured."
+  [output-mode]
+  (cond-> {:max-retries reflection-max-retries
+           :retry-delay-ms [500 1500 3000]}
+    output-mode (assoc :output-mode output-mode)))
+
+(defn consolidator-output-mode
+  "The request mode the consolidator's reflection asks in: the context's
+   :ontology-consolidator-output-mode (:json-schema, :function-calling or
+   :marker), or nil when none is configured, which asks the way any model step
+   does. A configured value that is not a request mode throws an ex-info naming
+   the setting, the value and the allowed modes."
+  [context]
+  (when (contains? context :ontology-consolidator-output-mode)
+    (let [mode (:ontology-consolidator-output-mode context)]
+      (when (some? mode)
+        (when-let [message (orc/request-mode-error ":ontology-consolidator-output-mode" mode)]
+          (throw (ex-info message {:reason :invalid-consolidator-output-mode
+                                   :setting :ontology-consolidator-output-mode
+                                   :value mode})))
+        mode))))
+
 (defn- reflection-workflow*
   "The whole-body reflection workflow, with the instruction it is given and the
    extra evidence blackboard keys (`extra-schema`, a map of key -> schema) it
    reads beside the common ones."
-  [model instruction extra-schema]
+  [model output-mode instruction extra-schema]
   (named-by-content "ontology-consolidator-reflection"
    (orc/workflow "ontology-consolidator-reflection"
     (orc/blackboard
@@ -11074,8 +11098,7 @@ per input candidate."))
                      (keys extra-schema))
         :writes [:capabilities :strengths :weaknesses
                  :representative-uses :avoid-when :summary]
-        :options {:max-retries reflection-max-retries
-                  :retry-delay-ms [500 1500 3000]})
+        :options (reflection-options output-mode))
       model (assoc :model model)))))
 
 (defn reflection-workflow
@@ -11087,9 +11110,14 @@ per input candidate."))
    a precise schema; in particular :strengths/:weaknesses use the rich
    principle-entry schema so the LLM is told to produce maps with
    :trait/:good-when/:recommended-pattern/:confidence/:evidence-count/...
-   fields, not just `:map`."
-  [model]
-  (reflection-workflow* model reflection-instruction {}))
+   fields, not just `:map`.
+
+   `output-mode` is the consolidator's configured request mode (nil: the
+   reflection asks the way any model step does)."
+  ([model]
+   (reflection-workflow model nil))
+  ([model output-mode]
+   (reflection-workflow* model output-mode reflection-instruction {})))
 
 (def workflow-instruction-addition
   "What a tree summary's reflection is told beyond the whole-body reflection's
@@ -11128,10 +11156,12 @@ per input candidate."))
 (defn workflow-reflection-workflow
   "The whole-body reflection workflow of a tree summary: the common evidence
    plus the workflow's node summaries and its tracked delegates' tree summaries."
-  [model]
-  (reflection-workflow* model workflow-reflection-instruction
-                        {:node-summaries [:vector workflow-summary-entry-schema]
-                         :delegated-summaries [:vector workflow-summary-entry-schema]}))
+  ([model]
+   (workflow-reflection-workflow model nil))
+  ([model output-mode]
+   (reflection-workflow* model output-mode workflow-reflection-instruction
+                         {:node-summaries [:vector workflow-summary-entry-schema]
+                          :delegated-summaries [:vector workflow-summary-entry-schema]})))
 
 (def ^:private claim-operation-proposal
   "What ONE reflection operation may look like ON THE WIRE.
@@ -11256,7 +11286,9 @@ per input candidate."))
    that stamp is what makes the recorded deltas' provenance extractable. A
    nil model leaves the node unpinned (ambient provider default), which is
    the pre-CC-31 shape unchanged."
-  [model]
+  ([model]
+   (claim-reflection-workflow model nil))
+  ([model output-mode]
   (named-by-content "ontology-consolidator-claim-reflection"
    (orc/workflow "ontology-consolidator-claim-reflection"
     (orc/blackboard
@@ -11277,9 +11309,8 @@ per input candidate."))
                 :recent-events :learning-runs :aggregate-metrics
                 :recent-vs-historical-delta :structural-context]
         :writes [:operations]
-        :options {:max-retries reflection-max-retries
-                  :retry-delay-ms [500 1500 3000]})
-      model (assoc :model model)))))
+        :options (reflection-options output-mode))
+      model (assoc :model model))))))
 
 (def default-learning-run-counts
   "How many runs of each class an AUTOMATIC (threshold) consolidation's

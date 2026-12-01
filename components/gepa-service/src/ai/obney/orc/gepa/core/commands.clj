@@ -153,12 +153,12 @@
 (defn- judge-grading
   "Build the built-in judge workflows a :judges metric grades with, and the
    adapter workflow that runs each one on an evaluated example."
-  [context contract {:keys [weights model]}]
+  [context contract {:keys [weights model output-mode]}]
   (when-let [collisions (seq (logic/judge-key-collisions contract))]
     (throw (ex-info (str "The target workflow uses the keys " (pr-str (vec collisions))
                          ", which the judges read as evidence")
                     {:keys (vec collisions)})))
-  (let [judges (into {} (map (fn [dim] [dim (evaluation/build-judge-workflow! context dim model)]))
+  (let [judges (into {} (map (fn [dim] [dim (evaluation/build-judge-workflow! context dim model output-mode)]))
                      (keys weights))
         adapters (into {}
                        (map (fn [[dim {:keys [sheet-id blackboard]}]]

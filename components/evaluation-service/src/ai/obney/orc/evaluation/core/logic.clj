@@ -1116,37 +1116,42 @@ Fill each of these fields with a value:
        "stance says, and choose the band that fits."))
 
 (defn workflow-name
-  "The workflow's name: one per type, form, evidence shape and model, so a
-   declared model gets its own concrete workflow (a content-addressed build is
-   idempotent, so reuse is free)."
-  [judge-type form iterations? model]
-  (str "judge-" (name judge-type) "-" (name form)
-       (when iterations? "-iterations")
-       (when (non-blank-string? model) (str "@" model))))
+  "The workflow's name: one per type, form, evidence shape, model and request
+   mode, so a declared model or request mode gets its own concrete workflow (a
+   content-addressed build is idempotent, so reuse is free)."
+  ([judge-type form iterations? model]
+   (workflow-name judge-type form iterations? model nil))
+  ([judge-type form iterations? model output-mode]
+   (str "judge-" (name judge-type) "-" (name form)
+        (when iterations? "-iterations")
+        (when (non-blank-string? model) (str "@" model))
+        (when output-mode (str "+" (name output-mode))))))
 
 (defn behaviour
   "The workflow definition of a built-in judge.
 
    `form` is :feedback or :score-only; `model` is the judge's declared model
    (nil: the node declares none and resolves like any node, from the runtime's
-   configured provider); `iterations?` adds the host-iterations evidence read
-   for repl-researcher hosts."
-  [judge-type form {:keys [model iterations?]}]
+   configured provider); `output-mode` is the judge's declared request mode
+   (nil: the judge asks the way any model step does); `iterations?` adds the
+   host-iterations evidence read for repl-researcher hosts."
+  [judge-type form {:keys [model iterations? output-mode]}]
   {:pre [(contains? builtin-types judge-type) (#{:feedback :score-only} form)]}
   (let [model (when (non-blank-string? model) model)
         reads (cond-> [:host-instruction :host-inputs :host-outputs :original-task :rubric]
                 iterations? (conj :host-iterations))
         node-name "grade"
-        wf-name (workflow-name judge-type form iterations? model)]
+        wf-name (workflow-name judge-type form iterations? model output-mode)]
     (if (= :score-only form)
       (orc/workflow wf-name
         (orc/blackboard (blackboard-for judge-type form iterations? nil))
-        (orc/llm-decision node-name
-          :model model
-          :instruction (score-only-instruction judge-type iterations?)
-          :reads reads
-          :bands-from :rubric
-          :writes [:band]))
+        (apply orc/llm-decision node-name
+               (cond-> [:model model
+                        :instruction (score-only-instruction judge-type iterations?)
+                        :reads reads
+                        :bands-from :rubric
+                        :writes [:band]]
+                 output-mode (conj :options {:output-mode output-mode}))))
       (let [{:keys [ordered-writes fields]} (feedback-form-fields judge-type)]
         (orc/workflow wf-name
           (orc/blackboard (blackboard-for judge-type form iterations? fields))
@@ -1155,7 +1160,8 @@ Fill each of these fields with a value:
             :instruction (feedback-instruction judge-type iterations?)
             :reads reads
             :writes ordered-writes
-            :options {:unparseable-is-schema-error? true}))))))
+            :options (cond-> {:unparseable-is-schema-error? true}
+                       output-mode (assoc :output-mode output-mode))))))))
 
 ;; --- Node version ---
 
@@ -1448,12 +1454,17 @@ Fill each of these fields with a value:
    default rubric and the runtime's configured model, and return its sheet id
    with its declared blackboard (key -> schema) so a host workflow can run it as
    a delegate step. `model` (nil: the judge resolves like any node) is the judge's
-   declared model."
-  [ctx judge-type model]
-  (let [form (grading-form (default-rubric judge-type))
-        sheet-id (build-behaviour! ctx judge-type form {:model model})]
-    {:sheet-id sheet-id
-     :blackboard (into {} (map (juxt :key :schema)) (orc/get-blackboard-for-sheet ctx sheet-id))}))
+   declared model; `output-mode` (nil: the judge asks the way any model step
+   does) is its declared request mode."
+  ([ctx judge-type model]
+   (build-judge-workflow! ctx judge-type model nil))
+  ([ctx judge-type model output-mode]
+   (let [form (grading-form (default-rubric judge-type))
+         sheet-id (build-behaviour! ctx judge-type form
+                                    (cond-> {:model model}
+                                      output-mode (assoc :output-mode output-mode)))]
+     {:sheet-id sheet-id
+      :blackboard (into {} (map (juxt :key :schema)) (orc/get-blackboard-for-sheet ctx sheet-id))})))
 
 (defn execution-family
   "The complete execution family beneath the assessed node: every node execution
