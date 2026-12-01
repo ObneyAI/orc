@@ -32,7 +32,7 @@ The library owns graphs, search and indexes. ORC reaches it only through `ai.obn
 ;; => "failure:Grounding"
 ```
 
-`:scope` is `:failure`, `:success` or `:problem`. `classify-evaluation` and `classify-trace-evaluations` map evaluation results to failure URIs.
+`:scope` is `:failure`, `:success` or `:problem`.
 
 ### Custom concept graphs
 

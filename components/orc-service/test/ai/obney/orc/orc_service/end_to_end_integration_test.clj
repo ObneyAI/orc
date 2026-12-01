@@ -16,7 +16,6 @@
             [ai.obney.orc.orc-service.test-helpers :as h]
             [ai.obney.orc.orc-service.interface :as sheet]
             [ai.obney.orc.evaluation.interface]
-            [ai.obney.orc.ontology.interface :as ontology]
             [ai.obney.orc.gepa.interface :as gepa]
             [ai.obney.orc.gepa.interface.schemas]
             [ai.obney.grain.time.interface :as time]
@@ -139,24 +138,6 @@
                        (str (:name d))
                        (double (or (:score d) 0))
                        (or (:feedback d) ""))))
-    (println))
-
-  (when-let [p (:ontology report)]
-    (println "── Phase 7: Ontology Classification ──────────────────────────")
-    (println (format "  Overall score:  %.3f" (double (:overall-score p))))
-    (println (format "  Failure count:  %d" (:failure-count p)))
-    (when (pos? (:failure-count p))
-      (println "  Failures (real eval):")
-      (doseq [f (:failures p)]
-        (println (format "    %s  confidence=%.2f  evidence=%s"
-                         (:uri f) (double (or (:confidence f) 0)) (:evidence f)))))
-    (when (:synthetic-failure-count p)
-      (println (format "  Synthetic eval (score=%.2f):" (double (:synthetic-eval-score p))))
-      (println (format "    Failures detected: %d" (:synthetic-failure-count p)))
-      (println (format "    Failure URIs:      %s" (str/join ", " (:synthetic-failure-uris p))))
-      (doseq [f (:synthetic-failures p)]
-        (println (format "    %s  dim=%-25s conf=%.2f"
-                         (:uri f) (:dimension f) (double (or (:confidence f) 0))))))
     (println))
 
   (when-let [p (:gepa report)]
@@ -550,53 +531,7 @@
                              :score overall-score
                              :feedback (str/join " | " (map :feedback score-events))
                              :dimensions dimensions
-                             :judge-names (mapv :judge-name score-events)})
-
-                          (testing "Phase 7: Classify evaluation into failure taxonomy"
-                            (let [classification (ontology/classify-evaluation
-                                                   {:score overall-score
-                                                    :dimensions dimensions})]
-
-                              (is (map? classification) "Should return classification map")
-                          (is (vector? (:failures classification)) "Should have failures vector")
-                          (is (number? (:overall-score classification)) "Should have overall-score")
-                          (doseq [failure (:failures classification)]
-                            (is (string? (:uri failure)) "Failure should have URI")
-                            (is (str/starts-with? (:uri failure) "failure:")
-                                (str "Failure URI should start with 'failure:', got: " (:uri failure))))
-
-                          (let [bad-eval {:score 0.25
-                                          :dimensions [{:name "Grounding" :score 0.2
-                                                        :feedback "The response contains hallucinated facts that were made up"}
-                                                       {:name "Instruction Following" :score 0.3
-                                                        :feedback "The output format was wrong and violated constraints"}
-                                                       {:name "Reasoning" :score 0.8
-                                                        :feedback "Reasoning was adequate"}
-                                                       {:name "Completeness" :score 0.15
-                                                        :feedback "Missing key entities and truncated output"}]}
-                                bad-classification (ontology/classify-evaluation bad-eval)]
-
-                            (is (pos? (count (:failures bad-classification)))
-                                "Synthetic bad eval should produce failures")
-                            (let [failure-uris (set (map :uri (:failures bad-classification)))
-                                  failure-dims (set (map :dimension (:failures bad-classification)))]
-                              (is (contains? failure-dims "Grounding") "Should flag Grounding failure")
-                              (is (contains? failure-dims "Instruction Following") "Should flag Instruction Following failure")
-                              (is (contains? failure-dims "Completeness") "Should flag Completeness failure")
-                              (is (not (contains? failure-dims "Reasoning")) "Reasoning should not fail (0.8 > 0.7)")
-
-                              (is (some #(str/includes? % "Hallucination") failure-uris)
-                                  "Should detect Hallucination subtype from 'hallucinated' feedback")
-
-                              (record-phase! :ontology
-                                {:overall-score (:overall-score classification)
-                                 :failure-count (count (:failures classification))
-                                 :failures (:failures classification)
-                                 :primary-failure-uri (:primary-failure-uri classification)
-                                 :synthetic-eval-score 0.25
-                                 :synthetic-failure-count (count (:failures bad-classification))
-                                 :synthetic-failures (:failures bad-classification)
-                                 :synthetic-failure-uris failure-uris}))))))))))
+                             :judge-names (mapv :judge-name score-events)}))))))
 
                 (testing "Phase 8: GEPA optimization (real)"
                   (let [

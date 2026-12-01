@@ -549,42 +549,6 @@
    for the full docstring."
   logic/classify-behaviors)
 
-(defn classify-evaluation
-  "Classify evaluation results into failure ontology URIs.
-
-   Arguments:
-   - evaluation-result: Map with :score and :dimensions
-     - :score - Overall score (0.0-1.0)
-     - :dimensions - Vector of {:name :score :feedback}
-
-   Options:
-   - :threshold - Score below which to flag as failure (default 0.7)
-   - :min-confidence - Minimum confidence to include (default 0.1)
-
-   Returns:
-   {:failures [{:uri :confidence :evidence :dimension}]
-    :primary-failure-uri \"failure:Hallucination\"
-    :overall-score 0.5}"
-  {:arglists '([evaluation-result & [opts]])}
-  [evaluation-result & options]
-  (apply logic/interface-classify-evaluation evaluation-result options))
-
-(defn classify-trace-evaluations
-  "Classify multiple trace evaluations, grouping failures by type."
-  {:arglists '([evaluations & [opts]])}
-  [evaluations & options]
-  (apply logic/interface-classify-trace-evaluations evaluations options))
-
-(defn estimate-severity
-  "Estimate severity level for a classified failure."
-  [failure]
-  (logic/estimate-severity failure))
-
-(defn extract-triggers
-  "Extract trigger phrases from failure evidence."
-  [failures]
-  (logic/extract-triggers failures))
-
 (defn format-context-for-llm
   "Format ontology context for injection into LLM prompts.
 
