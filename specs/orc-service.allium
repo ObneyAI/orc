@@ -1109,9 +1109,11 @@ contract CheckpointedResearcherExecution {
         -- at most one domain-axis deferral, which is not an outcome but the
         -- same occurrence's domain axis and may only ride an assignment under
         -- the same campaign epoch. The set commits in one order — mint, capture,
-        -- injection, assignment, then the domain-axis deferral — the same order
-        -- the non-checkpointed wedge dispatches them, so an effect that
-        -- references another never lands before it. A timeout anywhere in
+        -- injection, assignment, then the domain-axis deferral — so an effect
+        -- that references another never lands before it. The non-checkpointed
+        -- wedge dispatches the same order, except that a plain (non-domain)
+        -- fresh mint's capture follows the assignment and the domain-axis
+        -- deferral. A timeout anywhere in
         -- preparation leaves no partial set behind.
 
     @invariant CheckpointSafeToolsShareIdempotencyKeys

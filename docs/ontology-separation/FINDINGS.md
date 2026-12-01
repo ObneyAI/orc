@@ -1286,3 +1286,34 @@ A read-only review compared every recently changed construct of `specs/ontology.
 ## ORC slice 40b (E7's export half)
 - `the-landed-graph-returns-from-an-export-unchanged` checks that the builder's real landed graph (701 concepts, 992 relationships from three sources) exports with every value written exactly. Imported into a fresh ontology with the same header, it must reproduce every concept (identifier, entity type, attributes), every relationship (identifier and confidence class), the predicates and the classes, and a second export must be identical.
 - Result: green in the ORC gate (focus run 185 tests, 0 failures), against the library at `83e8473`.
+
+## Library slice 19b (final verification)
+- **Result:** library merge `7911906` (slice commit `8410346`).
+- **`verify-tests.sh` passes end to end:**
+  - ledger 235 mapped;
+  - the coverage checker detects its planted regressions;
+  - Allium 0 errors, 0 findings;
+  - 492 library tests; the companions' 31 and 15;
+  - the 500-trial property campaign;
+  - mutation audit 17 of 17.
+- **Lint:** 0 findings in 176 files.
+- **The audit's five new export mutants,** each detected: raw statements written plain, declared prefixes ignored, language tags unchecked, names at one IRI merged, Turtle abbreviating a local part it cannot write.
+- **Docs:** the usage guide now documents `update-ontology!` (header fields, prefixes replaced whole) and the public ranking helpers `fuse`, `bm25-scores` and `cosine-similarity`.
+- **My mis-step:** my first background run reported exit 0, but the script had not run. It is not executable (exit 126), and my trailing `echo` masked it. I re-ran it under `bash`.
+
+## Slice 43 weed pass 2
+- **ORC spec tended:**
+  - DomainChildIdentityIsStable names the most recent `family_label_list_bound` families.
+  - DomainFamilyDescribesItselfFromBirth has no slots.
+  - `proposed_family` depends on coverage.
+  - MintDomainFamily records `entity_type: "learning:DomainFamily"`.
+  - MintNovelBehavior takes `BehaviorMintRequested(tree_class, behavior_body, provenance)`, requires provenance and starts with no supporting evidence.
+  - ClassificationEffectsCommitAsOneBoundedSet states the non-checkpointed order: a plain fresh mint's capture follows the assignment and the domain-axis deferral.
+  - Spec check after the tends: 0 errors, 34 warnings, 109 info.
+- **Kept behaviour:** the domain-family label list is bounded at 50. At larger scale the oldest families drop out of the classifier's view. This is a scale limit, recorded here and not changed in this arc.
+- **ORC code, for slice 43b:** `existing-domain-labels` in ontology-service `queries.clj` catches every exception and returns an empty list. A failed read looks like "no families". It is older than this arc; 43b logs the failure.
+- **Library findings, for slice 43c:**
+  - (claimed, to prove red first) a relationship created on `skos:narrower` may skip the hierarchy validation that its `skos:broader` form gets. The affected-key computation uses the raw edge key while the candidate edges are canonical.
+  - `export-turtle` is defined twice in the public interface.
+  - a search's `:weights` accepts keys that name no signal.
+  - docstring and usage drift: the violations list, catch-up wording, `:ttl-output` and `:checksum` naming, and the footprint description in `grain/prepare`.

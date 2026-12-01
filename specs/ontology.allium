@@ -291,9 +291,12 @@ contract TaskClassification {
         -- A domain child's identity is derived from the shape it was born under
         -- and the canonical domain label, once, at its first mint — so every
         -- identity minted before this arc stays valid — and a later occurrence of
-        -- the same domain FINDS it by that canonical label across all of the
-        -- tenant's domain families through the concept graph, whatever shape
-        -- retrieval scored top-1 this time (convergence grill C0/C1; ADR 0007).
+        -- the same domain FINDS it by that canonical label among the tenant's
+        -- most recently minted domain families (family_label_list_bound of
+        -- them, the same bound as the reranker's label list) through the concept
+        -- graph, whatever shape retrieval scored top-1 this time (convergence
+        -- grill C0/C1; ADR 0007). Past that bound an older family is found only
+        -- through the merge judge's nearest-families search.
         -- The family's parent edge is its birth shape, which the render shows as
         -- the shape the task matched. The label is canonical because it is
         -- CHOSEN: the reranker is shown the tenant's existing family labels (a
@@ -304,11 +307,10 @@ contract TaskClassification {
         -- A family is born with a rich, self-contained self-description through
         -- the claim path: its purpose (subject matter, material, output kind —
         -- drawn from the verdict's reasoning and the task), the shape it was born
-        -- under and that shape's role, the signature that minted it, and the
-        -- slots that fill as evidence lands (worked pattern, successes,
-        -- failures, related families). Its full description, the birth
-        -- description and what it has learned since (the tasks that landed on it
-        -- among them), is indexed for meaning passage by passage, so the search
+        -- under and that shape's role, and the signature that minted it. What
+        -- it learns later arrives as the claims consolidation records about it.
+        -- Its full description, the birth description and what it has learned
+        -- since, is indexed for meaning passage by passage, so the search
         -- over families (graph proximity in the learning ontology and
         -- late-interaction similarity, rank-fused) finds it by meaning, also
         -- through situations it has met since its birth. Retrieval and the merge
@@ -899,8 +901,12 @@ rule SeedBaselineDescriptions {
 -- covered_leaf_neighbour(ranking) is a candidate judged covered, with no
 -- families of its own, at or above the match threshold, or null;
 -- proposed_family(ranking, canonical_label) is the family a landing would
--- choose without a judge — the family carrying that label, else a shape's child
--- carrying it — or null (the ranking never holds a family: C5');
+-- choose without a judge, or null (the ranking never holds a family: C5'). For
+-- a partial or uncovered match it is the tenant's family carrying that label,
+-- else the shape's own child carrying it; when the shape already has families
+-- and the match is covered or of unknown coverage, it is only the shape's own
+-- child carrying that label (a family elsewhere may still be among the nearest
+-- families the judge is shown);
 -- shape_has_families(shape_class) is true when the shape already has domain
 -- families of its own (its narrower agent-authored concepts);
 -- nearest_families(proposed, signature, reasoning, ranking) is the family
@@ -990,6 +996,7 @@ rule MintDomainFamily {
         uri: child_uri,
         label: canonical_label,
         description: birth_description(occurrence, shape_class, canonical_label),
+        entity_type: "learning:DomainFamily",
         scope: tree_class,
         provenance: agent_authored_provenance(occurrence),
         broader_uris: [shape_class.uri],
@@ -1432,14 +1439,19 @@ rule ExcludeAbstainedEvaluations {
     ensures: PromotionEvidenceExcluded(tree_class: tree_class, occurrence: occurrence)
 }
 
+-- A researcher mints a behaviour from its sandbox. The mint carries its
+-- provenance (who minted it and, for an agent, the sheet, tick and iteration
+-- that did), not evidence: evidence accrues afterwards as claims on the
+-- behaviour (BehavioralMintIdentityIsStable keeps a repeated mint one
+-- behaviour).
 rule MintNovelBehavior {
-    when: NovelBehaviorConfirmed(tree_class, behavior_body, supporting_evidence)
-    requires: supporting_evidence.count > 0
+    when: BehaviorMintRequested(tree_class, behavior_body, provenance)
+    requires: provenance != null
 
     ensures: BehavioralSubtreeMinted(
         tree_class: tree_class,
         body: behavior_body,
-        supporting_evidence: supporting_evidence
+        supporting_evidence: []
     )
 }
 
@@ -1553,7 +1565,9 @@ surface SemanticMemory {
     @guarantee AuditableEvolution
         -- Learning-ontology changes and every Living Description version remain
         -- reconstructable from events. Description history is carried by ORC's
-        -- own decision events, each of which records the assembled body.
+        -- own decision events: a wholesale write records the body, and a claim
+        -- decision records its deltas, from which each assembled version is
+        -- re-derived.
 
     @guarantee ConceptSearchIsTheLibrarys
         -- ORC stores no embedding on a concept and keeps no concept search of
