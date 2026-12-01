@@ -1599,3 +1599,20 @@ The r29b set holds 43h's test too: 141 tests, 2457 assertions, 0 failures.
   The whole-ontology design makes constant store calls but grows with the graph, which BoundedReads rules out. Neither is bounded in both dimensions; the next design is open for the user.
 - **Focused runs:** lib `concepts-by-uri-cache-test`, `concepts-by-uri-test`, `projection-generation-test`, `bounded-reads-more-test` pass. `bounded-reads-test` failed one write-cost assertion in 1 of 3 runs on 43i (ratio 2.01, allowed 2.0) and passed 2 of 2 on the base. `concepts-state` has one caller, `get-concepts :uris`; no write path reaches it, so the write assertion cannot depend on this change. The machine was shared with other projects' JVMs. ORC's focused learning set on the merged library: 75 tests, 762 assertions, 0 failures.
 
+## Lib slice 43j: a read checks the store once; the schema check asks by type (merged, lib d22ccbe)
+- **The change:** a batch read of named concepts selects from the ontology's one read model (`graph-state`) and applies its policies from the same state. The schema check of a point read asks for schema events by type instead of filtering the ontology-wide tag by type. No Grain change.
+- **Red, then green on all three stores** (`one_check_per_read_test`, run on in-memory, SQLite and a Postgres 17 container): store calls per read ran 2, 3, … 41 before, and are constant after.
+- **Measured** (median per read and store calls, before → after; library `evidence/43j/`):
+
+| store | extra concepts | batch, reads 81–160 | point read |
+|---|---|---|---|
+| in-memory | 20,000 | 10.1 ms, 122.5 calls → 0.39 ms, 2 calls | 0.27 → 0.28 ms |
+| SQLite | 20,000 | 13.2 ms, 122.5 calls → 0.51 ms, 2 calls | 0.51 → 0.37 ms |
+| Postgres | 20,000 | 167.5 ms, 122.5 calls → 2.49 ms, 2 calls | 4.43 → 2.67 ms |
+
+- In the scenario that exposed the SQLite scan (an old schema behind 20,000 later events, a write before every read), a batch read is 0.93 ms with 2 store calls (14.7 ms before).
+- **Memory:** the ontology's read model holds about 1.5 KB per concept: 28.6 MB at 20,000 concepts, 87.7 MB at 59,000.
+- **Verification:** the full library suite with Postgres, 502 tests and 3,118 assertions, 0 failures; mutants 17 of 17; obligations pass. The structural test now asserts the decided reads: the concept's own tagged stream, plus the tenant's schema events asked by type.
+- **ORC on the merged library:** focused learning set 93 tests, 886 assertions, 0 failures. A claim decision takes 7.4 ms (claims 1–80) and 11.3 ms (81–160), from 19.2 and 34.6 before 43i. Every decision succeeds.
+- **Found while inspecting: Grain's in-process cache sorts itself on every insert once full.** `l1_cache.clj` `put-entry!` sorts every entry by last access to evict the oldest whenever the cache holds more than 10,000 entries. The library's per-concept point projections are one entry per concept read, so at 20,000 concepts with writes between reads a point read takes 5.5 ms, almost all in that sort (8,000 concepts: 0.37 ms). This predates 43j. Open for the user.
+
