@@ -2110,7 +2110,8 @@
                                         :command-registry command-registry
                                         :sheet-id sheet-id
                                         :tick-id tick-id}
-                                 tenant-id (assoc :tenant-id tenant-id))
+                                 tenant-id (assoc :tenant-id tenant-id)
+                                 cache (assoc :cache cache))
                                :command
                                (cond-> {:command/name :classification/mint-behavioral-subtree
                                         :command/id (random-uuid)

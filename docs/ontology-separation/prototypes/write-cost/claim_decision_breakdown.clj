@@ -11,9 +11,7 @@
    'ai.obney.orc.ontology.core.queries/evidence-verdict
    'ai.obney.orc.ontology.core.commands/learning-ontology!
    'ai.obney.orc.ontology.core.commands/target-events
-   'ai.obney.orc.ontology.core.logic/decision-values
    'ai.obney.orc.ontology.core.logic/learning-operations
-   'ai.obney.orc.ontology.core.read-models/read-representation
    'ai.obney.orc.ontology.core.read-models/read-target-state
    'ai.obney.ontology.interface/get-concept-by-uri
    'ai.obney.ontology.interface/get-relationships
