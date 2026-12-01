@@ -92,6 +92,8 @@ All functions are in `ai.obney.ontology.interface`. Each takes the context, then
 | Rank concepts by text or meaning | `search` with `:signals` from `:lexical`, `:embedding`, `:late-interaction`, `:graph` |
 | Combine ranked lists, including your own | `fuse`, a pure function |
 | Read concepts for rendering | `get-concept-map`, `get-concept-by-uri`, `get-relationships` |
+| The schema a model needs to traverse: classes and predicate rules | `get-ontology`; see [schema context](references/schema-context.md) |
+| The whole graph, schema and instances, as Turtle | `export-turtle`; check `:triple-count` before a prompt |
 | Meaning-based search | A vector index in `:ontology/indexes`; see [indexes and embedders](references/indexes-and-embedders.md) |
 
 `:properties` names predicates and includes the predicates that refine them. A refinement such as `shop:fastenedTo` refining `shop:partOf` is followed when you name `shop:partOf`. The `:graph` signal of `search` follows every predicate from `:seed-uris`.
@@ -109,6 +111,7 @@ All functions are in `ai.obney.ontology.interface`. Each takes the context, then
 
 - [Code-node search](references/code-node-search.md): the pattern end to end, with the E4 code node.
 - [Tree rerankers](references/tree-rerankers.md): turn any ORC tree into a reranker for a library search.
+- [Schema context](references/schema-context.md): show a model the graph's classes and predicate rules, and when to give it the whole graph.
 - [Indexes and embedders](references/indexes-and-embedders.md): vector and late-interaction indexes, the host context keys, catch-up, the companions, loud failure and partial search.
 - [Learning consumers](references/learning-consumers.md): how ORC's own learning system uses the same library.
 - [Testing](references/testing.md): fake embedders, running a sheet with a fake provider, asserting on the prompt.
