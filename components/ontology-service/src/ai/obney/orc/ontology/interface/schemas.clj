@@ -940,6 +940,11 @@
     [:budget-tokens :int]
     [:set-at :string]]
 
+   :ontology/evidence-fact-share-set
+   [:map
+    [:share [:and number? [:>= 0] [:<= 1]]]
+    [:set-at :string]]
+
    :ontology/reflection-evidence-excluded
    [:map
     [:target-type [:enum :node-type :node-instance :tree-fingerprint :tree-class :workflow]]
@@ -1366,6 +1371,11 @@
    :ontology/set-evidence-token-budget
    [:map
     [:budget-tokens :int]]
+
+   :ontology/set-evidence-fact-share
+   [:map
+    [:share [:fn {:error/message "share must be a number from 0 to 1 inclusive"}
+             (fn [share] (and (number? share) (<= 0 share 1)))]]]
 
    :ontology/set-learning-run-selection
    [:map

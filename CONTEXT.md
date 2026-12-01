@@ -274,7 +274,7 @@ The Living Description of a whole tracked workflow, rolled up from its node summ
 _Avoid_: tree profile (a tree profile holds strengths and weaknesses a consumer records)
 
 **Evidence fact share**:
-The most of a reflection's evidence budget that run facts take when facts and chosen runs together do not fit; the chosen runs are guaranteed the rest, and space either side leaves unused goes to the other.
+The most of a reflection's evidence budget, after its fixed instructions and summaries, that run facts take when facts and chosen runs together do not fit; the chosen runs are guaranteed the rest, and space either side leaves unused goes to the other.
 _Avoid_: fact budget (the evidence budget is one budget, shared)
 
 **Node version**:

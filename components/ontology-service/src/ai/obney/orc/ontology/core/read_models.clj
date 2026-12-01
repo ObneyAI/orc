@@ -208,6 +208,18 @@
   (or (:budget-tokens (rmp/project ctx :ontology/evidence-token-budget))
       logic/default-evidence-token-budget))
 
+(rmp/defreadmodel :ontology evidence-fact-share
+  {:events #{:ontology/evidence-fact-share-set} :version 1}
+  [state event] (logic/evidence-fact-share* state event))
+
+(defn get-evidence-fact-share
+  "Return the configured evidence fact share (a number from 0 to 1), or
+   `logic/default-evidence-fact-share` when none has been set via
+   :ontology/set-evidence-fact-share. A share of 0 is a share."
+  [ctx]
+  (let [share (:share (rmp/project ctx :ontology/evidence-fact-share))]
+    (if (some? share) share logic/default-evidence-fact-share)))
+
 (rmp/defreadmodel :ontology learning-run-selection
   {:events #{:ontology/learning-run-selection-set} :version 1}
   [state event] (logic/learning-run-selection* state event))

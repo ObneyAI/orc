@@ -11510,6 +11510,125 @@ per input candidate."))
                     (map vector candidates narrowed-form))]
         (result included excluded)))))
 
+(defn learning-run-under-class
+  "A built run, seen under the class and index it is chosen under in this window
+   (the same run can be chosen under another class in another window)."
+  [built class index]
+  (if (:unavailable built)
+    (assoc-in built [:unavailable :class] class)
+    (cond-> (assoc built :class class :index index)
+      true (assoc-in [:record :class] class)
+      (:narrowed-record built) (assoc-in [:narrowed-record :class] class))))
+
+(defn- runs-tokens
+  "Predicted tokens of the chosen-run records alone: their EDN chars at the
+   target's density."
+  [records chars-per-token]
+  (long (Math/ceil (/ (double (if (seq records) (count (pr-str (vec records))) 0))
+                      (double chars-per-token)))))
+
+(defn runs-guarantee-tokens
+  "PURE: the tokens the chosen runs are guaranteed in a split of the evidence
+   budget — the runs `fit-learning-runs` would admit, in priority order and each
+   in its smallest form (narrowed where narrowable), into the `runs-share-tokens`
+   that are theirs; a run that does not fit that share is left out whole and
+   takes nothing from the facts."
+  [candidates {:keys [chars-per-token]} runs-share-tokens]
+  (let [forms (map #(or (:narrowed-record %) (:record %)) candidates)]
+    (loop [forms forms admitted [] used 0]
+      (if-let [form (first forms)]
+        (let [with (conj admitted form)
+              tokens (runs-tokens with chars-per-token)]
+          (if (<= tokens runs-share-tokens)
+            (recur (rest forms) with tokens)
+            (recur (rest forms) admitted used)))
+        used))))
+
+(def default-evidence-fact-share
+  "The most of the evidence budget the facts take when facts and chosen runs
+   together exceed it, unless the tenant sets another share from 0 to 1 with
+   :ontology/set-evidence-fact-share (spec config default_evidence_fact_share)."
+  0.5)
+
+(defn- predict-tokens [chars chars-per-token]
+  (long (Math/ceil (/ (double chars) (double chars-per-token)))))
+
+(defn- unread-run-stands-for?
+  "True when `entry` is the stand-in of a run left unread (it carries that run's
+   tick id as `:unread-tick-id` metadata) whose fact is `fact`."
+  [entry fact]
+  (let [tick (::unread-tick-id (meta entry))]
+    (and (some? tick) (= tick (:tick-id fact)))))
+
+(defn split-evidence-window
+  "PURE split of the reflection's evidence budget between the window's facts and
+   the chosen runs (spec invariant BoundedReflectionEvidence): when the facts and
+   the chosen runs together exceed the budget, the facts take at most `share` of
+   what the budget leaves after the fixed prompt (the overhead) and the chosen
+   runs are guaranteed the rest; space either side leaves unused goes to the
+   other. The chosen runs are chosen from the window the whole budget would hold,
+   and a chosen run's facts are sent with it even when the capped facts no longer
+   reach that run.
+
+   The effects are seams: `:select-window` is a function of a token budget that
+   returns what `select-evidence-window` returns (`:selected :excluded ...`), and
+   `:build-runs` is a function of (selected chosen) that returns one candidate
+   per chosen run, `{:id :class :record [:narrowed-record]}`. `:counts`,
+   `:constants`, `:budget` and `:share` are data.
+
+   1. The window W is selected within the whole budget, the runs C chosen from
+      it, and fitted into what its facts leave. When nothing is left out of W and
+      no chosen run is left out, everything fits and that is the result; a share
+      of 1 is that result too.
+   2. Otherwise the runs' guarantee G is what they would take, in their smallest
+      form, of the `(1 - share)` of what the budget leaves after the overhead
+      (`runs-guarantee-tokens`). The facts window is selected again within the
+      budget less G, and less the lines of the chosen runs it no longer reaches;
+      those lines are added to the facts sent, in their chronological place, and
+      are no longer excluded. The chosen runs stay C and are not rebuilt.
+   3. C is fitted into the whole budget with the facts sent.
+
+   Returns {:selected :excluded :chosen :built :fit :facts-cap-tokens}, `:fit`
+   being `fit-learning-runs`'s result, `:built` the candidates as the builder
+   returned them (a map with `:unavailable` is a run whose values could not be
+   read; it is not a candidate)."
+  [{:keys [select-window build-runs counts constants budget share]}]
+  (let [{:keys [chars-per-token overhead-chars]} constants
+        window (select-window budget)
+        whole-selected (:selected window)
+        chosen (choose-learning-runs whole-selected counts)
+        built (build-runs whole-selected chosen)
+        candidates (vec (remove :unavailable built))
+        whole-fit (fit-learning-runs whole-selected candidates constants budget)
+        result (fn [selected excluded fit cap]
+                 {:selected selected :excluded excluded :chosen chosen :built built
+                  :fit fit :facts-cap-tokens cap})]
+    (if (or (>= share 1)
+            (and (empty? (:excluded window)) (empty? (:excluded whole-fit))))
+      (result whole-selected (:excluded window) whole-fit budget)
+      (let [available (max 0 (- budget (predict-tokens overhead-chars chars-per-token)))
+            runs-share (long (Math/floor (* (- 1 share) available)))
+            guarantee (runs-guarantee-tokens candidates constants runs-share)
+            total (count whole-selected)
+            chosen-indexes (into (sorted-set) (map :index) chosen)
+            added-for (fn [narrow]
+                        (let [reached-from (- total (count (:selected narrow)))]
+                          (filterv #(< % reached-from) chosen-indexes)))
+            added-tokens (fn [indexes]
+                           (predict-tokens (+ (reduce + 0 (map #(count (pr-str (nth whole-selected %))) indexes))
+                                              (count indexes))
+                                           chars-per-token))
+            [narrow cap] (loop [cap (- budget guarantee)]
+                           (let [narrow (select-window cap)
+                                 next-cap (max 0 (- budget guarantee (added-tokens (added-for narrow))))]
+                             (if (>= next-cap cap) [narrow cap] (recur next-cap))))
+            added (mapv #(nth whole-selected %) (added-for narrow))
+            selected (into (vec added) (:selected narrow))
+            excluded (into [] (remove (fn [entry]
+                                        (some #(or (identical? entry %) (unread-run-stands-for? entry %)) added)))
+                           (:excluded narrow))]
+        (result selected excluded (fit-learning-runs selected candidates constants budget) cap)))))
+
 (def ^:private evidence-instruction-growth-chars
   "How many chars the reflection instructions have grown since CC-21 banked the
    +9,000-char overhead: the instruction text goes into the prompt verbatim, so
@@ -13382,6 +13501,15 @@ per input candidate."))
   "Build the evidence-token-budget config state from a seq of events."
   [initial-state events]
   (reduce evidence-token-budget* initial-state events))
+
+(defmulti evidence-fact-share*
+  (fn [_state event] (:event/type event)))
+
+(defmethod evidence-fact-share* :default [state _] state)
+
+(defmethod evidence-fact-share* :ontology/evidence-fact-share-set
+  [_state event]
+  {:share (:share event)})
 
 (defmulti reflection-evidence-exclusions*
   "State: {[target-type target-id] [exclusion-entry ...]} — entries oldest
