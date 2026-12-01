@@ -4,7 +4,8 @@
    This namespace loads all core modules for side-effect registration
    and re-exports the public API."
   (:refer-clojure :exclude [sequence])
-  (:require [ai.obney.orc.orc-service.core.commands :as commands]
+  (:require [ai.obney.orc.llm.interface :as llm]
+            [ai.obney.orc.orc-service.core.commands :as commands]
             [ai.obney.orc.orc-service.core.logic :as logic]
             [ai.obney.orc.orc-service.core.names :as names]
             [ai.obney.orc.orc-service.core.periodic-tasks :as periodic]
@@ -14,6 +15,29 @@
             [ai.obney.orc.orc-service.interface.projections :as projections]
             [ai.obney.orc.orc-service.interface.schemas :as schemas]
             [ai.obney.orc.orc-service.interface.stream-schemas :as stream-schemas]))
+
+(def register-provider!
+  "Register a model provider under a keyword name. A spec of
+   {:provider :scripted :replies [{field value} ...]} registers a provider that
+   answers each model step with its next reply, for tests."
+  llm/register-provider!)
+
+(def list-providers
+  "The provider kinds that can be registered."
+  llm/list-providers)
+
+(def quick-setup!
+  "Register providers from the API keys present in the environment."
+  llm/quick-setup!)
+
+(def preflight-provider!
+  "Resolve a provider and validate a step's reply contract against it without
+   calling the model."
+  llm/preflight-provider!)
+
+(def scripted-provider-requests
+  "The requests the scripted provider registered under a name has received, in order."
+  llm/scripted-provider-requests)
 
 ;; =============================================================================
 ;; D10 Learning Names
