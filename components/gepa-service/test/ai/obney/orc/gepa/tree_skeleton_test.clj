@@ -559,10 +559,21 @@
       (is (= 4 (get-in (:query/result (gepa/get-progress ctx (:optimization-id result)))
                        [:frontier :instances-covered]))))))
 
-(deftest a-non-positive-budget-or-minibatch-size-is-refused-before-any-event
+(deftest a-zero-budget-evaluates-the-seed-and-starts-no-round
   (with-world [ctx sheet-id provider] {:proposal improving}
-    (doseq [[setting config] [["max-metric-calls" {:max-metric-calls 0}]
-                              ["max-metric-calls" {:max-metric-calls -3}]
+    (let [valset (mapv row [1 2 3])
+          result (optimize! ctx sheet-id {:trainset valset :valset valset
+                                          :config {:max-metric-calls 0}})
+          optimization-id (:optimization-id result)]
+      (is (= :completed (:status result)) (pr-str (dissoc result :best-candidate)))
+      (is (= 1 (count (gepa-events ctx optimization-id :gepa/candidate-created))))
+      (is (= [:valset] (mapv :scope (gepa-events ctx optimization-id :gepa/candidate-scored))))
+      (is (empty? (gepa-events ctx optimization-id :gepa/round-started)))
+      (is (empty? (proposal-requests provider))))))
+
+(deftest a-negative-budget-or-a-non-positive-minibatch-size-is-refused-before-any-event
+  (with-world [ctx sheet-id provider] {:proposal improving}
+    (doseq [[setting config] [["max-metric-calls" {:max-metric-calls -3}]
                               ["reflection-minibatch-size" {:max-metric-calls 5 :reflection-minibatch-size 0}]
                               ["reflection-minibatch-size" {:max-metric-calls 5 :reflection-minibatch-size -2}]]]
       (let [result (gepa/optimize! ctx {:sheet-id sheet-id
