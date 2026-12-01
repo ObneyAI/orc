@@ -832,3 +832,22 @@ Two adversarial reviews of the consolidated plan, checked against the code, refi
   - The library gains a general batch read: `get-concepts` and `get-concept-map` take `:uris`, the named concepts of one ontology, read in one projection with the ontology's policies applied once. Each record equals the point read. It narrows like the other filters, and is refused without `:ontology-id`, with `:ontology-ids`, when not a collection, or with a blank URI.
   - ORC's `read-representation` reads a target's claims with it.
 - Spec: lib `BoundedReads` (a host reads n named concepts in one read). Tests: lib `concepts-by-uri-test`, and the bounded-read case "a target and its claims by URI, in one read"; ORC `a-claim-decision-reads-its-targets-claims-in-one-read-however-many-it-holds`.
+
+## Decided with the user: the claim write path, cache capacity, evidence and attribution
+- **The claim write path (option C, test-first).**
+  - Library: the batch concept read keeps a stable cache name, as Grain's read models are meant to be used (Penny's read models are the reference): unchanged concepts are not replayed, and cache storage grows with the concepts, not with the square of a target's claims. Red test first: storage per read does not grow with the set, and 300 decisions on one target succeed.
+  - ORC: a claim decision is written from its delta and ORC's own fold, with no read-back of the claim set. Red test first: a decision makes no claim read-back, and its time does not grow with the claim set.
+  - Prerequisite found: the library generates claim concept and relationship ids, and the write path learns them by reading back. ORC chooses them instead (the library's caller-chosen ids), derived deterministically, on the live path and in cutover. No released store holds a learning ontology, so nothing migrates. A claim whose kind changes retracts its relationship, and a retracted id is never reused, so the new relationship's id is derived from the deciding decision, not from the claim alone.
+  - Then re-run the enrichment race and parity.
+- **Cache capacity.** Grain's LMDB default of 10 MB is a test-fixture size. orc-dev reserves a configurable map size with a large default, as Penny does (16 GiB; a virtual reservation that costs nothing at rest), and ORC's test caches reserve a large size too. The bounded-storage fix stays: the larger reservation is not the fix.
+- **Parity evidence stays out of the repository.** ORC is public. The recordings and comparison reports live in `~/Desktop/Code/orc-parity-evidence`; the repository keeps the harness and the documented results.
+- **The consolidation port** from `feat/gepa-as-trees` (its slices S0 to S7) follows the write-path fix.
+- **Attribution rule for every workaround.** For each place ORC works around the library, ask: is it ORC-specific, or something any general ontology needs? If the library already does it, ORC uses the library. If it is general and missing, the library gains it. If it is ORC-specific, it stays in ORC as policy, built on library calls. Nothing in ORC works around the library.
+- **Five general library additions (decision 2, option A), each test-first against a non-ORC fixture, then ORC drops its workaround:**
+  1. `search` takes `:classes`: only concepts of those classes are candidates, for every signal, before `:limit`.
+  2. `search` takes graph-signal options mirroring `expand` (`:properties`, `:direction`, `:decay`, `:max-depth`, property `:weights`), so nearest families runs through `search` (its ranking parity test guards it).
+  3. A generic `score-texts` over any late-interaction model, in the core's `late-interaction` namespace; the protocol documents the optional truncation report on a query encoding. The ColBERT companion's `score-texts` delegates to it.
+  4. `get-concepts` takes `:order` (by URI, the default, or by creation, either direction, ties by URI) and `:limit`.
+  5. `get-relationships` takes `:concepts`, a collection of URIs, as `:concept` takes one.
+- **ORC-side fixes that follow the attribution rule without a decision:** walk-down children, harvest's climb (`ancestors`), the legacy whole-tenant children read, family reads, the per-hit family re-read, placeholder targets marked explicitly, description search through `search :rerank` where its fallback allows, and deleting the retired Python bridge shims.
+
