@@ -80,7 +80,7 @@
                                                   use-merge (assoc :max-merge-invocations 5))
                                         :inherit-from-previous false
                                         :block? true
-                                        :timeout-ms 60000})
+                                        :timeout-ms 240000})
             events (gepa-events ctx (:optimization-id result))]
         {:result result
          :events events
