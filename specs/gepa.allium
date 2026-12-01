@@ -269,24 +269,28 @@ contract DurableOptimizationLifecycle {
         -- remaining metric budget, and is safe to request repeatedly.
 
     @invariant ExclusiveEvaluationOwnership
-        -- Repeated or concurrent requests for one evaluation, and its recovery,
-        -- run its workflow and its grading at most once each. A process that
-        -- lost the work cannot start another workflow or grading call for it.
+        -- Repeated or concurrent dispatches and recoveries of an optimization
+        -- start its root workflow once, and run each evaluation's workflow and
+        -- grading at most once, apart from a model call that was in flight when
+        -- its process stopped, which runs again. A process that lost the work
+        -- cannot start another workflow or grading call for it.
 
     @invariant RecoverOriginalExecution
-        -- Task identity and its associated workflow execution are durable before
-        -- dispatch. Recovery reuses completed outputs and recovers the original
-        -- unfinished execution rather than starting a replacement tree.
+        -- An optimization's identity is durable before its root workflow is
+        -- dispatched. Recovery resumes the original executions and reuses their
+        -- completed steps rather than starting replacement runs.
 
-    @invariant AutomaticTaskRecovery
+    @invariant AutomaticRecovery
         -- An interrupted optimization is rediscovered and resumed
         -- automatically, including one whose evaluation workflow completed
-        -- before its grade or aggregate was recorded.
+        -- before its grade was recorded and one whose root workflow was never
+        -- dispatched once a grace period has passed.
 
     @invariant PreserveMetricIdentity
         -- Recovery uses the original metric identity, configuration and feedback
-        -- contract. A missing custom registration requires visible recovery
-        -- attention; it never silently substitutes the default metric.
+        -- contract. A custom metric whose registration is missing ends the run
+        -- failed with the metric named; it never silently substitutes the
+        -- default metric.
 
     @invariant BoundedSafeMetricRecovery
         -- An interrupted metric may retry against the original workflow output
@@ -311,7 +315,8 @@ contract DurableOptimizationLifecycle {
     @invariant EveryModelCallIsAWorkflowStep
         -- Candidate evaluations, grading and proposals run as ORC workflow
         -- steps and are traced like any other step. GEPA makes no model call
-        -- outside a workflow.
+        -- outside a workflow. Every optimization runs as ORC workflows; a
+        -- request that names a runtime is refused.
 
     @invariant OptimizationRunsCarryTheirOrigin
         -- Every workflow run an optimization starts, its own steps and every
@@ -330,8 +335,9 @@ contract DurableOptimizationLifecycle {
         -- An evaluation aggregate contains all required task outcomes. Pending,
         -- failed or unknown metric outcomes never become invented zero scores or
         -- incomplete comparisons. Budget exhaustion preserves completed evidence.
-        -- Once admitted work is finished, exhausted capacity selects an existing
-        -- fully evaluated winner or records failure if no such candidate exists.
+        -- Once the round in progress is settled, exhausted capacity selects an
+        -- existing fully evaluated winner or records failure if no such
+        -- candidate exists.
 
     @invariant ExactContinuation
         -- A run on a workflow continues the latest completed run of that
@@ -374,7 +380,12 @@ contract DurableOptimizationLifecycle {
         -- metric cannot be identified is evaluated again. Such a run recorded
         -- no seeded random stream, so the continuing run starts its stream
         -- from its own seed. Its mutation history is its recorded subsample
-        -- evaluations and its merge history its recorded crossovers.
+        -- evaluations and its merge history its recorded crossovers. A run's
+        -- continuation evidence is queryable: the run it continued, the runtime
+        -- that recorded it, the reused and unidentified score counts, the
+        -- carried candidates, metric calls and rounds, and an earlier-runtime
+        -- run's mutation and merge history. A run an earlier runtime recorded
+        -- answers the other run queries with a refusal naming that runtime.
 
     @invariant TerminalWinnerStable
         -- Completion waits for fully evaluated comparisons whose aggregates
@@ -384,7 +395,8 @@ contract DurableOptimizationLifecycle {
         -- Competing completion and failure requests publish at most one terminal
         -- outcome; neither request may reopen or replace a terminal outcome.
         -- A budget-limited incomplete comparison does not prevent selecting
-        -- an existing fully evaluated winner once admitted work has finished.
+        -- an existing fully evaluated winner once the round in progress is
+        -- settled.
 
     @invariant ImmutableWinnerPublication
         -- Applying a completed winner requires the exact source workflow
@@ -690,7 +702,7 @@ rule CompleteOptimization {
     when: OptimizationBudgetExhausted(optimization)
     requires: optimization.status = running
     requires: optimization.metric_calls_used >= optimization.configuration.maximum_metric_calls
-    requires: admitted_evaluations_finished(optimization)
+    requires: round_in_progress_settled(optimization)
     requires: publishable_evaluations_recorded(optimization)
 
     ensures: optimization.completed_at = now
@@ -711,7 +723,7 @@ rule CompleteOptimizationAtReflectionBudget {
     requires: optimization.status = running
     requires: optimization.configuration.maximum_reflection_tokens != null
     requires: optimization.reflection_tokens_used >= optimization.configuration.maximum_reflection_tokens
-    requires: admitted_evaluations_finished(optimization)
+    requires: round_in_progress_settled(optimization)
     requires: publishable_evaluations_recorded(optimization)
 
     ensures: optimization.completed_at = now
