@@ -3875,27 +3875,6 @@ per input candidate."))
   {"skos:broader" 0.9 "skos:narrower" 0.85
    learning/instance-of-property 0.9 learning/has-instance-property 0.85})
 
-(defn- family-index-similar
-  "The families nearest in meaning to `query-text`, in rank order, as `{:uri :similarity}`, each
-   with a score of at least 0.0: the late-interaction signal's own score, which the
-   library reports on each result as `:signal-scores`. A failure of the search propagates."
-  [ctx query-text limit]
-  (into []
-        (keep (fn [hit]
-                (let [similarity (get-in hit [:signal-scores :late-interaction])]
-                  (when (and similarity (>= similarity 0.0))
-                    {:uri (:uri hit) :similarity similarity}))))
-        (learning-read
-         (ontology-lib/search ctx learning/learning-ontology-id
-                              {:query-text query-text :signals #{:late-interaction}
-                               :late-interaction-index family-index-id :limit limit})
-         [])))
-
-(defn- learning-concept-exists? [ctx uri]
-  (map? (learning-read
-         (ontology-lib/get-concept-by-uri ctx learning/learning-ontology-id uri)
-         nil)))
-
 (defn nearest-families
   "CV-C item 3 (`DomainFamilyMergeIsJudged`) — the nearest EXISTING domain
    families BY RANK for a would-be mint's merge judge, read from the learning
@@ -3903,8 +3882,8 @@ per input candidate."))
    hierarchy links from the RANKING's :tree-class candidates, seeded with both
    the tree class and the observed tree of each id) and, when the context
    defines `family-index-id`, a meaning signal (late-interaction match
-   on the families' full descriptions, birth plus learned summary, floor 0.0), rank-fused (`fuse`, k 60, equal
-   weights). Only families are kept (an ordinary shape class anywhere in the
+   on the families' full descriptions, birth plus learned summary, floor 0.0), rank-fused (k 60, equal
+   weights), all in ONE library `search` (graph window and meaning window of 2 x limit, meaning floor 0.0). Only families are kept (an ordinary shape class anywhere in the
    neighbourhood is never shown to the judge), bounded to merge-candidate-count.
    Rank order PRESERVED; no score is ever read for a decision (grill C3) — the
    0.0 similarity floor admits any family a meaning match reaches, never a
@@ -3934,37 +3913,46 @@ per input candidate."))
                         (comp (filter tree-class-candidate?)
                               (keep candidate-class-id)
                               (mapcat #(map (fn [g] (learning-target-uri g %)) [:tree-class :tree-fingerprint]))
-                              (distinct)
-                              (filter #(learning-concept-exists? ctx %)))
+                              (distinct))
                         ranking)
         query-text (str/trim (str (or signature "") " " (or reasoning "")))
-        graph (when (seq seed-uris)
+        signals (cond-> #{}
+                  (seq seed-uris) (conj :graph)
+                  (and (contains? (:ontology/indexes ctx) family-index-id)
+                       (not (str/blank? query-text)))
+                  (conj :late-interaction))
+        fused (if (seq signals)
                 (learning-read
-                 (ontology-lib/expand ctx oid {:seeds seed-uris
-                                               :properties nearest-families-expand-properties
-                                               :direction :both
-                                               :decay 0.6
-                                               :max-depth 2
-                                               :min-activation 0.01
-                                               :max-results (* 2 limit)
-                                               :weights nearest-families-expand-weights})
-                 []))
-        embedding (when (and (contains? (:ontology/indexes ctx) family-index-id)
-                             (not (str/blank? query-text)))
-                    (family-index-similar ctx query-text (* 2 limit)))
-        lists (cond-> {}
-                (seq graph) (assoc :graph (mapv #(select-keys % [:uri]) graph))
-                (seq embedding) (assoc :embedding (mapv #(select-keys % [:uri]) embedding)))
-        fused (if (seq lists) (checked-graph-result (ontology-lib/fuse lists)) [])
+                 (ontology-lib/search ctx oid
+                                      {:seed-uris seed-uris
+                                       :query-text query-text
+                                       :signals signals
+                                       :late-interaction-index family-index-id
+                                       :graph-options {:properties nearest-families-expand-properties
+                                                       :direction :both
+                                                       :decay 0.6
+                                                       :max-depth 2
+                                                       :min-activation 0.01
+                                                       :weights nearest-families-expand-weights}
+                                       :min-scores {:late-interaction 0.0}
+                                       :windows {:graph (* 2 limit) :late-interaction (* 2 limit)}
+                                       :limit limit})
+                 [])
+                [])
+        family-of (fn [concept]
+                    (when (and (map? concept)
+                               (= learning/learning-domain-family-class (:entity-type concept))
+                               (family-concept-id concept))
+                      {:id (learning-target-uri->target-id (:uri concept))
+                       :label (:label concept) :description (:description concept)}))
         family (fn [id]
                  (when-let [concept (learning-family-concept ctx id)]
                    {:id id :label (:label concept) :description (:description concept)}))
         found (into []
-                    (comp (keep (fn [{:keys [uri]}]
-                                  (when (str/starts-with? uri "learning-target:tree-class:")
-                                    (family (learning-target-uri->target-id uri)))))
+                    (comp (filter #(str/starts-with? (:uri %) "learning-target:tree-class:"))
+                          (keep family-of)
                           (take merge-candidate-count))
-                    (take limit fused))]
+                    fused)]
     (if (or (nil? proposed) (some #(= proposed (:id %)) found))
       found
       (if-let [proposed-family (family proposed)]
@@ -4642,22 +4630,14 @@ per input candidate."))
   [ctx {:keys [query documents k]}]
   (let [model (:domain-penalty-model ctx)
         k (or k (count documents))
-        query-rows (volatile! nil)
-        reading-model (reify li/LateInteractionModel
-                        (model-id [_] (li/model-id model))
-                        (encode-query [_ text]
-                          (let [encoding (li/encode-query model text)]
-                            (vreset! query-rows (count (:rows encoding)))
-                            encoding))
-                        (encode-documents [_ texts] (li/encode-documents model texts)))
-        {:keys [scores truncation]} (li/score-texts reading-model query (vec documents))]
+        {:keys [scores truncation query-rows]} (li/score-texts model query (vec documents))]
     (with-meta
       (->> (map (fn [doc score] {:content doc :score score}) documents scores)
            (sort-by :score >)
            (take k)
            (map-indexed (fn [i result] (assoc result :rank (inc i))))
            vec)
-      {:query-truncation (merge truncation {:maximum-query-tokens @query-rows})})))
+      {:query-truncation (merge truncation {:maximum-query-tokens query-rows})})))
 
 (defn- maxsim-ceiling
   "The MaxSim ceiling when no encoding identity exists: the penalty model's configured query

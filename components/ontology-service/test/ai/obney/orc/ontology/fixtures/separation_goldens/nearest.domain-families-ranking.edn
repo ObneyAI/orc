@@ -79,27 +79,19 @@
      "Domain family \"recipe-scaling\". Purpose: scale a tested baking recipe to a new batch size and flag ingredients that do not scale linearly. Birth task: scale my cookie recipe from 24 to 96 cookies."}],
    :fused
    [[{:uri "learning-target:tree-class:00000000-0000-4000-8000-000000000301",
-      :score 0.03252247488101534,
-      :ranks {:graph 2, :embedding 1}}
+      :score 0.03252247488101534}
      {:uri "learning-target:tree-class:00000000-0000-4000-8000-000000000302",
-      :score 0.03200204813108039,
-      :ranks {:graph 3, :embedding 2}}
+      :score 0.03200204813108039}
      {:uri "learning-target:tree-class:00000000-0000-4000-8000-000000000090",
-      :score 0.01639344262295082,
-      :ranks {:graph 1}}
+      :score 0.01639344262295082}
      {:uri "learning-target:tree-class:00000000-0000-4000-8000-000000000303",
-      :score 0.015873015873015872,
-      :ranks {:embedding 3}}]
+      :score 0.015873015873015872}]
     [{:uri "learning-target:tree-class:00000000-0000-4000-8000-000000000301",
-      :score 0.03252247488101534,
-      :ranks {:graph 2, :embedding 1}}
+      :score 0.03252247488101534}
      {:uri "learning-target:tree-class:00000000-0000-4000-8000-000000000302",
-      :score 0.03200204813108039,
-      :ranks {:graph 3, :embedding 2}}
+      :score 0.03200204813108039}
      {:uri "learning-target:tree-class:00000000-0000-4000-8000-000000000090",
-      :score 0.01639344262295082,
-      :ranks {:graph 1}}
+      :score 0.01639344262295082}
      {:uri "learning-target:tree-class:00000000-0000-4000-8000-000000000303",
-      :score 0.015873015873015872,
-      :ranks {:embedding 3}}]]},
+      :score 0.015873015873015872}]]},
   :calls {:colbert [], :reranker [], :merge-judge []}}}
