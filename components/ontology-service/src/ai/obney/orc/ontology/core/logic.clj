@@ -11031,12 +11031,22 @@ per input candidate."))
           failure-kind (assoc :failure-kind failure-kind)
           provider-evidence (assoc :provider-evidence provider-evidence))))))
 
+(defn- named-by-content
+  "Name a reflection workflow `<base>-<hash of its definition>`. The workflow
+   name is the sheet's identity, so two definitions that differ in model,
+   instruction or evidence keys must not share one: building the second would
+   clear and rebuild the sheet the first is executing."
+  [base-name workflow-def]
+  (assoc workflow-def :workflow-name
+         (str base-name "-" (subs (sha256 (pr-str (assoc workflow-def :workflow-name base-name))) 0 12))))
+
 (defn- reflection-workflow*
   "The whole-body reflection workflow, with the instruction it is given and the
    extra evidence blackboard keys (`extra-schema`, a map of key -> schema) it
    reads beside the common ones."
   [model instruction extra-schema]
-  (orc/workflow "ontology-consolidator-reflection"
+  (named-by-content "ontology-consolidator-reflection"
+   (orc/workflow "ontology-consolidator-reflection"
     (orc/blackboard
       (merge
         {:target-type [:enum :node-type :node-instance :tree-fingerprint :tree-class :workflow]
@@ -11066,7 +11076,7 @@ per input candidate."))
                  :representative-uses :avoid-when :summary]
         :options {:max-retries reflection-max-retries
                   :retry-delay-ms [500 1500 3000]})
-      model (assoc :model model))))
+      model (assoc :model model)))))
 
 (defn reflection-workflow
   "Single-:llm-node ORC workflow for the consolidator's reflection call.
@@ -11247,7 +11257,8 @@ per input candidate."))
    nil model leaves the node unpinned (ambient provider default), which is
    the pre-CC-31 shape unchanged."
   [model]
-  (orc/workflow "ontology-consolidator-claim-reflection"
+  (named-by-content "ontology-consolidator-claim-reflection"
+   (orc/workflow "ontology-consolidator-claim-reflection"
     (orc/blackboard
       {:target-type [:enum :node-type :node-instance :tree-fingerprint :tree-class :workflow]
        :target-id target-identity-schema
@@ -11268,7 +11279,7 @@ per input candidate."))
         :writes [:operations]
         :options {:max-retries reflection-max-retries
                   :retry-delay-ms [500 1500 3000]})
-      model (assoc :model model))))
+      model (assoc :model model)))))
 
 (def default-learning-run-counts
   "How many runs of each class an AUTOMATIC (threshold) consolidation's
