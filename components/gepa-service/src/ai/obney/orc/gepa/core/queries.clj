@@ -140,8 +140,8 @@
   [{{:keys [optimization-id]} :query :as ctx}]
   (run-result ctx optimization-id
               (fn [state]
-                (let [view (logic/tree-frontier-view state)
-                      member-ids (into #{} (mapcat identity) (vals (:best-at view)))]
+                (let [view (logic/tree-pareto-view state)
+                      member-ids (:members view)]
                   {:optimization-id optimization-id
                    :frontier-size (count member-ids)
                    :members (vec (keep #(logic/candidate-view state %) member-ids))

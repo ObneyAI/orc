@@ -109,18 +109,8 @@
                         :orc/execution-lease-ms 400}
                        extra)})))
 
-(defn- forget-process-work!
-  "A thread cannot be killed in-process, so the parked work is forgotten the way
-   a dead process's would be: it is no longer live or leased by this process."
-  []
-  (doseq [var-name ["live-work" "queued"]]
-    (when-let [registry (find-var (symbol "ai.obney.orc.orc-service.core.logic" var-name))]
-      (reset! @registry {}))))
-
 (defn- crash! [ctx]
-  (h/stop-test-processors! ctx)
-  (forget-process-work!)
-  (dissoc ctx :processors))
+  (h/crash-test-processors! ctx))
 
 (defn- restart [base]
   (let [recovered (assoc base :orc/instance-id (random-uuid) :orc/clock-fn (later-clock))]
