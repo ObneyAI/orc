@@ -1328,3 +1328,26 @@ A read-only review compared every recently changed construct of `specs/ontology.
   - this arc does not change the test or the recovery worker; the last commits to them come from main.
 - **Kept as is:** the 90-second cold-start budget is main's. It is sensitive to machine load. It is not an arc defect, so it is not changed here.
 - **My mis-step:** the background task reported exit 0 because my trailing `echo` ran last. The log's own `allbricks exit 1` line is the result.
+
+## Library slice 43c (weed fixes)
+- **Result:** slice commit `f34ab2b`, library merge `7674c6e`.
+- **The `skos:narrower` bypass was real.** Before the fix, in all three cases the broader form was refused and the narrower form was recorded (the revision advanced): a link that closes a cycle, a link to a missing concept, and a hierarchy link into another ontology.
+  - **Cause:** `affected-relationship-keys` used the raw event's edge key. `put-edge` stores a narrower link as its broader form, so the lookup missed, and validation, the hierarchy-cycle probe and the footprint all skipped it.
+  - **Fix:** the key is taken from `state/canonical-edge`, the function `put-edge` uses. Every predicate whose stored form differs is covered, and no predicate list is written.
+- **Unknown weight keys:** `search` refuses a `:weights` key that names no signal, naming it. The agent first wrote the four signal names out a third time in `operations.clj`. On my redirect, the check moved to the `search` boundary next to the `:signals` check, reusing `search-signals`, and the schema's `:weights` keys became `::api/search-signal`.
+- **Docs:** `export-turtle` is defined once. The docstrings and the usage guide state the violation rules, catch-up writes, `:ttl-output` and `:checksum`, and the whole-ontology guards as the code does. I checked that `:checksum` is the SHA-256 of the `:ttl-output` text.
+- **Checks:**
+  - mutants N1 (narrower validated raw), W1 (unknown keys allowed) and W2 (weight check skipped): each caught;
+  - `verify-tests.sh` passes: 495 tests; companions 31 and 15; the 500-trial property campaign; mutation audit 17 of 17; ledger 235 mapped; Allium 0 errors;
+  - lint: 0 findings in 178 files.
+- **Gate harness failure:** the first `verify-tests.sh` run failed in the ColBERT companion's `the-core-library-carries-no-onnx-runtime`. That test runs `clojure -Spath`, and tools.deps crashed inside Maven's `DefaultModelValidator` (`HashMap$Node cannot be cast to HashMap$TreeNode`): two threads writing one `HashMap` during parallel resolution. 43c touches no companion or deps file; the same command then passed three times, and the full re-run passed.
+- **Agent mis-steps (disclosed):** it skipped re-running the weights test red. It did not verify the checksum wording (I did).
+- **My mis-step:** one throwaway stderr file went to `/tmp` instead of the scratchpad. It was deleted.
+
+## E11: evaluation loads without ontology on the classpath
+- **The test:** `loads_without_ontology_test` starts a JVM whose classpath is the test's own, minus every root that provides an ORC ontology or library namespace (found by content, not by name). In that JVM:
+  - neither ontology namespace is on the classpath;
+  - all 10 evaluation namespaces load;
+  - a REPL researcher node has no default judges with the switch off and the five default judges with it on.
+- **It passed on its first working run.** The guard E11 targeted was removed in slice 20, so this is a durable proof, not a fix. My first run failed on two mistakes in my own test: the child JVM lacked the `--add-opens` flags LMDB needs, and I had guessed a namespace count. I replaced the count with a check that evaluation's interface namespace is in the list.
+- **Not vacuous:** mutant N1 (the filter removes nothing) is caught by the absence check; mutant N2 (an evaluation namespace requires ORC's ontology interface) is caught because the child fails to load.

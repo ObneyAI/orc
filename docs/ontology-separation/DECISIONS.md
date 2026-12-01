@@ -796,3 +796,7 @@ Two adversarial reviews of the consolidated plan, checked against the code, refi
   - Here the setting is the evaluation service's learning-judge switch (`:evaluation/learning-judges-enabled`, with the legacy name replayed). ontology-service does not link evaluation in its `:deps`, so the trigger reads the switch through ORC's integrations capability (`:evaluation`). When evaluation is not loaded, the setting reads as off.
   - The spec's parked open question on `RequestThresholdConsolidation` (`policy.enabled`) and `ReadWriteOptInSeparation` is resolved by this intent. It is tended here when the fix is carried over, not before, so the spec follows the lane's final design.
   - Slice 43a (the claim-set version read) changes how a consolidation's write is guarded, not when consolidation runs, so it does not conflict.
+
+## Open for the user: found in the final review
+- **A failed domain-family read before a rerank.** Today the reranker then runs with no family labels, so it can coin a label for a family that exists. Slice 43b keeps that behaviour and logs the failure. The question: should a failed family read count as a failed rerank instead, so the classification records `:rerank-failed?` and takes the fused order?
+- **The 50-family label bound.** The reranker sees the most recent 50 domain families. At larger scale the oldest drop out of its view, and it may coin a label that exists. Kept as is; recorded as a scale limit.
