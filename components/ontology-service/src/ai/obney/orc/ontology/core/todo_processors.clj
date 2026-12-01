@@ -1961,9 +1961,16 @@
                           :recent-count recent-count}
                    (some? (:consolidation-request-id context))
                    (assoc :request-id (:consolidation-request-id context))))))
-      (if (logic/claim-path-target-type? target-type)
-        (consolidate-claims! context target-type target-id)
-        (consolidate-body! context target-type target-id)))))
+      (if-let [error (logic/consolidator-output-mode-error context)]
+        (record-consolidation-failure-fact!
+          context target-type target-id
+          {:reason :invalid-setting
+           :attempts 0
+           :error error
+           :request-id (:consolidation-request-id context)})
+        (if (logic/claim-path-target-type? target-type)
+          (consolidate-claims! context target-type target-id)
+          (consolidate-body! context target-type target-id))))))
 
 (defn sweep-orphaned-consolidation-requests!
   "PR-2, the CLOSED half of EveryConsolidationRequestYieldsAnOutcome: find

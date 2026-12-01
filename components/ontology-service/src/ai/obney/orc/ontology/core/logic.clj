@@ -10865,7 +10865,7 @@ per input candidate."))
    PURE, and public for test access. The reason classes are the CLOSED set
    `ontology-schemas/consolidation-failure-reason`; the matching here is a
    heuristic over the executor's terminal shapes, but what it PRODUCES is
-   always one of the five contract classes:
+   always one of the closed contract classes:
 
      :timeout           — the exec-result's own :status. The executor does
        not surface which attempt the deadline died on, so :attempts is the
@@ -11048,21 +11048,26 @@ per input candidate."))
            :retry-delay-ms [500 1500 3000]}
     output-mode (assoc :output-mode output-mode)))
 
+(defn consolidator-output-mode-error
+  "nil when the context's :ontology-consolidator-output-mode is absent or a
+   request mode (:json-schema, :function-calling or :marker), else a message
+   naming the setting, the value and the allowed modes."
+  [context]
+  (let [mode (:ontology-consolidator-output-mode context)]
+    (when (some? mode)
+      (orc/request-mode-error ":ontology-consolidator-output-mode" mode))))
+
 (defn consolidator-output-mode
   "The request mode the consolidator's reflection asks in: the context's
-   :ontology-consolidator-output-mode (:json-schema, :function-calling or
-   :marker), or nil when none is configured, which asks the way any model step
-   does. A configured value that is not a request mode throws an ex-info naming
-   the setting, the value and the allowed modes."
+   :ontology-consolidator-output-mode, or nil when none is configured, which
+   asks the way any model step does. A configured value that is not a request
+   mode throws an ex-info carrying `consolidator-output-mode-error`'s message."
   [context]
-  (when (contains? context :ontology-consolidator-output-mode)
-    (let [mode (:ontology-consolidator-output-mode context)]
-      (when (some? mode)
-        (when-let [message (orc/request-mode-error ":ontology-consolidator-output-mode" mode)]
-          (throw (ex-info message {:reason :invalid-consolidator-output-mode
-                                   :setting :ontology-consolidator-output-mode
-                                   :value mode})))
-        mode))))
+  (when-let [message (consolidator-output-mode-error context)]
+    (throw (ex-info message {:reason :invalid-consolidator-output-mode
+                             :setting :ontology-consolidator-output-mode
+                             :value (:ontology-consolidator-output-mode context)})))
+  (:ontology-consolidator-output-mode context))
 
 (defn- reflection-workflow*
   "The whole-body reflection workflow, with the instruction it is given and the
@@ -11289,28 +11294,28 @@ per input candidate."))
   ([model]
    (claim-reflection-workflow model nil))
   ([model output-mode]
-  (named-by-content "ontology-consolidator-claim-reflection"
-   (orc/workflow "ontology-consolidator-claim-reflection"
-    (orc/blackboard
-      {:target-type [:enum :node-type :node-instance :tree-fingerprint :tree-class :workflow]
-       :target-id target-identity-schema
-       :claim-set :string
-       :recent-events [:vector recent-event-schema]
-       :learning-runs [:vector learning-run-schema]
-       :aggregate-metrics [:maybe aggregate-metrics-schema]
-       :recent-vs-historical-delta [:maybe history-delta-schema]
-       :structural-context [:maybe target-identity-schema]
-       :operations [:vector claim-operation-proposal]})
+   (named-by-content "ontology-consolidator-claim-reflection"
+    (orc/workflow "ontology-consolidator-claim-reflection"
+     (orc/blackboard
+       {:target-type [:enum :node-type :node-instance :tree-fingerprint :tree-class :workflow]
+        :target-id target-identity-schema
+        :claim-set :string
+        :recent-events [:vector recent-event-schema]
+        :learning-runs [:vector learning-run-schema]
+        :aggregate-metrics [:maybe aggregate-metrics-schema]
+        :recent-vs-historical-delta [:maybe history-delta-schema]
+        :structural-context [:maybe target-identity-schema]
+        :operations [:vector claim-operation-proposal]})
 
-    (cond->
-      (orc/llm "propose-claim-operations"
-        :instruction claim-reflection-instruction
-        :reads [:target-type :target-id :claim-set
-                :recent-events :learning-runs :aggregate-metrics
-                :recent-vs-historical-delta :structural-context]
-        :writes [:operations]
-        :options (reflection-options output-mode))
-      model (assoc :model model))))))
+     (cond->
+       (orc/llm "propose-claim-operations"
+         :instruction claim-reflection-instruction
+         :reads [:target-type :target-id :claim-set
+                 :recent-events :learning-runs :aggregate-metrics
+                 :recent-vs-historical-delta :structural-context]
+         :writes [:operations]
+         :options (reflection-options output-mode))
+       model (assoc :model model))))))
 
 (def default-learning-run-counts
   "How many runs of each class an AUTOMATIC (threshold) consolidation's
