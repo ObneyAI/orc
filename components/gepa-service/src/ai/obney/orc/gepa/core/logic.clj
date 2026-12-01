@@ -1488,6 +1488,35 @@ Provide the new instructions within ``` blocks.")
    :best-at (into {} (map (fn [[fp {:keys [candidate-ids]}]] [fp (set candidate-ids)]))
                   (:frontier state))})
 
+(defn tree-pareto-view
+  "The public Pareto frontier of a tree run: the evaluated candidates no other
+   candidate dominates (at least as good on every validation example and better
+   on one), the per-example maximum score, and for each example the members
+   alone that hold that maximum. Parent selection does not use this view."
+  [state]
+  (let [all-scores (:valset-scores state)
+        indices (sort (keys (:frontier state)))
+        at (fn [scores index] (get scores index Double/NEGATIVE_INFINITY))
+        dominates? (fn [a b]
+                     (and (every? #(>= (at a %) (at b %)) indices)
+                          (some #(> (at a %) (at b %)) indices)))
+        members (into #{}
+                      (keep (fn [[id scores]]
+                              (when-not (some (fn [[other-id other]]
+                                                (and (not= id other-id) (dominates? other scores)))
+                                              all-scores)
+                                id)))
+                      all-scores)
+        max-scores (into {} (map (fn [index] [index (:score (get (:frontier state) index))])) indices)]
+    {:members members
+     :max-scores max-scores
+     :best-at (into {}
+                    (map (fn [index]
+                           [index (into #{}
+                                        (filter #(== (get max-scores index) (at (get all-scores %) index)))
+                                        members)]))
+                    indices)}))
+
 (defn next-round-index
   "The index of the round a tree run decides next. A run that continues another
    counts on from the rounds the run it continues decided, as one run would."

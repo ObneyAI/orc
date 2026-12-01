@@ -104,6 +104,21 @@
   (let [base (dissoc ctx :processors)]
     (assoc base :processors (h/start-test-processors base))))
 
+(defn crash-and-restart-processors
+  "Simulate the death of the process that runs ctx and the start of another
+   against the same store: the old processors stop and their in-flight work is
+   forgotten (it would otherwise stay live and keep renewing its leases, which
+   a dead process's does not). The new instance's clock is past the default
+   lease, so the old leases are expired, and short of the executions' own
+   deadlines."
+  [ctx]
+  (let [base (h/crash-test-processors! ctx)]
+    (rmp/l1-clear!)
+    (let [recovered (assoc base
+                           :orc/instance-id (random-uuid)
+                           :orc/clock-fn #(.plusSeconds (java.time.Instant/now) 100))]
+      (assoc recovered :processors (h/start-test-processors recovered)))))
+
 (defn- await-resume-terminal!
   [ctx optimization-id timeout-ms]
   (let [deadline (+ (System/currentTimeMillis) timeout-ms)]
@@ -278,7 +293,7 @@
         (is (h/settle-until! #(seq (proposer-calls-of ctx)) :timeout-ms 300000)
             "A real proposal must become durable before interruption")
         (let [before-proposer-ids (set (map :call-id (proposer-calls-of ctx)))
-              rebuilt (restart-processors ctx)]
+              rebuilt (crash-and-restart-processors ctx)]
           (try
             (let [resume-result (gepa/resume! rebuilt optimization-id)
                   final-state (await-resume-terminal! rebuilt optimization-id 600000)

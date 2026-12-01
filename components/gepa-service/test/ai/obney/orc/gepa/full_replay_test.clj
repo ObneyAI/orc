@@ -412,8 +412,13 @@
           (str run-name ": metric calls"))
       (is (= (get final "num_full_val_evals") (count programs)) (str run-name ": full validation evaluations"))
       (is (= (get final "per_val_instance_best_candidates")
-             (mapv (fn [i] (vec (sort (map index-of (get-in frontier [:best-at i]))))) (range valset-size)))
-          (str run-name ": the frontier per validation example, ties included"))
+             (let [internal (logic/tree-frontier-view (reduce logic/tree-state nil events))]
+               (mapv (fn [i] (vec (sort (map index-of (get-in internal [:best-at i]))))) (range valset-size))))
+          (str run-name ": the library's frontier per validation example, ties included"))
+      (is (every? (fn [i]
+                    (every? (set (map :candidate-id (:members frontier))) (get-in frontier [:best-at i])))
+                  (range valset-size))
+          (str run-name ": the public frontier's best-at holds members only"))
       (is (= (mapv (fn [i] (apply max (map #(double (nth % i)) (get final "val_subscores"))))
                    (range valset-size))
              (mapv #(double (get-in frontier [:max-scores %])) (range valset-size)))

@@ -167,7 +167,6 @@
   (with-world [ctx _sheet-id]
     (let [id (random-uuid)
           [a b c] (repeatedly 3 random-uuid)
-          ;; b ties for best on example 0 but a scores >= everywhere and > on 1
           scores {a {0 1.0 1 0.5} b {0 1.0 1 0.0} c {0 0.0 1 1.0}}
           state {:optimization-id id
                  :config {:runtime :tree}
