@@ -55,6 +55,7 @@
       (is (= 1 (ontology/get-evidence-fact-share ctx)) "a refused share changes nothing"))))
 
 (def ^:private constants {:chars-per-token 1.0 :overhead-chars 0})
+(def ^:private fs-constants constants)
 
 (defn- fact
   "A fact in the shape of the window's facts (the ld2 learning-evidence tests),
@@ -77,6 +78,7 @@
         (range n)))
 
 (def ^:private counts {:failed 0 :lowest-scored 1 :highest-scored 1})
+(def ^:private fs-counts counts)
 
 (defn- run-builder
   "The candidates of the chosen runs of a window: each `run-chars` long, and
@@ -93,14 +95,15 @@
           chosen)))
 
 (defn- split
-  [{:keys [facts budget share build]}]
-  (logic/split-evidence-window
-    {:select-window (fn [tokens] (logic/select-evidence-window facts constants tokens))
-     :build-runs build
-     :counts counts
-     :constants constants
-     :budget budget
-     :share share}))
+  [{:keys [facts budget share build constants counts]}]
+  (let [constants (or constants fs-constants)]
+    (logic/split-evidence-window
+      {:select-window (fn [tokens] (logic/select-evidence-window facts constants tokens))
+       :build-runs build
+       :counts (or counts fs-counts)
+       :constants constants
+       :budget budget
+       :share share})))
 
 (defn- cost [records] (count (pr-str (vec records))))
 
@@ -212,3 +215,74 @@
     (is (= facts (:selected result)))
     (is (= [] (:excluded result)))
     (is (= today (:fit result)))))
+
+(defn- small-fact
+  "A failed run's fact of about 100 chars."
+  [n]
+  {:tick-id (java.util.UUID/nameUUIDFromBytes (.getBytes (str "fs1-small-" n) "UTF-8"))
+   :status :failure
+   :pad (apply str (repeat 22 \s))})
+
+(def ^:private overhead-5000 {:chars-per-token 1.0 :overhead-chars 5000})
+
+(defn- stable-order? [facts selected]
+  (= selected (filterv (set selected) facts)))
+
+(deftest the-fixed-prompt-overhead-never-leaves-a-reflection-without-evidence
+  (let [facts (mapv small-fact (range 20))
+        build (run-builder 1400 nil)
+        args {:facts facts :constants overhead-5000 :counts {:failed 2} :build build}
+        today (split (assoc args :budget 7000 :share 1))
+        result (split (assoc args :budget 7000 :share 0.5))
+        run-ticks-of (fn [r] (into #{} (map #(get-in % [:run :tick-id])) (:learning-runs (:fit r))))
+        sent-ticks (into #{} (map :tick-id) (:selected result))]
+    (is (seq (:selected today)) "today's result has facts")
+    (is (seq (:selected result)) "the facts are never left empty")
+    (is (not (and (empty? (:selected result)) (empty? (:learning-runs (:fit result))))))
+    (testing "the chosen runs' facts are among the facts sent, in chronological order"
+      (is (= 2 (count (:chosen result))))
+      (is (every? #(contains? sent-ticks (:tick-id (nth facts (:index %)))) (:chosen result)))
+      (is (stable-order? facts (:selected result))))
+    (testing "the whole fits the budget"
+      (is (<= (:predicted-prompt-tokens (:fit result)) 7000)))
+    (testing "a budget with room for one of the runs admits it"
+      (let [roomy (split (assoc args :budget 9000 :share 0.5))]
+        (is (<= 1 (count (run-ticks-of roomy))))
+        (is (<= (:predicted-prompt-tokens (:fit roomy)) 9000))))
+    (testing "runs that fit their share are admitted"
+      (let [small (split (assoc args :budget 7000 :share 0.5 :build (run-builder 400 nil)))]
+        (is (= 2 (count (:learning-runs (:fit small)))))
+        (is (seq (:selected small)))
+        (is (<= (:predicted-prompt-tokens (:fit small)) 7000))))))
+
+(deftest the-share-is-taken-of-what-the-budget-leaves-after-the-fixed-prompt
+  (let [facts (mapv small-fact (range 60))
+        build (run-builder 1400 nil)
+        constants {:chars-per-token 1.0 :overhead-chars 4000}
+        result (split {:facts facts :constants constants :counts {:failed 2} :build build
+                       :budget 10000 :share 0.5})
+        facts-chars (cost (:selected result))
+        fact-size (count (pr-str (first facts)))]
+    (is (= 2 (count (:learning-runs (:fit result)))) "the runs fill their share")
+    (is (<= (Math/abs (- facts-chars 3000)) fact-size)
+        "the facts take about half of the 6000 the overhead leaves")
+    (is (<= (:predicted-prompt-tokens (:fit result)) 10000))))
+
+(deftest at-share-zero-the-chosen-runs-come-with-their-own-facts
+  (let [facts (vec (map-indexed (fn [i f] (if (contains? #{2 3} i) f (assoc f :status :success)))
+                                (map small-fact (range 20))))
+        build (run-builder 600 nil)
+        result (split {:facts facts :constants overhead-5000 :counts {:failed 2} :build build
+                       :budget 7000 :share 0})
+        sent (:selected result)
+        sent-ticks (into #{} (map :tick-id) sent)]
+    (is (= #{2 3} (into #{} (map :index) (:chosen result))) "the failed runs are the old ones")
+    (is (every? #(contains? sent-ticks (:tick-id (nth facts %))) [2 3])
+        "their facts are sent although the capped facts do not reach them")
+    (is (= 2 (count (:learning-runs (:fit result)))) "both runs are admitted")
+    (is (stable-order? facts sent) "the facts are in chronological order")
+    (is (= (- 20 (count sent)) (count (:excluded result)))
+        "the lines added for the chosen runs are no longer counted as excluded")
+    (is (not-any? (set sent) (:excluded result)))
+    (is (<= (:predicted-prompt-tokens (:fit result)) 7000)
+        "the facts added for the runs are paid for out of the facts' side")))

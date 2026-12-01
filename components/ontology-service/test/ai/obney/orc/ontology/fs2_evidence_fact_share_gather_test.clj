@@ -204,3 +204,26 @@
             (is (= (count @examined) (count (distinct @examined)))
                 "no run is read twice, though the window is selected twice")
             (is (<= (:predicted-prompt-tokens ev) workflow-budget))))))))
+
+(deftest a-chosen-run-older-than-the-capped-facts-is-sent-with-its-facts
+  (with-ctx [ctx]
+    (cmd! ctx {:command/name :ontology/set-learning-run-selection
+               :failed 1 :lowest-scored 1 :highest-scored 1})
+    (cmd! ctx {:command/name :ontology/set-evidence-token-budget :budget-tokens budget})
+    (let [sheet-id (orc/build-workflow! ctx simple-workflow)
+          pad! (fn [prefix n] (mapv #(seed-run! ctx sheet-id (str prefix " " %) nil) (range n)))
+          early (pad! "early padding" 18)
+          failed (seed-run! ctx sheet-id (long-text "FAIL-OLD" 700) nil)
+          late (pad! "late padding" 12)
+          low (seed-run! ctx sheet-id (long-text "LOW-NEW" 700) 0.1)
+          high (seed-run! ctx sheet-id (long-text "HIGH-NEW" 700) 0.9)
+          order (vec (concat early [failed] late [low high]))
+          ev (processors/gather-learning-evidence ctx :node-type :leaf)
+          sent-ticks (mapv :tick-id (:recent-events ev))
+          [entry] (ontology/get-reflection-evidence-exclusions ctx :node-type :leaf)]
+      (is (= #{:failed :lowest-scored :highest-scored} (set (map :class (:learning-runs ev)))))
+      (is (str/includes? (pr-str (:learning-runs ev)) "FAIL-OLD-END"))
+      (is (every? (set sent-ticks) [failed low high]) "each chosen run's facts are sent")
+      (is (= sent-ticks (filterv (set sent-ticks) order)) "in chronological order")
+      (is (= (- (count order) (count sent-ticks)) (:excluded-count entry)))
+      (is (<= (:predicted-prompt-tokens ev) budget)))))
