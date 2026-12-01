@@ -205,6 +205,30 @@ _Avoid_: claim (ambiguous with effect claim), feature, trait, insight
 The current account of a description target, assembled from its description claims. It is derived; nobody edits it directly.
 _Avoid_: description body, profile, summary (the summary is one part of it)
 
+**Learning setting**:
+The tenant's switch for the loops that learn from runs: while it is off, nothing counts toward a Living Description, no consolidation starts on its own and no default researcher judge applies. An on-demand request still consolidates.
+_Avoid_: Living Description flag (it governs more than descriptions)
+
+**Node summary**:
+The Living Description of one judged node in its workflow, consolidated from its learning judges' scores and feedback and from its recorded runs.
+_Avoid_: node-type description (only the researcher keeps a description per node type)
+
+**Tree tracking**:
+The per-workflow switch that keeps a workflow's tree summary up to date on its own; an on-demand request can still consolidate an untracked workflow.
+_Avoid_: tree judging (judging the root is a separate choice)
+
+**Tree summary**:
+The Living Description of a whole tracked workflow, rolled up from its node summaries, every node's run facts, a few complete runs and the feedback of any judge on its root.
+_Avoid_: tree profile (retired; it held strengths and weaknesses a consumer recorded)
+
+**Evidence fact share**:
+The most of a reflection's evidence budget, after its fixed instructions and summaries, that run facts take when facts and chosen runs together do not fit; the chosen runs are guaranteed the rest, and space either side leaves unused goes to the other.
+_Avoid_: fact budget (the evidence budget is one budget, shared)
+
+**Optimization origin**:
+The durable mark that an execution exists to run part of an optimization. It is inherited by the executions it delegates to; work under it is never assessed automatically and never feeds Living Descriptions.
+_Avoid_: GEPA mode
+
 **Domain coverage**:
 The reranker's discrete verdict on whether a candidate's declared domain — its representative uses and guards — covers the task's domain: covered, partial, uncovered, or unknown. A verdict with its reasons, never a number; distinct from fitness, which is shape-and-intent fit.
 _Avoid_: domain score, domain similarity, coverage confidence

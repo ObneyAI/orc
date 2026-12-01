@@ -705,6 +705,16 @@ contract ModelBackedCondition {
         -- structured provider failure evidence instead of only an error text.
 }
 
+contract RunOrigin {
+    run_for: (workflow: Any, inputs: Any, origin: Any) -> Any
+
+    @invariant OriginIsRecordedAndInherited
+        -- A run started as work done for an assessment or for an optimization
+        -- records that origin when it starts, and every child run it starts
+        -- carries the same origin. The origin is read back from the run's
+        -- recorded start, never from process memory, so a resumed run keeps it.
+}
+
 contract ModelDecision {
     decide: (configuration: NodeConfiguration, inputs: Any) -> Any
 
@@ -2611,6 +2621,7 @@ surface WorkflowExecutionAccess {
         fulfils ExecutionRecovery
         fulfils CheckpointedResearcherExecution
         fulfils ModelBackedCondition
+        fulfils RunOrigin
         fulfils ModelDecision
         fulfils DelegationBoundary
         demands LeafExecutor
