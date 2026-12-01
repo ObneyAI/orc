@@ -258,10 +258,15 @@ contract DurableOptimizationLifecycle {
     apply_winner: (optimization: OptimizationRun, source_version: Integer) -> Any
 
     @invariant DurableModelEvidence
-        -- Every completed proposer and task-model call records its resolved
-        -- model, stable call identity, usage, any provider-reported cost, and
-        -- associated optimization evidence before dependent frontier work
-        -- proceeds.
+        -- Every completed proposal call records its resolved model, stable
+        -- call identity, usage, any provider-reported cost and a reference to
+        -- the run that holds its prompt and reply, before the round goes on.
+        -- The prompt and reply stay in that run's record; the evidence never
+        -- carries a stand-in for them. A proposal whose model call left no
+        -- record of its model and usage fails its round with a reason naming
+        -- the round, rather than going uncounted. A task-model call's evidence
+        -- is the model step's own record in its run, which the optimization's
+        -- events reference.
 
     @invariant ResumeFromRecordedBoundary
         -- Recovery continues from the latest durable proposal or evaluation
@@ -506,7 +511,9 @@ entity MergeAttempt {
 rule StartOptimization {
     when: StartOptimization(consumer, workflow, trainset, validation_set, configuration, continues)
     requires: validation_set.count > 0
+    requires: trainset.count > 0
     requires: configuration.maximum_metric_calls > 0
+    requires: configuration.reflection_minibatch_size > 0
 
     ensures: OptimizationRun.created(
         workflow: workflow,
