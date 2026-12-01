@@ -176,29 +176,56 @@
 
 (defn- kept [run] (into #{} (comp (filter :outputs) (map :node-id)) (:nodes run)))
 
+(defn- has-values? [node] (or (contains? node :inputs) (contains? node :outputs) (contains? node :error)))
+
 (deftest narrowing-keeps-judged-nodes-their-producers-and-failures-full
   (let [narrowed (logic/narrow-workflow-run chosen-run)]
     (is (true? (:narrowed? narrowed)))
     (is (= #{finish-id draft-id} (kept narrowed))
         "the judged node and the node that produces what it reads keep their values")
-    (is (= 5 (count (:nodes narrowed))) "the rest of the run stays as facts")
-    (let [side (first (filter #(= side-id (:node-id %)) (:nodes narrowed)))]
-      (is (= :success (:status side)))
-      (is (= [:padding] (:read-keys side)))
-      (is (not (contains? side :inputs)))
-      (is (not (contains? side :outputs))))))
+    (is (= [draft-id finish-id] (mapv :node-id (:nodes narrowed)))
+        "only the kept nodes remain, in execution order: the window already carries the run's facts")
+    (is (every? has-values? (:nodes narrowed)) "no node entry without values")))
 
 (deftest narrowing-keeps-every-failed-node-full
   (let [run (update chosen-run :nodes
                     (fn [nodes] (mapv #(if (= side-id (:node-id %)) (assoc % :status :failure :error "boom") %) nodes)))]
-    (is (= #{finish-id draft-id side-id} (kept (logic/narrow-workflow-run run))))))
+    (is (= [draft-id side-id finish-id] (mapv :node-id (:nodes (logic/narrow-workflow-run run)))))))
+
+(deftest a-failed-node-with-only-its-failure-message-is-kept
+  (let [run (assoc chosen-run :nodes
+                   [{:node-id prep-id :node-type :leaf :status :failure :error "boom"
+                     :read-keys [:request] :write-keys [:mid]}
+                    (full finish-id :leaf :success [:draft] [:answer])])
+        narrowed (logic/narrow-workflow-run run)]
+    (is (= [prep-id finish-id] (mapv :node-id (:nodes narrowed))))))
 
 (deftest a-judged-root-keeps-the-producers-of-the-workflows-outputs
   (let [run (assoc chosen-run :judged-node-ids [root-id])
         narrowed (logic/narrow-workflow-run run)]
-    (is (= #{finish-id} (kept narrowed))
-        "a judge on the root grades the whole: what produces the root's outputs keeps its values")
-    (is (contains? (set (map :node-id (:nodes narrowed))) root-id))))
+    (is (= [finish-id] (mapv :node-id (:nodes narrowed)))
+        "a judge on the root grades the whole: what produces the root's outputs keeps its values; the root itself has none")))
+
+(deftest the-window-walk-reads-newest-first-and-stops-at-the-first-run-that-does-not-fit
+  (let [constants {:chars-per-token 1.0 :overhead-chars 100}
+        facts (mapv (fn [n] {:n n :pad (apply str (repeat 40 "x"))}) (range 50))
+        reference (logic/select-evidence-window facts constants 400)
+        realized (atom 0)
+        newest-first (map (fn [f] (swap! realized inc) f) (reverse facts))
+        walked (logic/walk-evidence-window newest-first constants 400)]
+    (is (pos? (count (:selected reference))))
+    (is (< (count (:selected reference)) 50))
+    (is (= (:selected reference) (:selected walked)) "the same newest suffix, oldest first")
+    (is (= (last (:excluded reference)) (:overflow walked)) "the first run that did not fit")
+    (is (= (inc (count (:selected walked))) @realized)
+        "no run older than the one that overflowed is touched")
+    (is (= (:predicted-prompt-chars reference) (:predicted-prompt-chars walked)))
+    (is (= (:predicted-prompt-tokens reference) (:predicted-prompt-tokens walked))))
+  (testing "a window that fits whole has no overflow"
+    (let [constants {:chars-per-token 1.0 :overhead-chars 0}
+          walked (logic/walk-evidence-window (reverse [{:n 1} {:n 2}]) constants 10000)]
+      (is (= [{:n 1} {:n 2}] (:selected walked)))
+      (is (nil? (:overflow walked))))))
 
 (deftest the-workflow-target-has-its-own-default-threshold-of-one
   (is (= 1 (get logic/default-consolidation-thresholds :workflow))

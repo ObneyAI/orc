@@ -40,6 +40,7 @@
             [ai.obney.orc.ontology.interface.schemas]
             [ai.obney.orc.ontology.core.commands]
             [ai.obney.orc.ontology.core.todo-processors :as processors]
+            [ai.obney.orc.ontology.core.logic :as logic]
             [ai.obney.grain.event-store-v3.interface :as es]
             [ai.obney.grain.read-model-processor-v2.interface :as rmp]
             [ai.obney.grain.time.interface :as time]))
@@ -58,6 +59,8 @@
 (defn child-one [{:keys [inputs]}] {:inner (str "CHILD-INNER-ONLY " (:request inputs))})
 (defn child-two [{:keys [inputs]}] {:cres (str "CRES " (count (:inner inputs)))})
 (defn after-child [{:keys [inputs]}] {:answer (str "AFTER " (:cres inputs))})
+
+(defn echo [{:keys [inputs]}] {:answer (str "E " (:request inputs))})
 
 (defn node-judge [_] {:score 0.9 :feedback "NODE-FEEDBACK"})
 
@@ -493,7 +496,18 @@
           (is (not (str/includes? text "UNRELATED-SIDE")) "the unrelated node is kept as facts only")
           (is (= 1 (:chosen-runs-narrowed entry)))
           (is (= 0 (:chosen-runs-excluded entry)))
-          (is (<= (:predicted-prompt-tokens entry) 30000))))))
+          (is (<= (:predicted-prompt-tokens entry) 30000))
+          (testing "a narrowed run's record carries only nodes with values: the window holds its facts"
+            (let [ev (processors/gather-learning-evidence ctx :workflow sheet)
+                  [run :as runs] (:learning-runs ev)]
+              (is (= 1 (count runs)))
+              (is (true? (:narrowed? run)))
+              (is (= ["draft" "finish"] (mapv :node-name (:nodes run))))
+              (is (every? #(or (contains? % :inputs) (contains? % :outputs) (contains? % :error))
+                          (:nodes run)))
+              (is (= (:tick-id (:run run)) (:tick-id (first (:recent-events ev))))
+                  "it refers to its run, whose every node's facts are in the window")
+              (is (= 5 (count (:nodes (first (:recent-events ev))))))))))))
   (testing "exclusion: a run whose narrowed form still does not fit is left out whole and recorded"
     (with-ctx [ctx]
       (let [provider (::provider ctx)
@@ -512,7 +526,8 @@
           (is (str/includes? text "LOW-SMALL-REQUEST"))
           (is (not (str/includes? text "HIGH-HUGE")) "no part of the left-out run's values")
           (is (= 1 (:chosen-runs-excluded entry)))
-          (is (= 1 (count (:excluded-runs entry))))
+          (is (= [:lowest-scored] (mapv :class (:excluded-runs entry)))
+              "both runs are scored, so both are lowest scored (two are asked for); the huge one is second and is the one left out")
           (is (not (str/includes? (pr-str entry) "HIGH-HUGE")) "the record carries identity and size, never a value")
           (is (<= (:predicted-prompt-tokens entry) 30000)))))))
 
@@ -555,14 +570,42 @@
             chosen (:nodes (first (:learning-runs ev)))
             text (consolidate-on-demand! ctx provider parent)]
         (is (= [] (:delegated-summaries ev)))
-        (let [names (mapv :node-name nodes)
-              at #(.indexOf ^java.util.List names %)]
-          (is (< -1 (at "c1") (at "c2") (at "delegate-child") (at "after"))
-              "the child's nodes complete inside the delegate, in execution order"))
+        (is (= ["c1" "c2" "delegate-child" "after" "parent-root"] (mapv :node-name nodes))
+            "the child's nodes complete inside the delegate, in execution order, then the rest of the parent")
         (is (= #{child} (set (keep :sheet-id nodes))) "and each says it belongs to the child sheet")
         (is (= "CHILD-INNER-ONLY parent request"
                (get-in (first (filter #(= "c1" (:node-name %)) chosen)) [:outputs :inner])))
         (is (str/includes? text "CHILD-INNER-ONLY parent request"))))))
+
+(deftest the-window-of-a-long-history-reads-only-the-runs-it-can-hold
+  (let [examined (atom [])
+        provider (provider!)]
+    (h/with-async-test-context [ctx {:context {:llm-provider provider
+                                               :on-workflow-run-examined #(swap! examined conj %)}}]
+      (let [sheet (orc/build-workflow! ctx (orc/workflow (str "ld3-long-" (random-uuid))
+                                             (orc/blackboard {:request (text-of "Input") :answer (text-of "Answer")})
+                                             (orc/code "echo" :fn "ai.obney.orc.ontology.ld3-tree-summaries-test/echo"
+                                               :reads [:request] :writes [:answer])))
+            ticks (vec (for [i (range 200)] (:trace-id (execute! ctx sheet (str "request " i)))))
+            constants (update (logic/evidence-density-constants :workflow) :overhead-chars
+                              + (count (pr-str {:node-summaries [] :delegated-summaries []})))
+            all (processors/gather-workflow-window-facts ctx sheet)
+            budget (:predicted-prompt-tokens
+                     (logic/select-evidence-window (take-last 4 all) constants 100000000))
+            expected (logic/select-evidence-window all constants budget)]
+        (is (= 200 (count all)) "the reference reads every run")
+        (is (= 4 (count (:selected expected))) "the budget holds a handful")
+        (command! ctx {:command/name :ontology/set-evidence-token-budget :budget-tokens budget})
+        (is (h/settle-until! #(= budget (ontology/get-evidence-token-budget ctx))))
+        (reset! examined [])
+        (let [ev (processors/gather-learning-evidence ctx :workflow sheet)
+              [entry] (ontology/get-reflection-evidence-exclusions ctx :workflow sheet)]
+          (is (= (:selected expected) (:recent-events ev)) "the window is the one a full read selects")
+          (is (= (set (take-last 5 ticks)) (set @examined))
+              "only the four runs the window holds and the one that overflowed were read")
+          (is (= 5 (count @examined)))
+          (is (= 196 (:excluded-count entry)) "every older run is still recorded as excluded")
+          (is (<= (:predicted-prompt-tokens ev) budget)))))))
 
 (defn- measure! [label ev]
   (println (format "LD3-MEASURE %-52s runs=%d chosen=%d narrowed=%d excluded=%d node-summaries=%d predicted-prompt-tokens=%d budget=%d"
