@@ -1498,3 +1498,17 @@ The question: does every part of ORC that used the ontology behave the same as a
 - **Answer selection.** When several recorded answers share a request (30 such requests), the replay used to prefer the one whose ids fitted its running id map. That choice depended on the order parallel calls were answered. It now takes the first unused answer by recording position.
 - **The learned-state comparison merged targets.** It masked every version 4 or 7 uuid in target keys. The seed corpus's fixed ids look like version 4, so those targets merged into one key and only one was compared. Target ids are now compared as they are, and the key also names the id's type. Tiers 1 and 2b were re-compared: tier 2b is unchanged, and tier 1 is unchanged except for the read below.
 - **One real difference this exposed:** a learning read with the string form of a uuid target id (`"00000000-c1c1-…"` instead of `#uuid "…"`) returns the target's description on the branch and nothing on main (9 such reads in tier 1, 13 in tier 2a). The string forms come from workflow values (reranker candidate metadata after a JSON round trip). No exercised path reads that way: every prompt matched.
+
+## Integrated ORC gate after slice 43e
+Every step matches the previous gate:
+- lint and the script tests;
+- `poly check`;
+- the focused set: 208 tests, 1145 assertions, 0 failures;
+- 0 of 386 namespaces fail to load;
+- wide: 93 namespaces, 5358 assertions;
+- port: 8 namespaces, 1437 assertions;
+- arc: 246 assertions;
+- main-changed: 64 namespaces, 4419 assertions;
+- spec: 0 errors, 34 warnings, 109 info.
+
+The r29b set grows by slice 43e's two tests, to 140 tests and 2455 assertions, all passing.
