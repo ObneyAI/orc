@@ -10526,7 +10526,9 @@ per input candidate."))
 
    `:inputs` keeps only its namespaced (execution-context) keys; the read
    VALUES become `:read-keys` + `:input-profile`. `:writes` becomes
-   `:write-keys` + `:write-profile`. Everything else — including the
+   `:write-keys` + `:write-profile`. A recorded `:raw-response` becomes its
+   size, `:raw-response-chars` (LD-2: facts carry no values; a chosen run
+   carries the response whole). Everything else — including the
    `[sheet-id tick-id]` occurrence pair CC-4's guard and CC-7's support counts
    resolve against — is passed through untouched.
 
@@ -10547,7 +10549,10 @@ per input candidate."))
                                (retain :input-profile (orc/profile-values read-values)))
         (some? writes)     (dissoc :writes)
         (seq writes)       (-> (retain :write-keys (vec (keys writes)))
-                               (retain :write-profile (orc/profile-values writes)))))))
+                               (retain :write-profile (orc/profile-values writes)))
+        (string? (:raw-response observation))
+        (-> (assoc :raw-response-chars (count (:raw-response observation)))
+            (dissoc :raw-response))))))
 
 ;; --- Consolidator ---
 
@@ -10611,15 +10616,6 @@ per input candidate."))
   "For a target-type outside the table: the global measured floor (the E
    anchor), the conservative direction — more predicted tokens, never fewer."
   1.99)
-
-(defn evidence-density-constants
-  "The CC-21 density constants for one target-type, in the shape
-   `select-evidence-window` consumes: {:chars-per-token :overhead-chars}.
-   Public for test access."
-  [target-type]
-  {:chars-per-token (get evidence-density-chars-per-token target-type
-                         evidence-density-fallback-chars-per-token)
-   :overhead-chars evidence-prompt-overhead-chars})
 
 (defn select-evidence-window
   "PURE selection of the reflection's evidence window (spec invariant
@@ -10702,6 +10698,11 @@ per input candidate."))
        "- :recent-events — the last W events involving this target (status, duration, etc.).\n"
        "  Each observation MAY also carry :judge-scores, a vector of per-event evaluator outputs from "
        "judges attached to the host node — each entry has :judge-name, :score (0.0-1.0), and :feedback.\n"
+       "- :learning-runs — a few CHOSEN runs from the window (the failed, the lowest scored, the highest scored), "
+       "each with every recorded input and output of its nodes, verbatim and complete, and the judge's "
+       "score and feedback. Use them to see WHY a run went the way it did.\n"
+       "  DESCRIBE PATTERNS AND CAUSES. NEVER COPY recorded data — names, numbers or quotes from inputs or "
+       "outputs — into the description; state what kind of input leads to what kind of result.\n"
        "- :aggregate-metrics — accumulated rolling metrics across this target's lifetime.\n"
        "  May include :judge-averages — a map of {judge-name -> mean-score} computed across all "
        "observations of this target's lifetime. This is the STABLE BASELINE for judge signal.\n"
@@ -10763,6 +10764,41 @@ per input candidate."))
    [:event/type {:optional true} :keyword]
    [:status {:optional true} :keyword]
    [:confidence {:optional true} :double]])
+
+(def ^:private learning-node-schema
+  "One node of a chosen run on the wire: the facts, and — unless the run was
+   narrowed past this node — its recorded inputs and outputs, whole."
+  [:map
+   [:node-id {:optional true} [:maybe :uuid]]
+   [:node-type {:optional true} :keyword]
+   [:status {:optional true} [:maybe :keyword]]
+   [:duration-ms {:optional true} [:maybe :int]]
+   [:error {:optional true} [:maybe :string]]
+   [:read-keys {:optional true} [:vector :keyword]]
+   [:write-keys {:optional true} [:vector :keyword]]
+   [:inputs {:optional true} [:map-of :keyword schemas/evidence-value]]
+   [:outputs {:optional true} [:map-of :keyword schemas/evidence-value]]])
+
+(def learning-run-schema
+  "One chosen run on the wire (a reflection input). A run whose recorded values
+   do not fit it is left out whole and recorded, never reshaped."
+  [:map
+   [:class [:enum :failed :lowest-scored :highest-scored :recent]]
+   [:run [:map
+          [:sheet-id {:optional true} [:maybe :uuid]]
+          [:tick-id {:optional true} [:maybe :uuid]]
+          [:node-id {:optional true} [:maybe :uuid]]]]
+   [:status {:optional true} [:maybe :keyword]]
+   [:score {:optional true} [:or :int :double]]
+   [:duration-ms {:optional true} [:maybe :int]]
+   [:judge-scores {:optional true}
+    [:vector [:map
+              [:judge-name {:optional true} :string]
+              [:score {:optional true} [:or :int :double]]
+              [:feedback {:optional true} [:maybe :string]]]]]
+   [:judged-node-ids {:optional true} [:vector :uuid]]
+   [:narrowed? {:optional true} :boolean]
+   [:nodes [:vector learning-node-schema]]])
 
 (def ^:private aggregate-metrics-schema
   [:map
@@ -10901,6 +10937,33 @@ per input candidate."))
       :else
       {:reason :retries-exhausted :attempts full})))
 
+(defn context-limit-exceeded?
+  "True when a terminal reflection failure says the provider rejected the
+   prompt for exceeding the model's context length (the CC-21 incident shape:
+   'This endpoint's maximum context length is 1048576 tokens. However, you
+   requested about 1571414 tokens'). Read from the executor's error text, the
+   only place a provider's context-length refusal is stated, and only for a
+   terminal CC-28 already classifies :provider-rejected."
+  [exec-result]
+  (boolean
+    (and (= :provider-rejected (:reason (classify-reflection-failure exec-result)))
+         (some->> (:error exec-result)
+                  (re-find #"(?i)too long|too large|context.{0,8}length|maximum context|token limit")))))
+
+(defn context-limit-failure-message
+  "The durable failure message for a prompt that exceeded the model's context
+   limit: says so plainly, with the model, the predicted prompt tokens, the
+   evidence budget in force, and what to change. The provider's own message
+   follows whole."
+  [{:keys [error model predicted-prompt-tokens budget-tokens]}]
+  (str "The reflection prompt exceeded the model's context limit. Model: "
+       (or model "(default model)")
+       ". Predicted prompt tokens: " predicted-prompt-tokens
+       ". Evidence budget in force: " budget-tokens " tokens"
+       " (the derived default unless set with :ontology/set-evidence-token-budget)."
+       " Lower the budget with :ontology/set-evidence-token-budget, or use a model with a larger context."
+       " Provider said: " error))
+
 (defn- failed-attempt-evidence
   "The provider evidence the failed model node recorded on its completion
    event. The executor's terminal carries only the error text; the evidence
@@ -10952,6 +11015,7 @@ per input candidate."))
        :target-id target-identity-schema
        :current-description [:maybe current-description-schema]
        :recent-events [:vector recent-event-schema]
+       :learning-runs [:vector learning-run-schema]
        :aggregate-metrics [:maybe aggregate-metrics-schema]
        :recent-vs-historical-delta [:maybe history-delta-schema]
        :structural-context [:maybe target-identity-schema]
@@ -10966,7 +11030,7 @@ per input candidate."))
       (orc/llm "reflect"
         :instruction reflection-instruction
         :reads [:target-type :target-id :current-description
-                :recent-events :aggregate-metrics
+                :recent-events :learning-runs :aggregate-metrics
                 :recent-vs-historical-delta :structural-context]
         :writes [:capabilities :strengths :weaknesses
                  :representative-uses :avoid-when :summary]
@@ -11021,6 +11085,12 @@ per input candidate."))
     "across the whole lifetime.\n"
     "- :recent-vs-historical-delta — the computed gap between the recent window "
     "and the historical baseline, or nil on a first consolidation.\n"
+    "- :learning-runs — a few CHOSEN runs from the window (the failed, the "
+    "lowest scored, the highest scored), each with every recorded input and "
+    "output of its nodes, verbatim and complete, and the judge's score and "
+    "feedback. Use them to see WHY a run went the way it did. Describe "
+    "patterns and causes; NEVER COPY recorded data — names, numbers or quotes "
+    "from inputs or outputs — into a claim.\n"
     "- :target-type / :target-id / :structural-context — what the target IS.\n\n"
 
     "FOLLOW THIS PROCEDURE IN ORDER.\n\n"
@@ -11098,6 +11168,7 @@ per input candidate."))
        :target-id target-identity-schema
        :claim-set :string
        :recent-events [:vector recent-event-schema]
+       :learning-runs [:vector learning-run-schema]
        :aggregate-metrics [:maybe aggregate-metrics-schema]
        :recent-vs-historical-delta [:maybe history-delta-schema]
        :structural-context [:maybe target-identity-schema]
@@ -11107,12 +11178,186 @@ per input candidate."))
       (orc/llm "propose-claim-operations"
         :instruction claim-reflection-instruction
         :reads [:target-type :target-id :claim-set
-                :recent-events :aggregate-metrics
+                :recent-events :learning-runs :aggregate-metrics
                 :recent-vs-historical-delta :structural-context]
         :writes [:operations]
         :options {:max-retries reflection-max-retries
                   :retry-delay-ms [500 1500 3000]})
       model (assoc :model model))))
+
+(def default-learning-run-counts
+  "How many runs of each class an AUTOMATIC (threshold) consolidation's
+   reflection receives in full. Two each: the window already carries every run
+   as facts, so the chosen runs are the few examples the model reads closely,
+   as GEPA's reflective examples are — enough to contrast a failure with a
+   success and to see a pattern rather than one incident, few enough that the
+   values stay a small share of the budget (a researcher run is ~36 KB, six of
+   them ~216 KB). A class absent from the map takes none; a class present as
+   nil takes every run of it. Operators change them through
+   :ontology/set-learning-run-selection."
+  {:failed 2 :lowest-scored 2 :highest-scored 2})
+
+(def default-on-demand-learning-run-counts
+  "An ON-DEMAND consolidation fills the budget with complete runs: every failed
+   run first, the two lowest and two highest scored (when any run is judged),
+   then every other run, most recent first — added until the next would not
+   fit (`fit-learning-runs`)."
+  {:failed nil :lowest-scored 2 :highest-scored 2 :recent nil})
+
+(def ^:private failed-run-statuses #{:failure :timeout})
+
+(defn learning-run-score
+  "The mean of a run's joined learning-judge scores; nil when no judge scored
+   it."
+  [run]
+  (let [scores (keep :score (:judge-scores run))]
+    (when (seq scores)
+      (/ (reduce + 0.0 scores) (double (count scores))))))
+
+(defn choose-learning-runs
+  "PURE, deterministic choice and ORDER of the runs a reflection receives in
+   full — one function: a priority order and an optional cap.
+
+   `facts` is the selected window in event-store order (newest last). Returns
+   `[{:index i :class c} ...]` in PRIORITY order:
+     1. :failed         — the failed, newest first;
+     2. :lowest-scored  — ascending score, ties newest first;
+     3. :highest-scored — descending score, ties newest first;
+     4. :recent         — every other run, newest first.
+   Each class takes at most its count from `counts` (a missing class takes
+   none, a nil count takes all), and the whole list is then cut to `:cap` runs
+   when `:cap` is set — with no cap, the caller's budget decides how many are
+   admitted. A run is chosen once, under its highest-priority class; unscored
+   runs are never chosen as lowest or highest scored."
+  [facts counts]
+  (let [indexed (vec (map-indexed (fn [i f] {:index i :score (learning-run-score f) :fact f}) facts))
+        limit (fn [k] (get counts k 0))
+        pick (fn [taken k sorted]
+               (let [available (remove #(contains? taken (:index %)) sorted)
+                     n (limit k)]
+                 (mapv :index (if (nil? n) available (take n available)))))
+        failed-ix (pick #{} :failed
+                        (filter #(contains? failed-run-statuses (:status (:fact %)))
+                                (reverse indexed)))
+        scored (filter #(some? (:score %)) indexed)
+        lowest-ix (pick (set failed-ix) :lowest-scored
+                        (sort-by (juxt :score (comp - :index)) scored))
+        taken2 (into (set failed-ix) lowest-ix)
+        highest-ix (pick taken2 :highest-scored
+                         (sort-by (juxt (comp - :score) (comp - :index)) scored))
+        taken3 (into taken2 highest-ix)
+        recent-ix (pick taken3 :recent (reverse indexed))
+        ordered (vec (concat (map (fn [i] {:index i :class :failed}) failed-ix)
+                             (map (fn [i] {:index i :class :lowest-scored}) lowest-ix)
+                             (map (fn [i] {:index i :class :highest-scored}) highest-ix)
+                             (map (fn [i] {:index i :class :recent}) recent-ix)))]
+    (if-let [cap (:cap counts)] (vec (take cap ordered)) ordered)))
+
+(defn on-demand-request?
+  "True when the consolidation answers an explicit on-demand request (the
+   request event rides the processor context as :event)."
+  [ctx]
+  (true? (or (:on-demand? ctx) (get-in ctx [:event :on-demand?]))))
+
+(defn learning-run-ref
+  "The identity of one run in a window of facts, from its raw source event."
+  [target-type raw]
+  (case target-type
+    :tree-class {:sheet-id (:source-sheet-id raw) :tick-id (:source-tick-id raw)
+                 :node-id (:source-node-id raw)}
+    :tree-fingerprint {:sheet-id (:sheet-id raw) :tick-id (:tick-id raw)}
+    {:sheet-id (:sheet-id raw) :tick-id (:tick-id raw) :node-id (:node-id raw)}))
+
+(defn narrow-learning-run
+  "PURE narrowing of a multi-node chosen run: full recorded values stay for
+   every node that failed, for the judged nodes, and for the nodes that produce
+   what a judged node reads; every other node is kept as FACTS (status,
+   duration, key names) with no values. `run` carries `:nodes` (each with
+   :node-id :status :read-keys :write-keys, and :inputs/:outputs when full) and
+   `:judged-node-ids`."
+  [{:keys [nodes judged-node-ids] :as run}]
+  (let [judged (set judged-node-ids)
+        judged-reads (into #{} (comp (filter #(contains? judged (:node-id %)))
+                                     (mapcat :read-keys))
+                           nodes)
+        keep-full? (fn [n] (or (contains? failed-run-statuses (:status n))
+                               (contains? judged (:node-id n))
+                               (some judged-reads (:write-keys n))))]
+    (assoc run
+           :narrowed? true
+           :nodes (mapv (fn [n] (if (keep-full? n) n (dissoc n :inputs :outputs))) nodes))))
+
+(defn fit-learning-runs
+  "PURE fitting of the chosen runs into what the facts leave of the budget
+   (spec invariant BoundedReflectionEvidence).
+
+   `facts` is the selected window; `candidates` the chosen runs in priority
+   order, each `{:id :class :record [:narrowed-record]}`; `constants` as
+   `evidence-density-constants`. A value is never cut. In order:
+     1. every chosen run in full, when that fits;
+     2. else every narrowable run narrowed, when that fits;
+     3. else, in priority order, each run (narrowed where narrowable) is
+        admitted when it still fits and left out WHOLE when it does not — a
+        lower-priority run is the first to be squeezed out, and an oversized
+        run does not take the runs below it with it.
+   Returns {:learning-runs :narrowed :excluded :predicted-prompt-chars
+   :predicted-prompt-tokens}; `:narrowed` is [{:id :class}], `:excluded` is
+   [{:id :class :predicted-tokens}] — identity and size, never a value."
+  [facts candidates {:keys [chars-per-token overhead-chars]} budget-tokens]
+  (let [facts-chars (count (pr-str (vec facts)))
+        chars-of (fn [records]
+                   (+ overhead-chars facts-chars (if (seq records) (count (pr-str (vec records))) 2)))
+        tokens-of (fn [chars] (long (Math/ceil (/ (double chars) (double chars-per-token)))))
+        fits? (fn [records] (<= (tokens-of (chars-of records)) budget-tokens))
+        full (mapv :record candidates)
+        narrowed-form (mapv #(or (:narrowed-record %) (:record %)) candidates)
+        result (fn [included excluded]
+                 (let [records (mapv :form included)
+                       chars (chars-of records)]
+                   {:learning-runs records
+                    :narrowed (into [] (comp (filter #(and (:narrowed-record (:candidate %))
+                                                           (identical? (:form %) (:narrowed-record (:candidate %)))))
+                                             (map #(select-keys (:candidate %) [:id :class])))
+                                    included)
+                    :excluded (mapv (fn [c]
+                                      {:id (:id c) :class (:class c)
+                                       :predicted-tokens (tokens-of (count (pr-str (:record c))))})
+                                    excluded)
+                    :predicted-prompt-chars chars
+                    :predicted-prompt-tokens (tokens-of chars)}))
+        as-included (fn [forms] (mapv (fn [c f] {:candidate c :form f}) candidates forms))]
+    (cond
+      (fits? full) (result (as-included full) [])
+      (fits? narrowed-form) (result (as-included narrowed-form) [])
+      :else
+      (let [{:keys [included excluded]}
+            (reduce (fn [acc [c f]]
+                      (if (fits? (conj (mapv :form (:included acc)) f))
+                        (update acc :included conj {:candidate c :form f})
+                        (update acc :excluded conj c)))
+                    {:included [] :excluded []}
+                    (map vector candidates narrowed-form))]
+        (result included excluded)))))
+
+(def ^:private evidence-instruction-growth-chars
+  "How many chars the reflection instructions have grown since CC-21 banked the
+   +9,000-char overhead: the instruction text goes into the prompt verbatim, so
+   the growth is added EXACTLY (the larger of the two paths, the conservative
+   direction) and the banked envelope stays a statement about the rest of the
+   prompt."
+  (max 0
+       (- (count reflection-instruction) banked-reflection-instruction-chars)
+       (- (count claim-reflection-instruction) banked-claim-reflection-instruction-chars)))
+
+(defn evidence-density-constants
+  "The CC-21 density constants for one target-type, in the shape
+   `select-evidence-window` consumes: {:chars-per-token :overhead-chars}.
+   `:overhead-chars` is CC-21's banked overhead plus the exact growth of the
+   instruction text since (LD-2). Public for test access."
+  [target-type]
+  {:chars-per-token (get evidence-density-chars-per-token target-type
+                         evidence-density-fallback-chars-per-token)
+   :overhead-chars (+ evidence-prompt-overhead-chars evidence-instruction-growth-chars)})
 
 (defn source-event-type-for-target
   "Which source event-type carries observations for a given target-type?"
@@ -12843,6 +13088,33 @@ per input candidate."))
   (min (quot provider-context-token-limit 2)
        largest-clean-anchor-prompt-tokens))
 
+(defmulti learning-run-selection*
+  (fn [_state event] (:event/type event)))
+
+(defmethod learning-run-selection* :default [state _] state)
+
+(defmethod learning-run-selection* :ontology/learning-run-selection-set
+  [state event]
+  (assoc state [(or (:target-type event) :tenant)
+                (if (:on-demand? event) :on-demand :automatic)]
+         (select-keys event [:failed :lowest-scored :highest-scored :recent :cap])))
+
+(defn learning-run-selection
+  "Build the {[target-type-or-:tenant mode] counts} state from a seq of events."
+  [initial-state events]
+  (reduce learning-run-selection* initial-state events))
+
+(defn resolve-learning-run-selection
+  "The counts for one target-type and mode (`on-demand?` true: an explicit
+   consolidation request): the mode's defaults, then the tenant-wide record,
+   then the target-type's own record."
+  ([state target-type] (resolve-learning-run-selection state target-type false))
+  ([state target-type on-demand?]
+   (let [mode (if on-demand? :on-demand :automatic)]
+     (merge (if on-demand? default-on-demand-learning-run-counts default-learning-run-counts)
+            (get state [:tenant mode])
+            (get state [target-type mode])))))
+
 (defmulti evidence-token-budget*
   (fn [_state event] (:event/type event)))
 
@@ -12875,7 +13147,11 @@ per input candidate."))
                    :oldest-excluded-at (:oldest-excluded-at event)
                    :newest-excluded-at (:newest-excluded-at event)
                    :excluded-at (:excluded-at event)}
-            (some? (:request-id event)) (assoc :request-id (:request-id event)))))
+            (some? (:request-id event)) (assoc :request-id (:request-id event))
+            true (into (filter (comp some? val))
+                       (select-keys event [:chosen-run-count :chosen-runs-included
+                                           :chosen-runs-excluded :chosen-runs-narrowed
+                                           :excluded-runs :narrowed-runs])))))
 
 (defn reflection-evidence-exclusions
   "Build the reflection-evidence-exclusions state from a seq of events."

@@ -191,6 +191,17 @@
    to record their deaths."
   [:or :keyword node-instance-target :string :uuid])
 
+(def chosen-run-record
+  "LD-2: the identity and size of one chosen run a reflection narrowed or left
+   out — never a value. `:predicted-tokens` is the run's own predicted size."
+  [:map
+   [:class [:enum :failed :lowest-scored :highest-scored :recent]]
+   [:sheet-id {:optional true} [:maybe :uuid]]
+   [:tick-id {:optional true} [:maybe :uuid]]
+   [:node-id {:optional true} [:maybe :uuid]]
+   [:predicted-tokens {:optional true} :int]
+   [:reason {:optional true} :keyword]])
+
 (def claim-status
   "`:candidate` — recorded and visible, but NOT enforcing. `:validated` —
    earned enough post-guard evidence to influence retrieval ranking.
@@ -923,7 +934,24 @@
     [:oldest-excluded-at [:maybe :string]]
     [:newest-excluded-at [:maybe :string]]
     [:request-id {:optional true} :uuid]
+    [:chosen-run-count {:optional true} :int]
+    [:chosen-runs-included {:optional true} :int]
+    [:chosen-runs-excluded {:optional true} :int]
+    [:chosen-runs-narrowed {:optional true} :int]
+    [:excluded-runs {:optional true} [:vector chosen-run-record]]
+    [:narrowed-runs {:optional true} [:vector chosen-run-record]]
     [:excluded-at :string]]
+
+   :ontology/learning-run-selection-set
+   [:map
+    [:target-type {:optional true} [:enum :node-type :node-instance :tree-fingerprint :tree-class]]
+    [:failed :int]
+    [:lowest-scored :int]
+    [:highest-scored :int]
+    [:recent {:optional true} :int]
+    [:cap {:optional true} :int]
+    [:on-demand? {:optional true} :boolean]
+    [:set-at :string]]
 
 
    :ontology/reindex-config-set
@@ -1316,6 +1344,16 @@
    [:map
     [:budget-tokens :int]]
 
+   :ontology/set-learning-run-selection
+   [:map
+    [:target-type {:optional true} [:enum :node-type :node-instance :tree-fingerprint :tree-class]]
+    [:failed [:and :int [:>= 0]]]
+    [:lowest-scored [:and :int [:>= 0]]]
+    [:highest-scored [:and :int [:>= 0]]]
+    [:recent {:optional true} [:and :int [:>= 0]]]
+    [:cap {:optional true} [:and :int [:>= 0]]]
+    [:on-demand? {:optional true} :boolean]]
+
    :ontology/record-reflection-evidence-exclusion
    [:map
     [:target-type [:enum :node-type :node-instance :tree-fingerprint :tree-class]]
@@ -1326,7 +1364,13 @@
     [:predicted-prompt-tokens :int]
     [:oldest-excluded-at [:maybe :string]]
     [:newest-excluded-at [:maybe :string]]
-    [:request-id {:optional true} :uuid]]
+    [:request-id {:optional true} :uuid]
+    [:chosen-run-count {:optional true} :int]
+    [:chosen-runs-included {:optional true} :int]
+    [:chosen-runs-excluded {:optional true} :int]
+    [:chosen-runs-narrowed {:optional true} :int]
+    [:excluded-runs {:optional true} [:vector chosen-run-record]]
+    [:narrowed-runs {:optional true} [:vector chosen-run-record]]]
 
    :ontology/set-living-description-enabled
    [:map

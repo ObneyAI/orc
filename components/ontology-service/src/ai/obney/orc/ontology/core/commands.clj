@@ -2181,16 +2181,44 @@
       :body {:budget-tokens budget-tokens
              :set-at (logic/now-str)}})]})
 
+(cp/defcommand :ontology set-learning-run-selection
+  "LD-2: set how many runs of each class (failed, lowest scored, highest
+   scored, and optionally the most recent) a reflection receives in full, and
+   optionally an overall cap. With :target-type the counts apply to that target
+   type; without it, tenant-wide. With :on-demand? true they apply to explicit
+   on-demand consolidations (which otherwise fill the budget); without, to
+   automatic threshold consolidations. Emits
+   :ontology/learning-run-selection-set."
+  [{{:keys [target-type failed lowest-scored highest-scored recent cap on-demand?]} :command}]
+  {:command-result/events
+   [(es/->event
+     {:type :ontology/learning-run-selection-set
+      :tags #{[:description-target (logic/stable-uuid-from
+                                     (str "learning-run-selection:"
+                                          (if target-type (name target-type) "tenant")
+                                          (when on-demand? ":on-demand")))]}
+      :body (cond-> {:failed failed
+                     :lowest-scored lowest-scored
+                     :highest-scored highest-scored
+                     :set-at (logic/now-str)}
+              target-type (assoc :target-type target-type)
+              (some? recent) (assoc :recent recent)
+              (some? cap) (assoc :cap cap)
+              on-demand? (assoc :on-demand? true))})]})
+
 (cp/defcommand :ontology record-reflection-evidence-exclusion
   "PR-2 (ADR 0030, spec invariant BoundedReflectionEvidence): record that a
    consolidation's evidence window was CUT by the token budget. ONE compact
    summary event per consolidation-with-exclusions (see the event schema for
    the volume argument); the consolidator dispatches it only when the
    excluded half is non-empty, so a zero-exclusion consolidation emits
-   nothing. Emits :ontology/reflection-evidence-excluded."
+   nothing. LD-2: the record also carries the chosen-run counts and the
+   identity and size of every chosen run narrowed or left out. Emits
+   :ontology/reflection-evidence-excluded."
   [{{:keys [target-type target-id budget-tokens selected-count excluded-count
             predicted-prompt-tokens oldest-excluded-at newest-excluded-at
-            request-id]} :command}]
+            request-id chosen-run-count chosen-runs-included chosen-runs-excluded
+            chosen-runs-narrowed excluded-runs narrowed-runs]} :command}]
   {:command-result/events
    [(es/->event
      {:type :ontology/reflection-evidence-excluded
@@ -2205,7 +2233,13 @@
                      :oldest-excluded-at oldest-excluded-at
                      :newest-excluded-at newest-excluded-at
                      :excluded-at (logic/now-str)}
-              (some? request-id) (assoc :request-id request-id))})]})
+              (some? request-id) (assoc :request-id request-id)
+              (some? chosen-run-count) (assoc :chosen-run-count chosen-run-count)
+              (some? chosen-runs-included) (assoc :chosen-runs-included chosen-runs-included)
+              (some? chosen-runs-excluded) (assoc :chosen-runs-excluded chosen-runs-excluded)
+              (some? chosen-runs-narrowed) (assoc :chosen-runs-narrowed chosen-runs-narrowed)
+              (some? excluded-runs) (assoc :excluded-runs excluded-runs)
+              (some? narrowed-runs) (assoc :narrowed-runs narrowed-runs))})]})
 
 (cp/defcommand :ontology set-reindex-config
   "C-2b-1: set the global ColBERT re-index config (event-count threshold

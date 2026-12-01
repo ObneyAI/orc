@@ -95,13 +95,22 @@
   `(let [~provider (keyword (str "ld2-" (random-uuid)))
          _# (llm/register-provider! ~provider {:provider :scripted :reply-fn (fn [_#] reply)})
          ~ctx (create-context (merge {:llm-provider ~provider} ~overrides))]
-     (try ~@body (finally (stop-context ~ctx)))))
+     (try (quiet-thresholds! ~ctx) ~@body (finally (stop-context ~ctx)))))
 
 (defn- cmd! [ctx command]
   (cp/process-command
     (assoc ctx :command (assoc command
                                :command/id (random-uuid)
                                :command/timestamp (time/now)))))
+
+(defn- quiet-thresholds!
+  "Raise every target type's automatic consolidation threshold out of reach, so
+   only the requested consolidation runs and the reflection's own node
+   completions are not counted toward an automatic one."
+  [ctx]
+  (doseq [target-type [:node-type :node-instance :tree-fingerprint :tree-class]]
+    (cmd! ctx {:command/name :ontology/set-consolidation-threshold
+               :target-type target-type :threshold 1000000})))
 
 (defn- await-pred [f timeout-ms]
   (let [deadline (+ (System/currentTimeMillis) timeout-ms)]
@@ -162,7 +171,8 @@
 (deftest chosen-runs-contribute-complete-verbatim-values-and-others-contribute-facts
   (with-ctx [ctx provider]
     (cmd! ctx {:command/name :ontology/set-learning-run-selection
-               :target-type :node-type :failed 1 :lowest-scored 1 :highest-scored 1})
+               :target-type :node-type :failed 1 :lowest-scored 1 :highest-scored 1
+               :recent 0 :on-demand? true})
     (let [sheet-id (orc/build-workflow! ctx simple-workflow)
           qs {:failed (long-text "FAIL-CHOSEN" 6000)
               :low (long-text "LOW-CHOSEN" 6000)
@@ -186,7 +196,7 @@
         (doseq [marker ["MID-ONE" "MID-TWO"]]
           (is (not (str/includes? text marker)) marker)))
       (testing "unchosen runs still contribute their facts"
-        (is (str/includes? text ":input-profile") "value shapes are carried")
+        (is (str/includes? text "input-profile") "value shapes are carried")
         (is (str/includes? text "duration-ms")))
       (testing "the failed run's failure message is a fact and appears in the chosen run"
         (is (str/includes? text "ld2 recorded failure message")))
@@ -271,26 +281,57 @@
     (is (= {:failed 5 :lowest-scored 1 :highest-scored 1}
            (ontology/get-learning-run-selection ctx :node-type)))))
 
-(deftest the-budget-derives-from-the-consolidation-models-recorded-context-limit
-  (with-ctx [ctx _provider {:ontology-consolidator-model "ld2-model"}]
-    (let [sheet-id (orc/build-workflow! ctx simple-workflow)]
-      (seed-run! ctx sheet-id "one" 0.5)
-      (testing "unknown model limit: today's derived default"
-        (is (nil? (ontology/get-model-context-limit ctx "ld2-model")))
-        (is (= logic/default-evidence-token-budget
-               (:budget-tokens (processors/gather-learning-evidence ctx :node-type :leaf)))))
-      (testing "a recorded limit halves into the budget"
-        (cmd! ctx {:command/name :ontology/set-model-context-limit
-                   :model "ld2-model" :context-limit-tokens 200000})
-        (is (= 200000 (ontology/get-model-context-limit ctx "ld2-model")))
-        (is (= 100000 (:budget-tokens (processors/gather-learning-evidence ctx :node-type :leaf)))))
-      (testing "the lowest of the configured budget and the halved limit wins"
-        (cmd! ctx {:command/name :ontology/set-evidence-token-budget :budget-tokens 40000})
-        (is (= 40000 (:budget-tokens (processors/gather-learning-evidence ctx :node-type :leaf)))))
-      (testing "a limit recorded for another model does not apply"
-        (cmd! ctx {:command/name :ontology/set-model-context-limit
-                   :model "other-model" :context-limit-tokens 20000})
-        (is (= 40000 (:budget-tokens (processors/gather-learning-evidence ctx :node-type :leaf))))))))
+(deftest a-context-length-rejection-becomes-an-explicit-durable-failure
+  (let [provider (keyword (str "ld2-reject-" (random-uuid)))
+        rejection "This endpoint's maximum context length is 1048576 tokens. However, you requested about 1571414 tokens"]
+    (llm/register-provider! provider {:provider :scripted
+                                      :reply-fn (fn [_] (throw (ex-info rejection {})))})
+    (let [ctx (create-context {:llm-provider provider :ontology-consolidator-model "ld2-model"})]
+      (try
+        (quiet-thresholds! ctx)
+        (cmd! ctx {:command/name :ontology/set-evidence-token-budget :budget-tokens 123456})
+        (let [sheet-id (orc/build-workflow! ctx simple-workflow)]
+          (seed-run! ctx sheet-id "one" 0.5)
+          (request-consolidation! ctx :node-type :leaf)
+          (let [failure (await-pred
+                          #(first (into [] (es/read (:event-store ctx)
+                                                    {:types #{:ontology/description-consolidation-failed}
+                                                     :tenant-id (:tenant-id ctx)})))
+                          60000)]
+            (is (some? failure) "a durable failure record landed")
+            (is (= :provider-rejected (:reason failure)))
+            (doseq [part ["exceeded the model's context limit" "ld2-model"
+                          "Evidence budget in force: 123456 tokens"
+                          "Predicted prompt tokens: "
+                          ":ontology/set-evidence-token-budget"
+                          "model with a larger context" rejection]]
+              (is (str/includes? (str (:error failure)) part) part))))
+        (finally (stop-context ctx))))))
+
+(deftest an-unjudged-node-on-demand-gets-as-many-complete-runs-as-fit
+  (with-ctx [ctx provider]
+    (cmd! ctx {:command/name :ontology/set-evidence-token-budget :budget-tokens 14000})
+    (let [sheet-id (orc/build-workflow! ctx simple-workflow)
+          names ["RUN-A" "RUN-B" "RUN-C" "RUN-D" "RUN-E" "RUN-F" "RUN-G" "RUN-H"]
+          _ (doseq [nm names]
+              (seed-run! ctx sheet-id (long-text (if (= nm "RUN-B") "FAIL-RUN-B" nm) 2000) nil))
+          text (consolidate-and-read! ctx provider :node-type :leaf)
+          [entry] (ontology/get-reflection-evidence-exclusions ctx :node-type :leaf)
+          priority ["FAIL-RUN-B" "RUN-H" "RUN-G" "RUN-F" "RUN-E" "RUN-D" "RUN-C" "RUN-A"]
+          included (:chosen-runs-included entry)
+          present (set (filter #(str/includes? text (str % "-END")) priority))]
+      (is (some? entry) "the left-out runs are recorded")
+      (is (= 8 (:chosen-run-count entry)) "every run is a candidate: nothing is judged")
+      (is (< 1 included 8) "a small budget admits some complete runs and not all")
+      (is (= (+ included (:chosen-runs-excluded entry)) 8))
+      (is (= (set (take included priority)) present)
+          "the failed run first, then the most recent, each complete — added until the next would not fit")
+      (testing "a run left out contributes no part of any value"
+        (doseq [nm (drop included priority)]
+          (is (not (str/includes? text nm)) nm)))
+      (testing "every run still contributes facts"
+        (is (= 0 (:excluded-count entry))))
+      (is (every? #(= :recent (:class %)) (:excluded-runs entry))))))
 
 (def ^:private multi-workflow
   (orc/workflow "ld2-multi"

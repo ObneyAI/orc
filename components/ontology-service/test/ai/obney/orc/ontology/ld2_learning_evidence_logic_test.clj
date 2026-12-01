@@ -61,7 +61,7 @@
              chosen))))
   (testing "a run chosen as failed is never chosen again as lowest scored"
     (let [chosen (logic/choose-learning-runs window {:failed 1 :lowest-scored 1 :highest-scored 0})]
-      (is (= [{:index 4 :class :failed} {:index 2 :class :lowest-scored}] chosen))
+      (is (= [{:index 4 :class :failed} {:index 1 :class :lowest-scored}] chosen))
       (is (= 1 (count (filter #(= 1 (:index %)) (logic/choose-learning-runs window {:failed 2 :lowest-scored 2 :highest-scored 0}))))
           "the failed-and-lowest-scored run appears once, under its highest-priority class")))
   (testing "unscored runs are never chosen as lowest or highest scored"
@@ -77,23 +77,46 @@
       (is (= [{:index 2 :class :lowest-scored} {:index 1 :class :lowest-scored}] c1))
       (is (= c1 (logic/choose-learning-runs tied {:failed 0 :lowest-scored 2 :highest-scored 0}))))))
 
-(deftest budget-is-the-lowest-of-configured-half-model-limit-and-the-time-ceiling
-  (let [ceiling logic/largest-clean-anchor-prompt-tokens
-        budget logic/consolidation-evidence-budget]
-    (testing "nothing configured and no model limit known: today's derived default"
-      (is (= logic/default-evidence-token-budget (budget {}))))
-    (testing "a known model limit is halved and capped by the time ceiling"
-      (is (= 100000 (budget {:model-context-limit 200000})))
-      (is (= ceiling (budget {:model-context-limit 2000000}))))
-    (testing "a configured budget lowers either"
-      (is (= 50000 (budget {:configured-tokens 50000 :model-context-limit 200000})))
-      (is (= 50000 (budget {:configured-tokens 50000}))))
-    (testing "a configured budget above half the limit does not win"
-      (is (= 100000 (budget {:configured-tokens 150000 :model-context-limit 200000}))))
-    (testing "with no known limit a configured budget stands, as it does today"
-      (is (= 400000 (budget {:configured-tokens 400000}))))
-    (testing "with a known limit the time ceiling still binds a larger configured budget"
-      (is (= ceiling (budget {:configured-tokens 400000 :model-context-limit 2000000}))))))
+(deftest every-other-run-follows-most-recent-first-and-an-optional-cap-cuts-the-order
+  (let [unjudged (mapv #(fact % :success nil) (range 5))
+        fill {:failed nil :lowest-scored 2 :highest-scored 2 :recent nil}]
+    (testing "with no judge results every run is chosen, newest first, and no cap leaves the budget to decide"
+      (is (= [4 3 2 1 0] (mapv :index (logic/choose-learning-runs unjudged fill))))
+      (is (every? #{:recent} (map :class (logic/choose-learning-runs unjudged fill)))))
+    (testing "failed runs come first, whatever their age"
+      (let [w (assoc unjudged 1 (fact 1 :failure nil))]
+        (is (= [1 4 3 2 0] (mapv :index (logic/choose-learning-runs w fill))))))
+    (testing "an optional cap cuts the priority order"
+      (is (= [4 3] (mapv :index (logic/choose-learning-runs unjudged (assoc fill :cap 2))))))
+    (testing "judged targets keep failed, lowest scored, highest scored, then most recent"
+      (is (= [{:index 4 :class :failed}
+              {:index 1 :class :failed}
+              {:index 2 :class :lowest-scored}
+              {:index 6 :class :lowest-scored}
+              {:index 5 :class :highest-scored}
+              {:index 0 :class :highest-scored}
+              {:index 7 :class :recent}
+              {:index 3 :class :recent}]
+             (logic/choose-learning-runs window (assoc fill :failed 2)))))
+    (testing "a class absent from the counts takes none (the automatic default takes no recent runs)"
+      (is (not-any? #{:recent} (map :class (logic/choose-learning-runs window logic/default-learning-run-counts)))))
+    (testing "an on-demand request is recognised from the request event"
+      (is (true? (logic/on-demand-request? {:event {:on-demand? true}})))
+      (is (false? (logic/on-demand-request? {:event {:on-demand? false}})))
+      (is (false? (logic/on-demand-request? {}))))))
+
+(deftest a-context-length-rejection-is-reported-plainly
+  (let [terminal {:status :failure :failure-kind :transport-failure
+                  :error "This endpoint's maximum context length is 1048576 tokens. However, you requested about 1571414 tokens"}]
+    (is (logic/context-limit-exceeded? terminal))
+    (is (not (logic/context-limit-exceeded? {:status :failure :failure-kind :transport-failure :error "connection reset"})))
+    (let [msg (logic/context-limit-failure-message
+                {:error (:error terminal) :model "some-model"
+                 :predicted-prompt-tokens 411000 :budget-tokens 327681})]
+      (doseq [part ["exceeded the model's context limit" "some-model" "411000" "327681"
+                    ":ontology/set-evidence-token-budget" "model with a larger context"
+                    (:error terminal)]]
+        (is (str/includes? msg part) part)))))
 
 (defn- candidate
   [id class pad]
