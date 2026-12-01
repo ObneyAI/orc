@@ -124,10 +124,12 @@
              [:completion-tokens :int]
              [:total-tokens :int]
              [:cost {:optional true} :double]]]
-    [:prompt :string]
+    [:prompt {:optional true} :string]
     [:response :string]
-    [:prompt-sha256 :string]
+    [:prompt-sha256 {:optional true} :string]
     [:response-sha256 :string]
+    [:proposal-tick-id {:optional true} :uuid]
+    [:proposal-node-id {:optional true} :uuid]
     [:completed-at :gepa/timestamp]]
 
    :gepa/proposal-ready
@@ -376,10 +378,12 @@
              [:completion-tokens :int]
              [:total-tokens :int]
              [:cost {:optional true} :double]]]
-    [:prompt :string]
+    [:prompt {:optional true} :string]
     [:response :string]
-    [:prompt-sha256 :string]
-    [:response-sha256 :string]]
+    [:prompt-sha256 {:optional true} :string]
+    [:response-sha256 :string]
+    [:proposal-tick-id {:optional true} :uuid]
+    [:proposal-node-id {:optional true} :uuid]]
 
    :gepa/record-winner-application
    [:map

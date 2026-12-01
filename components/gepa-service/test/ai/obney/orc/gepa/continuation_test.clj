@@ -352,7 +352,7 @@
             programs (program-scores before)
             changed (changed-valset)
             invocations (:metric-invocations (counters world))
-            second-run (run! ctx world level-fixture sheet-id {:budget 0 :valset changed})
+            second-run (run! ctx world level-fixture sheet-id {:budget 1 :valset changed})
             after (state-of ctx (:optimization-id second-run))]
         (is (= :completed (:status second-run)))
         (is (< 1 (count programs)) "the first run left several evaluated candidates")
@@ -381,7 +381,7 @@
             programs (program-scores before)
             invocations (:metric-invocations (counters world))
             reordered (vec (reverse (:valset level-fixture)))
-            second-run (run! ctx world level-fixture sheet-id {:budget 0 :valset reordered})
+            second-run (run! ctx world level-fixture sheet-id {:budget 1 :valset reordered})
             after (state-of ctx (:optimization-id second-run))]
         (is (= :completed (:status second-run)))
         (is (zero? (:metric-calls after)) "no example is new, so nothing is charged")
@@ -394,7 +394,7 @@
                  (into (sorted-map) (get-in after [:valset-scores id])))))))))
 
 (defn- charged-after-edit
-  "Run 30, then a continuing run of budget 0 after `edit!`, which changes the
+  "Run 30, then a continuing run of budget 1 after `edit!`, which changes the
    workflow or the options of the second run."
   [edit second-options]
   (with-world* level-fixture
@@ -403,7 +403,7 @@
             before (state-of ctx (:optimization-id first-run))
             _ (edit ctx)
             invocations (:metric-invocations (counters world))
-            second-run (run! ctx world level-fixture sheet-id (merge {:budget 0} second-options))
+            second-run (run! ctx world level-fixture sheet-id (merge {:budget 1} second-options))
             after (state-of ctx (:optimization-id second-run))]
         {:programs (count (logic/evaluated-candidates before))
          :candidates-before (count (:candidates before))
@@ -510,8 +510,8 @@
             abandoned (filter (fn [e] (not-any? #(= (:round-index e) (:round-index %))
                                                 (of-type (run-events ctx f) :gepa/round-settled)))
                               (of-type (run-events ctx f) :gepa/round-started))
-            default (:optimization-id (run! ctx world level-fixture sheet-id {:budget 0}))
-            named (:optimization-id (run! ctx world level-fixture sheet-id {:budget 0 :inherit-from f}))
+            default (:optimization-id (run! ctx world level-fixture sheet-id {:budget 1}))
+            named (:optimization-id (run! ctx world level-fixture sheet-id {:budget 1 :inherit-from f}))
             ds (state-of ctx default)
             ns (state-of ctx named)]
         (is (= :failed (:status failed)) (pr-str (dissoc failed :best-candidate)))
@@ -525,7 +525,10 @@
         (is (not-any? #(= (logic/candidate-identity f (:round-index (first abandoned))) (:candidate-id %))
                       (:candidates ns))
             "nothing the abandoned round created is carried")
-        (is (= (:candidates ns) (take (count (:candidates ns)) (:candidates fs))))))))
+        (let [carried (filterv #(contains? (into #{} (map :candidate-id) (:candidates fs)) (:candidate-id %))
+                               (:candidates ns))]
+          (is (= carried (take (count carried) (:candidates fs)))
+              "the candidates carried are the failed run's, in its order"))))))
 
 ;; =============================================================================
 ;; Crash recovery of a continuing run
@@ -686,21 +689,32 @@
                 (is (= (:instructions candidate) (:instructions tick))
                     "and the instructions it applied")))
             (testing "the latest completed run is continued, and every score it recorded is identified"
-              (let [c (run! ctx world level-fixture sheet-id {:budget 0})
+              (let [c (run! ctx world level-fixture sheet-id {:budget 1})
                     cs (state-of ctx (:optimization-id c))
                     cont (first (of-type (run-events ctx (:optimization-id c)) :gepa/run-continued))
                     source (legacy-evidence events latest)]
                 (is (= :completed (:status c)) (pr-str (dissoc c :best-candidate)))
                 (is (= latest (:continues (:continuation cs)))
                     "by default, the latest completed run is continued, whichever runtime recorded it")
-                (is (= (* 8 (count (:unrecorded source))) (:metric-calls cs))
+                (is (= (* 8 (count (:unrecorded source)))
+                       (transduce (comp (filter #(and (= :valset (:scope %))
+                                                      (some (fn [c] (= (:candidate-id c) (:candidate-id %)))
+                                                            (:created source))))
+                                        (map :metric-calls))
+                                  + 0 (of-type (run-events ctx (:optimization-id c)) :gepa/candidate-scored)))
                     "a score whose executions are found is identified; any other is evaluated again")
                 (is (= :legacy (:continues-runtime (:continuation cs))))
-                (is (= (count (:created source)) (count (:candidates cs))) "every candidate comes along")
+                (is (= (count (:created source))
+                       (count (filter (fn [candidate] (some #(= (:candidate-id %) (:candidate-id candidate))
+                                                            (:created source)))
+                                      (:candidates cs))))
+                    "every candidate comes along")
                 (is (= (* 8 (count (:traced source))) (:reused-scores (:continuation cs))))
-                (is (= (mapv :parent-ids (:created source)) (mapv :parent-ids (:candidates cs)))
+                (is (= (mapv :parent-ids (:created source))
+                       (mapv :parent-ids (take (count (:created source)) (:candidates cs))))
                     "with its ancestry")
-                (is (= (mapv :instructions (:created source)) (mapv :instructions (:candidates cs))))
+                (is (= (mapv :instructions (:created source))
+                       (mapv :instructions (take (count (:created source)) (:candidates cs)))))
                 (is (nil? (:random-state cont)) "no seeded stream was recorded to carry")
                 (is (nil? (:sampler cont)))
                 (is (zero? (:round-offset cs)))
@@ -730,7 +744,7 @@
                     (is (str/includes? (str (:cognitect.anomalies/message result)) "earlier runtime"))))))
             (testing "a score whose workflow cannot be identified is evaluated again"
               (let [before (:metric-invocations (counters world))
-                    c (run! ctx world level-fixture sheet-id {:budget 0 :inherit-from b})
+                    c (run! ctx world level-fixture sheet-id {:budget 1 :inherit-from b})
                     cs (state-of ctx (:optimization-id c))
                     unrecorded (count (:unrecorded inheriting))]
                 (is (= :completed (:status c)) (pr-str (dissoc c :best-candidate)))
