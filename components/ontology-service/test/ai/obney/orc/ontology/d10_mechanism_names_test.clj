@@ -21,7 +21,7 @@
         dir (str (java.nio.file.Files/createTempDirectory "d10-names-" (make-array java.nio.file.attribute.FileAttribute 0)))]
     (rmp/l1-clear!)
     {:event-store (es/start {:conn {:type :in-memory} :event-pubsub ps :logger nil})
-     :cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir dir :db-name "test"}))
+     :cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir dir :db-name "test" :map-size (* 8 1024 1024 1024)}))
      :tenant-id (random-uuid)
      :event-pubsub ps
      :command-registry (cp/global-command-registry)

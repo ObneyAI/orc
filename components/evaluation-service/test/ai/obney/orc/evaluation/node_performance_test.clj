@@ -48,7 +48,7 @@
   (let [ps (pubsub/start {:type :core-async :topic-fn :event/type})
         event-store (es/start {:conn {:type :in-memory} :event-pubsub ps :logger nil})
         cache-dir (str "/tmp/node-performance-test-" (random-uuid))
-        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test"}))
+        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test" :map-size (* 8 1024 1024 1024)}))
         base-ctx {:event-store event-store
                   :cache cache
                   :tenant-id (random-uuid)
@@ -303,7 +303,7 @@
    queries return is rebuilt from the events alone."
   [ctx]
   (let [dir (str "/tmp/node-performance-rebuild-" (random-uuid))
-        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir dir :db-name "test"}))]
+        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir dir :db-name "test" :map-size (* 8 1024 1024 1024)}))]
     (rmp/l1-clear!)
     (assoc ctx :cache cache ::rebuild-dir dir)))
 

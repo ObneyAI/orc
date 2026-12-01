@@ -17,7 +17,7 @@
 (defn- create-context []
   (let [cache-dir (str "/tmp/classification-retrieval-failure-" (random-uuid))]
     {:event-store (es/start {:conn {:type :in-memory} :event-pubsub nil :logger nil})
-     :cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test"}))
+     :cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test" :map-size (* 8 1024 1024 1024)}))
      :tenant-id (random-uuid)
      :command-registry (cp/global-command-registry)
      :query-registry (qp/global-query-registry)

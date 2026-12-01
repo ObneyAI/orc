@@ -51,7 +51,7 @@
      :ontology/index-store (index-store/directory-index-store
                             (.toFile (java.nio.file.Files/createTempDirectory "learning-family-full-" (make-array java.nio.file.attribute.FileAttribute 0))))
      :ontology/indexes {ontology/family-index-id (ontology/family-index-definition (word-model))}
-     :cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test"}))
+     :cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test" :map-size (* 8 1024 1024 1024)}))
      :tenant-id (random-uuid)
      :command-registry (cp/global-command-registry)
      :query-registry (qp/global-query-registry)
