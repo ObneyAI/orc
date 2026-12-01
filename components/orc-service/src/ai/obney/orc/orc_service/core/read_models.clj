@@ -150,21 +150,30 @@
        (filter #(= (:name %) name))
        first))
 
+(defn- declared-nodes
+  "The nodes of a sheet, by id. Only entries with a type are nodes: a projection
+   cached before node execution events stopped creating entries holds entries
+   for node ids the sheet does not declare."
+  [ctx sheet-id]
+  (into {}
+        (filter (comp :type val))
+        (rmp/project ctx :sheet/nodes {:tags #{[:sheet sheet-id]}})))
+
 (defn get-node
   "Get a single node by ID"
   [ctx sheet-id node-id]
-  (get (rmp/project ctx :sheet/nodes {:tags #{[:sheet sheet-id]}})
-       node-id))
+  (let [node (get (rmp/project ctx :sheet/nodes {:tags #{[:sheet sheet-id]}}) node-id)]
+    (when (:type node) node)))
 
 (defn get-nodes-for-sheet
   "Get all nodes in a sheet"
   [ctx sheet-id]
-  (vals (rmp/project ctx :sheet/nodes {:tags #{[:sheet sheet-id]}})))
+  (vals (declared-nodes ctx sheet-id)))
 
 (defn get-nodes-by-id
   "Get all nodes in a sheet as a map keyed by node-id"
   [ctx sheet-id]
-  (rmp/project ctx :sheet/nodes {:tags #{[:sheet sheet-id]}}))
+  (declared-nodes ctx sheet-id))
 
 (defn get-blackboard-for-sheet
   "Get the blackboard for a sheet"

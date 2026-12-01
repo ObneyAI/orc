@@ -7071,13 +7071,16 @@
 
 (defmethod nodes* :sheet/node-execution-started
   [state event]
-  (assoc-in state [(:node-id event) :status] :running))
+  (cond-> state
+    (contains? state (:node-id event))
+    (assoc-in [(:node-id event) :status] :running)))
 
 (defmethod nodes* :sheet/node-execution-completed
   [state event]
-  (-> state
-      (assoc-in [(:node-id event) :status] (:status event))
-      (assoc-in [(:node-id event) :last-error] (:error event))))
+  (cond-> state
+    (contains? state (:node-id event))
+    (-> (assoc-in [(:node-id event) :status] (:status event))
+        (assoc-in [(:node-id event) :last-error] (:error event)))))
 
 (defmethod nodes* :default [state _] state)
 
