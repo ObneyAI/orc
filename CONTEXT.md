@@ -273,6 +273,10 @@ _Avoid_: tree judging (judging the root is a separate choice)
 The Living Description of a whole tracked workflow, rolled up from its node summaries, every node's run facts, a few complete runs and the feedback of any judge on its root.
 _Avoid_: tree profile (a tree profile holds strengths and weaknesses a consumer records)
 
+**Evidence fact share**:
+The most of a reflection's evidence budget that run facts take when facts and chosen runs together do not fit; the chosen runs are guaranteed the rest, and space either side leaves unused goes to the other.
+_Avoid_: fact budget (the evidence budget is one budget, shared)
+
 **Node version**:
 A node's effective definition at the moment it executed. Performance is collected per node version, so a changed instruction or model never blends with what came before.
 _Avoid_: sheet version (a sheet version is a published workflow; one node can change within it)

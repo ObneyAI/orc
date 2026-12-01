@@ -196,7 +196,11 @@ contract ClaimConsolidation {
         -- 688,018 prompt tokens at a 154-occurrence window. ADR 0030.
         -- The budget derives from the context limit of the model that runs
         -- the consolidation, halved, and the measured time ceiling, the lower
-        -- of the two. When the chosen runs do not fit, each is first narrowed
+        -- of the two. When the facts and the chosen runs together exceed the
+        -- budget, the facts take at most the evidence fact share of it, half
+        -- unless the tenant sets another share from 0 to 1, and the chosen runs
+        -- are guaranteed the rest; space one side leaves unused goes to the
+        -- other. When the chosen runs do not fit, each is first narrowed
         -- to full values for the nodes that produce what a judged node reads
         -- and for every node that failed, the rest of the run kept as facts;
         -- then whole chosen runs are left out, lowest priority first. A value
@@ -249,6 +253,13 @@ contract ClaimConsolidation {
         -- scored, highest scored, then most recent. A reflection describes
         -- patterns and causes; it never copies recorded data into a
         -- description.
+
+    @invariant ConsolidatorModelAndRequestModeAreConfigured
+        -- A consolidation's reflection runs on the configured consolidator
+        -- model, else the runtime's model, and in the configured consolidator
+        -- request mode (strict, function or marker), else the request mode the
+        -- provider would choose for any model step, so a model whose provider
+        -- refuses one request mode can still consolidate in another.
 
     @invariant EveryConsolidationRequestYieldsAnOutcome
         -- A consolidation request terminates in exactly one durable outcome
@@ -645,6 +656,10 @@ config {
     -- code never had. Aligned to the code's truth.
     description_recurrence_threshold: Integer = 10
 
+    -- The evidence fact share when the tenant sets none: facts and chosen runs
+    -- split an over-full evidence budget evenly (BoundedReflectionEvidence).
+    default_evidence_fact_share: Decimal = 0.5
+
     -- CC-20: the EL-5 domain-penalty gate is population-relative (z within the
     -- rerank pass's own contrast population), not an absolute margin. Derived
     -- on the banked cc16 cells (559 real cells x 2 variants x 2 query limits):
@@ -888,6 +903,10 @@ entity ConsolidationPolicy {
     -- (min(half the provider context limit, largest clean measured anchor)) --
     -- the derivation is the value; a bare number here would be a spec smell.
     evidence_token_budget: Integer?
+    -- The most of the evidence budget the facts take when facts and chosen runs
+    -- together exceed it (BoundedReflectionEvidence). Optional: absent means
+    -- config.default_evidence_fact_share. A share from 0 to 1.
+    evidence_fact_share: Decimal?
 }
 
 entity RegisteredSource {
