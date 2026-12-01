@@ -416,7 +416,7 @@ Each consumer declares which properties and classes are immutable (P3):
 
 **Decision.** When a configured signal fails during a search, the search returns an anomaly that names the signal and the cause. Examples: the ColBERT model fails to load, the embedder throws, or a call times out.
 
-A caller that prefers partial results passes `:on-signal-failure :partial`. It then receives the remaining signals' results with a status for each signal, so the gap is visible and can be recorded. ORC's classifier, for example, chooses partial results and records the degraded signal.
+A caller that prefers partial results passes `:on-signal-failure :partial`. It then receives the remaining signals' results with a status for each signal, so the gap is visible and can be recorded. (Superseded for ORC's classifier: it defers when its only signal fails. See "Found in slice 37" and "Decided in the end-of-arc grill: the classifier defers when its only signal fails".)
 
 **Why:**
 - It is consistent with D1: requesting a signal that cannot be served is an error.
@@ -445,7 +445,7 @@ These mostly serve the builder and general use rather than the split itself.
 Two adversarial reviews of the consolidated plan, checked against the code, refined the decisions above as follows. None reverses a decision. Where an entry above conflicts with this section, this section wins.
 
 - **D2, claim identity.** Grain assigns `:event/id` only at append (`event_store_v3` `::appendable-event`), so today's `<event-id>#index` claim identity cannot be named inside `prepare`.
-  - A new claim's identity is computed when the batch is prepared, as UUIDv5(target, request id, delta index), and carried in the decision event.
+  - A new claim's identity is computed when the batch is prepared and carried in the decision event. (Refined: a version 7 layout UUID that sorts in creation order. See "Found by the behaviour-parity harness: claim identities sort in creation order".)
   - Migrated claims keep their legacy identities. A delta's `:target-claim` accepts both forms.
 - **D2, evidence.** Evidence stays as claim attributes: lists of episode references. There are no `supportedBy` or `contradictedBy` edges, which would need placeholder episode concepts (P1).
 - **D2, identity across granularities.** Concept URIs are qualified by granularity, and each granularity maps to a class.

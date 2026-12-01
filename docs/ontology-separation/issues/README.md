@@ -18,54 +18,56 @@ Source documents:
 
 ## Slices
 
-| # | Slice | Type | Lane | Blocked by |
-|---|---|---|---|---|
-| 01 | [Step 0: agree the breaking lib changes](01-step0-coordination.md) | HITL | both | — |
-| 02 | [Lib ADRs and lib specification](02-lib-spec-and-adrs.md) | AFK, orchestrator | lib | 01 |
-| 03 | [Caller-chosen identifiers; unknown keys rejected](03-lib-caller-ids.md) | AFK | lib | 02 |
-| 04 | [Relationship lifecycle](04-lib-relationship-lifecycle.md) | AFK | lib | 03 |
-| 05 | [Batch `prepare`, guards and merge](05-lib-prepare-and-guards.md) | AFK | lib | 03, 04 |
-| 06 | [Footprint guard; one revision per append](06-lib-footprint-guard.md) | AFK | lib | 05 |
-| 07 | [Import options and conflict report](07-lib-import-options.md) | AFK | lib | 05 |
-| 08 | [Schema constraints on write](08-lib-schema-constraints.md) | AFK | lib | 06 |
-| 09 | [Schema implications on read; equivalences](09-lib-schema-implications.md) | AFK | lib | 08 |
-| 10 | [Immutability, schema evolution and metadata](10-lib-immutability-and-evolution.md) | AFK | lib | 08 |
-| 11 | [Typed traversal over all predicates](11-lib-typed-traversal.md) | AFK | lib | 09 |
-| 12 | [`fuse`, BM25 and signals](12-lib-fuse-and-signals.md) | AFK | lib | 11 |
-| 13 | [Bounded reads](13-lib-bounded-reads.md) | AFK | lib | 11 |
-| 14 | [Export fidelity](14-lib-export-fidelity.md) | AFK | lib | 04, 08 |
-| 15 | [Index layer, Embedder and catch-up](15-lib-index-layer-embedder.md) | AFK | lib | 12 |
-| 16 | [Processor adapter; catch-up across processes](16-lib-processor-adapter.md) | AFK | lib | 15 |
-| 17 | [The `embed-djl` companion](17-lib-embed-djl.md) | AFK | lib | 15 |
-| 18 | [Reranker protocol and the ColBERT companion](18-lib-reranker-and-colbert.md) | AFK | lib | 15 |
-| 19 | [Lib PR readiness](19-lib-pr-readiness.md) | AFK | lib | 03–18 |
-| 20 | [Judge switch to evaluation; fix the broken tests](20-orc-judge-switch-and-tests.md) | AFK | orc | — |
-| 21 | [Freeze the learning oracle (E13, E17)](21-orc-freeze-oracle-fixtures.md) | AFK | orc | — |
-| 21b | [Freeze the behaviour goldens](21b-orc-freeze-behavior-goldens.md) | AFK | orc | — |
-| 22 | [Namespace move with alias table](22-orc-namespace-move.md) | AFK | orc | 21 |
-| 22b | [ORC consumes the separation lib](22b-orc-consume-separation-lib.md) | AFK, orchestrator | orc | 03–07 |
-| 23 | [S0: no private requires](23-orc-s0-no-private-requires.md) | AFK | orc | 12, 15, 34 |
-| 24 | [Remove `colbert-service`](24-orc-remove-colbert-service.md) | AFK | orc | 18 |
-| 25 | [Learning-ontology schema](25-orc-learning-ontology-schema.md) | AFK | orc | 03, 10, 22b |
-| 26 | [Replay-parity harness](26-orc-replay-parity-harness.md) | AFK | orc | 21, 25 |
-| 27 | [Claim write path](27-orc-claim-write-path.md) | AFK | orc | 05, 06, 26 |
-| 28 | [Read path](28-orc-read-path.md) | AFK | orc | 27 |
-| 29 | [Classification as one batch](29-orc-classification-batch.md) | AFK | orc | 27 |
-| 30 | [Learning graph operations on the public API](30-orc-learning-graph-ops.md) | AFK | orc | 12, 28 |
-| 31 | [Description index and reranker plug-ins](31-orc-description-index.md) | AFK | orc | 18, 28 |
-| 32 | [Lifecycle reactions](32-orc-lifecycle-reactions.md) | AFK | orc | 07, 28 |
-| 33 | [Cutover](33-orc-cutover.md) | AFK | orc | 27–32 |
-| 34 | [Delete A1, tree profiles and static initialisation](34-orc-delete-a1-tree-profiles.md) | AFK | orc | — |
-| 35 | [Retire `:context`](35-orc-retire-context.md) | AFK | orc | — |
-| 36 | [Delete dead groups](36-orc-delete-dead-groups.md) | AFK | orc | — |
-| 37 | [Docs and skill pins](37-orc-docs-and-skill-pins.md) | AFK | orc | 31, 34–36 |
-| 38 | [Migrate sormo](38-sormo-migration.md) | HITL | sormo | 01, 15 |
-| 39 | [Migrate orc-sessions](39-orc-sessions-migration.md) | HITL | orc-sessions | 01, 22, 24, 34 |
-| 40 | [Builder landing proof (E7)](40-builder-landing-proof.md) | AFK | both | 07, 10, 14 |
-| 41 | [Builder port dossier](41-builder-port-dossier.md) | AFK, orchestrator | docs | 40 |
-| 42 | [`orc-ontology-graph` skill and E4](42-orc-ontology-graph-skill.md) | AFK | orc | 12, 15 |
-| 43 | [Whole-spec integration](43-whole-spec-integration.md) | AFK, orchestrator | both | 01–42 |
-| 44 | [Release](44-release.md) | HITL | both | 43 |
+Status comes from FINDINGS.md, which records each slice as it merged.
+
+| # | Slice | Type | Lane | Blocked by | Status |
+|---|---|---|---|---|---|
+| 01 | [Step 0: agree the breaking lib changes](01-step0-coordination.md) | HITL | both | — | Open: no answers recorded in DECISIONS.md |
+| 02 | [Lib ADRs and lib specification](02-lib-spec-and-adrs.md) | AFK, orchestrator | lib | 01 | Done |
+| 03 | [Caller-chosen identifiers; unknown keys rejected](03-lib-caller-ids.md) | AFK | lib | 02 | Done |
+| 04 | [Relationship lifecycle](04-lib-relationship-lifecycle.md) | AFK | lib | 03 | Done |
+| 05 | [Batch `prepare`, guards and merge](05-lib-prepare-and-guards.md) | AFK | lib | 03, 04 | Done |
+| 06 | [Footprint guard; one revision per append](06-lib-footprint-guard.md) | AFK | lib | 05 | Done |
+| 07 | [Import options and conflict report](07-lib-import-options.md) | AFK | lib | 05 | Done |
+| 08 | [Schema constraints on write](08-lib-schema-constraints.md) | AFK | lib | 06 | Done |
+| 09 | [Schema implications on read; equivalences](09-lib-schema-implications.md) | AFK | lib | 08 | Done |
+| 10 | [Immutability, schema evolution and metadata](10-lib-immutability-and-evolution.md) | AFK | lib | 08 | Done |
+| 11 | [Typed traversal over all predicates](11-lib-typed-traversal.md) | AFK | lib | 09 | Done |
+| 12 | [`fuse`, BM25 and signals](12-lib-fuse-and-signals.md) | AFK | lib | 11 | Done |
+| 13 | [Bounded reads](13-lib-bounded-reads.md) | AFK | lib | 11 | Done |
+| 14 | [Export fidelity](14-lib-export-fidelity.md) | AFK | lib | 04, 08 | Done |
+| 15 | [Index layer, Embedder and catch-up](15-lib-index-layer-embedder.md) | AFK | lib | 12 | Done |
+| 16 | [Processor adapter; catch-up across processes](16-lib-processor-adapter.md) | AFK | lib | 15 | Done |
+| 17 | [The `embed-djl` companion](17-lib-embed-djl.md) | AFK | lib | 15 | Done |
+| 18 | [Reranker protocol and the ColBERT companion](18-lib-reranker-and-colbert.md) | AFK | lib | 15 | Done |
+| 19 | [Lib PR readiness](19-lib-pr-readiness.md) | AFK | lib | 03–18 | Done |
+| 20 | [Judge switch to evaluation; fix the broken tests](20-orc-judge-switch-and-tests.md) | AFK | orc | — | Done |
+| 21 | [Freeze the learning oracle (E13, E17)](21-orc-freeze-oracle-fixtures.md) | AFK | orc | — | Done |
+| 21b | [Freeze the behaviour goldens](21b-orc-freeze-behavior-goldens.md) | AFK | orc | — | Done |
+| 22 | [Namespace move with alias table](22-orc-namespace-move.md) | AFK | orc | 21 | Done |
+| 22b | [ORC consumes the separation lib](22b-orc-consume-separation-lib.md) | AFK, orchestrator | orc | 03–07 | Done |
+| 23 | [S0: no private requires](23-orc-s0-no-private-requires.md) | AFK | orc | 12, 15, 34 | Done |
+| 24 | [Remove `colbert-service`](24-orc-remove-colbert-service.md) | AFK | orc | 18 | Done |
+| 25 | [Learning-ontology schema](25-orc-learning-ontology-schema.md) | AFK | orc | 03, 10, 22b | Done |
+| 26 | [Replay-parity harness](26-orc-replay-parity-harness.md) | AFK | orc | 21, 25 | Done |
+| 27 | [Claim write path](27-orc-claim-write-path.md) | AFK | orc | 05, 06, 26 | Done |
+| 28 | [Read path](28-orc-read-path.md) | AFK | orc | 27 | Done |
+| 29 | [Classification as one batch](29-orc-classification-batch.md) | AFK | orc | 27 | Done |
+| 30 | [Learning graph operations on the public API](30-orc-learning-graph-ops.md) | AFK | orc | 12, 28 | Done |
+| 31 | [Description index and reranker plug-ins](31-orc-description-index.md) | AFK | orc | 18, 28 | Done |
+| 32 | [Lifecycle reactions](32-orc-lifecycle-reactions.md) | AFK | orc | 07, 28 | Done |
+| 33 | [Cutover](33-orc-cutover.md) | AFK | orc | 27–32 | Done |
+| 34 | [Delete A1, tree profiles and static initialisation](34-orc-delete-a1-tree-profiles.md) | AFK | orc | — | Done |
+| 35 | [Retire `:context`](35-orc-retire-context.md) | AFK | orc | — | Done |
+| 36 | [Delete dead groups](36-orc-delete-dead-groups.md) | AFK | orc | — | Done |
+| 37 | [Docs and skill pins](37-orc-docs-and-skill-pins.md) | AFK | orc | 31, 34–36 | Done |
+| 38 | [Migrate sormo](38-sormo-migration.md) | HITL | sormo | 01, 15 | Open: the coworker's migration |
+| 39 | [Migrate orc-sessions](39-orc-sessions-migration.md) | HITL | orc-sessions | 01, 22, 24, 34 | Open: the coworker's migration |
+| 40 | [Builder landing proof (E7)](40-builder-landing-proof.md) | AFK | both | 07, 10, 14 | Done |
+| 41 | [Builder port dossier](41-builder-port-dossier.md) | AFK, orchestrator | docs | 40 | Done; under revision (the builder audit found stale rows) |
+| 42 | [`orc-ontology-graph` skill and E4](42-orc-ontology-graph-skill.md) | AFK | orc | 12, 15 | Done |
+| 43 | [Whole-spec integration](43-whole-spec-integration.md) | AFK, orchestrator | both | 01–42 | Done, except the live runs that wait on the consolidation lane (E2, E3, E8). Its follow-ups 43a to 43h are done (FINDINGS) |
+| 44 | [Release](44-release.md) | HITL | both | 43 | Open |
 
 ## Parallel schedule
 
