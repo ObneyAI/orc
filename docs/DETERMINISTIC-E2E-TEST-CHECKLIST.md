@@ -886,16 +886,18 @@ GEPA result verification: budget namespace3tests19assertions; actual resume/subs
 
 ## GEPA recovery integration
 
-- [x] GEPA-RECOVERY-1: Concurrent resume/subscriber share two intended task trees and metric calls, two task records, one aggregate, and correct projected spend.
-- [x] GEPA-RECOVERY-2: Durable task admission, last-slot competition, renewable ownership and stale-owner fencing through real Grain commands.
-- [x] GEPA-RECOVERY-3: Restart before dispatch, during execution, after tree completion, and after task completion preserves original work and charges.
-- [x] GEPA-RECOVERY-4: Same metric identity survives cold restart; missing custom registration requires visible recovery.
-- [x] GEPA-RECOVERY-5: Safe metric retry uses original outputs and new charged attempt; unsafe unknown outcomes require attention; errors are not invented scores.
-- [x] GEPA-RECOVERY-6: Legacy adoption and new accounting agree across all public budget views without double charge.
-- [x] GEPA-RECOVERY-7: Periodic recovery discovers abandoned GEPA tasks, including post-tree work, without manual resume or stealing healthy ownership.
-- [x] GEPA-RECOVERY-8: Public durable tree-result lookup is read-only, tenant-isolated, and reconstructs exact outputs after SQLite restart.
+Source: `components/gepa-service/test/ai/obney/orc/gepa/tree_recovery_test.clj` and `tree_cold_recovery_test.clj`. A GEPA run is a durable ORC execution; ORC's recovery resumes its abandoned steps.
 
-Implementation briefs: docs/issues/gepa-recovery/. Existing GEPA-RESULT checks cover terminal publication only, not execution exclusivity.
+- [x] GEPA-RECOVERY-1: A non-blocking start dispatches the root run durably before it returns, and a duplicate dispatch by the periodic scan and `resume!` is harmless: the run starts once, completes once and records each fact once.
+- [x] GEPA-RECOVERY-2: A crash at every recorded boundary resumes to the run an uninterrupted run produces, with no metric call charged twice and no completed model or grading call made again.
+- [x] GEPA-RECOVERY-3: Separate JVMs on one SQLite store (`prepare-seed|proposal|valset`, then `recover-...`) crash at the seed evaluation, the proposal and the validation evaluation; the recovering process resumes the original run exactly. The same crash points run with every processor on Grain's tenant poller (`prepare-poller-...`, `recover-poller-...`) and nothing on test pubsub.
+- [x] GEPA-RECOVERY-4: The same metric identity survives a cold restart; a missing custom registration is reported and never replaced by a default metric.
+- [x] GEPA-RECOVERY-5: A metric declared safe to repeat is attempted again within its attempts (default three), each attempt charged, and a timeout is retried; a metric not declared safe is never retried, and a crash inside it requires recovery attention. A metric error never becomes a score.
+- [x] GEPA-RECOVERY-6: Every attempt at grading is recorded before the metric runs, so an attempt a crash cut short stays counted with an unknown outcome, and `get-progress` reports the same spend after recovery.
+- [x] GEPA-RECOVERY-7: The registered periodic scan starts the root run of an optimization that was recorded and never started, once it is older than the grace period, and does not touch a run whose root is running.
+- [x] GEPA-RECOVERY-8: The original terminal result of a run is read back without executing anything (`sheet/get-execution-result`), tenant-isolated, and reconstructs exact outputs after a SQLite restart.
+
+Implementation briefs: docs/issues/gepa-recovery/.
 
 ## GEPA reflection from the parent's training minibatch
 
@@ -919,7 +921,7 @@ Source: `components/gepa-service/test/ai/obney/orc/gepa/library_choices_test.clj
 
 - [x] GEPA-RECOVERY-11: Built-in metrics select canonical keyword blackboard answer fields rather than echoed inputs; configured reflection generation limits reach the provider request.
 
-- [x] GEPA-RECOVERY-12: After SQLite close/reopen before task-manifest creation, the actual named GEPA evaluation processor catches up the durable evaluation-start event without manual resume; one task, workflow, metric invocation and aggregate result survive repeated named startup. Existing-behavior verification for DurableOptimizationLifecycle.ResumeFromRecordedBoundary; expected green, with no production changes.
+- [x] GEPA-RECOVERY-12: After a SQLite close and reopen, `gepa/resume!` on a run that was recorded and never started dispatches its root once, and the run completes exactly once; repeated resumes and the periodic scan start nothing twice (`resume-dispatches-a-root-that-was-never-started-and-the-run-completes-exactly`).
 
 Recovery obligation evidence: `docs/issues/gepa-recovery/09-final-verification.md`
 records the independent command, workflow, named-startup and separate-process
