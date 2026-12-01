@@ -25,7 +25,7 @@
             [ai.obney.orc.orc-service.interface :as names]
             [ai.obney.orc.ontology.core.queries :as queries]
             [ai.obney.orc.ontology.core.read-models :as read-models]
-            [ai.obney.orc.ontology.core.todo-processors]
+            [ai.obney.orc.ontology.core.todo-processors :as processors]
             [ai.obney.orc.ontology.interface.schemas :as schemas]))
 
 (def name-aliases
@@ -596,9 +596,20 @@
   [ctx]
   (commands/cut-over! ctx))
 
+(defn await-tree-enrichment
+  "Wait, within a bound, for the enrichment decision about the Phase-2 tree that
+   ran as `tick-id`, so that a researcher which has just completed that tree reads
+   descriptions that include what the tree taught. `opts`: `:timeout-ms` (a few
+   seconds by default; pass `{}` for the default). Returns `:nothing-to-record` at once when enrichment has
+   nothing to record for that tree, `:considered` when the decision is recorded and
+   `:timed-out` past the bound, which it logs; it never waits longer than the bound."
+  [ctx tick-id opts]
+  (processors/await-tree-enrichment ctx tick-id opts))
+
 (integrations/register-capabilities!
  :ontology
- {:build-task-signature #'logic/build-task-signature
+ {:await-tree-enrichment #'await-tree-enrichment
+  :build-task-signature #'logic/build-task-signature
   :classify-behaviors #'classify-behaviors
   :classify-task #'classify-task
   :cut-over! #'cut-over!

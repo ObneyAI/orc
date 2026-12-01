@@ -653,6 +653,21 @@
             :predicate-fn (fn [existing]
                             (= claim-set-version (count (into [] existing))))}}))))))
 
+(cp/defcommand :living-description record-tree-enrichment-considered
+  "O8: record that the enrichment of a tree class from one Phase-2 tree has
+   been decided, whatever the decision was. Emits
+   :living-description/tree-enrichment-considered, tagged `[:enriched-tick tick-id]`
+   with the Phase-2 tree's tick, so a researcher that has just completed that tree
+   can wait for the decision before it reads descriptions again."
+  [{{:keys [tick-id class-id]} :command}]
+  {:command-result/events
+   [(es/->event
+      {:type :living-description/tree-enrichment-considered
+       :tags #{[:enriched-tick tick-id]}
+       :body {:tick-id tick-id
+              :class-id class-id
+              :considered-at (logic/now-str)}})]})
+
 (cp/defcommand :living-description merge-targets
   "ORC's decision to merge a description target into another of the same granularity, in
    one commit. Emits :living-description/targets-merged carrying the merged-away target's
