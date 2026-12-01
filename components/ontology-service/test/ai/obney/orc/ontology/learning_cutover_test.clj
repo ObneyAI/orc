@@ -156,7 +156,7 @@
                                 :body {:granularity granularity :target-identifier target-id :deltas deltas
                                        :evidence-event-count 0
                                        :claim-set-version (ontology/get-claim-set-version ctx granularity target-id)
-                                       :claim-ids (logic/derived-claim-ids granularity target-id command-id deltas)
+                                       :claim-ids (logic/derived-claim-ids granularity target-id command-id (time/now) deltas)
                                        :recorded-at (logic/now-str)}})]})
         (is (not (category (ontology/learning-replay! ctx (about-target)))))
         (let [expected (frozen ctx)]

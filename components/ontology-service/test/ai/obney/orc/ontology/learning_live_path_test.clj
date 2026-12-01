@@ -236,6 +236,7 @@
 (deftest claim-identities-are-known-before-commit
   (let [target (random-uuid)
         command-id (random-uuid)
+        command-timestamp (time/now)
         drive (fn []
                 (with-ctx [ctx]
                   (let [[e1 e2] (with-window! ctx target 2)]
@@ -243,7 +244,8 @@
                               {:granularity :tree-class :target-identifier target
                                :deltas [(judged-delta :add :strength "first" [e1])
                                         (judged-delta :add :guard "second" [e1])]
-                               :evidence-event-count 0 :claim-set-version 0}
+                               :evidence-event-count 0 :claim-set-version 0
+                               :command/timestamp command-timestamp}
                               command-id)
                     (let [recorded (first (events-of-type ctx :living-description/claim-deltas-recorded))
                           ids (:claim-ids recorded)
@@ -262,8 +264,8 @@
                        :second-recorded (second (events-of-type ctx :living-description/claim-deltas-recorded))}))))
         run-one (drive)
         run-two (drive)]
-    (is (= [(logic/derived-claim-id :tree-class target command-id 0)
-            (logic/derived-claim-id :tree-class target command-id 1)]
+    (is (= [(logic/derived-claim-id :tree-class target command-id command-timestamp 0)
+            (logic/derived-claim-id :tree-class target command-id command-timestamp 1)]
            (:ids run-one))
         "each added claim carries the identity derived from target, command and position")
     (is (every? #(some? (parse-uuid %)) (:ids run-one)) "the identity is a UUID string")
@@ -276,6 +278,52 @@
     (let [ids (:claim-ids (:second-recorded run-one))]
       (is (and (nil? (first ids)) (some? (parse-uuid (second ids))))
           "a delta that adds no claim carries nil, and one that adds carries its identity"))))
+
+;; --- Claim identities sort in creation order ---
+
+(defn- legacy-claim-id
+  "A claim identifier in main's form: a time-ordered (version 7) event id at `at`, `#`, the position."
+  [^java.time.Instant at position]
+  (str (java.util.UUID. (bit-or (bit-shift-left (.toEpochMilli at) 16) 0x7abc)
+                        (unchecked-long 0x8123456789abcdef))
+       "#" position))
+
+(deftest claim-identities-sort-in-the-order-claims-are-created
+  (let [t0 (java.time.OffsetDateTime/parse "2026-12-01T10:00:00.000Z")
+        at (fn [ms] (.plusNanos t0 (* ms 1000000)))
+        later-decisions (mapv (fn [i] (logic/derived-claim-id :tree-class "t" (random-uuid) (at (* 3 i)) 0))
+                              (range 20))
+        one-decision (logic/derived-claim-ids :tree-class "t" (random-uuid) t0
+                                              (vec (repeat 12 {:operation :add})))
+        command-id (random-uuid)]
+    (is (= later-decisions (sort later-decisions))
+        "a claim created by a later decision sorts after one created earlier")
+    (is (= one-decision (sort one-decision))
+        "within one decision, claims sort by delta position, past the ninth")
+    (is (= (logic/derived-claim-id :tree-class "t" command-id t0 4)
+           (logic/derived-claim-id :tree-class "t" command-id t0 4))
+        "the same command derives the same identity")
+    (is (every? #(some? (parse-uuid %)) (concat later-decisions one-decision))
+        "an identity is a UUID string")
+    (is (neg? (compare (legacy-claim-id (.toInstant (at -1000)) 0) (first later-decisions)))
+        "a migrated claim created earlier sorts before a new one")
+    (is (pos? (compare (legacy-claim-id (.toInstant (at 1000)) 0) (peek later-decisions)))
+        "a migrated claim created later sorts after a new one")))
+
+(deftest equally-supported-claims-keep-the-order-they-were-created-in
+  (with-ctx [ctx]
+    (let [target (random-uuid)
+          contents (mapv #(str "worked pattern " %) (range 6))]
+      (doseq [content contents]
+        (record-deltas! ctx target [{:operation :add :kind :strength :content content :episodes []
+                                     :from-legacy-corpus false :evidence-basis :classification-signature}])
+        (Thread/sleep 3))
+      (is (= contents (mapv :content (ontology/get-claims ctx :tree-class target)))
+          "the claim set keeps the order the claims were added")
+      (is (= contents (mapv :content (sort-by :claim-id (ontology/get-claims ctx :tree-class target))))
+          "ordered by claim identifier, the claims are in creation order")
+      (is (= contents (filterv (set contents) (map :trait (:strengths (ontology/get-description ctx :tree-class target)))))
+          "the Living Description lists equally supported strengths in creation order"))))
 
 (defn- revision [ctx]
   (:revision (ai.obney.ontology.interface/get-ontology

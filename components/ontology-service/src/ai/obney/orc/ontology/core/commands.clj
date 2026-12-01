@@ -628,7 +628,8 @@
                                     :claim-set-version claim-set-version
                                     :claim-ids (logic/derived-claim-ids
                                                 granularity target-identifier
-                                                (get-in ctx [:command :command/id]) kept)
+                                                (get-in ctx [:command :command/id])
+                                                (get-in ctx [:command :command/timestamp]) kept)
                                     :recorded-at (logic/now-str)}
                              (some? model-provenance)
                              (assoc :model-provenance model-provenance)

@@ -481,6 +481,14 @@ contract LearningOntology {
         -- identity they were recorded with, and a later delta may name a claim
         -- by either form.
 
+    @invariant ClaimIdentitiesSortInCreationOrder
+        -- Ordering claims by identity orders them by creation: a claim created
+        -- by a later decision sorts after one created earlier, the claims of
+        -- one decision sort by their position in it, and a new claim sorts
+        -- among migrated ones by when each was recorded. So every ordering
+        -- that breaks ties on claim identity keeps equally supported claims in
+        -- the order they were created, as before the learning ontology.
+
     @invariant LivingDescriptionIsDerived
         -- Moving descriptions into the learning ontology preserves today's
         -- behaviour exactly. Every claim decision re-assembles the Living

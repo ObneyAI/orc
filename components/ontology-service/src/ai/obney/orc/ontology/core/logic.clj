@@ -8730,21 +8730,41 @@ per input candidate."))
           (mapcat #(claim-operations oid (:uri target) (get stored-by-uri (:uri %)) %))
           wanted))))
 
+(defn- epoch-millis
+  "The epoch milliseconds of a timestamp: an OffsetDateTime, an Instant or a Date."
+  ^long [t]
+  (cond (instance? java.time.OffsetDateTime t) (.toEpochMilli (.toInstant ^java.time.OffsetDateTime t))
+        (instance? java.time.Instant t) (.toEpochMilli ^java.time.Instant t)
+        (instance? java.util.Date t) (.getTime ^java.util.Date t)
+        :else (throw (ex-info "Unsupported command timestamp" {:timestamp t :type (type t)}))))
+
 (defn derived-claim-id
   "The identity of the claim a command's `idx`th delta creates, known before the decision
-   commits: a name-based UUID of the target type, the target identifier, the command's
-   identifier and the delta's position, as a string."
-  [granularity target-id command-id idx]
-  (str (stable-uuid-from (str "claim:" granularity ":" (pr-str target-id) ":" command-id ":" idx))))
+   commits, as a version 7 layout UUID string that sorts in creation order: the command's
+   timestamp in epoch milliseconds (48 bits), the version, the delta's position (12 bits),
+   the RFC 4122 variant, then 62 bits of a SHA-256 hash of the target type, the target
+   identifier, the command's identifier and the position."
+  [granularity target-id command-id command-timestamp idx]
+  (when (>= idx 4096)
+    (throw (ex-info (str "Delta position " idx " does not fit the claim identity (limit 4095)")
+                    {:position idx})))
+  (let [digest (.digest (java.security.MessageDigest/getInstance "SHA-256")
+                        (.getBytes (str "claim:" granularity ":" (pr-str target-id) ":" command-id ":" idx)
+                                   "UTF-8"))
+        hash-bits (.getLong (java.nio.ByteBuffer/wrap digest 0 8))
+        msb (bit-or (bit-shift-left (epoch-millis command-timestamp) 16) 0x7000 idx)
+        lsb (bit-or (unchecked-long 0x8000000000000000)
+                    (bit-and hash-bits 0x3FFFFFFFFFFFFFFF))]
+    (str (java.util.UUID. (unchecked-long msb) (unchecked-long lsb)))))
 
 (defn derived-claim-ids
   "The identities a command's deltas carry, a vector aligned with `deltas`: the derived
    identity where a delta adds a claim and nil where it adds none. The same command
-   identifier derives the same vector."
-  [granularity target-id command-id deltas]
+   identifier and timestamp derive the same vector."
+  [granularity target-id command-id command-timestamp deltas]
   (into [] (map-indexed (fn [idx delta]
                           (when (= :add (:operation delta))
-                            (derived-claim-id granularity target-id command-id idx))))
+                            (derived-claim-id granularity target-id command-id command-timestamp idx))))
         deltas))
 
 (def learning-mint-events
