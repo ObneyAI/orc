@@ -1366,3 +1366,30 @@ A read-only review compared every recently changed construct of `specs/ontology.
   - a legacy literal planted in a development script is reported, and a recorded result file is not selected;
   - all 15 changed namespaces load in one JVM.
 - **Not checked:** the scripts' live experiments were not run (they call real models). The two unmapped `anti-recency` events in `gap6_live_verify` keep their names; the agent's bulk replace briefly wrapped them in `name-types` and reverted that.
+
+## E1 live: researcher self-learning with a real model
+- **Setup:** orc-dev, in-memory store, `google/gemini-3-flash-preview` through OpenRouter. Each run is a recursive, checkpointed REPL researcher with `:auto-classify? true`. The script wraps `es/append` to record the event types of every append, and reads the learning ontology through the library's public API.
+- **Tree-class path:**
+  - A 16-week marathon plan, on an empty tenant, is a fresh mint. Its birth claim, the decision, the injection record, two learning concepts (tree class and claim) and their link land in **one append**.
+  - A 12-week half-marathon plan with the same instruction lands on that class (confidence 1.0), found through the library's description index: the self-learning step.
+  - A sourdough-scaling task is a fresh mint (confidence 0.15), again mint and birth claim in one append.
+- **Domain-family path** (the domain written in each instruction):
+  - The half-marathon plan is judged a partial fit of the marathon class and mints the domain family "running-training-plan" under it.
+  - A bar-exam study plan considers that family, rejects it (different subject matter) and mints "bar-exam-study-plan".
+  - Each family mint lands in **one append** with its birth claims, the decision, the injection record, and three concepts and three relationships in the learning ontology.
+- **Researcher outcomes are the model's:** some runs ended at the iteration limit or the 30-call budget. The classification and learning writes were complete in every run.
+- **Observed for the consolidation lane:** a REPL researcher run appended `:living-description/consolidation-requested`. Whether it should, under the user's intent (researchers consolidate only with the learning setting on), is the other lane's fix, to be carried here.
+- **My mis-steps:**
+  - My first script registered no model provider, so every researcher run failed at once. Live test helpers register OpenRouter under both addressing forms; the script now does the same.
+  - My first domain attempt put the domain only in the task input. The classifier's signature is built from the node's instruction, so every run read as a verbatim match. That was my experiment design, not ORC.
+
+## Intermittent "CAS failed" in one live researcher run (unreproduced)
+- **What happened:** one of 25 marathon first runs failed with the run error `"CAS failed"`. Its classification commit and learning writes had been accepted. The refused append was not captured: the script recorded only learning appends then.
+- **The hunt:** 22 instrumented reruns, then 10 with every refused append and every rejected command recorded, did not reproduce it.
+- **What is refused in successful runs:**
+  - in every run, `store-execution-trace` and `refresh-execution-trace`: duplicate trace creation, refused by design;
+  - sometimes `complete-researcher-effect` and `complete-node-execution` (a conflict on completion means another writer holds the terminal fact, and is not a failure);
+  - `reserve-provider-call`, `emit-tick-completed` and `cancel-tick` in a run that exhausted its budget.
+- **Code reading:** each path that turns a refusal into a run error either ignores conflicts or uses its own message ("Researcher provider outcome lost ownership", "Completion rejected: ..."). None explains a bare "CAS failed" with an accepted commit.
+- **Scope:** this arc changes none of the researcher's effect, lifecycle, budget or trace code (checked against the merge-base `bc8cbe90c`). It is recorded as main's, unreproduced.
+- **Also seen (main's orc-dev):** after `dev/stop!`, node work from the stopped instance kept running. Its `complete-node-execution` and `fail-node-execution` faulted with "Environment has already been closed" during the next instance's run. orc-dev's stop does not wait for in-flight node work.
