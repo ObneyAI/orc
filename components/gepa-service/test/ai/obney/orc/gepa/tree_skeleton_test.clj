@@ -6,6 +6,7 @@
    function. Facts are asserted by reading GEPA's events and read model back."
   (:require [ai.obney.grain.time.interface :as time]
             [ai.obney.orc.gepa.core.logic :as logic]
+            [ai.obney.orc.gepa.core.read-models :as rm]
             [ai.obney.orc.gepa.interface :as gepa]
             [ai.obney.orc.grain-test-utils.interface :as tu]
             [ai.obney.orc.orc-service.interface :as sheet]
@@ -375,11 +376,15 @@
           optimization-id (:optimization-id result)
           [seed child] (gepa-events ctx optimization-id :gepa/candidate-created)
           frontier (:query/result (gepa/get-pareto-frontier ctx optimization-id))
-          best-at (:best-at frontier)]
+          best-at (:best-at frontier)
+          selection-frontier (logic/tree-frontier-view (rm/get-tree-state ctx optimization-id))]
       (is (= :completed (:status result)))
       (is (= #{(:candidate-id seed) (:candidate-id child)}
-             (get best-at 0))
-          "the tied example's frontier entry holds both candidates")
+             (get-in selection-frontier [:best-at 0]))
+          "the tied example's entry in the frontier parent selection draws from holds both candidates")
+      (is (= #{(:candidate-id child)} (get-in selection-frontier [:best-at 1])))
+      (is (= #{(:candidate-id child)} (get best-at 0))
+          "the public frontier holds the non-dominated candidates only; the child dominates the seed")
       (is (= #{(:candidate-id child)} (get best-at 1))))))
 
 (deftest a-candidate-on-the-frontier-only-through-ties-stays-there

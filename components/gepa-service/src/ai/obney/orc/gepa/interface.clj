@@ -64,6 +64,8 @@
    'ai.obney.orc.gepa.core.todo-processors/tree-grade #'todo/tree-grade
    'ai.obney.orc.gepa.core.todo-processors/tree-judge-evidence #'todo/tree-judge-evidence
    'ai.obney.orc.gepa.core.todo-processors/tree-judge-grade #'todo/tree-judge-grade
+   'ai.obney.orc.gepa.core.todo-processors/tree-judge-attempt #'todo/tree-judge-attempt
+   'ai.obney.orc.gepa.core.todo-processors/tree-judge-exhausted #'todo/tree-judge-exhausted
    'ai.obney.orc.gepa.core.todo-processors/tree-record-seed #'todo/tree-record-seed
    'ai.obney.orc.gepa.core.todo-processors/tree-carry-begin #'todo/tree-carry-begin
    'ai.obney.orc.gepa.core.todo-processors/tree-carry-record #'todo/tree-carry-record
