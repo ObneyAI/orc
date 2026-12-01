@@ -1,7 +1,7 @@
 (ns ai.obney.orc.gepa.continuation-test
   "Generated from specs/gepa.allium: ExactContinuation,
    InheritedScoresOnlyForTheSameEvidence and ContinuesFromEarlierRuntimeRuns.
-   Every test drives the public gepa/optimize! with :runtime :tree, ORC's own
+   Every test drives the public gepa/optimize!, ORC's own
    recovery or gepa/resume!, and reads GEPA's events and read model back. The
    target model and the proposal step are a scripted provider whose reply is
    computed from the request: the instruction LEVEL-k answers question n
@@ -11,7 +11,6 @@
             [ai.obney.grain.event-store-v3.interface :as es]
             [ai.obney.orc.gepa.core.logic :as logic]
             [ai.obney.orc.gepa.core.read-models :as rm]
-            [ai.obney.orc.gepa.core.todo-processors :as tp]
             [ai.obney.orc.gepa.interface :as gepa]
             [ai.obney.orc.gepa.tree-recovery-test :as recovery]
             [ai.obney.orc.orc-service.interface :as sheet]
@@ -163,7 +162,6 @@
                 :valset (:valset fixture)
                 :metric-fn ((:metric fixture) world)
                 :metric-id "continuation/metric"
-                :runtime :tree
                 :block? true
                 :timeout-ms 240000}
                (dissoc extra :budget :config)
@@ -625,30 +623,21 @@
 
 (def ^:private tenant #uuid "11111111-1111-1111-1111-111111111111")
 
-(defn- sqlite-file []
+(defn- copy-of-earlier-runtime-store
+  "A copy of the committed store the earlier runtime wrote (see the README
+   beside it), so the test never changes the committed file."
+  []
   (let [dir (.toFile (java.nio.file.Files/createTempDirectory
-                       "gepa-continuation" (make-array java.nio.file.attribute.FileAttribute 0)))]
-    (str (io/file dir "events.db"))))
+                       "gepa-continuation" (make-array java.nio.file.attribute.FileAttribute 0)))
+        copy (io/file dir "events.db")]
+    (io/copy (io/file "components/gepa-service/test/resources/earlier_runtime_store/events.db") copy)
+    (str copy)))
 
 (defn- with-sqlite* [db provider f]
   (h/with-async-test-context
     [ctx {:event-store-conn {:type :sqlite :database-file db :maximum-pool-size 2}
           :context {:tenant-id tenant :llm-provider provider}}]
     (f ctx)))
-
-(defn- legacy-run!
-  "A run of the earlier runtime: no :runtime :tree."
-  [ctx sheet-id world options]
-  (gepa/optimize!
-    ctx (merge {:sheet-id sheet-id
-                :trainset (:trainset level-fixture)
-                :valset (:valset level-fixture)
-                :metric-fn ((:metric level-fixture) world)
-                :metric-id "continuation/metric"
-                :config {:max-metric-calls 30 :reflection-minibatch-size 3}
-                :block? true
-                :timeout-ms 120000}
-               options)))
 
 (defn- legacy-evidence [events optimization-id]
   (let [mine (filterv #(= optimization-id (:optimization-id %)) events)
@@ -671,26 +660,13 @@
         (f ctx world (sheet/build-workflow! ctx (level-workflow)) (h/read-all-events ctx))))))
 
 (deftest a-run-continues-an-optimization-the-earlier-runtime-recorded
-  (let [db (sqlite-file)
-        world (new-world)
-        provider (keyword (str "gepa-continuation-legacy-" (random-uuid)))
-        _ (sheet/register-provider! provider {:provider :scripted :reply-fn ((:reply level-fixture) world)})
-        written (atom nil)]
-    (with-sqlite* db provider
-      (fn [ctx]
-        (let [sheet-id (sheet/build-workflow! ctx (level-workflow))
-              raise (fn [_ctx parent-instructions component & _]
-                      (str "Answer the question. LEVEL-" (inc (level-of (get parent-instructions component)))))]
-          (with-redefs [tp/generate-mutated-instruction raise]
-            (let [a (legacy-run! ctx sheet-id world {:inherit-from-previous false})
-                  b (legacy-run! ctx sheet-id world {:timeout-ms 20000})]
-              (reset! written {:a (:optimization-id a) :b (:optimization-id b)
-                               :a-status (:status a)}))))))
-    (let [{:keys [a b a-status]} @written]
-      (is (= :completed a-status))
-      (continue-in-new-process!
-        db
-        (fn [ctx world sheet-id events]
+  (let [db (copy-of-earlier-runtime-store)]
+    (continue-in-new-process!
+      db
+      (fn [ctx world sheet-id events]
+        (let [[a b] (mapv :optimization-id (of-type events :gepa/optimization-started))]
+          (is (some #(= a (:optimization-id %)) (of-type events :gepa/optimization-completed))
+              "the first run completed")
           (let [earlier (legacy-evidence events a)
                 inheriting (legacy-evidence events b)
                 latest (:optimization-id (last (of-type events :gepa/optimization-completed)))]
@@ -729,7 +705,29 @@
                 (is (nil? (:sampler cont)))
                 (is (zero? (:round-offset cs)))
                 (is (= (count (:mutations source)) (count (get-in cs [:continuation :history :mutations])))
-                    "the mutation history is kept as evidence")))
+                    "the mutation history is kept as evidence")
+                (testing "the evidence is queryable"
+                  (let [evidence (:query/result (gepa/get-continuation ctx (:optimization-id c)))
+                        progress (:query/result (gepa/get-progress ctx (:optimization-id c)))]
+                    (is (= latest (:continues evidence)))
+                    (is (= :legacy (:continues-runtime evidence)))
+                    (is (= (:reused-scores (:continuation cs)) (:reused-scores evidence)))
+                    (is (= (:unidentified-scores (:continuation cs)) (:unidentified-scores evidence)))
+                    (is (= (count (:carry-programs cs)) (:carried-candidates evidence)))
+                    (is (= 0 (:carried-rounds evidence)))
+                    (is (= (count (:mutations source)) (count (get-in evidence [:history :mutations])))
+                        "every recorded subsample evaluation is a mutation of the history")
+                    (is (= (count (of-type (:events source) :gepa/crossover-performed))
+                           (count (get-in evidence [:history :merges]))))
+                    (is (= latest (:continues progress)))))
+                (testing "a run the earlier runtime recorded is not queried as a run of this runtime"
+                  (doseq [result [(gepa/get-progress ctx latest)
+                                  (gepa/get-population ctx latest)
+                                  (gepa/get-pareto-frontier ctx latest)
+                                  (gepa/get-continuation ctx latest)]]
+                    (is (= :cognitect.anomalies/incorrect (:cognitect.anomalies/category result))
+                        (pr-str result))
+                    (is (str/includes? (str (:cognitect.anomalies/message result)) "earlier runtime"))))))
             (testing "a score whose workflow cannot be identified is evaluated again"
               (let [before (:metric-invocations (counters world))
                     c (run! ctx world level-fixture sheet-id {:budget 0 :inherit-from b})

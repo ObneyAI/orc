@@ -1,7 +1,6 @@
 (ns ai.obney.orc.gepa.merge-runtime-test
   "Generated from specs/gepa.allium (CommonAncestorCrossover, MergeAcceptance,
-   OneMutationRoundAtATime): GEPA's merge through the public optimize! with
-   :runtime :tree. The target has two model steps whose answers are set by
+   OneMutationRoundAtATime): GEPA's merge through the public optimize!. The target has two model steps whose answers are set by
    markers in their instructions, the proposal step is scripted to switch one
    marker on, and the metric is a deterministic table. Facts are asserted from
    GEPA's recorded events."
@@ -79,7 +78,6 @@
                                                          :seed seed}
                                                   (some? use-merge) (assoc :use-merge use-merge)
                                                   use-merge (assoc :max-merge-invocations 5))
-                                        :runtime :tree
                                         :inherit-from-previous false
                                         :block? true
                                         :timeout-ms 60000})

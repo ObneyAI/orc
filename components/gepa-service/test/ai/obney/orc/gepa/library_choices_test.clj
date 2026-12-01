@@ -53,7 +53,6 @@
     [{:event/type :gepa/optimization-started
       :optimization-id optimization-id
       :config {:seed (get kwargs "seed" 0)
-               :runtime :tree
                :max-metric-calls (get kwargs "max_metric_calls")
                :reflection-minibatch-size (get kwargs "reflection_minibatch_size" 3)
                :skip-perfect-score (get kwargs "skip_perfect_score" true)}}
@@ -144,7 +143,9 @@
 (deftest every-iteration-draws-the-sampling-pool-the-library-built
   (doseq [[run-name {:keys [replay]}] @replays
           {:keys [iteration state]} (:steps replay)]
-    (is (= (get iteration "selection_pool_at_start") (logic/parent-pool state))
+    (is (= (get iteration "selection_pool_at_start")
+           (let [{:keys [fronts scores]} (@#'logic/state-selection-input state)]
+             (logic/parent-selection-pool fronts scores)))
         (str run-name " iteration " (get iteration "iteration") " pool"))))
 
 (deftest every-iteration-selects-the-component-the-library-selected

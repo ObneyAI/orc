@@ -46,9 +46,30 @@
        vec))
 
 (defn- dominates?
+  "Whether candidate a scores at least b's score on every validation example and
+   more on one. A candidate's :scores map an example index to its score."
   [a b]
-  (and (every? true? (map >= (:scores a) (:scores b)))
-       (some true? (map > (:scores a) (:scores b)))))
+  (let [examples (keys (:scores a))]
+    (and (every? #(>= (get (:scores a) % 0.0) (get (:scores b) % 0.0)) examples)
+         (some #(> (get (:scores a) % 0.0) (get (:scores b) % 0.0)) examples))))
+
+(defn- minibatch-sum
+  "The sum of a candidate's scores on the minibatch of one round."
+  [events candidate-id round-index]
+  (->> events
+       (filter #(and (= :gepa/candidate-scored (:event/type %))
+                     (= candidate-id (:candidate-id %))
+                     (= :minibatch (:scope %))
+                     (= round-index (:round-index %))))
+       (mapcat (comp vals :scores))
+       (reduce + 0.0)))
+
+(def ^:private round-overshoot
+  "The budget is checked before each round and a started round finishes, so a
+   run spends at most one round's calls beyond its budget: the parent and child
+   minibatch (one example each), a validation evaluation (two examples) and, with
+   merge on, a merge subsample."
+  8)
 
 (defn- version-instruction
   [version component]
@@ -107,27 +128,15 @@
                           :timeout-ms 600000})
             optimization-id (:optimization-id result)
             events (optimization-events ctx optimization-id)
-            created-by-id (->> events
-                               (filter #(= :gepa/candidate-created (:event/type %)))
-                               (map (juxt :candidate-id identity))
-                               (into {}))
-            candidates (->> events
-                            (filter #(= :gepa/candidate-evaluated (:event/type %)))
-                            (map #(assoc (select-keys % [:candidate-id :scores :aggregate-score])
-                                         :parent-ids
-                                         (:parent-ids (get created-by-id (:candidate-id %)))))
-                            vec)
+            population (:query/result (gepa/get-population ctx optimization-id))
+            candidates (filter #(= :evaluated (:status %)) (:candidates population))
             candidate-ids (set (map :candidate-id candidates))
             proposals (filter #(= :gepa/proposer-call-completed (:event/type %)) events)
-            decisions (filter #(= :gepa/subsample-evaluated (:event/type %)) events)
+            settled (filter #(= :gepa/round-settled (:event/type %)) events)
             terminals (filter #(#{:gepa/optimization-completed
                                   :gepa/optimization-failed} (:event/type %)) events)
-            state (gepa/get-population-state ctx optimization-id)
-            frontier-state (gepa/get-pareto-frontier-state ctx optimization-id)
-            frontier-ids (->> (vals (or (:best-at frontier-state) {}))
-                              (mapcat #(if (set? %) % [%]))
-                              set)
-            frontier (filter #(contains? frontier-ids (:candidate-id %)) candidates)]
+            progress (:query/result (gepa/get-progress ctx optimization-id))
+            frontier (:members (:query/result (gepa/get-pareto-frontier ctx optimization-id)))]
         (is (= :completed (:status result)) (pr-str result))
         (is (seq candidates) "Seed and proposed candidates must have durable evaluations")
         (is (seq proposals) "The lifecycle must include a real reflection proposal")
@@ -135,30 +144,34 @@
           (live/assert-pinned-model! proposal)
           (is (= :openrouter (:provider proposal)))
           (is (pos? (get-in proposal [:usage :total-tokens] 0)))
-          (is (seq (:prompt proposal)))
-          (is (seq (:response proposal)))
+          (is (string? (:response proposal)))
           (is (= 64 (count (:prompt-sha256 proposal))))
           (is (= 64 (count (:response-sha256 proposal)))))
-        (doseq [decision decisions]
-          (is (= (:accepted? decision)
-                 (> (:proposed-sum decision) (:parent-sum decision)))
-              (str "Strict acceptance mismatch: " (pr-str decision))))
+        (is (= (reduce + (map #(get-in % [:usage :total-tokens] 0) proposals))
+               (get-in progress [:reflection-tokens :used]))
+            "progress reports the tokens of the recorded proposals")
+        (doseq [round (filter #(and (= :reflective (:kind %))
+                                    (#{:accepted :rejected} (:outcome %))) settled)]
+          (is (= (= :accepted (:outcome round))
+                 (> (minibatch-sum events (:child-id round) (:round-index round))
+                    (minibatch-sum events (:parent-id round) (:round-index round))))
+              (str "Strict acceptance mismatch: " (pr-str round))))
         (doseq [candidate candidates
                 parent-id (remove nil? (:parent-ids candidate))]
-          (is (contains? candidate-ids parent-id)
+          (is (contains? (set (map :candidate-id (:candidates population))) parent-id)
               (str "Missing candidate ancestor " parent-id)))
         (doseq [a frontier b frontier :when (not= a b)]
           (is (not (dominates? a b))
               (str "Pareto member is dominated: " (pr-str [a b]))))
-        (is (<= (:total-metric-calls state) configured-budget)
-            (str "GEPA exceeded metric budget: " (pr-str state)))
+        (is (<= (get-in progress [:metric-calls :used]) (+ configured-budget round-overshoot))
+            (str "GEPA exceeded metric budget: " (pr-str progress)))
         (is (= 1 (count terminals)) (pr-str terminals))
         (is (contains? candidate-ids (get-in result [:best-candidate :candidate-id])))
-        (doseq [evaluation (filter #(= :gepa/candidate-evaluated (:event/type %)) events)
-                trace-id (:trace-ids evaluation)]
-          (is (some #(= trace-id (:tick-id %))
+        (doseq [scored (filter #(= :gepa/candidate-scored (:event/type %)) events)
+                run-id (vals (:run-ids scored))]
+          (is (some #(= run-id (:tick-id %))
                     (live/events ctx :sheet/tree-tick-completed))
-              (str "Evaluation points at a missing durable trace " trace-id)))))))
+              (str "Evaluation points at a missing durable run " run-id)))))))
 
 (deftest det-e2e-112-real-llm-optimized-instruction-publication-isolation
   (live/with-real-openrouter
@@ -241,60 +254,37 @@
                          :config {:max-metric-calls budget
                                   :reflection-minibatch-size 1
                                   :reflection-lm live/openrouter-model
-                                   :reflection-options {:max-tokens 65536}
+                                  :reflection-options {:max-tokens 65536}
                                   :use-merge false
-                                  :skip-perfect-score false
-                                  :pause-after-proposal? true}
+                                  :skip-perfect-score false}
                          :inherit-from-previous false
                          :block? false})
-            optimization-id (:optimization-id start)]
+            optimization-id (:optimization-id start)
+            proposer-calls-of (fn [c] (filter #(= :gepa/proposer-call-completed (:event/type %))
+                                               (optimization-events c optimization-id)))]
         (is (h/settle-until!
               #(seq (optimization-events ctx optimization-id))
               :timeout-ms 180000))
-        (is (h/settle-until!
-              #(some (fn [e] (= :gepa/proposal-ready (:event/type e)))
-                     (optimization-events ctx optimization-id))
-              :timeout-ms 300000)
+        (is (h/settle-until! #(seq (proposer-calls-of ctx)) :timeout-ms 300000)
             "A real proposal must become durable before interruption")
-        (let [before-events (optimization-events ctx optimization-id)
-              proposal (first (filter #(= :gepa/proposal-ready (:event/type %)) before-events))
-              before-proposer-ids (set (map :call-id
-                                            (filter #(= :gepa/proposer-call-completed
-                                                        (:event/type %)) before-events)))
-              before-task-ids (set (map :call-id
-                                        (filter #(= :gepa/task-call-completed
-                                                    (:event/type %)) before-events)))
-              _ (is (uuid? (:proposal-id proposal)))
-              _ (is (empty? (filter #(and (= :gepa/subsample-evaluated (:event/type %))
-                                           (= (:parent-id proposal) (:parent-id %))
-                                           (= (:iteration proposal) (:iteration %)))
-                                    before-events))
-                    "Proposal has no terminal evaluation at the interruption point")
+        (let [before-proposer-ids (set (map :call-id (proposer-calls-of ctx)))
               rebuilt (restart-processors ctx)]
           (try
             (let [resume-result (gepa/resume! rebuilt optimization-id)
                   final-state (await-resume-terminal! rebuilt optimization-id 600000)
                   after-events (optimization-events rebuilt optimization-id)
-                  proposer-calls (filter #(= :gepa/proposer-call-completed (:event/type %)) after-events)
-                  task-calls (filter #(= :gepa/task-call-completed (:event/type %)) after-events)
-                  proposal-results (filter #(and (= :gepa/subsample-evaluated (:event/type %))
-                                                 (= (:parent-id proposal) (:parent-id %))
-                                                 (= (:iteration proposal) (:iteration %)))
-                                           after-events)]
-              (is (= :proposal-ready (:boundary resume-result)))
+                  proposer-calls (proposer-calls-of rebuilt)
+                  settled (filter #(= :gepa/round-settled (:event/type %)) after-events)]
+              (is (contains? #{:resumed :already-terminal} (:status resume-result))
+                  (pr-str resume-result))
               (is (= :completed (:status final-state)) (pr-str final-state))
-              (is (= 1 (count proposal-results)) "Interrupted proposal evaluates once")
+              (is (= (count settled) (count (set (map :round-index settled))))
+                  "Every round settles once")
               (is (= (count proposer-calls) (count (set (map :call-id proposer-calls))))
                   "No proposer call ID is repeated")
-              (is (= (count task-calls) (count (set (map :call-id task-calls))))
-                  "No task call ID is repeated")
               (is (every? (set (map :call-id proposer-calls)) before-proposer-ids))
-              (is (every? (set (map :call-id task-calls)) before-task-ids))
-              (doseq [call (concat proposer-calls task-calls)]
+              (doseq [call proposer-calls]
                 (when (:model call) (live/assert-pinned-model! call)))
-              (is (= (- budget (count before-task-ids))
-                     (:remaining-budget resume-result))
-                  "Remaining metric budget subtracts only completed durable task calls")
-              (is (<= (:total-metric-calls final-state) budget)))
+              (is (<= (:total-metric-calls final-state) (+ budget round-overshoot))))
             (finally
               (h/stop-test-processors! rebuilt))))))))

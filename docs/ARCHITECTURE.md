@@ -559,7 +559,7 @@ Judges are defined at the workflow level (paralleling `sheet/blackboard`) and st
 |-----------|-----------------|---------------------|--------------|
 | `orc-service` | `ai.obney.orc.orc-service.interface` | LLM layer, mulog, sci | `:sheet/*`, `:rlm/*` |
 | `evaluation` | `ai.obney.orc.evaluation.interface` | orc-service, LLM layer, cheshire | `:judge/score-emitted`, `:judge/composite-score-computed` |
-| `gepa` | `ai.obney.orc.gepa.interface` | evaluation, mulog | `:gepa/optimization-*` |
+| `gepa` | `ai.obney.orc.gepa.interface` | evaluation, orc-service, mulog | `:gepa/optimization-*`, `:gepa/round-*`, `:gepa/candidate-*` |
 | `ontology` | `ai.obney.orc.ontology.interface` | ai.djl/api, ai.djl.huggingface/tokenizers, ai.djl.pytorch/pytorch-engine, data.csv, data.json, sqlite-jdbc | Tenant-scoped custom graph lifecycle, `:ontology/*`, source evolution through `:evolutionary/*` |
 | `colbert` | `ai.obney.orc.colbert.interface` | mulog, data.json, DJL OnnxRuntime (in-JVM) | `:colbert/*` |
 | `mcp-client` | `ai.obney.orc.mcp-client.interface` | clj-http, cheshire | none |

@@ -26,42 +26,6 @@ individual forms in the indicated namespace at that revision.
   "")
 ```
 
-## components/gepa/src/ai/obney/orc/gepa/core/sampler.clj
-
-```clojure
-(comment
-  ;; Example usage with 18 training examples, batch-size 3
-  ;; 18 / 3 = 6 batches per epoch
-
-  (def trainset-size 18)
-  (def batch-size 3)
-
-  ;; First epoch - iterations 0-5
-  (epoch-shuffled-batch-sampler trainset-size batch-size 0) ; => e.g., [5 2 17]
-  (epoch-shuffled-batch-sampler trainset-size batch-size 1) ; => e.g., [0 8 12]
-  (epoch-shuffled-batch-sampler trainset-size batch-size 5) ; => e.g., [10 16 13] (last batch of epoch 0)
-
-  ;; Second epoch - iterations 6-11 (reshuffled!)
-  (epoch-shuffled-batch-sampler trainset-size batch-size 6) ; => different shuffle
-
-  ;; Verify all indices are covered in one epoch
-  (let [all-batches (for [i (range 6)]
-                      (epoch-shuffled-batch-sampler trainset-size batch-size i))]
-    (= (set (range trainset-size))
-       (set (flatten all-batches)))) ; => true
-
-  ;; With real trainset
-  (def trainset [{:q "Q1" :a "A1"} {:q "Q2" :a "A2"} {:q "Q3" :a "A3"}
-                 {:q "Q4" :a "A4"} {:q "Q5" :a "A5"} {:q "Q6" :a "A6"}])
-  (get-minibatch-for-iteration trainset 2 0) ; => first 2 examples (shuffled)
-  (get-minibatch-for-iteration trainset 2 1) ; => next 2 examples
-  (get-minibatch-for-iteration trainset 2 2) ; => last 2 examples
-
-  ;; After 3 iterations (one epoch), reshuffle
-  (get-minibatch-for-iteration trainset 2 3) ; => new shuffle
-  )
-```
-
 ## components/mcp-client/src/ai/obney/orc/mcp_client/core/mcp_client.clj
 
 ```clojure

@@ -26,7 +26,7 @@
     (fs/create-dirs (fs/path root "components" brick "src")))
   (write-source! root "components/llm" "ai/obney/orc/llm/core.clj" requiring)
   (write-source! root "components/orc-service" "ai/obney/orc/orc_service/interface.clj" requiring)
-  (write-source! root "components/gepa-service" "ai/obney/orc/gepa/core.clj" requiring)
+  (write-source! root "components/gepa-service" "ai/obney/orc/gepa/core.clj" comment-only)
   (write-source! root "components/evaluation-service" "ai/obney/orc/evaluation/core.clj" comment-only)
   (write-source! root "components/ontology-service" "ai/obney/orc/ontology/core.clj" comment-only)
   (write-source! root "bases/orc-dev" "ai/obney/orc/dev/core.clj" docstring-only))
@@ -35,8 +35,15 @@
   (let [root (fs/create-temp-dir {:prefix "llm-boundary-lint-"})]
     (try (workspace root) (f root) (finally (fs/delete-tree root)))))
 
-(deftest the-allowlist-is-exactly-the-one-remaining-caller
-  (is (= #{"gepa-service"} lint/allowlist)))
+(deftest no-component-is-allowlisted
+  (is (= #{} lint/allowlist)))
+
+(deftest the-gepa-service-may-not-require-the-backend
+  (with-workspace
+    (fn [root]
+      (write-source! root "components/gepa-service" "ai/obney/orc/gepa/core.clj" requiring)
+      (is (= ["components/gepa-service/src/ai/obney/orc/gepa/core.clj"]
+             (mapv :file (lint/violations (str root))))))))
 
 (deftest the-evaluation-service-may-not-require-the-backend
   (with-workspace
@@ -45,7 +52,7 @@
       (is (= ["components/evaluation-service/src/ai/obney/orc/evaluation/core.clj"]
              (mapv :file (lint/violations (str root))))))))
 
-(deftest llm-orc-service-and-allowlisted-components-may-require-the-backend
+(deftest llm-and-orc-service-may-require-the-backend
   (with-workspace
     (fn [root]
       (is (empty? (lint/violations (str root))))
@@ -78,12 +85,10 @@
 (deftest a-stale-allowlist-entry-fails
   (with-workspace
     (fn [root]
-      (fs/delete-tree (fs/path root "components" "gepa-service"))
-      (is (= ["gepa-service"] (lint/stale-allowlist-entries (str root))))
-      (let [{:keys [exit out]} (process/shell {:out :string :err :string :continue true}
-                                              "bb" "scripts/lint_llm_boundary.bb" (str root))]
-        (is (= 1 exit))
-        (is (str/includes? out "gepa-service"))))))
+      (with-redefs [lint/allowlist #{"ghost-service"}]
+        (is (= ["ghost-service"] (lint/stale-allowlist-entries (str root))))
+        (let [out (with-out-str (is (= 1 (lint/-main (str root)))))]
+          (is (str/includes? out "ghost-service")))))))
 
 (deftest the-real-workspace-passes
   (is (empty? (lint/violations ".")))

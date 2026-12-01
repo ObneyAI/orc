@@ -1,14 +1,9 @@
 (ns ai.obney.orc.gepa.core.logic
-  (:require [ai.obney.grain.event-store-v3.interface :refer [->event]]
-            [ai.obney.orc.evaluation.interface :as evaluation]
-            [ai.obney.orc.llm.interface :as llm]
+  (:require [ai.obney.orc.evaluation.interface :as evaluation]
             [ai.obney.orc.orc-service.interface :as sheet]
-            [cheshire.core :as json]
             [clojure.set :as set]
-            [clojure.string :as str]
-            [com.brunobonacci.mulog :as u])
-  (:import java.time.Instant
-           java.util.concurrent.Callable
+            [clojure.string :as str])
+  (:import java.util.concurrent.Callable
            java.util.concurrent.ExecutionException
            java.util.concurrent.FutureTask
            java.util.concurrent.TimeUnit
@@ -30,48 +25,22 @@
                  (when (and name instruction) [name instruction])))
          (into (sorted-map)))))
 
-(defonce ^:private completion-registry (atom {}))
-
-(defn unregister-completion! [optimization-id]
-  (swap! completion-registry dissoc optimization-id))
-
-(defn register-completion!
-  "Register a promise for an optimization-id. Returns the promise.
-   Used by optimize! with :block? true to wait for completion."
-  [optimization-id]
-  (let [p (promise)]
-    (swap! completion-registry assoc optimization-id p)
-    p))
-
-(defn deliver-completion!
-  "Deliver a result to any waiting promise for an optimization-id.
-   Called by todo processors when optimization completes or fails."
-  [optimization-id result]
-  (when-let [p (get @completion-registry optimization-id)]
-    (deliver p result)
-    (unregister-completion! optimization-id)))
-
 ;; =============================================================================
 ;; Event Types
 ;; =============================================================================
 
-(def gepa-event-types
+(def run-event-types
+  "The events of a run that a continuation reads: those of a run of this
+   runtime and those an earlier runtime recorded."
   #{:gepa/optimization-started
     :gepa/datasets-stored
+    :gepa/run-continued
     :gepa/candidate-created
-    :gepa/candidate-evaluation-started
+    :gepa/candidate-scored
     :gepa/candidate-evaluated
-    :gepa/example-evaluated
-    :gepa/frontier-updated
-    :gepa/reflective-dataset-built
-    :gepa/proposer-call-completed
-    :gepa/task-call-completed
-    :gepa/parent-minibatch-evaluation-requested
     :gepa/proposal-ready
-    :gepa/winner-applied
-    :gepa/mutation-proposed
-    :gepa/candidate-acceptance-decision
-    :gepa/subsample-evaluation-started
+    :gepa/round-started
+    :gepa/round-settled
     :gepa/subsample-evaluated
     :gepa/merge-attempted
     :gepa/crossover-performed
@@ -79,11 +48,11 @@
     :gepa/optimization-failed})
 
 ;; =============================================================================
-;; EXACT Python GEPA Prompt Template
+;; Reflection Prompt Templates
 ;; =============================================================================
 
 (def python-gepa-prompt-template
-  "EXACT copy of Python GEPA's InstructionProposalSignature.default_prompt_template.
+  "Python GEPA's InstructionProposalSignature.default_prompt_template.
 
    Placeholders:
    - <curr_param> → current instruction
@@ -192,8 +161,7 @@ Provide the new instructions within ``` blocks.")
 
    When EVERY dimension's feedback is blank (a score-only judge, or a judge
    that wrote none) there is no feedback to give: the result is \"\", never a
-   placeholder, so GEPA's own Expected-output fallback
-   (`reflective-feedback-for-instance`) fires instead of being masked."
+   placeholder."
   [dimension-results]
   (let [blank? #(str/blank? %)]
     (if (every? (comp blank? :feedback) dimension-results)
@@ -206,24 +174,6 @@ Provide the new instructions within ``` blocks.")
                     (str (name dim) " (" (format "%.2f" (double score)) "): " fb
                          (when rs (str " [reasoning: " rs "]"))))))
            (str/join "\n")))))
-
-(defn- run-judge-dimension
-  "Run one built-in judge workflow on the evidence and extract its score and
-   feedback. A judge that does not produce a grade is an evaluation failure,
-   never a fabricated zero."
-  [context dim weight model evidence]
-  (let [outcome (evaluation/run-judge context (cond-> {:type dim} model (assoc :model model)) evidence)]
-    (if (= :scored (:status outcome))
-      {:dim dim
-       :weight weight
-       :score (double (:score outcome))
-       :feedback (str (or (:feedback outcome) ""))
-       :reasoning ""}
-      (do (u/log :ai.obney.orc.gepa.core.metrics/judge-dimension-error
-                 :dim dim :reason (:reason outcome) :message (:message outcome))
-          (throw (ex-info "Judge dimension did not produce a grade"
-                          {:reason :judge-dimension-failed :dimension dim
-                           :outcome (select-keys outcome [:status :reason :message])}))))))
 
 (def default-judge-task
   "Default STABLE grading task the judges score the response against.
@@ -238,55 +188,6 @@ Provide the new instructions within ``` blocks.")
 
    Override per-optimization via :judges {:weights {..} :task \"...\"}."
   "Answer the user's question helpfully, accurately, and completely.")
-
-(defn- input-key-set
-  "The set of input keys (both string and keyword forms) so we can tell the
-   producer's RESPONSE apart from input fields the workflow echoes back into
-   the output blackboard."
-  [input]
-  (if (map? input)
-    (into #{} (mapcat (fn [k] [k (if (keyword? k) (name k) (keyword k))])
-                      (keys input)))
-    #{}))
-
-(defn extract-response
-  "Extract the producer's actual RESPONSE string from a GEPA (input, output)
-   pair.
-
-   The workflow's output map is the full blackboard — it echoes the INPUT
-   fields alongside the written output(s). Picking the first string value
-   blindly grabs an echoed input (e.g. the user's question), which makes every
-   judge see the question as the answer and score 0. So: prefer the canonical
-   answer keys, then fall back to a string output value whose key is NOT an
-   input key (the genuinely-written output)."
-  [input output]
-  (cond
-    (string? output) output
-    (map? output)
-    (let [in-keys (input-key-set input)]
-      (or (get output "answer")     (get output :answer)
-          (get output "assistant-response") (get output :assistant-response)
-          (get output "response")   (get output :response)
-          (get output "output")     (get output :output)
-          (get output "result")     (get output :result)
-          (->> output
-               (filter (fn [[k v]] (and (string? v) (not (contains? in-keys k)))))
-               first
-               val)
-          (first (filter string? (vals output)))
-          (pr-str output)))
-    :else (str output)))
-
-(defn- judge-evidence
-  "The evidence a judge workflow grades: the example's values for the target's
-   input keys (the whole example when the keys are not known), the producer's
-   response, and the STABLE grading task (NOT the candidate instruction)."
-  [input output task input-keys]
-  {:inputs (if (and (map? input) (seq input-keys))
-             (select-keys input (map name input-keys))
-             input)
-   :outputs {:response (str (extract-response input output))}
-   :instruction (or task default-judge-task)})
 
 (def default-judge-weights
   "Default tier-1 weights when :judges is passed as a bare set/`true` rather
@@ -343,42 +244,20 @@ Provide the new instructions within ``` blocks.")
       (seq (:input-keys structured)) (assoc :input-keys (vec (:input-keys structured))))))
 
 (defn make-judge-metric
-  "Create a GEPA metric that grades with the built-in judge workflows.
-
-   `judges` is the optimization's :judges config (see normalize-judge-config).
-   With a `context`, the returned fn has signature (fn [input output] -> {:score
-   :feedback}): it runs each weighted judge workflow, IN PARALLEL, through
-   `context`, then returns the weight-normalized [0,1] :score and a weakest-first
-   :feedback string joining every judge's feedback. A judge that does not grade
-   fails the metric.
-
-   Without a `context` the result only names the grading configuration: pass it
-   as :metric-fn and the optimization supplies the context its judge workflows
-   run in."
-  ([judges]
-   (let [{:keys [weights task model]} (normalize-judge-config judges)]
-     (with-meta (fn [_input _output]
-                  (throw (ex-info "A judge metric made without a context grades only inside an optimization; pass a context to make-judge-metric to call it directly"
-                                  {:reason :judge-metric-needs-context})))
-       {:ai.obney.orc.gepa.core.metrics/descriptor {:kind :judges :configuration (cond-> {:weights weights :task task} model (assoc :model model))}})))
-  ([context judges]
-   (let [{:keys [weights task model input-keys]} (normalize-judge-config judges)]
-     (with-meta (fn judge-metric
-       [input output]
-       (let [evidence (judge-evidence input output task input-keys)
-             futs (mapv (fn [[dim weight]]
-                          [dim (future (run-judge-dimension context dim weight model evidence))])
-                        weights)]
-         (try
-           (let [dimension-results (mapv (fn [[_dim fut]] @fut) futs)]
-             {:score (weighted-combine dimension-results)
-              :feedback (format-judge-feedback dimension-results)})
-           (catch java.util.concurrent.ExecutionException e
-             (throw (or (ex-cause e) e)))
-           (finally
-             (doseq [[_dim fut] futs]
-               (when-not (realized? fut) (future-cancel fut)))))))
-       {:ai.obney.orc.gepa.core.metrics/descriptor {:kind :judges :configuration (cond-> {:weights weights :task task} model (assoc :model model) (seq input-keys) (assoc :input-keys input-keys))}}))))
+  "Name a metric that grades with the built-in judge workflows. `judges` is the
+   optimization's :judges config (see normalize-judge-config). Passed as
+   :metric-fn, the optimization grades each example run with the judge
+   workflows as steps of its own workflows. The result is a function only in
+   name: called directly it refuses, because it grades inside an optimization."
+  [judges]
+  (let [{:keys [weights task model]} (normalize-judge-config judges)]
+    (with-meta (fn [_input _output]
+                 (throw (ex-info "A judge metric grades only inside an optimization"
+                                 {:reason :judge-metric-grades-inside-an-optimization})))
+      {:ai.obney.orc.gepa.core.metrics/descriptor
+       {:kind :judges
+        :configuration (cond-> {:weights weights :task task}
+                         model (assoc :model model))}})))
 
 (def default-max-attempts 3)
 
@@ -405,6 +284,13 @@ Provide the new instructions within ``` blocks.")
                     {:reason :invalid-metric-registration})))
   (swap! registrations assoc (registration-key context descriptor) metric-fn)
   descriptor)
+
+(defn unregister!
+  "Remove a process-local metric registration without changing its durable
+   descriptor, as a restarted process has none until it registers again."
+  [context descriptor]
+  (swap! registrations dissoc (registration-key context descriptor))
+  nil)
 
 (defn prepare!
   "Prepare the serializable metric identity saved with an optimization.
@@ -434,24 +320,6 @@ Provide the new instructions within ``` blocks.")
     (when (= kind :custom) (register! context descriptor metric-fn))
     descriptor))
 
-(defonce ^:private metric-fn-registry (atom {}))
-
-(defn register-metric-fn!
-  "Register a metric function for an optimization-id.
-   Called by optimize! so async todo processors can look it up."
-  [optimization-id metric-fn]
-  (swap! metric-fn-registry assoc optimization-id metric-fn))
-
-(defn unregister-metric-fn!
-  "Remove a metric function from the registry (cleanup after optimization)."
-  [optimization-id]
-  (swap! metric-fn-registry dissoc optimization-id))
-
-(defn accounting [state]
-  (let [reserved (count (filter #(zero? (:attempt-count % 0)) (vals (:tasks state))))
-        spent (:spent state 0) budget (:budget state 0)]
-    {:spent spent :reserved reserved :budget budget :available (- budget spent reserved)}))
-
 (defn default-metric-fn
   "Default metric: exact string match on 'answer' or 'expected' field.
 
@@ -478,12 +346,6 @@ Provide the new instructions within ``` blocks.")
           0.7
           0.0))
       0.0)))
-
-(defn get-metric-fn
-  "Get the registered metric function for an optimization-id.
-   Returns nil if not registered (processors fall back to default-metric-fn)."
-  [optimization-id]
-  (get @metric-fn-registry optimization-id))
 
 (defn stable-call-id
   [& parts]
@@ -597,9 +459,6 @@ Provide the new instructions within ``` blocks.")
     {:status :ready
      :metric-fn (make-contains-metric
                   (get-in descriptor [:configuration :output-key]))}
-    :judges
-    {:status :ready
-     :metric-fn (make-judge-metric context (:configuration descriptor))}
     :default
     {:status :ready
      :metric-fn default-metric-fn}
@@ -675,20 +534,6 @@ Provide the new instructions within ``` blocks.")
              :total-tokens (int (or (:total-tokens usage) (:total_tokens usage) 0))}
       (number? cost) (assoc :cost (double cost)))))
 
-(defn score+feedback-of
-  "Normalize a metric-fn return value into {:score double :feedback string-or-nil}.
-
-   The judge metric returns {:score :feedback}; the structural metrics
-   (exact-match/contains) and user metric-fns return a bare number. This
-   unifies both so the evaluation path can carry per-example judge feedback
-   when it is available, and nil otherwise (back-compat)."
-  [metric-result]
-  (if (map? metric-result)
-    {:score (double (or (:score metric-result) 0.0))
-     :feedback (:feedback metric-result)}
-    {:score (double (or metric-result 0.0))
-     :feedback nil}))
-
 ;; =============================================================================
 ;; ReflectiveExample Structure - Matches Python TypedDict
 ;; =============================================================================
@@ -710,115 +555,6 @@ Provide the new instructions within ``` blocks.")
    "Generated Outputs" generated-outputs
    "Feedback" feedback})
 
-(defn legacy-score-feedback
-  "The score-only feedback string GEPA used before judge feedback was threaded
-   through. Kept as the back-compat fallback for candidates evaluated by a
-   structural/user metric-fn (no per-example judge feedback)."
-  [score expected]
-  (str "The response scored " (format "%.2f" (double score))
-       " on this example. "
-       "Expected: " expected ". "
-       "Please improve the instruction to handle "
-       "this type of input better."))
-
-(defn reflective-feedback-for-instance
-  "Choose the feedback to put in a reflective example for one instance.
-
-   Prefers the candidate's RICH per-instance judge feedback (the judges'
-   weakest-first :feedback/:reasoning) so the proposer sees WHY it scored low.
-   Falls back to the legacy score-string when no rich feedback is present
-   (blank or absent), preserving back-compat for non-judge metrics."
-  [feedbacks instance-id score expected]
-  (let [rich (get feedbacks instance-id)]
-    (if (and rich (not (str/blank? rich)))
-      rich
-      (legacy-score-feedback score expected))))
-
-(defn build-reflective-dataset
-  "Build reflective examples from the parent's evaluation on its TRAINING
-   minibatch. Pure: it reads nothing but its arguments.
-
-   `trainset` is the training examples, `indices` the training indices of the
-   minibatch, and `parent-result` the parent's evaluation on them:
-   {:scores [score ...]            ;; positional, one per index
-    :outputs {index -> output-map} ;; keyed by TRAINING index
-    :feedbacks {index -> string}}  ;; keyed by TRAINING index
-   Each example's inputs, generated output and feedback therefore belong to
-   one and the same training example. Examples scoring below perfect come
-   first; an example without a numeric score (failed or unknown evaluation)
-   is never included.
-
-   Returns Python GEPA-compatible ReflectiveExample format:
-   {\"Inputs\" {...}, \"Generated Outputs\" {...}, \"Feedback\" \"...\"}
-
-   The feedback is the judges' rich, weakest-first feedback when the metric
-   supplied it, else the legacy score string. The generated output is the
-   parent's actual answer for that example, `{}` when none was recorded."
-  [trainset indices {:keys [scores outputs feedbacks]}]
-  (let [entries (for [[index score] (map vector indices scores)
-                      :when (number? score)
-                      :let [input (nth trainset index)
-                            expected (or (field-value input "answer")
-                                         (field-value input "expected")
-                                         (field-value input "label")
-                                         "")
-                            perfect? (>= score 1.0)
-                            feedback (if (and perfect? (str/blank? (get feedbacks index)))
-                                       (str "The response scored "
-                                            (format "%.2f" (double score))
-                                            " on this example: it met the expectation.")
-                                       (reflective-feedback-for-instance
-                                         feedbacks index score expected))]]
-                  {:perfect? perfect?
-                   :example (make-reflective-example
-                              input (get outputs index {}) feedback)})]
-    (u/log :ai.obney.orc.gepa.core.todo-processors/building-reflective-dataset
-           :num-examples (count entries)
-           :num-rich-feedbacks (count feedbacks)
-           :num-outputs (count outputs))
-    (->> (concat (remove :perfect? entries) (filter :perfect? entries))
-         (mapv :example))))
-
-(defn extract-instruction-from-response
-  "Extract instruction from ``` blocks, matching Python GEPA's logic.
-
-   Python implementation:
-   1. Find first and last ``` positions
-   2. If they're the same or overlap, handle incomplete blocks
-   3. Skip optional language specifier after opening ```
-   4. Return stripped content between blocks"
-  [lm-out]
-  (let [start (str/index-of lm-out "```")
-        end (str/last-index-of lm-out "```")]
-    (cond
-      (nil? start)
-      (str/trim lm-out)
-
-      (or (nil? end) (>= (+ start 3) end))
-      (let [stripped (str/trim lm-out)]
-        (cond
-          (str/starts-with? stripped "```")
-          (let [after-opening (subs stripped 3)]
-            (if-let [newline-idx (str/index-of after-opening "\n")]
-              (str/trim (subs after-opening (inc newline-idx)))
-              (str/trim after-opening)))
-
-          (str/ends-with? stripped "```")
-          (str/trim (subs stripped 0 (- (count stripped) 3)))
-
-          :else
-          stripped))
-
-      :else
-      (let [content (subs lm-out (+ start 3) end)]
-        (if-let [newline-idx (str/index-of content "\n")]
-          (let [first-line (subs content 0 newline-idx)]
-            (if (and (seq first-line)
-                     (not (str/includes? first-line " ")))
-              (str/trim (subs content (inc newline-idx)))
-              (str/trim content)))
-          (str/trim content))))))
-
 (defn validate-prompt-template
   "Validate that prompt template contains required placeholders.
    Matches Python's InstructionProposalSignature.validate_prompt_template"
@@ -830,54 +566,6 @@ Provide the new instructions within ``` blocks.")
         (throw (ex-info (str "Missing placeholder(s) in prompt template: "
                              (str/join ", " missing))
                         {:missing missing}))))))
-
-(defn render-proposal-prompt
-  "Render the proposal prompt with placeholders filled in.
-
-   Arguments:
-   - current-instruction: The current instruction text
-   - formatted-examples: Pre-formatted reflective examples string
-   - prompt-template: Optional custom template (uses default if nil)"
-  ([current-instruction formatted-examples]
-   (render-proposal-prompt current-instruction formatted-examples nil))
-  ([current-instruction formatted-examples prompt-template]
-   (let [template (or prompt-template python-gepa-prompt-template)]
-     (validate-prompt-template template)
-     (-> template
-         (str/replace "<curr_param>" current-instruction)
-         (str/replace "<side_info>" formatted-examples)))))
-
-(defn propose-new-instruction
-  "Propose a new instruction using the EXACT Python GEPA method.
-
-   This function can be called directly without needing the ORC workflow,
-   which is useful for integration into the todo processors.
-
-   Arguments:
-   - llm-fn: Function that takes a prompt and returns LLM response
-   - current-instruction: The instruction to improve
-   - formatted-examples: Pre-formatted reflective examples string
-   - prompt-template: Optional custom template for this component
-
-   Returns:
-   {:proposed-instruction \"extracted instruction\"
-    :raw-response \"full LLM response\"}"
-  [llm-fn current-instruction formatted-examples & {:keys [prompt-template]}]
-  (u/log :ai.obney.orc.gepa.core.proposer/proposing-new-instruction
-         :instruction-length (count current-instruction)
-         :examples-length (count formatted-examples))
-
-  (let [prompt (render-proposal-prompt current-instruction
-                                       formatted-examples
-                                       prompt-template)
-        response (llm-fn prompt)
-        extracted (extract-instruction-from-response response)]
-
-    (u/log :ai.obney.orc.gepa.core.proposer/instruction-proposed
-           :extracted-length (count extracted))
-
-    {:proposed-instruction extracted
-     :raw-response response}))
 
 (defn render-value
   "Render a value as markdown, matching Python's render_value logic.
@@ -959,434 +647,13 @@ Provide the new instructions within ``` blocks.")
     (apply str (map #(format "%02x" (bit-and (int %) 0xff)) digest))))
 
 ;; =============================================================================
-;; LLM Function for Instruction Proposal
-;; =============================================================================
-
-(def ^:dynamic *predict-reflection*
-  "Provider call used for a GEPA reflection proposal."
-  #'llm/predict)
-
-(defn make-llm-fn
-  "Create the reflection LLM function (prompt) -> response-string for the
-   instruction proposer.
-
-   Calls the reflection model through llm/predict with
-   :use-function-calling? true. This is REQUIRED for structured-output
-   reflection models such as gemini-3-flash-preview (whose default
-   function-calling is off); a raw chat-completion call returns malformed /
-   empty output for those models. The single typed :response output field
-   carries the proposer's full text (the proposer then extracts the
-   instruction from its ``` block), per the validated reference harness."
-  ([context model-name]
-   (make-llm-fn context model-name nil))
-  ([context model-name completed!]
-  (let [provider (or (:llm-provider context) :openrouter)
-        module {:inputs [{:name :prompt :spec :string
-                          :description "the full proposer prompt"}]
-                :outputs [{:name :response :spec :string
-                           :description "the full response to the prompt"}]
-                :instructions (str "Respond to the prompt exactly as it asks. "
-                                   "When it asks for a new instruction in a ``` block, "
-                                   "include the full new instruction inside a ``` block.")}]
-    (fn [prompt]
-      (u/log :ai.obney.orc.gepa.core.todo-processors/calling-llm :model model-name :prompt-length (count prompt))
-      (let [result (*predict-reflection* provider module {:prompt prompt}
-                     (merge (:gepa/reflection-options context)
-                            {:model model-name
-                             :use-function-calling? true
-                             :validate? false
-                             :with-metadata? true}))
-            outputs (or (:outputs result) result)
-            response (str (:response outputs))]
-        (when completed!
-          (completed! {:call-id (random-uuid)
-                       :provider provider
-                       :model (or (:model result) model-name)
-                       :usage (normalize-usage (:usage result))
-                       :prompt prompt
-                       :response response
-                       :prompt-sha256 (sha256-string prompt)
-                       :response-sha256 (sha256-string response)}))
-        (u/log :ai.obney.orc.gepa.core.todo-processors/llm-response-received :response-length (count response))
-        response)))))
-
-(defn- format-parse-failure
-  "Format a parse failure message matching Python's FailedPrediction handling.
-
-   Python format:
-   \"Couldn't parse the output as per the expected output format. The model's raw response was:
-   ```
-   {raw_response}
-   ```\""
-  [raw-response]
-  (str "Couldn't parse the output as per the expected output format. "
-       "The model's raw response was:\n"
-       "```\n"
-       raw-response "\n"
-       "```\n\n"))
-
-(defn build-reflective-example
-  "Build a single ReflectiveExample from evaluation data.
-
-   Arguments:
-   - inputs: Map of input field names to values
-   - outputs: Map of output field names to values, or nil for failures
-   - raw-response: Raw LLM response (for parse failures)
-   - feedback-fn: Function that generates feedback from (inputs, outputs, expected)
-   - expected: Expected outputs for comparison
-
-   Returns:
-   ReflectiveExample map"
-  [{:keys [inputs outputs raw-response feedback-fn expected parse-failed?]}]
-  (let [
-        formatted-inputs (into {}
-                           (map (fn [[k v]]
-                                  [(if (keyword? k) (name k) (str k))
-                                   (if (string? v) v (json/generate-string v))])
-                                inputs))
-
-        formatted-outputs (if parse-failed?
-                            (format-parse-failure raw-response)
-                            (into {}
-                              (map (fn [[k v]]
-                                     [(if (keyword? k) (name k) (str k))
-                                      (if (string? v) v (str v))])
-                                   outputs)))
-
-        feedback (if parse-failed?
-                   "Your output failed to parse. Please follow the expected output format."
-                   (if feedback-fn
-                     (feedback-fn {:inputs inputs
-                                   :outputs outputs
-                                   :expected expected})
-                     "No feedback provided."))]
-
-    (make-reflective-example formatted-inputs formatted-outputs feedback)))
-
-;; =============================================================================
-;; ORC-Specific Helpers
-;; =============================================================================
-
-(defn orc-trace->reflective-data
-  "Convert an ORC execution trace to reflective dataset format.
-
-   ORC traces have structure:
-   {:nodes {\"node-name\" {:inputs {...} :outputs {...}}
-            ...}
-    :blackboard {...}
-    :status :success/:failure}
-
-   Arguments:
-   - trace: ORC execution trace
-   - component-name: Name of the LLM node
-   - expected: Expected outputs
-   - feedback-fn: Function to generate feedback
-
-   Returns:
-   ReflectiveExample or nil if component not in trace"
-  [trace component-name expected feedback-fn]
-  (when-let [node-data (get-in trace [:nodes component-name])]
-    (let [{:keys [inputs outputs status raw-response]} node-data
-          parse-failed? (= status :parse-failure)]
-      (build-reflective-example
-        {:inputs inputs
-         :outputs outputs
-         :raw-response raw-response
-         :parse-failed? parse-failed?
-         :expected expected
-         :feedback-fn feedback-fn}))))
-
-(defn build-orc-reflective-dataset
-  "Build reflective dataset from ORC evaluation results.
-
-   Arguments:
-   - evaluation-results: Sequence of {:trace, :inputs, :expected, :score} maps
-   - components: List of LLM node names
-   - feedback-fns: Map of component-name → feedback-fn
-
-   Returns:
-   Map of component-name → formatted-examples-string (ready for proposer)"
-  [evaluation-results components feedback-fns]
-  (let [raw-dataset
-        (reduce
-          (fn [dataset {:keys [trace inputs expected]}]
-            (reduce
-              (fn [d component]
-                (if-let [example (orc-trace->reflective-data
-                                   trace
-                                   component
-                                   expected
-                                   (get feedback-fns component))]
-                  (update d component (fnil conj []) example)
-                  d))
-              dataset
-              components))
-          {}
-          evaluation-results)]
-
-    (into {}
-      (map (fn [[component examples]]
-             [component (format-reflective-examples examples)])
-           raw-dataset))))
-
-(defn is-dominated?
-  "Check if program y is dominated by other programs.
-
-   EXACT match to Python's is_dominated function.
-
-   A program y is dominated if for EVERY front that y appears in,
-   at least one program from the 'programs' set also appears in that front.
-
-   This means y has no 'unique' contribution - all instances where y is best
-   are also covered by other programs.
-
-   Arguments:
-   - y: The program index to check
-   - programs: Set of other program indices to compare against
-   - pareto-front-mapping: Map of {instance-id -> #{program-ids that are best}}
-
-   Returns true if y is dominated."
-  [y programs pareto-front-mapping]
-  (let [
-        y-fronts (->> (vals pareto-front-mapping)
-                      (filter #(contains? % y)))]
-    (if (empty? y-fronts)
-      true
-      (every?
-        (fn [front]
-          (some #(contains? programs %) front))
-        y-fronts))))
-
-(defn remove-dominated-programs
-  "Remove dominated programs from the Pareto front.
-
-   EXACT match to Python's remove_dominated_programs function.
-
-   Iteratively removes programs whose best-at instances are all
-   also best-at by other programs. The order of removal is determined
-   by scores (lowest first) to preserve higher-scoring programs.
-
-   Arguments:
-   - pareto-front-mapping: Map of {instance-id -> #{program-ids that are best}}
-   - scores: Optional sequence of scores indexed by program-id (nil uses uniform)
-
-   Returns:
-   New pareto-front-mapping with dominated programs removed."
-  ([pareto-front-mapping]
-   (remove-dominated-programs pareto-front-mapping nil))
-  ([pareto-front-mapping scores]
-   (u/log :ai.obney.orc.gepa.core.pareto/remove-dominated-programs-start
-          :num-instances (count pareto-front-mapping))
-
-   (let [
-         freq (reduce
-                (fn [f front]
-                  (reduce
-                    (fn [f' p]
-                      (update f' p (fnil inc 0)))
-                    f
-                    front))
-                {}
-                (vals pareto-front-mapping))
-
-         programs (keys freq)
-         score-map (if scores
-                     (into {} (map-indexed (fn [i s] [i s]) scores))
-                     (zipmap programs (repeat 1)))
-         sorted-programs (sort-by #(get score-map % 0) programs)]
-
-     (loop [dominated #{}
-            remaining (vec sorted-programs)
-            found-to-remove true]
-       (if-not found-to-remove
-         (let [dominators (set/difference (set sorted-programs) dominated)]
-           (u/log :ai.obney.orc.gepa.core.pareto/remove-dominated-programs-done
-                  :num-dominators (count dominators)
-                  :num-dominated (count dominated))
-           (into {}
-             (map (fn [[instance-id front]]
-                    [instance-id (set/intersection front dominators)])
-                  pareto-front-mapping)))
-
-         (let [result
-               (reduce
-                 (fn [_ y]
-                   (when-not (dominated y)
-                     (let [other-progs (set/difference
-                                         (set remaining)
-                                         #{y}
-                                         dominated)]
-                       (when (is-dominated? y other-progs pareto-front-mapping)
-                         (reduced {:found y})))))
-                 nil
-                 remaining)]
-           (if result
-             (recur (conj dominated (:found result))
-                    remaining
-                    true)
-             (recur dominated remaining false))))))))
-
-(defn find-dominator-programs
-  "Find the non-dominated programs in the Pareto front.
-
-   EXACT match to Python's find_dominator_programs function.
-
-   Arguments:
-   - pareto-front-mapping: Map of {instance-id -> #{program-ids}}
-   - agg-scores: Sequence of aggregate scores indexed by program-id
-
-   Returns:
-   Vector of program-ids that are dominators (non-dominated)."
-  [pareto-front-mapping agg-scores]
-  (let [filtered-mapping (remove-dominated-programs pareto-front-mapping agg-scores)
-        uniq-progs (->> (vals filtered-mapping)
-                        (mapcat identity)
-                        set)]
-    (vec uniq-progs)))
-
-(defn select-program-candidate-from-pareto-front
-  "Select a candidate from the Pareto front for mutation.
-
-   EXACT match to Python's select_program_candidate_from_pareto_front function.
-
-   1. Remove dominated programs from the front
-   2. Count frequency of each program in the filtered front
-   3. Sample weighted by frequency (more instances = more likely)
-
-   Arguments:
-   - pareto-front-mapping: Map of {instance-id -> #{program-ids}}
-   - agg-scores: Sequence of aggregate scores indexed by program-id
-   - rng: Random number generator (java.util.Random or function)
-
-   Returns:
-   Selected program index."
-  [pareto-front-mapping agg-scores rng]
-  (let [
-        filtered-mapping (remove-dominated-programs pareto-front-mapping agg-scores)
-
-        freq (reduce
-               (fn [f front]
-                 (reduce
-                   (fn [f' prog-idx]
-                     (update f' prog-idx (fnil inc 0)))
-                   f
-                   front))
-               {}
-               (vals filtered-mapping))
-
-        sampling-list (mapcat
-                        (fn [[prog-idx frequency]]
-                          (repeat frequency prog-idx))
-                        freq)]
-
-    (u/log :ai.obney.orc.gepa.core.pareto/select-from-pareto-front
-           :num-candidates (count freq)
-           :sampling-list-size (count sampling-list))
-
-    (when (empty? sampling-list)
-      (throw (ex-info "No Pareto programs survived filtering"
-                      {:filtered-mapping filtered-mapping})))
-
-    (let [idx (if (fn? rng)
-                (rng (count sampling-list))
-                (.nextInt ^java.util.Random rng (count sampling-list)))]
-      (nth (vec sampling-list) idx))))
-
-(defn select-component-round-robin
-  "Select which component to mutate using round-robin.
-
-   EXACT match to Python's RoundRobinReflectionComponentSelector.
-
-   Each candidate maintains its own 'next predictor to update' index.
-   This ensures all components get mutated over time.
-
-   Arguments:
-   - candidate-idx: Index of the candidate being mutated
-   - component-names: Vector of component names
-   - round-robin-state: Map of {candidate-idx -> next-predictor-idx}
-
-   Returns:
-   {:component selected-component-name
-    :new-state updated-round-robin-state}"
-  [candidate-idx component-names round-robin-state]
-  (let [pid (get round-robin-state candidate-idx 0)
-        num-components (count component-names)
-        next-pid (mod (inc pid) num-components)
-        selected (nth component-names pid)]
-    {:component selected
-     :new-state (assoc round-robin-state candidate-idx next-pid)}))
-
-(defn idxmax
-  "Return the index of the maximum value in a sequence.
-
-   EXACT match to Python's idxmax function."
-  [scores]
-  (let [indexed (map-indexed vector scores)
-        max-val (apply max scores)]
-    (first (first (filter #(= (second %) max-val) indexed)))))
-
-;; =============================================================================
-;; ORC Workflow Definition - Single LLM Node
-;; =============================================================================
-
-(def instruction-proposer-workflow
-  "ORC workflow for GEPA instruction proposal.
-
-   This is a single-LLM-node workflow that matches Python GEPA exactly.
-   The prompt template is injected at execution time via the instruction.
-
-   Inputs:
-   - current-instruction: The instruction being optimized
-   - reflective-examples: Markdown-formatted examples with feedback
-
-   Outputs:
-   - proposed-instruction: New instruction within ``` blocks"
-  (sheet/workflow "gepa-instruction-proposer"
-    (sheet/blackboard
-      {:current-instruction [:string {:description "Current instruction to improve"}]
-       :reflective-examples [:string {:description "Markdown-formatted examples with Inputs, Generated Outputs, and Feedback"}]
-       :proposed-instruction [:string {:description "New instruction within ``` blocks"}]})
-
-    (sheet/llm "propose"
-      :model "anthropic/claude-sonnet-4"
-      :instruction python-gepa-prompt-template
-      :reads [:current-instruction :reflective-examples]
-      :writes [:proposed-instruction])))
-
-;; =============================================================================
-;; Workflow Builder
-;; =============================================================================
-
-(defn build-proposer-workflow!
-  "Build the instruction proposer workflow.
-
-   Returns the sheet-id of the built workflow."
-  [context]
-  (u/log :ai.obney.orc.gepa.core.proposer/building-proposer-workflow)
-  (sheet/build-workflow! context instruction-proposer-workflow))
-
-(defn due? [state now]
-  (and (not (:terminal? state))
-       (some (fn [[_ {:keys [boundary tasks]}]]
-               (when-not (contains? (:completed-boundaries state) boundary)
-                 (let [current (keep #(get-in state [:tasks (:call-id %)]) tasks)
-                       healthy? (some #(and (not= :completed (:status %))
-                                            (:lease-expires-at %)
-                                            (.isAfter (Instant/parse (:lease-expires-at %)) now))
-                                      current)]
-                   (not healthy?))))
-             (:boundaries state))))
-
-;; =============================================================================
 ;; Default Configuration
 ;; =============================================================================
 
 (def default-config
   {:max-metric-calls 50
    :reflection-minibatch-size 3
-   :reflection-lm "anthropic/claude-sonnet-4"
-   :use-merge true
-   :crossover-rate 0.3})
+   :reflection-lm "anthropic/claude-sonnet-4"})
 
 (defn merge-config
   "Merge user config with defaults."
@@ -1394,7 +661,7 @@ Provide the new instructions within ``` blocks.")
   (merge default-config user-config))
 
 ;; =============================================================================
-;; Start Optimization
+;; Configuration Checks
 ;; =============================================================================
 
 (defn invalid-reflection-template
@@ -1413,391 +680,9 @@ Provide the new instructions within ``` blocks.")
                  (catch Exception e (.getMessage e))))
           templates)))
 
-(defn same-admitted-boundaries? [events boundary expected]
-  (= expected
-     (into #{} (keep (fn [event]
-                       (when (and (= :gepa/task-boundary-opened (:event/type event))
-                                  (= boundary (:boundary event)))
-                         (:boundary-id event)))) events)))
-
-(defn managed-call? [events call-id]
-  (some #(and (= :gepa/task-boundary-opened (:event/type %))
-              (some (fn [task] (= call-id (:call-id task))) (:tasks %)))
-        events))
-
 ;; =============================================================================
-;; Complete Optimization
+;; Read Models
 ;; =============================================================================
-
-(defn ready-unpublished-comparison? [state config]
-  (some (fn [[boundary entries]]
-          (let [manifest (mapcat :tasks entries)
-                tasks (map #(get-in state [:tasks (:call-id %)]) manifest)
-                roles (group-by :role tasks)
-                parents (:subsample-parent roles)
-                proposals (:subsample-proposed roles)
-                ready? (case (:kind boundary)
-                         :candidate true
-                         :subsample
-                         (or (and (seq parents) (seq proposals)
-                                  (= (frequencies (map :example-index parents))
-                                     (frequencies (map :example-index proposals))))
-                             (and (seq parents) (empty? proposals)
-                                  (get config :skip-perfect-score true)
-                                  (every? #(= 1.0 (get-in % [:result :score])) parents)))
-                         false)]
-            (and ready?
-                 (not (contains? (:completed-boundaries state) boundary))
-                 (seq manifest)
-                 (every? #(= :completed (:status %)) tasks))))
-        (group-by :boundary (vals (:boundaries state)))))
-
-(def event-types
-  #{:gepa/optimization-started :gepa/optimization-completed :gepa/optimization-failed
-    :gepa/candidate-evaluated :gepa/subsample-evaluated
-    :gepa/task-boundary-opened :gepa/task-claimed :gepa/task-lease-renewed
-    :gepa/task-attempt-dispatched :gepa/task-workflow-completed :gepa/task-metric-started
-    :gepa/task-finished :gepa/task-call-completed :gepa/task-recovery-required
-    :gepa/task-adopted :gepa/task-adoption-blocked})
-
-(defn reduce-event [state event]
-  (let [call-id (:call-id event)]
-    (case (:event/type event)
-      :gepa/optimization-started
-      {:optimization-id (:optimization-id event) :budget (get-in event [:config :max-metric-calls])
-       :spent 0 :tasks {} :boundaries {}}
-      (:gepa/optimization-completed :gepa/optimization-failed)
-      (assoc state :terminal? true)
-      :gepa/task-boundary-opened
-      (assoc-in state [:boundaries (:boundary-id event)]
-                (select-keys event [:boundary :tasks]))
-      :gepa/task-adoption-blocked
-      (assoc-in state [:adoption-issues (:boundary-id event)]
-                (select-keys event [:boundary-id :call-id :reason :source-event-ids]))
-      :gepa/task-claimed
-      (let [manifest (get-in state [:boundaries (:boundary-id event) :tasks])
-            entry (some #(when (= call-id (:call-id %)) %) manifest)]
-        (assoc-in state [:tasks call-id]
-                  (merge entry {:status :claimed :attempt-count 0}
-                         (get-in state [:tasks call-id])
-                         (select-keys event [:boundary-id :owner-id :epoch :lease-expires-at]))))
-      :gepa/task-lease-renewed
-      (assoc-in state [:tasks call-id :lease-expires-at] (:lease-expires-at event))
-      :gepa/task-attempt-dispatched
-      (-> state
-          (update :spent inc)
-          (assoc-in [:tasks call-id :status] (if (= :metric (:attempt-kind event)) :workflow-completed :running))
-          (assoc-in [:tasks call-id :metric-started?] false)
-          (update-in [:tasks call-id] dissoc :recovery-reason)
-          (assoc-in [:tasks call-id :attempt-count] (:attempt-number event))
-          (assoc-in [:tasks call-id :attempt-id] (:attempt-id event))
-          (update-in [:tasks call-id :attempts] (fnil conj [])
-                     (select-keys event [:attempt-id :attempt-kind :attempt-number :owner-id :epoch])))
-      :gepa/task-workflow-completed
-      (-> state (assoc-in [:tasks call-id :workflow-result] (:result event))
-          (assoc-in [:tasks call-id :status] :workflow-completed))
-      :gepa/task-metric-started
-      (-> state (assoc-in [:tasks call-id :metric-started?] true)
-          (assoc-in [:tasks call-id :status] :metric-running))
-      :gepa/task-finished
-      (-> state (assoc-in [:tasks call-id :result] (:result event))
-          (assoc-in [:tasks call-id :status] :completed))
-      :gepa/task-recovery-required
-      (-> state (assoc-in [:tasks call-id :recovery-reason] (:reason event))
-          (assoc-in [:tasks call-id :status] :recovery-required))
-      :gepa/task-adopted
-      (let [entry (some #(when (= call-id (:call-id %)) %)
-                        (get-in state [:boundaries (:boundary-id event) :tasks]))]
-        (-> state
-            (update :spent + (:observed-attempts event))
-            (assoc-in [:tasks call-id]
-                      (merge entry
-                             (select-keys event [:boundary-id :trace-id :result :source-event-ids :source-trace-ids])
-                             {:status :completed :attempt-count (:observed-attempts event)
-                              :adopted? true
-                              :workflow-result {:status :success :trace-id (:trace-id event)
-                                                :outputs (get-in event [:result :output])}}))))
-      (:gepa/candidate-evaluated :gepa/subsample-evaluated)
-      (-> state
-          (update :spent (fnil + 0) (if (= :tasks (:accounting-mode event)) 0 (or (:metric-calls event) 0)))
-          (update :completed-boundaries (fnil conj #{})
-                  (if (= :gepa/candidate-evaluated (:event/type event))
-                    {:kind :candidate :candidate-id (:candidate-id event)}
-                    {:kind :subsample :parent-id (:parent-id event) :iteration (:iteration event)})))
-      state)))
-
-(defn unregister!
-  "Remove a process-local binding without changing its durable descriptor."
-  [context descriptor]
-  (swap! registrations dissoc (registration-key context descriptor))
-  nil)
-
-(defn compute-pareto-front-mapping
-  "Compute the Pareto front mapping from candidates.
-
-   This creates the data structure used by selection:
-   {instance-idx -> #{candidate-ids that are best at this instance}}
-
-   Arguments:
-   - candidates: Sequence of {:candidate-id id, :scores [s1 s2 ...]}
-
-   Returns:
-   Map of {instance-idx -> #{candidate-ids}}"
-  [candidates]
-  (when (seq candidates)
-    (let [num-instances (count (:scores (first candidates)))]
-      (reduce
-        (fn [mapping idx]
-          (let [best-score (->> candidates
-                                (map #(nth (:scores %) idx nil))
-                                (remove nil?)
-                                (apply max Double/NEGATIVE_INFINITY))
-                best-ids (->> candidates
-                              (filter #(= (nth (:scores %) idx nil) best-score))
-                              (map :candidate-id)
-                              set)]
-            (assoc mapping idx best-ids)))
-        {}
-        (range num-instances)))))
-
-(defn update-pareto-front-mapping
-  "Update the Pareto front mapping with a new candidate's scores.
-
-   Arguments:
-   - mapping: Current {instance-idx -> #{candidate-ids}}
-   - max-scores: Current {instance-idx -> max-score}
-   - candidate-id: ID of new candidate
-   - scores: Vector of scores for new candidate
-
-   Returns:
-   {:mapping updated-mapping, :max-scores updated-max-scores}"
-  [mapping max-scores candidate-id scores]
-  (reduce
-    (fn [{:keys [mapping max-scores]} idx]
-      (let [score (nth scores idx)
-            current-max (get max-scores idx Double/NEGATIVE_INFINITY)]
-        (cond
-          (> score current-max)
-          {:mapping (assoc mapping idx #{candidate-id})
-           :max-scores (assoc max-scores idx score)}
-
-          (= score current-max)
-          {:mapping (update mapping idx (fnil conj #{}) candidate-id)
-           :max-scores max-scores}
-
-          :else
-          {:mapping mapping :max-scores max-scores})))
-    {:mapping mapping :max-scores max-scores}
-    (range (count scores))))
-
-(defn select-all-components
-  "Select all components for mutation.
-
-   EXACT match to Python's AllReflectionComponentSelector."
-  [candidate]
-  (vec (keys candidate)))
-
-(defn select-candidate-pareto
-  "Select a candidate using Pareto-based selection.
-
-   EXACT match to Python's ParetoCandidateSelector."
-  [pareto-front-mapping agg-scores rng]
-  (select-program-candidate-from-pareto-front
-    pareto-front-mapping agg-scores rng))
-
-(defn select-candidate-best
-  "Select the current best candidate.
-
-   EXACT match to Python's CurrentBestCandidateSelector."
-  [agg-scores]
-  (idxmax agg-scores))
-
-(defn select-candidate-epsilon-greedy
-  "Select candidate using epsilon-greedy strategy.
-
-   EXACT match to Python's EpsilonGreedyCandidateSelector.
-
-   With probability epsilon, select randomly.
-   Otherwise, select the best."
-  [agg-scores epsilon rng]
-  (let [r (if (fn? rng)
-            (rng)
-            (.nextDouble ^java.util.Random rng))]
-    (if (< r epsilon)
-      (let [n (count agg-scores)
-            idx (if (fn? rng)
-                  (rng n)
-                  (.nextInt ^java.util.Random rng n))]
-        idx)
-      (idxmax agg-scores))))
-
-;; =============================================================================
-;; Legacy Compatibility Functions
-;; =============================================================================
-
-(defn dominates?
-  "Check if candidate A dominates candidate B.
-
-   A dominates B if:
-   - A is at least as good as B on ALL instances
-   - A is strictly better than B on AT LEAST ONE instance
-
-   Returns true if A dominates B."
-  [scores-a scores-b]
-  (let [pairs (map vector scores-a scores-b)
-        at-least-as-good? (every? (fn [[a b]] (>= a b)) pairs)
-        strictly-better? (some (fn [[a b]] (> a b)) pairs)]
-    (and at-least-as-good? strictly-better?)))
-
-(defn instances-best-at
-  "Get which instances a candidate is best at.
-
-   Returns vector of instance indices where this candidate
-   achieves the maximum score."
-  [candidate-id pareto-front-mapping]
-  (->> pareto-front-mapping
-       (filter (fn [[_idx best-ids]]
-                 (contains? best-ids candidate-id)))
-       (map first)
-       vec))
-
-;; =============================================================================
-;; Diversity Metrics
-;; =============================================================================
-
-(defn frontier-diversity
-  "Compute diversity metric for the Pareto frontier.
-
-   Returns the number of unique instance winners - higher is better."
-  [pareto-front-mapping]
-  (->> (vals pareto-front-mapping)
-       (mapcat identity)
-       set
-       count))
-
-(defn instruction-similarity
-  "Compute similarity between two instruction sets using Jaccard similarity."
-  [instructions-a instructions-b]
-  (let [tokens-a (set (mapcat #(clojure.string/split % #"\s+")
-                              (vals instructions-a)))
-        tokens-b (set (mapcat #(clojure.string/split % #"\s+")
-                              (vals instructions-b)))
-        intersection (count (set/intersection tokens-a tokens-b))
-        union (count (set/union tokens-a tokens-b))]
-    (if (zero? union)
-      1.0
-      (/ intersection union))))
-
-;; =============================================================================
-;; Selection Statistics
-;; =============================================================================
-
-(defn selection-statistics
-  "Compute statistics about the current selection state."
-  [candidates pareto-front-mapping agg-scores]
-  (let [dominator-ids (set (find-dominator-programs pareto-front-mapping agg-scores))
-        dominator-scores (map #(nth agg-scores %) dominator-ids)]
-    {:frontier-size (count dominator-ids)
-     :diversity-score (frontier-diversity pareto-front-mapping)
-     :num-instances (count pareto-front-mapping)
-     :best-aggregate-score (when (seq dominator-scores) (apply max dominator-scores))
-     :avg-aggregate-score (when (seq dominator-scores)
-                            (/ (reduce + dominator-scores) (count dominator-scores)))}))
-
-;; =============================================================================
-;; Batch Proposal for Multiple Components
-;; =============================================================================
-
-(defn propose-for-components
-  "Propose new instructions for multiple components.
-
-   This matches Python GEPA's behavior where each component (predictor)
-   can have its own custom prompt template.
-
-   Arguments:
-   - llm-fn: Function that takes a prompt and returns LLM response
-   - candidate: Map of component-name → current-instruction
-   - reflective-dataset: Map of component-name → formatted-examples
-   - components-to-update: Vector of component names to mutate
-   - component-templates: Optional map of component-name → prompt-template
-
-   Returns:
-   Map of component-name → proposed-instruction"
-  [llm-fn candidate reflective-dataset components-to-update
-   & {:keys [component-templates]}]
-  (reduce
-    (fn [new-texts component-name]
-      (let [current-instruction (get candidate component-name)
-            formatted-examples (get reflective-dataset component-name)]
-        (if (or (nil? formatted-examples)
-                (str/blank? formatted-examples))
-          (do
-            (u/log :ai.obney.orc.gepa.core.proposer/skipping-component
-                   :component component-name
-                   :reason "no-reflective-data")
-            new-texts)
-          (let [template (get component-templates component-name)
-                result (propose-new-instruction llm-fn
-                                                current-instruction
-                                                formatted-examples
-                                                :prompt-template template)]
-            (assoc new-texts component-name (:proposed-instruction result))))))
-    {}
-    components-to-update))
-
-(defn propose-mutation
-  "Execute the instruction proposer via ORC workflow.
-
-   Arguments:
-   - context: Grain context with event-store, etc.
-   - sheet-id: The proposer workflow sheet ID
-   - current-instruction: The instruction to improve
-   - formatted-examples: Pre-formatted reflective examples
-
-   Returns:
-   {:status :success/:failure
-    :proposed-instruction \"extracted instruction\"
-    :raw-response \"full response\"}"
-  [context sheet-id current-instruction formatted-examples]
-  (u/log :ai.obney.orc.gepa.core.proposer/proposing-mutation-via-orc
-         :sheet-id sheet-id)
-
-  (let [result (sheet/execute context sheet-id
-                 {:current-instruction current-instruction
-                  :reflective-examples formatted-examples})]
-
-    (if (= :success (:status result))
-      (let [raw-response (get-in result [:outputs :proposed-instruction])
-            extracted (extract-instruction-from-response raw-response)]
-        {:status :success
-         :proposed-instruction extracted
-         :raw-response raw-response})
-
-      {:status :failure
-       :error (:error result)})))
-
-(def population-event-types
-  "Events that affect the population read model."
-  #{:gepa/optimization-started
-    :gepa/candidate-created
-    :gepa/candidate-evaluation-started
-    :gepa/candidate-evaluated})
-
-(def pareto-frontier-event-types
-  "Events that affect the Pareto frontier read model."
-  #{:gepa/optimization-started
-    :gepa/candidate-evaluated
-    :gepa/frontier-updated})
-
-(def optimization-state-event-types
-  "Events that affect the optimization state read model."
-  #{:gepa/optimization-started
-    :gepa/metric-selected
-    :gepa/candidate-created
-    :gepa/candidate-evaluated
-    :gepa/subsample-evaluated
-    :gepa/optimization-completed
-    :gepa/optimization-failed})
 
 (def datasets-event-types
   "Events that affect the datasets read model."
@@ -1809,343 +694,42 @@ Provide the new instructions within ``` blocks.")
     :gepa/optimization-completed
     :gepa/optimization-failed})
 
-(defn gepa-state
-  "Projects events into full GEPA state matching Python's GEPAState structure.
-
-   Python GEPAState fields mapped:
-   - program_candidates -> :program-candidates (vec of instruction maps)
-   - program_full_scores_val_set -> :agg-scores (vec of doubles)
-   - prog_candidate_val_subscores -> :val-subscores ({cand-id -> {instance-id -> score}})
-   - parent_program_for_candidate -> :parent-list (vec of [parent-ids])
-   - named_predictor_id_to_update_next_for_program_candidate -> :round-robin-state
-   - list_of_named_predictors -> :predictor-names (vec of strings)
-
-   Usage:
-   (let [events (into [] (es/read event-store {:tags #{[:optimization opt-id]}}))
-         state (gepa-state {} events)]
-     (:program-candidates state))"
-  [state events]
+(defn- legacy-history
+  "What an earlier runtime recorded of a run's rotation and merges, folded from
+   its events: the rotation pointer of each candidate in creation order (a child
+   starts at the furthest pointer among its parents and a parent's pointer
+   advances once for each proposal made from it) and the merges it performed."
+  [events]
   (reduce
     (fn [s event]
-      (let [type (:event/type event)]
-        (case type
-          :gepa/optimization-started
+      (case (:event/type event)
+        :gepa/candidate-created
+        (let [{:keys [candidate-id instructions parent-ids]} event
+              idx (:count s)
+              parent-indices (mapv #(get (:candidate-id->idx s) %) parent-ids)
+              inherited (reduce max 0 (keep #(get (:rotation s) %) parent-indices))]
           (-> s
-              (assoc :optimization-id (:optimization-id event))
-              (assoc :sheet-id (:sheet-id event))
-              (assoc :config (:config event))
-              (assoc :trainset-size (:trainset-size event))
-              (assoc :valset-size (:valset-size event))
-              (assoc :status :running)
-              (assoc :started-at (str (:started-at event)))
-              (assoc :program-candidates [])
-              (assoc :agg-scores [])
-              (assoc :val-subscores {})
-              (assoc :parent-list [])
-              (assoc :round-robin-state {})
-              (assoc :predictor-names nil)
-              (assoc :candidate-id->idx {})
-              (assoc :pareto-front-mapping {})
-              (assoc :max-scores {})
-              (assoc :total-metric-calls 0)
-              (assoc :iteration 0)
-              (assoc :evaluation-cache {})
-              (assoc :merge-state {:ancestor-logs #{} :merge-descs #{}}))
-
-          :gepa/datasets-stored
-          (-> s
-              (assoc :trainset (:trainset event))
-              (assoc :valset (:valset event)))
-
-          :gepa/candidate-created
-          (let [{:keys [candidate-id instructions parent-ids generation]} event
-              idx (count (:program-candidates s))
-              pred-names (or (:predictor-names s) (vec (sort (keys instructions))))
-              parent-indices (mapv (fn [pid]
-                                     (get (:candidate-id->idx s) pid))
-                                   parent-ids)
-              inherited-pointer (reduce max 0 (keep #(get (:round-robin-state s) %)
-                                                    parent-indices))]
-          (-> s
-              (update :program-candidates conj instructions)
-              (update :agg-scores conj nil)
-              (update :parent-list conj parent-indices)
-              (update :round-robin-state assoc idx inherited-pointer)
-              (assoc :predictor-names pred-names)
-              (assoc-in [:candidate-id->idx candidate-id] idx)
-              (assoc-in [:candidate-details idx]
-                        {:candidate-id candidate-id
-                         :generation generation
-                         :mutation-reason (:mutation-reason event)
-                         :source-optimization-id (:source-optimization-id event)})))
-
-          :gepa/candidate-evaluated
-          (let [{:keys [candidate-id scores aggregate-score metric-calls]} event
-              idx (get (:candidate-id->idx s) candidate-id)]
-          (when idx
-            (-> s
-                (assoc-in [:agg-scores idx] aggregate-score)
-                (update :total-metric-calls + (or metric-calls 0))
-                (assoc-in [:val-subscores idx]
-                          (into {} (map-indexed (fn [i score] [i score]) scores)))
-                (as-> s'
-                      (reduce-kv
-                        (fn [acc instance-idx score]
-                          (let [current-max (get-in acc [:max-scores instance-idx]
-                                                    Double/NEGATIVE_INFINITY)]
-                            (cond
-                              (> score current-max)
-                              (-> acc
-                                  (assoc-in [:max-scores instance-idx] score)
-                                  (assoc-in [:pareto-front-mapping instance-idx] #{idx}))
-
-                              (== score current-max)
-                              (update-in acc [:pareto-front-mapping instance-idx]
-                                         (fnil conj #{}) idx)
-
-                              :else acc)))
-                        s'
-                        (zipmap (range) scores))))))
+              (update :count inc)
+              (assoc-in [:rotation idx] inherited)
+              (update :predictor-names #(or % (vec (sort (keys instructions)))))
+              (assoc-in [:candidate-id->idx candidate-id] idx)))
 
         :gepa/proposal-ready
-          (let [idx (get (:candidate-id->idx s) (:parent-id event))
-                n (count (:predictor-names s))]
-            (if (and idx (pos? n))
-              (update-in s [:round-robin-state idx] #(mod (inc (or % 0)) n))
-              s))
+        (let [idx (get (:candidate-id->idx s) (:parent-id event))
+              n (count (:predictor-names s))]
+          (if (and idx (pos? n))
+            (update-in s [:rotation idx] #(mod (inc (or % 0)) n))
+            s))
 
-        :gepa/example-evaluated
-          (let [{:keys [candidate-id example-id score]} event
-                idx (get (:candidate-id->idx s) candidate-id)]
-            (when idx
-              (assoc-in s [:val-subscores idx example-id] score)))
+        :gepa/merge-attempted
+        (let [{:keys [id1 id2 ancestor merge-desc]} event]
+          (-> s
+              (update :ancestor-logs conj [id1 id2 ancestor])
+              (cond-> merge-desc (update :merge-descs conj [id1 id2 merge-desc]))))
 
-          :gepa/reflective-dataset-built
-          (let [{:keys [candidate-id components dataset]} event
-                idx (get (:candidate-id->idx s) candidate-id)]
-            (when idx
-              (assoc-in s [:reflective-datasets idx] {:components components
-                                                      :dataset dataset})))
-
-          :gepa/candidate-acceptance-decision
-          (let [{:keys [candidate-id accepted? subsample-scores-before subsample-scores-after]} event
-                idx (get (:candidate-id->idx s) candidate-id)]
-            (when idx
-              (assoc-in s [:acceptance-decisions idx]
-                        {:accepted? accepted?
-                         :before subsample-scores-before
-                         :after subsample-scores-after})))
-
-          :gepa/subsample-evaluation-started
-          (update s :iteration inc)
-
-          :gepa/subsample-evaluated
-          (let [{:keys [parent-id proposed-instructions accepted? metric-calls]} event]
-            (-> s
-                (update :total-metric-calls + (or metric-calls 0))
-                (update :subsample-decisions (fnil conj [])
-                        {:parent-id parent-id
-                         :accepted? accepted?
-                         :proposed-instructions proposed-instructions})))
-
-          :gepa/merge-attempted
-          (let [{:keys [id1 id2 ancestor merge-desc]} event]
-            (-> s
-                (update-in [:merge-state :ancestor-logs] conj [id1 id2 ancestor])
-                (cond-> merge-desc
-                  (update-in [:merge-state :merge-descs] conj [id1 id2 merge-desc]))))
-
-          :gepa/optimization-completed
-          (assoc s
-                 :status :completed
-                 :completed-at (str (:completed-at event))
-                 :best-candidate-id (:best-candidate-id event)
-                 :final-score (:final-score event)
-                 :improvement (:improvement event))
-
-          :gepa/optimization-failed
-          (assoc s
-                 :status :failed
-                 :completed-at (str (:failed-at event))
-                 :error-message (:error-message event))
-
-          s)))
-    state
-    events))
-
-(defn population
-  "Projects candidate events into population state.
-   This is a simpler view focused on candidate data."
-  [state events]
-  (reduce
-    (fn [pop event]
-      (let [type (:event/type event)]
-        (case type
-          :gepa/optimization-started
-          (-> pop
-              (assoc :optimization-id (:optimization-id event))
-              (assoc :sheet-id (:sheet-id event))
-              (assoc :config (:config event))
-              (assoc :candidates {})
-              (assoc :evaluated #{})
-              (assoc :total-metric-calls 0))
-
-          :gepa/candidate-created
-          (assoc-in pop [:candidates (:candidate-id event)]
-                    {:candidate-id (:candidate-id event)
-                     :instructions (:instructions event)
-                     :parent-ids (:parent-ids event)
-                     :generation (:generation event)
-                     :mutation-reason (:mutation-reason event)
-                     :source-optimization-id (:source-optimization-id event)
-                     :historical-val-subscores (:historical-val-subscores event)
-                     :created-at (str (:created-at event))
-                     :status :pending})
-
-          :gepa/candidate-evaluation-started
-          (update-in pop [:candidates (:candidate-id event)]
-                     assoc :status :evaluating)
-
-          :gepa/candidate-evaluated
-          (let [{:keys [candidate-id scores aggregate-score feedbacks outputs metric-calls]} event]
-            (-> pop
-                (update-in [:candidates candidate-id] merge
-                           {:scores scores
-                            :aggregate-score aggregate-score
-                            :feedbacks (or feedbacks {})
-                            :outputs (or outputs {})
-                            :status :evaluated})
-                (update :evaluated (fnil conj #{}) candidate-id)
-                (update :total-metric-calls + (or metric-calls 0))))
-
-          pop)))
-    state
-    events))
-
-;; =============================================================================
-;; Pareto Frontier Read Model
-;; =============================================================================
-
-(defn pareto-frontier
-  "Projects evaluated candidates into Pareto frontier state.
-   Returns structure matching Python's pareto_front_mapping."
-  [state events]
-  (reduce
-    (fn [frontier event]
-      (let [type (:event/type event)]
-        (case type
-          :gepa/optimization-started
-          (-> frontier
-              (assoc :optimization-id (:optimization-id event))
-              (assoc :max-scores {})
-              (assoc :best-at {})
-              (assoc :scores-by-candidate {})
-              (assoc :frontier-members #{}))
-
-          :gepa/candidate-evaluated
-          (let [{:keys [candidate-id scores]} event]
-            (let [all-scores (assoc (:scores-by-candidate frontier)
-                                    candidate-id (vec scores))
-                  dominates? (fn [a b]
-                               (and (every? true? (map >= a b))
-                                    (some true? (map > a b))))
-                  members (into #{}
-                                (keep (fn [[id candidate-scores]]
-                                        (when-not
-                                          (some (fn [[other-id other-scores]]
-                                                  (and (not= id other-id)
-                                                       (dominates? other-scores
-                                                                   candidate-scores)))
-                                                all-scores)
-                                          id)))
-                                all-scores)
-                  max-scores (reduce (fn [maxima candidate-scores]
-                                       (mapv max maxima candidate-scores))
-                                     (repeat (count scores)
-                                             Double/NEGATIVE_INFINITY)
-                                     (vals all-scores))
-                  best-at (into {}
-                                (map-indexed
-                                  (fn [idx maximum]
-                                    [idx (into #{}
-                                               (keep (fn [id]
-                                                       (when (== maximum
-                                                                  (nth (get all-scores id)
-                                                                       idx))
-                                                         id)))
-                                               members)]))
-                                max-scores)]
-              (assoc frontier
-                     :scores-by-candidate all-scores
-                     :max-scores (into {} (map-indexed vector max-scores))
-                     :best-at best-at
-                     :frontier-members members)))
-
-          :gepa/frontier-updated
-          frontier
-
-          frontier)))
-    state
-    events))
-
-;; =============================================================================
-;; Optimization State Read Model
-;; =============================================================================
-
-(defn optimization-state
-  "Projects events into overall optimization state summary."
-  [state events]
-  (reduce
-    (fn [opt event]
-      (let [type (:event/type event)]
-        (case type
-          :gepa/optimization-started
-          {:optimization-id (:optimization-id event)
-           :sheet-id (:sheet-id event)
-           :metric-descriptor (:metric-descriptor event)
-           :config (:config event)
-           :status :running
-           :started-at (str (:started-at event))
-           :completed-at nil
-           :best-score Double/NEGATIVE_INFINITY
-           :best-candidate-id nil
-           :total-candidates 0
-           :total-metric-calls 0}
-
-          :gepa/metric-selected
-          (assoc opt :metric-descriptor (:metric-descriptor event))
-
-          :gepa/candidate-created
-          (update opt :total-candidates inc)
-
-          :gepa/candidate-evaluated
-          (let [{:keys [candidate-id aggregate-score metric-calls]} event
-                new-best? (> aggregate-score (:best-score opt Double/NEGATIVE_INFINITY))]
-            (-> opt
-                (update :total-metric-calls + (or metric-calls 0))
-                (cond->
-                  new-best?
-                  (assoc :best-score aggregate-score
-                         :best-candidate-id candidate-id))))
-
-          :gepa/subsample-evaluated
-          (update opt :total-metric-calls (fnil + 0) (or (:metric-calls event) 0))
-
-          :gepa/optimization-completed
-          (assoc opt
-                 :status :completed
-                 :completed-at (str (:completed-at event))
-                 :best-candidate-id (:best-candidate-id event)
-                 :best-score (:final-score event))
-
-          :gepa/optimization-failed
-          (assoc opt
-                 :status :failed
-                 :completed-at (str (:failed-at event))
-                 :error-message (:error-message event))
-
-          opt)))
-    state
+        s))
+    {:count 0 :rotation {} :candidate-id->idx {} :predictor-names nil
+     :ancestor-logs #{} :merge-descs #{}}
     events))
 
 ;; =============================================================================
@@ -2196,373 +780,8 @@ Provide the new instructions within ``` blocks.")
     state))
 
 ;; =============================================================================
-;; Round-Robin State Helpers
+;; Seeded Random Stream
 ;; =============================================================================
-
-(defn get-next-component-to-update
-  "Get the next component to update for a candidate using round-robin.
-   The rotation is derived from recorded events (see `gepa-state`): it advances
-   once for each of the candidate's rounds that reached reflection, and a child
-   starts at the furthest rotation among its parents."
-  [state candidate-idx]
-  (let [predictor-names (:predictor-names state)
-        n (count predictor-names)
-        round-robin-idx (get (:round-robin-state state) candidate-idx 0)]
-    (when (seq predictor-names)
-      (nth predictor-names (mod round-robin-idx n)))))
-
-;; =============================================================================
-;; Evaluation Cache Helpers
-;; =============================================================================
-
-(defn cache-key
-  "Generate cache key for evaluation result."
-  [candidate-hash example-id]
-  [candidate-hash example-id])
-
-(defn get-cached-evaluation
-  "Get cached evaluation result if available."
-  [state candidate example-id]
-  (let [cand-hash (hash candidate)]
-    (get-in state [:evaluation-cache (cache-key cand-hash example-id)])))
-
-(defn cache-evaluation
-  "Cache an evaluation result."
-  [state candidate example-id result]
-  (let [cand-hash (hash candidate)]
-    (assoc-in state [:evaluation-cache (cache-key cand-hash example-id)] result)))
-
-;; =============================================================================
-;; Combined Event Application
-;; =============================================================================
-
-(defn apply-events
-  "Apply a sequence of events to build combined read model state."
-  [events]
-  {:gepa-state (gepa-state {} events)
-   :population (population {} events)
-   :frontier (pareto-frontier {} events)
-   :optimization (optimization-state {} events)})
-
-(defn- extract-predictor-inputs
-  "Extract inputs from a trace for a specific predictor.
-
-   In ORC, this maps to extracting the inputs that were
-   passed to a specific LLM node."
-  [trace predictor-name]
-  (get-in trace [:nodes predictor-name :inputs] {}))
-
-(defn- extract-predictor-outputs
-  "Extract outputs from a trace for a specific predictor."
-  [trace predictor-name]
-  (get-in trace [:nodes predictor-name :outputs] {}))
-
-(defn make-reflective-dataset
-  "Build a reflective dataset from evaluation traces.
-
-   This matches Python's DspyAdapter.make_reflective_dataset method.
-
-   Arguments:
-   - candidate: Map of component-name → instruction
-   - evaluation-traces: Sequence of trace data from evaluation
-   - components-to-update: List of component names to include
-   - feedback-map: Map of component-name → feedback-fn
-
-   Returns:
-   Map of component-name → list of ReflectiveExample maps"
-  [candidate evaluation-traces components-to-update feedback-map]
-  (u/log :ai.obney.orc.gepa.core.reflection/building-reflective-dataset
-         :components components-to-update
-         :num-traces (count evaluation-traces))
-
-  (reduce
-    (fn [dataset component-name]
-      (let [examples
-            (->> evaluation-traces
-                 (keep (fn [trace-data]
-                         (let [{:keys [inputs outputs expected score raw-response parse-failed?]}
-                               (get-in trace-data [:components component-name])]
-                           (when inputs
-                             (build-reflective-example
-                               {:inputs inputs
-                                :outputs outputs
-                                :raw-response raw-response
-                                :parse-failed? parse-failed?
-                                :expected expected
-                                :feedback-fn (get feedback-map component-name)})))))
-                 (vec))]
-        (if (seq examples)
-          (assoc dataset component-name examples)
-          (do
-            (u/log :ai.obney.orc.gepa.core.reflection/no-reflective-examples
-                   :component component-name)
-            dataset))))
-    {}
-    components-to-update))
-
-;; =============================================================================
-;; Default Feedback Functions
-;; =============================================================================
-
-(defn simple-comparison-feedback
-  "Generate feedback by comparing outputs to expected values.
-
-   This is a simple default feedback function that can be used
-   when no custom feedback logic is needed."
-  [{:keys [inputs outputs expected]}]
-  (cond
-    (nil? expected)
-    "No expected output provided for comparison."
-
-    (= outputs expected)
-    "Output matches expected result."
-
-    :else
-    (let [diffs (for [[k v] expected
-                      :let [actual (get outputs k)]
-                      :when (not= v actual)]
-                  (str "- " k ": expected '" v "', got '" actual "'"))]
-      (str "Output differs from expected:\n"
-           (str/join "\n" diffs)))))
-
-(defn score-based-feedback
-  "Generate feedback based on a numeric score.
-
-   Arguments:
-   - score: Numeric score (0.0 to 1.0)
-   - threshold: Score threshold for success (default 0.8)
-
-   Returns:
-   Feedback string"
-  [score & {:keys [threshold] :or {threshold 0.8}}]
-  (cond
-    (>= score threshold)
-    (str "Good result with score " (format "%.2f" score) ".")
-
-    (>= score 0.5)
-    (str "Partial success with score " (format "%.2f" score)
-         ". Consider improving accuracy and completeness.")
-
-    :else
-    (str "Poor result with score " (format "%.2f" score)
-         ". The output significantly differs from expectations.")))
-
-(defn epoch-shuffled-batch-sampler
-  "Epoch-shuffled batch sampling (Python GEPA parity).
-
-   Like k-fold CV / SGD batching:
-   - Shuffle training indices at start of each epoch
-   - Return sequential minibatches of size `batch-size`
-   - Once all examples used, reshuffle for next epoch
-   - Ensures ALL training examples get used for reflection
-
-   Args:
-     trainset-size: Number of training examples (e.g., 18)
-     batch-size: Minibatch size (default 3)
-     iteration: Current optimization iteration (0-indexed)
-     seed: Random seed for deterministic shuffling (default 42)
-
-   Returns:
-     Vector of indices for this iteration's minibatch
-
-   Example with 18 training examples, batch-size 3:
-     Epoch 0: [5,2,17,0,8,12,3,15,1,6,14,9,4,11,7,10,16,13]
-       Iteration 0: [5, 2, 17]   <- batch 0
-       Iteration 1: [0, 8, 12]   <- batch 1
-       Iteration 2: [3, 15, 1]   <- batch 2
-       Iteration 3: [6, 14, 9]   <- batch 3
-       Iteration 4: [4, 11, 7]   <- batch 4
-       Iteration 5: [10, 16, 13] <- batch 5 (all 18 examples used!)
-     Epoch 1: [reshuffle] -> new random order
-       Iteration 6: starts fresh with reshuffled indices"
-  ([trainset-size batch-size iteration]
-   (epoch-shuffled-batch-sampler trainset-size batch-size iteration 42))
-
-  ([trainset-size batch-size iteration seed]
-   {:pre [(pos? trainset-size) (pos? batch-size) (>= iteration 0)]}
-
-   (let [
-         batches-per-epoch (int (Math/ceil (/ trainset-size batch-size)))
-
-         epoch (quot iteration batches-per-epoch)
-
-         batch-in-epoch (mod iteration batches-per-epoch)
-
-         rng (java.util.Random. (+ seed (* epoch 1000)))
-
-         indices (vec (range trainset-size))
-         shuffled (->> indices
-                       (map (fn [idx] [idx (.nextDouble rng)]))
-                       (sort-by second)
-                       (mapv first))
-
-         start (* batch-in-epoch batch-size)
-         end (min (+ start batch-size) trainset-size)
-         slice (subvec shuffled start end)]
-
-     (if (< (count slice) batch-size)
-       (let [needed (- batch-size (count slice))
-             extra (take needed shuffled)]
-         (u/log :ai.obney.orc.gepa.core.sampler/padding-last-batch
-                :iteration iteration
-                :batch-in-epoch batch-in-epoch
-                :slice-size (count slice)
-                :padding-from-start needed)
-         (vec (concat slice extra)))
-       slice))))
-
-(defn get-minibatch-for-iteration
-  "Get actual training examples for a given iteration.
-
-   Convenience function that applies epoch-shuffled indices to trainset.
-
-   Args:
-     trainset: Vector of training examples
-     batch-size: Minibatch size
-     iteration: Current iteration
-     seed: Optional random seed
-
-   Returns:
-     Vector of training examples for this minibatch"
-  ([trainset batch-size iteration]
-   (get-minibatch-for-iteration trainset batch-size iteration 42))
-
-  ([trainset batch-size iteration seed]
-   (let [indices (epoch-shuffled-batch-sampler
-                   (count trainset) batch-size iteration seed)]
-     (mapv #(nth trainset %) indices))))
-
-(defn batches-per-epoch
-  "Calculate how many batches fit in one epoch.
-
-   Useful for understanding when examples will start repeating."
-  [trainset-size batch-size]
-  (int (Math/ceil (/ trainset-size batch-size))))
-
-(defn current-epoch
-  "Get which epoch the current iteration is in (0-indexed)."
-  [trainset-size batch-size iteration]
-  (quot iteration (batches-per-epoch trainset-size batch-size)))
-
-(defn now [context]
-  ((or (:gepa/clock-fn context) #(Instant/now))))
-
-(defn healthy? [task instant]
-  (and (:lease-expires-at task)
-       (.isAfter (Instant/parse (:lease-expires-at task)) instant)))
-
-(defn owner? [task command instant]
-  (and task (= (:owner-id task) (:owner-id command))
-       (= (:boundary-id task) (:boundary-id command))
-       (= (:epoch task) (:epoch command)) (healthy? task instant)))
-
-(defn reply [status & [data]]
-  {:command-result/events [] :command/result (assoc (or data {}) :status status)})
-
-(defn event [type optimization-id body]
-  (->event {:type type :tags (cond-> #{[:optimization optimization-id]}
-                             (:call-id body) (conj [:call (:call-id body)]))
-            :body (assoc body :optimization-id optimization-id)}))
-
-(defn append-result [optimization-id previous events result]
-  {:command-result/events events
-   :command-result/cas
-   {:types event-types :tags #{[:optimization optimization-id]}
-    :predicate-fn (fn [current]
-                    (= (mapv :event/id previous) (mapv :event/id current)))}
-   :command/result result})
-
-(defn ambiguous-legacy-task [previous tasks]
-  (some (fn [entry]
-          (let [matches (filter #(and (= :gepa/task-call-completed (:event/type %))
-                                      (= (:call-id entry) (:call-id %))) previous)
-                evidence (set (map #(select-keys % [:output :score :feedback :model :usage]) matches))]
-            (when (> (count evidence) 1)
-              {:call-id (:call-id entry) :reason :ambiguous-legacy-task
-               :source-event-ids (mapv :event/id matches)})))
-        tasks))
-
-(defn extract-workflow-instructions
-  "Extract current instructions from a sheet/workflow.
-
-   Walks the workflow tree and collects LLM node instructions.
-   Returns map of {node-name -> instruction-text}.
-
-   Finds every model-instructed node — leaves with an :ai/:llm executor,
-   model decisions (:decision executor) and :llm-condition nodes — and
-   extracts their instructions for optimization."
-  [context sheet-id]
-  (u/log :ai.obney.orc.gepa.core.todo-processors/extracting-instructions :sheet-id sheet-id)
-  (let [nodes (sheet/get-nodes-for-sheet context sheet-id)
-        llm-nodes (filter (fn [node]
-                            (or (and (= :leaf (:type node))
-                                     (#{:ai :llm :decision} (:executor node)))
-                                (= :llm-condition (:type node))))
-                          nodes)
-        instructions (into {}
-                           (for [node llm-nodes
-                                 :let [name (or (:name node) (str (:id node)))
-                                       instruction (:instruction node)]
-                                 :when instruction]
-                             [name instruction]))]
-    (if (seq instructions)
-      instructions
-      {"default" "You are a helpful assistant."})))
-
-;; =============================================================================
-;; On Mutation Proposed
-;; =============================================================================
-
-(defn on-mutation-proposed
-  "Handle mutation-proposed event.
-
-   NOTE: In the subsample-first flow, mutations go through subsample evaluation
-   before being accepted. This handler is kept for backwards compatibility
-   and logging purposes.
-
-   The mutation-proposed event is emitted by the record-mutation-result
-   command and contains the new candidate info."
-  [{:keys [event] :as context}]
-  (u/log :ai.obney.orc.gepa.core.todo-processors/on-mutation-proposed
-         :parent-id (:parent-candidate-id event)
-         :component (:component-updated event)
-         :new-instruction-preview (subs (or (:new-instruction event) "") 0
-                                        (min 100 (count (or (:new-instruction event) "")))))
-  )
-
-;; =============================================================================
-;; On Frontier Updated
-;; =============================================================================
-
-(defn on-frontier-updated
-  "Handle frontier-updated event.
-
-   Log the frontier update for observability.
-   No action needed - the evaluated handler already checked budget."
-  [{:keys [event] :as context}]
-  (u/log :ai.obney.orc.gepa.core.todo-processors/on-frontier-updated
-         :candidate-id (:candidate-id event)
-         :instances-best-at (:instances-best-at event)))
-
-;; =============================================================================
-;; On Optimization Failed
-;; =============================================================================
-
-(defn on-optimization-failed
-  "Handle optimization-failed event.
-
-   Log the failure and deliver result to waiting callers."
-  [{:keys [event] :as context}]
-  (let [{:keys [optimization-id error-message]} event]
-    (u/log :ai.obney.orc.gepa.core.todo-processors/on-optimization-failed
-           :optimization-id optimization-id
-           :error-message error-message)
-
-    (deliver-completion!
-      optimization-id
-      {:optimization-id optimization-id
-       :status :failed
-       :error error-message})))
 
 (def ^:private mt-n 624)
 (def ^:private mt-m 397)
@@ -2724,19 +943,6 @@ Provide the new instructions within ``` blocks.")
         (loop [st state]
           (let [[r st'] (py-random-getrandbits st k)]
             (if (>= (.compareTo (biginteger r) n) 0) (recur st') [r st'])))))))
-
-(defn- narrow
-  "A long when the BigInteger fits in one, otherwise the BigInteger."
-  [^BigInteger v]
-  (if (<= (.bitLength v) 63) (.longValue v) v))
-
-(defn py-random-randint
-  "random.randint(a, b): inclusive of both ends. Returns [integer next-state]."
-  [state a b]
-  (let [lo (biginteger a)
-        width (.subtract (.add (biginteger b) BigInteger/ONE) lo)
-        [r st] (py-random-randbelow state (narrow width))]
-    [(narrow (.add lo (biginteger r))) st]))
 
 (defn py-random-choice
   "random.choice(seq). Returns [element next-state]."
@@ -3200,6 +1406,69 @@ Provide the new instructions within ``` blocks.")
              :best-candidate-id best-id}
       (:continuation state) (assoc :continues (get-in state [:continuation :continues])))))
 
+(defn tree-summary
+  "The overall state of a run: status, configuration, metric, best candidate and
+   the metric calls spent. Nil for a run that was never started."
+  [state]
+  (when (:optimization-id state)
+    (let [best-id (or (:best-candidate-id state) (tree-best-candidate-id state))]
+      (cond-> {:optimization-id (:optimization-id state)
+               :sheet-id (:sheet-id state)
+               :metric-descriptor (:metric-descriptor state)
+               :config (:config state)
+               :status (:status state)
+               :started-at (some-> (:started-at state) str)
+               :completed-at (some-> (:completed-at state) str)
+               :best-candidate-id best-id
+               :best-score (when best-id (candidate-aggregate state best-id))
+               :total-candidates (count (:candidates state))
+               :total-metric-calls (:metric-calls state 0)}
+        (:error-message state) (assoc :error-message (:error-message state))))))
+
+(defn candidate-view
+  "A candidate of a run with its aggregate score, its per-example validation
+   scores and whether it was evaluated."
+  [state candidate-id]
+  (when-let [candidate (tree-candidate state candidate-id)]
+    (let [scores (get-in state [:valset-scores candidate-id])]
+      (assoc candidate
+             :optimization-id (:optimization-id state)
+             :aggregate-score (candidate-aggregate state candidate-id)
+             :scores scores
+             :status (if (seq scores) :evaluated :created)))))
+
+(defn tree-population
+  "Every candidate of a run in creation order. Nil for a run never started."
+  [state]
+  (when (:optimization-id state)
+    {:optimization-id (:optimization-id state)
+     :candidates (mapv #(candidate-view state (:candidate-id %)) (:candidates state))
+     :total (count (:candidates state))
+     :evaluated (count (:valset-scores state))
+     :total-metric-calls (:metric-calls state 0)}))
+
+(defn tree-continuation
+  "What a run continues and carries from it: the run, the runtime that recorded
+   it, how many recorded scores were reused and how many could not be
+   identified and were evaluated again, the metric calls and rounds it carries,
+   and the mutation and merge history an earlier runtime recorded. A run that
+   continues nothing reports `:continues nil`. Nil for a run never started."
+  [state]
+  (when (:optimization-id state)
+    (let [continuation (:continuation state)]
+      (if continuation
+        {:optimization-id (:optimization-id state)
+         :continues (:continues continuation)
+         :continues-runtime (:continues-runtime continuation)
+         :reused-scores (:reused-scores continuation)
+         :unidentified-scores (:unidentified-scores continuation)
+         :carried-candidates (count (:carry-programs state))
+         :carried-metric-calls (:carried-metric-calls state 0)
+         :carried-rounds (:round-offset state 0)
+         :history (:history continuation)}
+        {:optimization-id (:optimization-id state)
+         :continues nil}))))
+
 (defn tree-frontier-view
   "The frontier of a tree run: for each validation example index, its best
    score and every candidate tied for it."
@@ -3408,7 +1677,7 @@ Provide the new instructions within ``` blocks.")
         created (first-created events)
         evaluated (into {} (map (juxt :candidate-id identity))
                         (filter #(= :gepa/candidate-evaluated (:event/type %)) events))
-        gstate (gepa-state {} events)
+        history (legacy-history events)
         ids (vec (map :candidate-id created))
         id-of (fn [index] (nth ids index nil))
         same-metric? (and (:metric-descriptor started)
@@ -3449,7 +1718,7 @@ Provide the new instructions within ``` blocks.")
                                :parent-ids (vec (:parent-ids event))
                                :generation (or (:generation event) 0)
                                :mutation-reason (:mutation-reason event)
-                               :rotation (get-in gstate [:round-robin-state index] 0)})
+                               :rotation (get-in history [:rotation index] 0)})
                             created))
          :programs programs
          :valset-scores carried
@@ -3462,10 +1731,10 @@ Provide the new instructions within ``` blocks.")
          :merges-tested 0
          :last-iteration-found-new-program? false
          :merges-performed
-         {:ancestors (vec (map mapped (get-in gstate [:merge-state :ancestor-logs])))
+         {:ancestors (vec (map mapped (:ancestor-logs history)))
           :descriptions (vec (map (fn [[first-id second-id taken]]
                                     [(id-of first-id) (id-of second-id) (mapv id-of taken)])
-                                  (get-in gstate [:merge-state :merge-descs])))}
+                                  (:merge-descs history)))}
          :history
          {:mutations (vec (map #(select-keys % [:parent-id :component-updated :proposed-instructions
                                                 :iteration :parent-sum :proposed-sum :accepted?])
@@ -3676,12 +1945,6 @@ Provide the new instructions within ``` blocks.")
     {:programs programs
      :fronts fronts
      :scores (mapv #(library-average (ordered-valset-scores state (:candidate-id %))) programs)}))
-
-(defn parent-pool
-  "The list a round draws its parent from, given the state before the round."
-  [state]
-  (let [{:keys [fronts scores]} (state-selection-input state)]
-    (parent-selection-pool fronts scores)))
 
 (defn choose-round
   "Choose one round's parent, component and training minibatch as the library

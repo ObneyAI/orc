@@ -151,7 +151,7 @@
                                         :valset [{"question" "1" "answer" "1"}]
                                         :metric-fn (fn [_ _] {:score 0.0 :feedback "no"})
                                         :config {:max-metric-calls 3 :reflection-prompt-template template}
-                                        :runtime :tree :inherit-from-previous false
+                                        :inherit-from-previous false
                                         :block? true :timeout-ms 30000})]
         (is (= :cognitect.anomalies/incorrect (:cognitect.anomalies/category result)) (str label ": " (pr-str result)))
         (is (re-find #"placeholder" (str (:cognitect.anomalies/message result))) label)
@@ -180,7 +180,7 @@
 (defn- optimize! [ctx sheet-id {:keys [trainset valset config]}]
   (gepa/optimize! ctx {:sheet-id sheet-id :trainset trainset :valset valset
                        :metric-fn metric :config config
-                       :runtime :tree :inherit-from-previous false
+                       :inherit-from-previous false
                        :block? true :timeout-ms 120000}))
 
 (defn- answer-reply [text]
@@ -419,3 +419,15 @@
                   (is (= 2 (count settled)))
                   (is (= 120 (reflection-tokens world))
                       "one call may take the total past the budget by its own usage")))}))
+
+(deftest progress-reports-the-tokens-the-proposal-steps-recorded
+  (run-http-world
+    {:proposals [(proposed "Answer the question. TIMES-3" 60)]
+     :config {:max-metric-calls 8 :max-reflection-tokens 1000}
+     :inspect (fn [{:keys [ctx result proposal-requests] :as world}]
+                (let [progress (:query/result (gepa/get-progress ctx (:optimization-id result)))]
+                  (is (= :completed (:status result)))
+                  (is (= 1 proposal-requests))
+                  (is (= 60 (reflection-tokens world)) "the proposal call recorded the provider's usage")
+                  (is (= {:used 60 :budget 1000} (:reflection-tokens progress))
+                      "progress reports the tokens of the recorded proposal calls")))}))

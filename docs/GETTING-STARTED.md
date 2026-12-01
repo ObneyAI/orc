@@ -752,7 +752,7 @@ self-improving loop) are documented in the companion guide.
 > | 3 | `gepa-service` + `evaluation-service` | No |
 >
 > Two components added on top of Layers 0–1. No Python, no ontology, no DJL.
-> Source-verified: `components/gepa-service/deps.edn` lists only `mulog` + `orc/evaluation`.
+> Source-verified: `components/gepa-service/deps.edn` lists only `mulog`; the engine and the evaluation add-on come from the package.
 > See [COMPONENT-MAP.md](COMPONENT-MAP.md) — Layer 3.
 
 ### GEPA vs. `:auto-classify?` — two orthogonal actuators
@@ -878,6 +878,12 @@ The result includes the optimization status and the winning candidate. [GEPA int
 ;;     :best-score       0.82
 ;;     :duration-ms      49200}
 ```
+
+A GEPA run is a set of ORC workflows, so it is a durable execution. A process that
+stops mid-run resumes it (`gepa/resume!`), and a later `gepa/optimize!` of the same
+workflow continues the best candidates of this run by default. Grade with any
+score+feedback function (`:metric-fn`) or with the built-in judges (`:judges`).
+[GEPA-GUIDE.md](GEPA-GUIDE.md) describes both.
 
 The `:instructions` map in `:best-candidate` is keyed by node `:name` — here `"survey"`.
 That optimized string is applied to the `survey` node automatically as a name-matched

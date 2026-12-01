@@ -1,8 +1,8 @@
 (ns ai.obney.orc.gepa.tree-judges-test
   "Generated from specs/gepa.allium (BuiltInJudgesRunAsJudgeWorkflows,
    EveryModelCallIsAWorkflowStep, BoundedScore, DiagnosticPreservation,
-   PreserveMetricIdentity): with :runtime :tree, the built-in :judges option
-   grades each example by running the built-in judge workflows as steps of the
+   PreserveMetricIdentity): the built-in :judges option grades each
+   example by running the built-in judge workflows as steps of the
    evaluation workflow. Every test drives the public optimize! with a scripted
    provider that answers the target step, each judge's grading step and the
    proposal step."
@@ -73,7 +73,6 @@
                        :valset (mapv row [1 2])
                        :judges judges
                        :config config
-                       :runtime :tree
                        :inherit-from-previous false
                        :block? true
                        :timeout-ms 60000}))
@@ -198,7 +197,7 @@
     (let [rows (mapv (fn [n] (assoc (row n) "gold" (str "GOLDVAL-" n))) [1 2])
           result (gepa/optimize! ctx {:sheet-id sheet-id :trainset rows :valset rows
                                       :judges judges-config :config {:max-metric-calls 2}
-                                      :runtime :tree :inherit-from-previous false
+                                      :inherit-from-previous false
                                       :block? true :timeout-ms 60000})
           texts (mapv (comp request-text) (judge-requests provider))]
       (is (= :completed (:status result)) (pr-str (dissoc result :best-candidate)))
@@ -216,7 +215,7 @@
           rows (mapv #(assoc (row %) "label" (str "LABELVAL-" %)) [1 2])
           result (gepa/optimize! ctx {:sheet-id labelled :trainset rows :valset rows
                                       :judges judges-config :config {:max-metric-calls 2}
-                                      :runtime :tree :inherit-from-previous false
+                                      :inherit-from-previous false
                                       :block? true :timeout-ms 60000})
           texts (mapv request-text (judge-requests provider))]
       (is (= :completed (:status result)) (pr-str (dissoc result :best-candidate)))

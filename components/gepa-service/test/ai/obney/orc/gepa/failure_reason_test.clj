@@ -61,7 +61,7 @@
           :trainset (mapv row [1 2 3]) :valset (mapv row [4 5])
           :metric-fn metric
           :config {:max-metric-calls 10 :reflection-minibatch-size 3 :parallel 1 :seed 0}
-          :runtime :tree :inherit-from-previous false}
+          :inherit-from-previous false}
          extra))
 
 (defn- recorded-reason [ctx optimization-id]

@@ -1,6 +1,6 @@
 (ns ai.obney.orc.gepa.tree-skeleton-test
-  "Generated from specs/gepa.allium: GEPA runs as ORC workflows (gepa/optimize!
-   with :runtime :tree). Every test drives the public optimize! and GEPA's own
+  "Generated from specs/gepa.allium: GEPA runs as ORC workflows. Every test
+   drives the public optimize! and GEPA's own
    queries; the target model and the proposal step are a scripted provider whose
    reply is computed from the request, and the metric is a deterministic custom
    function. Facts are asserted by reading GEPA's events and read model back."
@@ -78,7 +78,6 @@
                        :valset valset
                        :metric-fn metric
                        :config config
-                       :runtime :tree
                        :inherit-from-previous false
                        :block? true
                        :timeout-ms 30000}))
@@ -161,6 +160,23 @@
         (is (empty? (proposal-requests provider)))))))
 
 (def ^:private improving {:instruction "Answer the question. TIMES-3"})
+
+(deftest the-runtime-option-is-refused-and-nothing-is-recorded
+  (with-world [ctx sheet-id provider] {:proposal improving}
+    (doseq [extra [{:runtime :tree}
+                   {:runtime :processor}
+                   {:config {:runtime :tree :max-metric-calls 1}}]]
+      (let [result (gepa/optimize! ctx (merge {:sheet-id sheet-id
+                                               :trainset [(row 1)] :valset [(row 1)]
+                                               :metric-fn metric
+                                               :config {:max-metric-calls 1}}
+                                              extra))]
+        (is (= :cognitect.anomalies/incorrect (:cognitect.anomalies/category result))
+            (pr-str extra))
+        (is (str/includes? (str (:cognitect.anomalies/message result)) ":runtime")
+            "the refusal names the option")))
+    (is (empty? (all-gepa-events ctx)) "no GEPA event was recorded")
+    (is (empty? (proposal-requests provider)))))
 
 (deftest an-improving-proposal-is-accepted-evaluated-on-the-valset-and-becomes-best
   (with-world [ctx sheet-id provider] {:proposal improving}
@@ -395,7 +411,7 @@
                              :minibatch [{:index 0 :fingerprint "f"}] :random-state random-state})]
       (command! ctx {:command/name :gepa/start-optimization :optimization-id optimization-id
                      :sheet-id (random-uuid) :trainset [(row 1)] :valset [(row 1)]
-                     :config {:runtime :tree :max-metric-calls 10}})
+                     :config {:max-metric-calls 10}})
       (command! ctx {:command/name :gepa/create-candidate :optimization-id optimization-id
                      :candidate-id candidate-id :instructions {"answer" "x"}
                      :parent-ids [nil] :mutation-reason nil})

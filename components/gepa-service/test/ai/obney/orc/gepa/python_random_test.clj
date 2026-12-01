@@ -62,8 +62,8 @@
       [st (when-not (same-int? (get m "result") v) [{:op op :n (get m "n")}])])
 
     "randint"
-    (let [[v st] (logic/py-random-randint state (get m "a") (get m "b"))]
-      [st (when-not (same-int? (get m "result") v) [{:op op}])])
+    (let [[v st] (logic/py-random-randbelow state (long (inc (- (get m "b") (get m "a")))))]
+      [st (when-not (same-int? (get m "result") (+ (get m "a") v)) [{:op op}])])
 
     "choice"
     (let [[v st] (logic/py-random-choice state (get m "population"))]
