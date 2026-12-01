@@ -1635,3 +1635,6 @@ The r29b set holds 43h's test too: 141 tests, 2457 assertions, 0 failures.
 - **Spaced key in a claim (bug 4): not observed,** but both consolidations that would feed it failed first.
 - The redesign does not fix bugs 2 and 3; the fixes follow the consolidation port (decision 12).
 
+## The library's certainty-pass slices, integrated (lib caa1b51)
+Lib slices 43i to 43o are merged: a stable batch-read cache (43i); one check per read and a schema check by type (43j); point reads from the ontology's one read model (43k); named concepts across graphs, ordering and limit, relationships of several concepts (43l); search `:classes` and graph-signal options, `get-concepts` `:classes` (43m); a generic `score-texts` (43n); host-defined index kinds and an index-entries read (43o). The full verification of the merged branch, with Postgres: 528 tests, 3,374 assertions, 0 failures; both companion suites; the 500-trial property campaign; mutants 17 of 17; obligations pass (512 referenced tests).
+
