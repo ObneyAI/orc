@@ -158,6 +158,7 @@
   "Return the configured threshold for a target-type, or the default 10."
   [ctx target-type]
   (or (get (rmp/project ctx :ontology/consolidation-thresholds) target-type)
+      (get logic/default-consolidation-thresholds target-type)
       logic/default-consolidation-threshold))
 
 (rmp/defreadmodel :ontology living-description-enabled
@@ -168,6 +169,22 @@
   "Return the current Living Description opt-in flag (default false)."
   [ctx]
   (boolean (:enabled? (rmp/project ctx :ontology/living-description-enabled))))
+
+(rmp/defreadmodel :ontology tree-tracking
+  {:events #{:ontology/tree-tracking-set} :version 1}
+  [state event] (logic/tree-tracking* state event))
+
+(defn get-tree-tracking?
+  "True while tree tracking is switched on for the workflow `sheet-id`;
+   false by default."
+  [ctx sheet-id]
+  (true? (get (rmp/project ctx :ontology/tree-tracking) sheet-id)))
+
+(defn get-tracked-workflows
+  "The set of workflow sheet ids tree tracking is switched on for."
+  [ctx]
+  (into #{} (keep (fn [[sheet-id enabled?]] (when enabled? sheet-id)))
+        (rmp/project ctx :ontology/tree-tracking)))
 
 (rmp/defreadmodel :ontology consolidation-budgets
   {:events #{:ontology/consolidation-budget-set} :version 1}

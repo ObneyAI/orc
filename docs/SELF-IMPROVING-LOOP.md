@@ -189,6 +189,24 @@ and what does *not*:**
   event, so the count of any target is auditable from the store. Work done for
   an assessment or an optimization, every child run of it, and a
   consolidation's own reflection never count.
+- A workflow can also have a **tree summary**: the Living Description of the
+  whole workflow, rolled up from its node summaries rather than from raw data.
+  It exists only while **tree tracking** is switched on for the workflow
+  (`:ontology/set-tree-tracking`, per workflow and per tenant, default off;
+  read with `get-tree-tracking?`) and the learning setting is on; judging some
+  nodes of a workflow without tracking gives those nodes summaries and nothing
+  more. Each change of one of the workflow's node summaries counts toward the
+  tree summary (`(get-description ctx :workflow sheet-id)`; its consolidation
+  threshold defaults to one), never each run. Its reflection reads the node
+  summaries, a line of facts for every node of every run in the window (judged
+  or not), a few chosen complete runs with every node's recorded inputs and
+  outputs, and the feedback of a judge attached to the root. A run's score is
+  the root judge's when there is one, else the mean of its learning judges'
+  scores. A delegated workflow that is itself tracked contributes its tree
+  summary instead of its runs; an untracked one has its nodes in the parent's
+  runs. An on-demand request for a workflow consolidates it whatever the setting,
+  tracking or judges, from the facts and chosen runs alone when no node summary
+  exists yet.
 - A static `:llm` node in the same tree is untouched by `:auto-classify?` —
   that's GEPA's territory (see
   [Two orthogonal improvement actuators](#two-orthogonal-improvement-actuators)).

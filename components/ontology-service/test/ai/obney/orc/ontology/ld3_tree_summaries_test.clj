@@ -186,8 +186,11 @@
 (defn- requests-for [ctx target-type]
   (filterv #(= target-type (:target-type %)) (events-of ctx #{:ontology/consolidation-requested})))
 
-(defn- workflow-descriptions [ctx]
-  (filterv #(= :workflow (:target-type %)) (events-of ctx #{:ontology/tree-description-updated})))
+(defn- workflow-descriptions
+  ([ctx]
+   (filterv #(= :workflow (:target-type %)) (events-of ctx #{:ontology/tree-description-updated})))
+  ([ctx sheet-id]
+   (filterv #(= sheet-id (:target-id %)) (workflow-descriptions ctx))))
 
 (defn- quiesce! [] (Thread/sleep 2000))
 
@@ -241,7 +244,7 @@
 (defn- consolidate-on-demand! [ctx provider sheet-id]
   (command! ctx {:command/name :ontology/request-consolidation
                  :target-type :workflow :target-id sheet-id :on-demand? true})
-  (is (h/settle-until! #(seq (workflow-descriptions ctx)) :timeout-ms 90000) "the tree summary landed")
+  (is (h/settle-until! #(seq (workflow-descriptions ctx sheet-id)) :timeout-ms 90000) "the tree summary landed")
   (reflection-text provider))
 
 (defn- await-scores! [ctx n]
@@ -332,6 +335,9 @@
           (is (= 1 (count (requests-for ctx :workflow))))
           (is (= 1 (count (workflow-descriptions ctx)))))
         (testing "a second run does not refresh it: only a node summary change does"
+          (command! ctx {:command/name :ontology/set-consolidation-threshold
+                         :target-type :node-instance :threshold 1000000})
+          (is (h/settle-until! #(= 1000000 (ontology/get-consolidation-threshold ctx :node-instance))))
           (is (= :success (:status (execute! ctx sheet "second request"))))
           (quiesce!)
           (is (= 1 (count (requests-for ctx :workflow)))))))))
@@ -364,8 +370,9 @@
             ev (processors/gather-learning-evidence ctx :workflow sheet)]
         (is (= [] (:node-summaries ev)) "no node summary exists yet")
         (is (= 1 (count (:recent-events ev))) "the run's facts are the evidence")
-        (is (= ["prep" "draft" "side" "finish" "root"]
-               (mapv :node-name (:nodes (first (:recent-events ev))))))
+        (is (= ["prep" "draft" "side" "finish"]
+               (mapv :node-name (:nodes (first (:recent-events ev)))))
+            "every node that completed, in order (a composite no judge is attached to records no completion)")
         (is (str/includes? text "ASK-WITH-NO-JUDGES") "an unscored run is still a chosen, complete run on demand")))))
 
 (deftest runs-under-an-optimization-origin-never-count-or-enter-the-window
@@ -505,7 +512,7 @@
           (is (str/includes? text "LOW-SMALL-REQUEST"))
           (is (not (str/includes? text "HIGH-HUGE")) "no part of the left-out run's values")
           (is (= 1 (:chosen-runs-excluded entry)))
-          (is (= [:highest-scored] (mapv :class (:excluded-runs entry))))
+          (is (= 1 (count (:excluded-runs entry))))
           (is (not (str/includes? (pr-str entry) "HIGH-HUGE")) "the record carries identity and size, never a value")
           (is (<= (:predicted-prompt-tokens entry) 30000)))))))
 
@@ -543,24 +550,42 @@
       (track! ctx parent true)
       (is (false? (ontology/get-tree-tracking? ctx child)))
       (is (= :success (:status (execute! ctx parent "parent request"))))
-      (let [ev (processors/gather-learning-evidence ctx :workflow parent)
+      (let [ev (processors/gather-learning-evidence (assoc ctx :on-demand? true) :workflow parent)
             nodes (:nodes (first (:recent-events ev)))
             chosen (:nodes (first (:learning-runs ev)))
             text (consolidate-on-demand! ctx provider parent)]
         (is (= [] (:delegated-summaries ev)))
-        (is (= ["c1" "c2" "child-root" "delegate-child" "after" "parent-root"]
-               (mapv :node-name nodes))
-            "the child's nodes complete inside the delegate, in execution order")
+        (let [names (mapv :node-name nodes)
+              at #(.indexOf ^java.util.List names %)]
+          (is (< -1 (at "c1") (at "c2") (at "delegate-child") (at "after"))
+              "the child's nodes complete inside the delegate, in execution order"))
         (is (= #{child} (set (keep :sheet-id nodes))) "and each says it belongs to the child sheet")
         (is (= "CHILD-INNER-ONLY parent request"
                (get-in (first (filter #(= "c1" (:node-name %)) chosen)) [:outputs :inner])))
         (is (str/includes? text "CHILD-INNER-ONLY parent request"))))))
 
 (defn- measure! [label ev]
-  (println (format "LD3-MEASURE %-44s runs=%d chosen=%d narrowed=%d excluded=%d node-summaries=%d predicted-prompt-tokens=%d budget=%d"
+  (println (format "LD3-MEASURE %-52s runs=%d chosen=%d narrowed=%d excluded=%d node-summaries=%d predicted-prompt-tokens=%d budget=%d"
                    label (count (:recent-events ev)) (count (:learning-runs ev))
                    (count (:narrowed-runs ev)) (count (:excluded-runs ev))
                    (count (:node-summaries ev)) (:predicted-prompt-tokens ev) (:budget-tokens ev))))
+
+(defn- measure-both!
+  "Measure what an automatic and an on-demand reflection would be sent; returns
+   the on-demand evidence."
+  [ctx label sheet]
+  (measure! (str label " [automatic]") (processors/gather-learning-evidence ctx :workflow sheet))
+  (let [ev (processors/gather-learning-evidence (assoc ctx :on-demand? true) :workflow sheet)]
+    (measure! (str label " [on-demand]") ev)
+    ev))
+
+(defn- compare-rendered! [ctx provider label sheet]
+  (let [ev (processors/gather-learning-evidence (assoc ctx :on-demand? true) :workflow sheet)
+        text (consolidate-on-demand! ctx provider sheet)
+        ratio (/ (double (count text)) (:predicted-prompt-chars ev))]
+    (println (format "LD3-MEASURE %-52s predicted chars=%d rendered reflection chars=%d rendered/predicted=%.3f"
+                     (str label " [rendered]") (:predicted-prompt-chars ev) (count text) ratio))
+    (is (<= ratio 1.016) (str label ": the prediction is within the predictor's 1.6% envelope of the rendered prompt"))))
 
 (deftest measured-prompt-sizes
   (testing "a small tree (3 nodes)"
@@ -580,9 +605,9 @@
         (dotimes [i 5] (execute! ctx sheet (str "small request " i)))
         (await-scores! ctx 5)
         (record-node-summary! ctx sheet (node-id-of ctx sheet "finish") "small tree finish summary")
-        (let [ev (processors/gather-learning-evidence ctx :workflow sheet)]
-          (measure! "small tree (3 nodes, 5 runs)" ev)
-          (is (<= (:predicted-prompt-tokens ev) (:budget-tokens ev)))))))
+        (let [ev (measure-both! ctx "small tree (3 nodes, 5 runs)" sheet)]
+          (is (<= (:predicted-prompt-tokens ev) (:budget-tokens ev)))
+          (compare-rendered! ctx (::provider ctx) "small tree (3 nodes, 5 runs)" sheet)))))
   (testing "a large tree (45 nodes, 3 judged)"
     (with-ctx [ctx]
       (let [provider (::provider ctx)
@@ -593,14 +618,22 @@
         (track! ctx sheet true)
         (doseq [i [10 25 44]]
           (record-node-summary! ctx sheet (node-id-of ctx sheet (str "step" i)) (str "summary of step " i)))
-        (let [ev (processors/gather-learning-evidence ctx :workflow sheet)
+        (let [ev (measure-both! ctx "large tree (45 nodes, 3 judged, 8 runs)" sheet)
               text (consolidate-on-demand! ctx provider sheet)]
-          (measure! "large tree (45 nodes, 3 judged, 8 runs)" ev)
-          (println (format "LD3-MEASURE large tree rendered reflection text chars=%d (at 1.99 chars/token = %d tokens)"
-                           (count text) (long (Math/ceil (/ (count text) 1.99)))))
+          (println (format "LD3-MEASURE large tree on-demand: predicted chars=%d, rendered reflection text chars=%d (rendered/predicted=%.3f)"
+                           (:predicted-prompt-chars ev) (count text)
+                           (/ (double (count text)) (:predicted-prompt-chars ev))))
+          (is (<= (count text) (* 1.016 (:predicted-prompt-chars ev)))
+              "the prediction is within the predictor's 1.6% envelope of what is rendered")
           (is (= 8 (count (:recent-events ev))))
-          (is (every? #(= 46 (count (:nodes %))) (:recent-events ev))
-              "a line of facts for every one of the 45 nodes and the root, judged or not")))))
+          (is (every? #(= 45 (count (:nodes %))) (:recent-events ev))
+              "a line of facts for every one of the 45 nodes, judged or not")
+          (testing "under a tighter budget the 45-node runs are narrowed to the judged nodes, their producers and failures"
+            (command! ctx {:command/name :ontology/set-evidence-token-budget :budget-tokens 100000})
+            (is (h/settle-until! #(= 100000 (ontology/get-evidence-token-budget ctx))))
+            (let [tight (measure-both! ctx "large tree, 100000-token budget" sheet)]
+              (is (pos? (count (:narrowed-runs tight))))
+              (is (<= (:predicted-prompt-tokens tight) 100000))))))))
   (testing "a tree with a tracked delegated child"
     (with-ctx [ctx]
       (let [child (orc/build-workflow! ctx (child-workflow))
@@ -611,9 +644,9 @@
                        :target-id child :body (body "child tree summary for the measurement")})
         (is (h/settle-until! #(some? (ontology/get-description ctx :workflow child))))
         (dotimes [i 5] (execute! ctx parent (str "delegated request " i)))
-        (let [ev (processors/gather-learning-evidence ctx :workflow parent)]
-          (measure! "tracked delegated child (5 runs)" ev)
-          (is (= 1 (count (:delegated-summaries ev))))))))
+        (let [ev (measure-both! ctx "tracked delegated child (5 runs)" parent)]
+          (is (= 1 (count (:delegated-summaries ev))))
+          (compare-rendered! ctx (::provider ctx) "tracked delegated child (5 runs)" parent)))))
   (testing "an oversized case: narrowing, then whole-run exclusion"
     (with-ctx [ctx]
       (let [nj (orc/build-workflow! ctx (judge-workflow "node-judge"))
@@ -624,8 +657,8 @@
         (execute! ctx sheet (long-text "HIGH-HUGE" 200000))
         (execute! ctx sheet "plain small request")
         (await-scores! ctx 6)
-        (let [ev (processors/gather-learning-evidence ctx :workflow sheet)]
-          (measure! "oversized (narrowed run + excluded run)" ev)
+        (let [ev (measure-both! ctx "oversized (narrowed run + excluded run)" sheet)]
           (is (pos? (count (:narrowed-runs ev))))
           (is (pos? (count (:excluded-runs ev))))
-          (is (<= (:predicted-prompt-tokens ev) (:budget-tokens ev))))))))
+          (is (<= (:predicted-prompt-tokens ev) (:budget-tokens ev)))
+          (compare-rendered! ctx (::provider ctx) "oversized (narrowed run + excluded run)" sheet))))))

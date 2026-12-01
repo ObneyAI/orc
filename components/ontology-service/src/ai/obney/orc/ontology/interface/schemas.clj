@@ -149,7 +149,7 @@
   "The granularities a Living Description (and therefore its claim set)
    can be keyed at. Mirrors the spec's DescriptionGranularity enum."
   [:enum :node-type :node-instance :tree-fingerprint :tree-class
-   :behavioral-subtree])
+   :workflow :behavioral-subtree])
 
 (def claim-kind
   "The section of an assembled description body a claim belongs to. A
@@ -186,7 +186,7 @@
   "The FULL identity range `consolidate!` accepts, one shape per
    granularity: a keyword for :node-type (:llm), a [sheet-id node-id]
    tuple for :node-instance, a SHA string for :tree-fingerprint, a UUID
-   for :tree-class. Wider than the claim events' [:or :string :uuid]
+   for :tree-class, the workflow's sheet id (a UUID) for :workflow. Wider than the claim events' [:or :string :uuid]
    because BOTH reflection paths — claim and legacy body — must be able
    to record their deaths."
   [:or :keyword node-instance-target :string :uuid])
@@ -691,7 +691,7 @@
 
    :ontology/tree-description-updated
    [:map
-    [:target-type [:enum :tree-fingerprint :tree-class]]
+    [:target-type [:enum :tree-fingerprint :tree-class :workflow]]
     [:target-id [:or :string :uuid]]
     [:body description-body]
     [:model-provenance {:optional true} [:maybe [:map
@@ -857,7 +857,7 @@
 
    :ontology/anti-recency-rejection
    [:map
-    [:target-type     [:enum :node-type :node-instance :tree-fingerprint :tree-class]]
+    [:target-type     [:enum :node-type :node-instance :tree-fingerprint :tree-class :workflow]]
     [:target-id       consolidation-target-identifier]
     [:bucket          [:enum :strengths :weaknesses]]
     [:entry-trait     :string]
@@ -873,7 +873,7 @@
 
    :ontology/anti-recency-clamp-applied
    [:map
-    [:target-type     [:enum :node-type :node-instance :tree-fingerprint :tree-class]]
+    [:target-type     [:enum :node-type :node-instance :tree-fingerprint :tree-class :workflow]]
     [:target-id       consolidation-target-identifier]
     [:bucket          [:enum :strengths :weaknesses]]
     [:entry-trait     :string]
@@ -886,21 +886,21 @@
 
    :ontology/consolidation-requested
    [:map
-    [:target-type [:enum :node-type :node-instance :tree-fingerprint :tree-class]]
+    [:target-type [:enum :node-type :node-instance :tree-fingerprint :tree-class :workflow]]
     [:target-id [:or :keyword [:tuple :uuid :uuid] :string :uuid]]
     [:on-demand? :boolean]
     [:requested-at :string]]
 
    :ontology/relevant-learning-event-recorded
    [:map
-    [:target-type [:enum :node-type :node-instance :tree-fingerprint :tree-class]]
+    [:target-type [:enum :node-type :node-instance :tree-fingerprint :tree-class :workflow]]
     [:target-id [:or :keyword [:tuple :uuid :uuid] :string :uuid]]
     [:source-event-id :uuid]
     [:recorded-at :string]]
 
    :ontology/consolidation-skipped
    [:map
-    [:target-type [:enum :node-type :node-instance :tree-fingerprint :tree-class]]
+    [:target-type [:enum :node-type :node-instance :tree-fingerprint :tree-class :workflow]]
     [:target-id [:or :keyword [:tuple :uuid :uuid] :string :uuid]]
     [:reason [:enum :budget-exhausted :no-operations-proposed :learning-off]]
     [:budget {:optional true} :int]
@@ -910,7 +910,7 @@
 
    :ontology/consolidation-threshold-set
    [:map
-    [:target-type [:enum :node-type :node-instance :tree-fingerprint :tree-class]]
+    [:target-type [:enum :node-type :node-instance :tree-fingerprint :tree-class :workflow]]
     [:threshold :int]
     [:set-at :string]]
 
@@ -919,9 +919,15 @@
     [:enabled? :boolean]
     [:set-at :string]]
 
+   :ontology/tree-tracking-set
+   [:map
+    [:sheet-id :uuid]
+    [:enabled? :boolean]
+    [:set-at :string]]
+
    :ontology/consolidation-budget-set
    [:map
-    [:target-type [:enum :node-type :node-instance :tree-fingerprint :tree-class]]
+    [:target-type [:enum :node-type :node-instance :tree-fingerprint :tree-class :workflow]]
     [:budget :int]
     [:set-at :string]]
 
@@ -932,7 +938,7 @@
 
    :ontology/reflection-evidence-excluded
    [:map
-    [:target-type [:enum :node-type :node-instance :tree-fingerprint :tree-class]]
+    [:target-type [:enum :node-type :node-instance :tree-fingerprint :tree-class :workflow]]
     [:target-id [:or :keyword [:tuple :uuid :uuid] :string :uuid]]
     [:budget-tokens :int]
     [:selected-count :int]
@@ -951,7 +957,7 @@
 
    :ontology/learning-run-selection-set
    [:map
-    [:target-type {:optional true} [:enum :node-type :node-instance :tree-fingerprint :tree-class]]
+    [:target-type {:optional true} [:enum :node-type :node-instance :tree-fingerprint :tree-class :workflow]]
     [:failed :int]
     [:lowest-scored :int]
     [:highest-scored :int]
@@ -1235,13 +1241,13 @@
 
    :ontology/record-relevant-learning-event
    [:map
-    [:target-type [:enum :node-type :node-instance :tree-fingerprint :tree-class]]
+    [:target-type [:enum :node-type :node-instance :tree-fingerprint :tree-class :workflow]]
     [:target-id [:or :keyword [:tuple :uuid :uuid] :string :uuid]]
     [:source-event-id :uuid]]
 
    :ontology/record-consolidation-skip
    [:map
-    [:target-type [:enum :node-type :node-instance :tree-fingerprint :tree-class]]
+    [:target-type [:enum :node-type :node-instance :tree-fingerprint :tree-class :workflow]]
     [:target-id [:or :keyword [:tuple :uuid :uuid] :string :uuid]]
     [:reason [:enum :budget-exhausted :no-operations-proposed :learning-off]]
     [:budget {:optional true} :int]
@@ -1339,18 +1345,18 @@
 
    :ontology/request-consolidation
    [:map
-    [:target-type [:enum :node-type :node-instance :tree-fingerprint :tree-class]]
+    [:target-type [:enum :node-type :node-instance :tree-fingerprint :tree-class :workflow]]
     [:target-id [:or :keyword [:tuple :uuid :uuid] :string :uuid]]
     [:on-demand? {:optional true} :boolean]]
 
    :ontology/set-consolidation-threshold
    [:map
-    [:target-type [:enum :node-type :node-instance :tree-fingerprint :tree-class]]
+    [:target-type [:enum :node-type :node-instance :tree-fingerprint :tree-class :workflow]]
     [:threshold :int]]
 
    :ontology/set-consolidation-budget
    [:map
-    [:target-type [:enum :node-type :node-instance :tree-fingerprint :tree-class]]
+    [:target-type [:enum :node-type :node-instance :tree-fingerprint :tree-class :workflow]]
     [:budget :int]]
 
    :ontology/set-evidence-token-budget
@@ -1359,7 +1365,7 @@
 
    :ontology/set-learning-run-selection
    [:map
-    [:target-type {:optional true} [:enum :node-type :node-instance :tree-fingerprint :tree-class]]
+    [:target-type {:optional true} [:enum :node-type :node-instance :tree-fingerprint :tree-class :workflow]]
     [:failed [:and :int [:>= 0]]]
     [:lowest-scored [:and :int [:>= 0]]]
     [:highest-scored [:and :int [:>= 0]]]
@@ -1369,7 +1375,7 @@
 
    :ontology/record-reflection-evidence-exclusion
    [:map
-    [:target-type [:enum :node-type :node-instance :tree-fingerprint :tree-class]]
+    [:target-type [:enum :node-type :node-instance :tree-fingerprint :tree-class :workflow]]
     [:target-id [:or :keyword [:tuple :uuid :uuid] :string :uuid]]
     [:budget-tokens :int]
     [:selected-count :int]
@@ -1388,6 +1394,18 @@
    :ontology/set-living-description-enabled
    [:map
     [:enabled? :boolean]]
+
+   :ontology/set-tree-tracking
+   [:map
+    [:sheet-id :uuid]
+    [:enabled? :boolean]]
+
+   :ontology/record-workflow-description
+   [:map
+    [:target-id :uuid]
+    [:body description-body]
+    [:model-provenance {:optional true} [:maybe :map]]
+    [:request-id {:optional true} :uuid]]
 
    :ontology/set-reindex-config
    [:map

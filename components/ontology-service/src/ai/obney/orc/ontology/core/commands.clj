@@ -1912,6 +1912,26 @@
                      :model-provenance model-provenance}
               (some? request-id) (assoc :request-id request-id))})]})
 
+(cp/defcommand :ontology record-workflow-description
+  "LD-3: record (or update) the TREE SUMMARY of a tracked workflow — keyed by
+   the workflow's sheet id. Emits :ontology/tree-description-updated with
+   :target-type :workflow, like a tree class's description, so the descriptions
+   read model, the re-index state and the consolidation ledger fold it as they do
+   every description."
+  [{{:keys [target-id body model-provenance request-id]} :command}]
+  {:command-result/events
+   [(es/->event
+     {:type :ontology/tree-description-updated
+      :tags #{[:sheet target-id]
+              [:description-target (logic/stable-uuid-from
+                                     (str "workflow:" target-id))]}
+      :body (cond-> {:target-type :workflow
+                     :target-id target-id
+                     :body body
+                     :recorded-at (logic/now-str)
+                     :model-provenance model-provenance}
+              (some? request-id) (assoc :request-id request-id))})]})
+
 (cp/defcommand :ontology record-claim-deltas
   "CC-1: record a consolidation's proposed claim deltas against a target's
    claim set. Emits :ontology/claim-deltas-recorded.
@@ -2177,6 +2197,25 @@
       :tags #{[:description-target (logic/stable-uuid-from "living-description-enabled-config")]}
       :body {:enabled? enabled?
              :set-at (logic/now-str)}})]})
+
+(cp/defcommand :ontology set-tree-tracking
+  "LD-3: switch tree tracking on or off for one workflow (default off). While
+   it is on, and the learning setting is on, each change of one of the
+   workflow's node summaries counts toward its tree summary. Switching to the
+   state it is already in records nothing, so the switch is idempotent; the
+   state is per tenant and replayed from :ontology/tree-tracking-set events."
+  [{{:keys [sheet-id enabled?]} :command :as ctx}]
+  (if (= (boolean enabled?) (read-models/get-tree-tracking? ctx sheet-id))
+    {:command-result/events []}
+    {:command-result/events
+     [(es/->event
+       {:type :ontology/tree-tracking-set
+        :tags #{[:sheet sheet-id]
+                [:description-target (logic/stable-uuid-from
+                                       (str "tree-tracking:" sheet-id))]}
+        :body {:sheet-id sheet-id
+               :enabled? (boolean enabled?)
+               :set-at (logic/now-str)}})]}))
 
 (cp/defcommand :ontology set-consolidation-budget
   "C-2a-3c: set the hourly consolidation budget for a target-type.
