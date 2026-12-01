@@ -1461,3 +1461,40 @@ The question: does every part of ORC that used the ontology behave the same as a
 - **Result:** the branch's first replay matched every prompt. Every step's ORC events, every output and every target's learned state equal main's. These include the node-type `:leaf` description, the summary node's node-instance description and the reflection runs' own descriptions. Set aside, as in tier 1: main's index builds and reindex events (D11).
 - **Why a separate scenario:** with node thresholds lowered while researchers run, main consolidates the `:leaf` node type over its recent executions, which include parallel judge and reranker runs. Their completion order differs between runs, so main does not converge against itself there. This is the internal-workflow consolidation the other lane's consolidation-intent fix removes.
 - **Also found:** a description-search row's rank among exactly tied documents differs between two runs of main itself (same score 452.6029380033786, rank 20 against 19). The rank number is now a noise rule, and the tie-order question in DECISIONS needs no decision.
+
+## Behaviour parity, tier 2a: consolidation, harvest, emitted-tree descriptions, judges off
+- **Scenario:** the seed corpus; learning judges on; tree-class consolidation threshold 3; eight recursive, checkpointed researchers on running plans and recipe scale-ups.
+  - Step 5 is the third landing on one class, so consolidation and harvest fire.
+  - Before step 13 the tree-fingerprint threshold drops to 1, so each emitted tree is consolidated, with parent and behaviour inference.
+  - Before step 15 the learning judges are switched off.
+- **Test settings,** identical on both sides: the harvest gate at 3 occurrences, windows 3, floors 0.4. On these tasks the heuristic-structural judge scores 0.42 and grounding 0.25–0.5 on every run, so the 0.75 floors never open the gate (main's first pass).
+- **Synchronizations S1 and S2** (PARITY.md) enforce the order main usually achieves between enrichment and the next prompt, and between corroboration and harvest. In the final branch run S1 waited 5 times in 8 completions and S2 7 times in 7 occurrences, with no timeout. Main waited 0 and 1–2 times.
+- **Control:** two clean replays of main agree except in steps 13 and 15. There main takes one of two paths, both recorded and both matched request for request: 218 or 268 events in step 13.
+
+**Result (branch with slice 43e, against main replay B, which took the same path):**
+- Every one of the branch's model requests matched one of main's, on its first clean run.
+- Every step's ORC events and outputs are equal, every learned target is equal, and the families are equal.
+- **What this covers:**
+  - the tree-class consolidation request, and its failure (main's own, below);
+  - the harvested behaviour and its body;
+  - the emitted-tree consolidation requests, and their failures;
+  - the run with the judges off, which records no judge events.
+- **Set aside,** as in tier 1: main's index builds and forced reindexes (D11), the judge switch's names (D10), claim ids (D2), and the family mint's birth description (D11).
+
+**A regression found and fixed (slice 43e, 76be2395f):**
+- Before the fix, two equally supported strengths of one class were listed in a different order on the branch.
+- Both sides break support ties by claim identity. Main's identities were time-ordered; the separation's name-based identities were not.
+- The order is load-bearing: the reranker sees the first three claims.
+- New claim identities are now version 7 layout UUIDs (DECISIONS: D2 refinement). After the fix the tier 2a comparison shows no difference.
+
+**Found in main by this tier (both sides behave alike):**
+- **Tree-class consolidation fails in this scenario.** The consolidator's reflection workflow cannot start: its `:recent-events` input fails ORC's durable-value check (`unsupported-durable-type`, `:sheet/execution-value-written`). Something in the evidence is not a value ORC can store. The offending path is not yet located.
+- **Emitted-tree consolidation fails too,** with "Input identity cannot be represented losslessly".
+- **Living Descriptions grow only through claims recorded outside consolidation:** birth claims, campaign claims, enrichment and corroboration. Consolidation proposes nothing here.
+- **Model-made keys reach claims as keywords with spaces.** A claim's `:pattern-outputs` held such a keyword; it prints in a form that does not read back.
+- **Harvest and corroboration race.** Both react to the same occurrence event. The harvested behaviour copies the class description, so the winner changes what is copied (a strength's confidence of 0.40 against 0.50). Main usually corroborates first; the branch usually harvests first.
+
+**Corrections to my own harness, made during this tier:**
+- **Answer selection.** When several recorded answers share a request (30 such requests), the replay used to prefer the one whose ids fitted its running id map. That choice depended on the order parallel calls were answered. It now takes the first unused answer by recording position.
+- **The learned-state comparison merged targets.** It masked every version 4 or 7 uuid in target keys. The seed corpus's fixed ids look like version 4, so those targets merged into one key and only one was compared. Target ids are now compared as they are, and the key also names the id's type. Tiers 1 and 2b were re-compared: tier 2b is unchanged, and tier 1 is unchanged except for the read below.
+- **One real difference this exposed:** a learning read with the string form of a uuid target id (`"00000000-c1c1-…"` instead of `#uuid "…"`) returns the target's description on the branch and nothing on main (9 such reads in tier 1, 13 in tier 2a). The string forms come from workflow values (reranker candidate metadata after a JSON round trip). No exercised path reads that way: every prompt matched.

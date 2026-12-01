@@ -1,0 +1,24 @@
+{;; Tier 2b: wholesale descriptions alone. No researchers and no judges, so the only
+ ;; executions are the summary node and the consolidator's own reflection runs, in sequence.
+ ;; Test settings, identical on both sides: node-type and node-instance thresholds 3.
+ :seed? true
+ :judges? false
+ :thresholds {:tree-class 1000 :node-type 3 :node-instance 3 :tree-fingerprint 1000}
+ :steps [{:label "w1-summary" :kind :llm-workflow :sheet-key "summary"
+          :instruction "Summarise the text in two sentences, keeping every number it gives."
+          :text "The bakery sold 1,240 loaves in March, up 18% on February. Sourdough made up 46% of sales; the new rye loaf sold 95 units in its first week."}
+         {:label "w2-summary" :kind :llm-workflow :sheet-key "summary"
+          :instruction "Summarise the text in two sentences, keeping every number it gives."
+          :text "Club membership reached 312 runners this year. 41 members finished their first marathon and 9 ran an ultra; average weekly volume rose from 28 km to 34 km."}
+         {:label "w3-summary" :kind :llm-workflow :sheet-key "summary"
+          :instruction "Summarise the text in two sentences, keeping every number it gives."
+          :text "The new oven cuts bake time from 42 to 35 minutes and holds 12 loaves. Energy use fell 11% in the first month, saving about 230 euros."}
+         {:label "w4-summary" :kind :llm-workflow :sheet-key "summary"
+          :instruction "Summarise the text in two sentences, keeping every number it gives."
+          :text "Trail entries rose to 860 runners, 120 more than last year. The 50 km course gains 2,100 m; the cut-off moved from 9 to 10 hours."}
+         {:label "w5-summary" :kind :llm-workflow :sheet-key "summary"
+          :instruction "Summarise the text in two sentences, keeping every number it gives."
+          :text "Flour costs rose 7% this quarter to 0.62 euros per kilo. The bakery locked a 12-month contract for 18 tonnes at 0.58 euros."}
+         {:label "w6-summary" :kind :llm-workflow :sheet-key "summary"
+          :instruction "Summarise the text in two sentences, keeping every number it gives."
+          :text "The club's track sessions drew 46 runners a week on average. Coaches logged 1,380 km of intervals across 22 sessions."}]}
