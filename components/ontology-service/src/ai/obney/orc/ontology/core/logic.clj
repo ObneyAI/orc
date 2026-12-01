@@ -638,13 +638,16 @@
     (checked-graph-result result)))
 
 (defn- learning-families
-  "Every domain family in the learning ontology, as its concept: a target of class
-   `learning:DomainFamily`. A concept carries its `:label`, `:description`, `:created-at` and its
-   `:broader` target URIs. A failed read propagates."
-  [ctx]
+  "The domain families in the learning ontology, as their concepts: the targets of class
+   `learning:DomainFamily`, newest first, at most `limit` of them. A concept carries its
+   `:label`, `:description`, `:created-at` and its `:broader` target URIs. A failed read
+   propagates."
+  [ctx limit]
   (learning-read
    (ontology-lib/get-concepts ctx {:ontology-id learning/learning-ontology-id
-                                   :class learning/learning-domain-family-class})
+                                   :class learning/learning-domain-family-class
+                                   :order :newest
+                                   :limit limit})
    []))
 
 (def undescribed-attribute
@@ -696,28 +699,29 @@
    []))
 
 (defn- learning-incoming-source-ids
-  "The identifiers of the sources of incoming `property` links on the learning target
-   `target-uri`, in the id types the sources carry. A tenant with no learning ontology yet
-   holds none. A failed read propagates."
-  [ctx property target-uri]
+  "The identifiers of the sources of incoming `property` links on the learning targets
+   `target-uris`, in the id types the sources carry, read together. A tenant with no learning
+   ontology yet holds none. A failed read propagates."
+  [ctx property target-uris]
   (into []
         (map (comp learning-target-uri->target-id :source-uri))
         (learning-read
          (ontology-lib/get-relationships ctx learning/learning-ontology-id
                                          {:property property
-                                          :concept target-uri
+                                          :concepts (vec target-uris)
                                           :direction :incoming})
          [])))
 
 (defn structural-composers
   "The ids of the behaviors that compose into the structural context `structural-context`: the
    sources of incoming `learning:composesInto` on the tree class of that id and on the observed
-   tree of that id. The managed graph conflated the two, so a composer of either counts."
+   tree of that id, read together. The managed graph conflated the two, so a composer of either
+   counts."
   [ctx structural-context]
   (into #{}
-        (mapcat #(learning-incoming-source-ids ctx "learning:composesInto"
-                                               (learning-target-uri % structural-context)))
-        [:tree-class :tree-fingerprint]))
+        (learning-incoming-source-ids ctx "learning:composesInto"
+                                      (mapv #(learning-target-uri % structural-context)
+                                            [:tree-class :tree-fingerprint]))))
 
 (defn learning-behavior-ancestor-ids
   "The identifiers, as Strings, of the behaviors above the behavior `behavior-id` in the
@@ -4628,8 +4632,8 @@ per input candidate."))
 
 (defn penalty-model-rerank
   "Rerank `documents` against `query` in memory through the context's `:domain-penalty-model`,
-   a late-interaction model: the query is encoded once, the documents in one call, and each
-   document is scored by the library's exact MaxSim over its passages. The result is what the
+   a late-interaction model: the library's `score-texts` encodes the query once, the documents
+   in one call, and scores each document by exact MaxSim over its passages. The result is what the
    retired colbert-service `rerank` returned: `[{:content doc :score s :rank i}]`, sorted by
    score descending (ties keep the documents' order), the top `k` (default all), `:rank`
    1-based. The collection carries `:query-truncation` as metadata: the encoding's
@@ -4638,16 +4642,22 @@ per input candidate."))
   [ctx {:keys [query documents k]}]
   (let [model (:domain-penalty-model ctx)
         k (or k (count documents))
-        q (li/encode-query model query)
-        passages (li/encode-documents model (vec documents))]
+        query-rows (volatile! nil)
+        reading-model (reify li/LateInteractionModel
+                        (model-id [_] (li/model-id model))
+                        (encode-query [_ text]
+                          (let [encoding (li/encode-query model text)]
+                            (vreset! query-rows (count (:rows encoding)))
+                            encoding))
+                        (encode-documents [_ texts] (li/encode-documents model texts)))
+        {:keys [scores truncation]} (li/score-texts reading-model query (vec documents))]
     (with-meta
-      (->> (map (fn [doc ps] {:content doc :score (li/score q ps)}) documents passages)
+      (->> (map (fn [doc score] {:content doc :score score}) documents scores)
            (sort-by :score >)
            (take k)
            (map-indexed (fn [i result] (assoc result :rank (inc i))))
            vec)
-      {:query-truncation (merge (:truncation q)
-                                {:maximum-query-tokens (count (:rows q))})})))
+      {:query-truncation (merge truncation {:maximum-query-tokens @query-rows})})))
 
 (defn- maxsim-ceiling
   "The MaxSim ceiling when no encoding identity exists: the penalty model's configured query
@@ -8056,7 +8066,7 @@ per input candidate."))
                     {:uri uri :expected-prefix tree-class-uri-prefix})))
   (let [parent-id (tree-class-uri->target-id uri)
         instances (learning-incoming-source-ids ctx "learning:instanceOf"
-                                                (learning-target-uri :tree-class parent-id))
+                                                [(learning-target-uri :tree-class parent-id)])
         families (map #(learning-target-uri->target-id (:uri %))
                       (learning-parent-family-concepts ctx parent-id))]
     (into #{} (map #(str tree-class-uri-prefix %)) (concat instances families))))
@@ -8074,18 +8084,25 @@ per input candidate."))
    A genuine read failure PROPAGATES — never caught here. The classifier's
    `:domain-families-fn` seam (and the reranker's label-list builder) decide
    how a failure is handled; a lookup that cannot be resolved must defer,
-   never silently read as \"no families\" (DomainCoverageIsJudgedNotInferred)."
+   never silently read as \"no families\" (DomainCoverageIsJudgedNotInferred).
+
+   The library reads the newest `family-label-list-bound` families. A family with no label, or
+   marked undescribed, is not listed and no read option says so, so the read widens until the
+   bound of listed families is met or the families are exhausted."
   [ctx]
-  (->> (learning-families ctx)
-       (keep (fn [c]
-               (when-let [id (family-concept-id c)]
-                 {:target-id id
-                  :domain-label (:label c)
-                  :parent-id (broader-parent-id c)
-                  :ai.obney.orc.ontology.interface/created-at (:created-at c)})))
-       (sort-by :ai.obney.orc.ontology.interface/created-at #(compare %2 %1))
-       (take family-label-list-bound)
-       (mapv #(dissoc % :ai.obney.orc.ontology.interface/created-at))))
+  (let [bound family-label-list-bound
+        listed (loop [limit bound]
+                 (let [read (learning-families ctx limit)
+                       found (into [] (keep (fn [c]
+                                              (when-let [id (family-concept-id c)]
+                                                {:target-id id
+                                                 :domain-label (:label c)
+                                                 :parent-id (broader-parent-id c)})))
+                                   read)]
+                   (if (or (>= (count found) bound) (< (count read) limit))
+                     found
+                     (recur (* 2 limit)))))]
+    (into [] (take bound) listed)))
 
 (defn existing-domain-child-labels
   "R-Inject specialisation (weed 1.1, DomainChildIdentityIsStable): the labels
