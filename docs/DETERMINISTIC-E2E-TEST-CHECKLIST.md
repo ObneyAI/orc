@@ -1267,6 +1267,7 @@ Source: `components/gepa-service/test/ai/obney/orc/gepa/library_choices_test.clj
 - [ ] GEPA-PROMPT-2: The optional `general-rules-prompt-template` is GEPA's default plus the three sentences, passes validation, is re-exported from the public interface, and reaches the proposer prompt when passed as `:reflection-prompt-template`.
 - [ ] GEPA-TOKENS-1: With `:max-reflection-tokens` set, no round opens and no proposer call starts once the recorded tokens reach it, and the run completes with the best fully evaluated candidate (or fails naming the budget when none exists); a completed proposer call reused on redelivery or resume is not counted again; progress and `resume!` report the tokens used.
 - [ ] GEPA-TOKENS-2: A provider-reported cost is kept in the proposer-call evidence.
+- [ ] GEPA-REPLAY-1: Each of the seven recorded gepa 0.1.4 runs (defaults with seeds 0 and 1, merge with seeds 0 and 16, perfect scores not skipped, minibatch of two, duplicate rows) replays end to end through `gepa/optimize!`: every round's kind, parent or merge pair, minibatch, component, reflective examples, proposal, outcome and scores, and the final programs, parents, scores, frontier, best candidate and metric calls equal the recording (`full_replay_test`).
 
 
 ## Checkpointed emission recovery and mixed delegate admission
