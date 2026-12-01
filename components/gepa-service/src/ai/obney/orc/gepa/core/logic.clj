@@ -2496,6 +2496,49 @@ Provide the new instructions within ``` blocks.")
         (sheet/code (str dim-name "-score") :fn (step-fn "judge-score")
                     :reads judge-writes :writes [(judge-result-key dim)])))))
 
+(defn judge-attempt-key
+  "The blackboard key holding the attempt of a built-in judge that last started."
+  [dim]
+  (keyword (str "gepa-judge-attempt-" (name dim))))
+
+(defn judge-step-attempt
+  "The judge and attempt a retry step belongs to, from its name
+   (`<judge>-attempt-<n>`) given the suffix the step carries."
+  [node suffix]
+  (let [stem (subs (:name node) 0 (- (count (:name node)) (count suffix)))
+        [_ dim attempt] (re-matches #"(.+)-attempt-(\d+)" stem)]
+    [(keyword dim) (parse-long attempt)]))
+
+(defn- judge-grading-node
+  "One built-in judge grading the example, attempted again when it fails. The
+   judges are retry-safe: each is a pure function of the same evidence, so a
+   failed judge alone is run again and its successful grade joins the other
+   judges' grades, exactly the grades one successful grading of every judge
+   would produce. Each attempt records itself, then runs the judge with the
+   attempt's time limit; when every attempt failed the last branch fails the
+   evaluation naming the judge."
+  [dim {:keys [adapters max-attempts timeout-ms]}]
+  (let [dim-name (name dim)
+        attempts (or max-attempts default-max-attempts)]
+    (apply sheet/fallback (str dim-name "-grading")
+           (concat
+             (map (fn [attempt]
+                    (sheet/sequence (str dim-name "-attempt-" attempt)
+                      (sheet/code (str dim-name "-attempt-" attempt "-record")
+                                  :fn (step-fn "judge-attempt")
+                                  :reads [:gepa-optimization-id]
+                                  :writes [(judge-attempt-key dim)])
+                      (sheet/delegate (if (= 1 attempt)
+                                        (str dim-name "-judge")
+                                        (str dim-name "-judge-attempt-" attempt))
+                                      :target-sheet-id (get adapters dim)
+                                      :reads judge-evidence-keys
+                                      :writes [(judge-result-key dim)]
+                                      :timeout-ms (or timeout-ms default-timeout-ms))))
+                  (range 1 (inc attempts)))
+             [(sheet/code (str dim-name "-exhausted") :fn (step-fn "judge-exhausted")
+                          :reads [(judge-attempt-key dim)] :writes [(judge-attempt-key dim)])]))))
+
 (defn evaluate-example-workflow
   "One example, one candidate: unpack the example into the target's inputs, run
    the target workflow with the candidate's instruction map, grade its outputs.
@@ -2512,6 +2555,7 @@ Provide the new instructions within ``` blocks.")
         (merge schemas
                (:evidence-schemas judges)
                (into {} (map (fn [dim] [(judge-result-key dim) judge-result-schema])) dims)
+               (into {} (map (fn [dim] [(judge-attempt-key dim) :int])) dims)
                {:gepa-optimization-id :uuid
                 :gepa-example example-item-schema
                 :gepa-candidate-instructions [:map-of :string :string]
@@ -2530,12 +2574,7 @@ Provide the new instructions within ``` blocks.")
                          :reads (into [:gepa-optimization-id] output-keys)
                          :writes [:host-instruction :host-outputs :original-task])
              (apply sheet/parallel "judges"
-                    (map (fn [dim]
-                           (sheet/delegate (str (name dim) "-judge")
-                                           :target-sheet-id (get-in judges [:adapters dim])
-                                           :reads judge-evidence-keys
-                                           :writes [(judge-result-key dim)]))
-                         dims))]
+                    (map #(judge-grading-node % judges) dims))]
             [(sheet/code "grade" :fn (step-fn "judge-grade")
                          :reads (-> [:gepa-optimization-id]
                                     (into output-keys)

@@ -123,6 +123,28 @@
      :host-outputs (evaluation/host-value output)
      :original-task {}}))
 
+(defn tree-judge-attempt
+  "Code step: record, before a built-in judge grades the example, that this
+   attempt of that judge started, so an attempt a crash cut short stays counted."
+  [{:keys [inputs node tick-id] :as ctx}]
+  (let [[dim attempt] (logic/judge-step-attempt node "-record")]
+    (commands/start-metric-attempt! ctx (:gepa-optimization-id inputs) tick-id dim attempt)
+    {(logic/judge-attempt-key dim) attempt}))
+
+(defn tree-judge-exhausted
+  "Code step: every attempt of a built-in judge failed. Fail the evaluation
+   naming the judge and its last failure; no grade is invented."
+  [{:keys [node tick-id] :as ctx}]
+  (let [dim (keyword (subs (:name node) 0 (- (count (:name node)) (count "-exhausted"))))
+        family (sheet/get-execution-family ctx tick-id)
+        last-failure (->> family
+                          (filter #(and (:failure %) (str/starts-with? (str (:node-name %)) (str (name dim) "-judge"))))
+                          last :failure :message)]
+    (throw (ex-info (str "The " (name dim) " judge produced no grade after "
+                         (commands/metric-attempts ctx tick-id dim) " attempts"
+                         (when last-failure (str "; its last failure: " last-failure)))
+                    {:judge dim :reason :judge-attempts-exhausted}))))
+
 (defn tree-judge-grade
   "Code step: weight the judges' scores into one score and join their feedback
    from the weakest score to the strongest."

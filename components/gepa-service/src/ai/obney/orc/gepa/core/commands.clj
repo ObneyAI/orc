@@ -95,18 +95,26 @@
 
 (defn start-metric-attempt!
   "Record, before the metric runs, that attempt n of grading the example run
-   `run-id` started, once."
-  [context optimization-id run-id attempt]
-  (tree-command! context :gepa/start-metric-attempt optimization-id [run-id attempt]
-                 {:run-id run-id :attempt attempt}))
+   `run-id` started, once. A built-in judge's attempt names the judge (`dim`),
+   and is counted apart from the other judges' attempts."
+  ([context optimization-id run-id attempt]
+   (start-metric-attempt! context optimization-id run-id nil attempt))
+  ([context optimization-id run-id dim attempt]
+   (tree-command! context :gepa/start-metric-attempt optimization-id [run-id dim attempt]
+                  (cond-> {:run-id run-id :attempt attempt}
+                    dim (assoc :judge dim)))))
 
 (defn metric-attempts
-  "How many attempts at grading the example run `run-id` were started."
-  [context run-id]
-  (count (into [] (event-store/read (:event-store context)
-                    {:tenant-id (:tenant-id context)
-                     :types #{:gepa/metric-attempt-started}
-                     :tags #{[:run run-id]}}))))
+  "How many attempts at grading the example run `run-id` were started, by the
+   metric (or, given `dim`, by that built-in judge)."
+  ([context run-id] (metric-attempts context run-id nil))
+  ([context run-id dim]
+   (count (into []
+                (filter #(= dim (:judge %)))
+                (event-store/read (:event-store context)
+                  {:tenant-id (:tenant-id context)
+                   :types #{:gepa/metric-attempt-started}
+                   :tags #{[:run run-id]}})))))
 
 (defn complete-tree!
   "Complete the tree run with its best candidate once."
@@ -174,7 +182,12 @@
           evaluate-id (sheet/build-workflow!
                         context (logic/evaluate-example-workflow
                                   {:target-sheet-id sheet-id :contract contract
-                                   :judges judges}))
+                                   :judges (when judges
+                                             (assoc judges
+                                                    :max-attempts (:max-attempts metric-descriptor
+                                                                                 logic/default-max-attempts)
+                                                    :timeout-ms (:timeout-ms metric-descriptor
+                                                                             logic/default-timeout-ms)))}))
           round-id (sheet/build-workflow!
                      context (logic/round-workflow
                                {:evaluate-sheet-id evaluate-id :contract contract
@@ -980,9 +993,9 @@
   "Record that an attempt at grading one example run started, before the
    metric is invoked, so a crash leaves the attempt counted and its outcome
    unknown. Recording the same attempt again records nothing."
-  [{{:keys [optimization-id run-id attempt]} :command
+  [{{:keys [optimization-id run-id attempt judge]} :command
     :keys [event-store tenant-id]}]
-  (if (some #(= attempt (:attempt %))
+  (if (some #(and (= attempt (:attempt %)) (= judge (:judge %)))
             (into [] (event-store/read event-store
                        {:tenant-id tenant-id
                         :types #{:gepa/metric-attempt-started}
@@ -992,10 +1005,11 @@
     {:command-result/events
      [(->event {:type :gepa/metric-attempt-started
                 :tags #{[:optimization optimization-id] [:run run-id]}
-                :body {:optimization-id optimization-id
-                       :run-id run-id
-                       :attempt attempt
-                       :started-at (time/now)}})]
+                :body (cond-> {:optimization-id optimization-id
+                               :run-id run-id
+                               :attempt attempt
+                               :started-at (time/now)}
+                        judge (assoc :judge judge))})]
      :command/result {:run-id run-id :attempt attempt}}))
 
 (defcommand :gepa complete-tree-optimization
