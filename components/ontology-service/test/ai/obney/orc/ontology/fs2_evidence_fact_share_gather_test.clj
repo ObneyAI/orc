@@ -27,6 +27,8 @@
             [ai.obney.grain.event-store-v3.interface :as es]
             [ai.obney.grain.query-processor.interface :as qp]
             [ai.obney.grain.pubsub.interface :as pubsub]
+            [ai.obney.grain.todo-processor-v2.interface :as tp]
+            [ai.obney.orc.llm.interface :as llm]
             [ai.obney.grain.kv-store.interface :as kv]
             [ai.obney.grain.kv-store-lmdb.interface :as lmdb]
             [ai.obney.grain.time.interface :as time]))
@@ -40,18 +42,29 @@
       (throw (ex-info "fs2 recorded failure message" {})))
     {:answer (str "OUT " q)}))
 
-(defn- create-context []
+(def ^:private reply
+  {:capabilities ["c"] :strengths [] :weaknesses []
+   :representative-uses ["u"] :avoid-when ["a"] :summary "s"})
+
+(defn- create-context [provider]
   (let [ps (pubsub/start {:type :core-async :topic-fn :event/type})
         event-store (es/start {:conn {:type :in-memory} :event-pubsub ps :logger nil})
         cache-dir (str "/tmp/fs2-test-" (random-uuid))
-        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test"}))]
-    {:event-store event-store :cache cache :tenant-id (random-uuid)
-     :event-pubsub ps
-     :command-registry (cp/global-command-registry)
-     :query-registry (qp/global-query-registry)
-     ::cache-dir cache-dir}))
+        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test"}))
+        base-ctx {:event-store event-store :cache cache :tenant-id (random-uuid)
+                  :event-pubsub ps
+                  :llm-provider provider
+                  :command-registry (cp/global-command-registry)
+                  :query-registry (qp/global-query-registry)
+                  ::cache-dir cache-dir}
+        processors (reduce-kv (fn [acc n {:keys [handler-fn topics]}]
+                                (assoc acc n (tp/start {:event-pubsub ps :topics topics
+                                                        :handler-fn handler-fn :context base-ctx})))
+                              {} @tp/processor-registry*)]
+    (assoc base-ctx :processors processors)))
 
 (defn- stop-context [ctx]
+  (doseq [[_ p] (:processors ctx)] (tp/stop p))
   (when-let [ps (:event-pubsub ctx)] (pubsub/stop ps))
   (when-let [c (:cache ctx)] (kv/stop c))
   (when-let [e (:event-store ctx)] (es/stop e))
@@ -59,15 +72,25 @@
     (let [f (java.io.File. dir)]
       (when (.exists f) (doseq [c (.listFiles f)] (.delete c)) (.delete f)))))
 
-(defmacro ^:private with-ctx [[ctx] & body]
-  `(let [~ctx (create-context)]
-     (try ~@body (finally (stop-context ~ctx)))))
-
 (defn- cmd! [ctx command]
   (cp/process-command
     (assoc ctx :command (assoc command
                                :command/id (random-uuid)
                                :command/timestamp (time/now)))))
+
+(defn- quiet-thresholds!
+  "Raise every target type's automatic consolidation threshold out of reach, so
+   no consolidation runs but the one the test gathers evidence for."
+  [ctx]
+  (doseq [target-type [:node-type :node-instance :tree-fingerprint :tree-class]]
+    (cmd! ctx {:command/name :ontology/set-consolidation-threshold
+               :target-type target-type :threshold 1000000})))
+
+(defmacro ^:private with-ctx [[ctx] & body]
+  `(let [provider# (keyword (str "fs2-" (random-uuid)))
+         _# (llm/register-provider! provider# {:provider :scripted :reply-fn (fn [_#] reply)})
+         ~ctx (create-context provider#)]
+     (try (quiet-thresholds! ~ctx) ~@body (finally (stop-context ~ctx)))))
 
 (def ^:private simple-workflow
   (orc/workflow "fs2-simple"
@@ -93,13 +116,16 @@
     (:trace-id result)))
 
 (def ^:private budget 12000)
+(def ^:private workflow-budget
+  "A tree summary's prompt spends more of the budget before any evidence."
+  20000)
 (def ^:private padding-runs 40)
 
 (defn- seed-big-target!
   "Many unscored runs, then the three runs the selection chooses, the newest:
    one failed, the lowest scored, the highest scored. Their facts alone exceed
    the budget."
-  [ctx]
+  [ctx budget]
   (cmd! ctx {:command/name :ontology/set-learning-run-selection
              :failed 1 :lowest-scored 1 :highest-scored 1})
   (cmd! ctx {:command/name :ontology/set-evidence-token-budget :budget-tokens budget})
@@ -120,7 +146,7 @@
 
 (deftest a-window-whose-facts-exceed-the-budget-still-sends-its-chosen-runs
   (with-ctx [ctx]
-    (seed-big-target! ctx)
+    (seed-big-target! ctx budget)
     (let [ev (processors/gather-learning-evidence ctx :node-type :leaf)
           runs (:learning-runs ev)
           window-ticks (set (map :tick-id (:recent-events ev)))
@@ -144,7 +170,7 @@
 
 (deftest the-tenants-share-is-the-one-the-gatherer-uses
   (with-ctx [ctx]
-    (seed-big-target! ctx)
+    (seed-big-target! ctx budget)
     (cmd! ctx {:command/name :ontology/set-evidence-fact-share :share 1})
     (is (await-pred #(= 1 (ontology/get-evidence-fact-share ctx)) 5000))
     (let [ev (processors/gather-learning-evidence ctx :node-type :leaf)
@@ -159,3 +185,22 @@
     (is (await-pred #(= 0.5 (ontology/get-evidence-fact-share ctx)) 5000))
     (let [ev (processors/gather-learning-evidence ctx :node-type :leaf)]
       (is (= 3 (count (:learning-runs ev))) "the share moved to half: the runs are sent"))))
+
+(deftest a-workflow-window-reads-each-run-once-and-still-sends-its-chosen-runs
+  (let [examined (atom [])]
+    (with-ctx [ctx]
+      (let [ctx (assoc ctx :on-workflow-run-examined #(swap! examined conj %))]
+        (seed-big-target! ctx workflow-budget)
+        (let [sheet-id (first (into [] (comp (map :sheet-id) (distinct))
+                                    (es/read (:event-store ctx) {:types #{:sheet/node-execution-completed}
+                                                                 :tenant-id (:tenant-id ctx)})))]
+          (reset! examined [])
+          (let [ev (processors/gather-learning-evidence ctx :workflow sheet-id)
+                window-ticks (set (map :tick-id (:recent-events ev)))]
+            (is (= #{:failed :lowest-scored :highest-scored} (set (map :class (:learning-runs ev)))))
+            (is (every? #(contains? window-ticks (get-in % [:run :tick-id])) (:learning-runs ev))
+                "every chosen run's facts are in the window sent")
+            (is (< (count (:recent-events ev)) (+ padding-runs 3)))
+            (is (= (count @examined) (count (distinct @examined)))
+                "no run is read twice, though the window is selected twice")
+            (is (<= (:predicted-prompt-tokens ev) workflow-budget))))))))

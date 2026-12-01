@@ -124,8 +124,9 @@
       (testing "both chosen runs are admitted"
         (is (= 2 (count (:learning-runs (:fit result)))))
         (is (empty? (:excluded (:fit result)))))
-      (testing "the facts take at most half of the budget, and are the newest suffix"
-        (is (<= (cost selected) (quot budget 2)))
+      (testing "the facts take what the runs leave, and are the newest suffix"
+        (is (<= (cost selected) (- budget (cost (mapv :record (build selected [{:index 0 :class :lowest-scored}
+                                                                            {:index 1 :class :highest-scored}]))))))
         (is (= selected (subvec facts-20 (- 20 (count selected)))))
         (is (seq (:excluded result)) "events left out by the cap are returned as excluded")
         (is (= 20 (+ (count selected) (count (:excluded result))))))
@@ -149,16 +150,16 @@
     (is (= today-fit (:fit result)))))
 
 (deftest share-zero-gives-the-chosen-runs-priority
-  (let [build (run-builder 600 nil)
-        result (split {:facts facts-20 :budget budget :share 0 :build build})
+  (let [build (run-builder 1400 nil)
+        at-half (split {:facts facts-20 :budget budget :share 0.5 :build build})
+        at-zero (split {:facts facts-20 :budget budget :share 0 :build build})
         need (cost (mapv :record (build facts-20 [{:index 19 :class :lowest-scored}
                                                   {:index 18 :class :highest-scored}])))]
-    (is (= 2 (count (:learning-runs (:fit result)))))
-    (is (<= (cost (:selected result)) (- budget need))
-        "the facts take what the runs leave")
-    (is (< (count (:selected (split {:facts facts-20 :budget budget :share 0.5 :build build})))
-           (count (:selected result)))
-        "with the runs' need under half, the facts get more than half")))
+    (is (< (quot budget 2) need) "the two runs need more than half of the budget")
+    (is (= 1 (count (:learning-runs (:fit at-half)))) "at half the second run does not fit its half")
+    (is (= 2 (count (:learning-runs (:fit at-zero)))) "at nothing the runs come first")
+    (is (<= (cost (:selected at-zero)) (- budget need)) "the facts take what the runs leave")
+    (is (< (count (:selected at-zero)) (count (:selected at-half))))))
 
 (deftest runs-that-need-less-than-their-half-leave-the-rest-to-the-facts
   (let [build (run-builder 100 nil)

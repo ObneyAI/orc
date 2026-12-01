@@ -744,6 +744,7 @@
   [ctx what target-type target-id]
   (try (case what
          :evidence-token-budget (read-models/get-evidence-token-budget ctx)
+         :evidence-fact-share (read-models/get-evidence-fact-share ctx)
          :learning-run-selection (read-models/get-learning-run-selection ctx target-type (logic/on-demand-request? ctx)))
        (catch Exception e
          (u/log :ai.obney.orc.ontology.core.consolidator/evidence-budget-config-read-unavailable
@@ -761,6 +762,15 @@
   [ctx target-type target-id]
   (or (read-config ctx :evidence-token-budget target-type target-id)
       logic/default-evidence-token-budget))
+
+(defn- evidence-fact-share
+  "The evidence fact share for one consolidation: the tenant's
+   :ontology/set-evidence-fact-share when set (0 included), else
+   `logic/default-evidence-fact-share`. A context that cannot reach the read
+   model falls back to the default, loudly."
+  [ctx target-type target-id]
+  (let [share (read-config ctx :evidence-fact-share target-type target-id)]
+    (if (some? share) share logic/default-evidence-fact-share)))
 
 (defn- record-evidence-exclusion!
   "Dispatch ONE durable :ontology/reflection-evidence-excluded record. Guarded:
@@ -1121,10 +1131,17 @@
    Older runs are not read; they are returned among `:excluded` as stand-ins
    carrying only their completion time, so the exclusion record still counts and
    dates them (a run of that history done under an origin is counted too, since it
-   is not examined)."
-  [ctx sheet-id constants budget]
+   is not examined). `read-cache` is an atom that holds the runs already read, so
+   that selecting the window again within a smaller budget reads no run twice."
+  [ctx sheet-id constants budget read-cache]
   (let [runs (finished-workflow-runs ctx sheet-id)
-        read-fact (workflow-run-reader ctx sheet-id)
+        read-run (workflow-run-reader ctx sheet-id)
+        read-fact (fn [run]
+                    (if-let [[_ fact] (find @read-cache run)]
+                      fact
+                      (let [fact (read-run run)]
+                        (swap! read-cache assoc run fact)
+                        fact)))
         examined (atom 0)
         newest-first (keep (fn [run] (swap! examined inc) (read-fact run)) (rseq runs))
         {:keys [selected overflow] :as walked} (logic/walk-evidence-window newest-first constants budget)
@@ -1289,6 +1306,29 @@
                                           [#{} []]
                                           delegated-summaries))}))
 
+(defn- build-learning-run
+  "One chosen run as a fit candidate, or `{:unavailable ref}` when its recorded
+   values cannot be read or cannot be represented; either way LOUD."
+  [ctx target-type target-id c fact]
+  (let [built (try (learning-run-candidate ctx target-type c fact)
+                   (catch Exception e
+                     (u/log :ai.obney.orc.ontology.core.consolidator/learning-run-values-unavailable
+                            :target-type target-type :target-id target-id
+                            :class (:class c)
+                            :error (.getMessage e))
+                     {:unavailable (assoc (logic/learning-run-ref target-type (::raw (meta fact)))
+                                          :class (:class c)
+                                          :predicted-tokens 0
+                                          :reason :values-unavailable)}))]
+    (if (or (:unavailable built) (m/validate logic/learning-run-schema (:record built)))
+      built
+      (do (u/log :ai.obney.orc.ontology.core.consolidator/learning-run-values-not-representable
+                 :target-type target-type :target-id target-id :class (:class built))
+          {:unavailable (assoc (select-keys (:id built) [:sheet-id :tick-id :node-id])
+                               :class (:class built)
+                               :predicted-tokens 0
+                               :reason :values-not-representable)}))))
+
 (defn gather-learning-evidence
   "The reflection's evidence (spec contract ClaimConsolidation, invariants
    ReflectionEvidenceUsesRecordedValues and BoundedReflectionEvidence):
@@ -1307,45 +1347,37 @@
    when anything was excluded or narrowed; nothing otherwise."
   [ctx target-type target-id]
   (let [budget (evidence-budget ctx target-type target-id)
+        share (evidence-fact-share ctx target-type target-id)
         summaries (when (= :workflow target-type) (workflow-summaries ctx target-id))
         constants (cond-> (logic/evidence-density-constants target-type)
                     summaries (update :overhead-chars + (count (pr-str summaries))))
-        {:keys [selected excluded]} (if (= :workflow target-type)
-                                      (bounded-workflow-window ctx target-id constants budget)
-                                      (logic/select-evidence-window
-                                        (gather-window-facts ctx target-type target-id)
-                                        constants budget))
+        read-cache (atom {})
+        select-window (if (= :workflow target-type)
+                        (fn [tokens] (bounded-workflow-window ctx target-id constants tokens read-cache))
+                        (let [facts (gather-window-facts ctx target-type target-id)]
+                          (fn [tokens] (logic/select-evidence-window facts constants tokens))))
         counts (or (read-config ctx :learning-run-selection target-type target-id)
                    (if (logic/on-demand-request? ctx)
                      logic/default-on-demand-learning-run-counts
                      logic/default-learning-run-counts))
-        chosen (logic/choose-learning-runs selected counts)
-        built (mapv (fn [c]
-                      (try (learning-run-candidate ctx target-type c (nth selected (:index c)))
-                           (catch Exception e
-                             (u/log :ai.obney.orc.ontology.core.consolidator/learning-run-values-unavailable
-                                    :target-type target-type :target-id target-id
-                                    :class (:class c)
-                                    :error (.getMessage e))
-                             {:unavailable (assoc (logic/learning-run-ref target-type (::raw (meta (nth selected (:index c)))))
-                                                  :class (:class c)
-                                                  :predicted-tokens 0
-                                                  :reason :values-unavailable)})))
-                    chosen)
-        representable? (fn [b] (or (:unavailable b) (m/validate logic/learning-run-schema (:record b))))
-        built (mapv (fn [b]
-                      (if (representable? b)
-                        b
-                        (do (u/log :ai.obney.orc.ontology.core.consolidator/learning-run-values-not-representable
-                                   :target-type target-type :target-id target-id :class (:class b))
-                            {:unavailable (assoc (select-keys (:id b) [:sheet-id :tick-id :node-id])
-                                                 :class (:class b)
-                                                 :predicted-tokens 0
-                                                 :reason :values-not-representable)})))
-                    built)
-        candidates (vec (remove :unavailable built))
+        built-runs (atom {})
+        build-run (fn [selected {:keys [index class]}]
+                    (let [fact (nth selected index)
+                          ref (logic/learning-run-ref target-type (::raw (meta fact)))
+                          built (or (get @built-runs ref)
+                                    (let [built (build-learning-run ctx target-type target-id {:index index :class class} fact)]
+                                      (swap! built-runs assoc ref built)
+                                      built))]
+                      (logic/learning-run-under-class built class index)))
+        {:keys [selected excluded chosen built fit facts-cap-tokens]}
+        (logic/split-evidence-window
+          {:select-window select-window
+           :build-runs (fn [selected chosen] (mapv #(build-run selected %) chosen))
+           :counts counts
+           :constants constants
+           :budget budget
+           :share share})
         unavailable (mapv :unavailable (filter :unavailable built))
-        fit (logic/fit-learning-runs selected candidates constants budget)
         flat (fn [{:keys [id class predicted-tokens]}]
                (cond-> (assoc (select-keys id [:sheet-id :tick-id :node-id]) :class class)
                  (some? predicted-tokens) (assoc :predicted-tokens predicted-tokens)))
@@ -1356,6 +1388,8 @@
              :target-type target-type
              :target-id target-id
              :budget-tokens budget
+             :evidence-fact-share share
+             :facts-cap-tokens facts-cap-tokens
              :selected-count (count selected)
              :excluded-count (count excluded)
              :predicted-prompt-tokens (:predicted-prompt-tokens fit)))
