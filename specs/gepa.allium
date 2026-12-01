@@ -322,7 +322,10 @@ contract DurableOptimizationLifecycle {
     @invariant BudgetIsAStoppingRule
         -- The metric budget is checked before each round starts, as the
         -- reference checks it. A round that starts finishes, so the count can
-        -- pass the budget by at most one round's evaluations.
+        -- pass the budget by at most one round's evaluations. A budget of 0
+        -- evaluates the seed, or for a continuing run scores the new and
+        -- changed examples, and starts no round, as the reference does; a
+        -- negative budget is refused.
 
     @invariant EveryModelCallIsAWorkflowStep
         -- Candidate evaluations, grading and proposals run as ORC workflow
@@ -512,7 +515,7 @@ rule StartOptimization {
     when: StartOptimization(consumer, workflow, trainset, validation_set, configuration, continues)
     requires: validation_set.count > 0
     requires: trainset.count > 0
-    requires: configuration.maximum_metric_calls > 0
+    requires: configuration.maximum_metric_calls >= 0
     requires: configuration.reflection_minibatch_size > 0
 
     ensures: OptimizationRun.created(
