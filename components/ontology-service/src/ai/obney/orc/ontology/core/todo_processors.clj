@@ -239,7 +239,8 @@
       (when-let [class-id (read-models/get-tree-class-for-occurrence
                             context source-sheet-id source-tick-id)]
         (let [claims (read-models/learning-claims context :tree-class class-id)
-              legacy-only? (and (some? (read-models/learning-current-description context :tree-class class-id))
+              legacy-only? (and (logic/legacy-knowledge?
+                                  (read-models/learning-current-description context :tree-class class-id))
                                 (empty? claims))]
           (if legacy-only?
             {:skip :legacy-body :class-id class-id}
@@ -1562,22 +1563,19 @@
 
    Runs once per target by construction: after it, the target has claims.
 
-   CC-12 owns the BULK migration of the historical corpus. This is the
-   just-in-time case at the consolidation boundary, and CC-12 should either
-   reuse `legacy-body->claim-deltas` or supersede this."
+   The tenant's cutover converts every tree class's whole body once
+   (`commands/convert-whole-bodies!`); this is the just-in-time case at the
+   consolidation boundary, and it is the SAME function and basis rule
+   (`commands/convert-whole-body!`): a seed nobody has changed converts as
+   authored knowledge, whose guards enforce as the whole body's did, and any
+   other body converts as the legacy corpus. A target that holds only graph
+   metadata holds no whole body and is left as it is."
   [context target-type target-id]
-  (let [version (read-models/get-claim-set-version context target-type target-id)
-        body (read-models/learning-current-description context target-type target-id)
-        claims (read-models/learning-claims context target-type target-id)]
-    (when (and body (empty? claims))
-      (let [deltas (logic/legacy-body->claim-deltas body)]
-        (when (seq deltas)
-          (u/log :ai.obney.orc.ontology.core.consolidator/legacy-body-converted-to-claims
-                 :target-type target-type
-                 :target-id target-id
-                 :claim-count (count deltas))
-          (record-claim-deltas! (dissoc context :consolidation-request-id)
-                                target-type target-id version deltas 0 nil))))))
+  (when (commands/convert-whole-body! (dissoc context :consolidation-request-id)
+                                      target-type target-id)
+    (u/log :ai.obney.orc.ontology.core.consolidator/legacy-body-converted-to-claims
+           :target-type target-type
+           :target-id target-id)))
 
 (defn- consolidate-claims-once!
   "One attempt of CC-5's claim consolidation: read the target's claims and
@@ -1826,9 +1824,10 @@
    zero attempts, an error naming the setting. It makes no reflection call and
    neither replays nor reads the history, so it is decided before the cutover.
 
-   Otherwise the tenant is cut over first (`commands/cut-over!`, one bounded read
-   once it is), so the consolidation reasons over the history an earlier ORC
-   recorded and not over a half-migrated ontology. A cutover anomaly is logged and
+   Otherwise the tenant is cut over first (`commands/cut-over-and-convert!`: the
+   replay, then the conversion of the whole bodies of its tree classes to claims,
+   each one bounded read once it is done), so the consolidation reasons over the
+   history an earlier ORC recorded and not over a half-migrated ontology. A cutover anomaly is logged and
    answers the request with a durable consolidation SKIP whose reason is
    `:history-not-cut-over`, through the path the budget skip uses; no reflection
    runs and no failure is recorded, since no reflection call was made.
@@ -1870,7 +1869,7 @@
          :request-id (:consolidation-request-id context)})
 
       :else
-      (let [cut (commands/cut-over! context)]
+      (let [cut (commands/cut-over-and-convert! context)]
         (cond
           (:cognitect.anomalies/category cut)
           (do (u/log :ai.obney.orc.ontology.core.consolidator/consolidate-cutover-failed

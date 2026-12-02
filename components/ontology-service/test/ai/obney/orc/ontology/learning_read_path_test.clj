@@ -221,17 +221,19 @@
               {:target-id "sha-structural-1" :body (wholesale-body "a structural fingerprint")})
     (command! ctx :ontology/record-tree-class-description
               {:target-id (random-uuid) :body (wholesale-body "a tree-class")})
-    (let [g1 (observe! ctx g)]
-      (record-deltas! ctx g [(judged-delta :add :strength "g first strength" [g1])])
-      (command! ctx :ontology/record-tree-class-description
-                {:target-id g :body (wholesale-body "wholesale over a claim-backed body" :version 9)}))
+    (command! ctx :living-description/record-claim-deltas
+              {:granularity :tree-fingerprint :target-identifier g :evidence-event-count 0 :claim-set-version 0
+               :deltas [{:operation :add :kind :strength :content "g first strength" :episodes []
+                         :from-legacy-corpus false :evidence-basis :classification-signature}]})
+    (command! ctx :ontology/record-tree-description
+              {:target-id g :body (wholesale-body "wholesale over a claim-backed body" :version 9)})
     {:enforcing a :retiring r :overwritten g
      :wholesale [[:node-type :llm] [:node-instance [sheet node]] [:tree-fingerprint "sha-structural-1"]]}))
 
 (deftest the-readers-return-the-read-models-results-after-live-writes
   (with-ctx [ctx]
     (let [{:keys [enforcing retiring overwritten wholesale]} (drive-live-writes! ctx)
-          targets (into [[:tree-class enforcing] [:tree-class retiring] [:tree-class overwritten]] wholesale)]
+          targets (into [[:tree-class enforcing] [:tree-class retiring] [:tree-fingerprint overwritten]] wholesale)]
       (doseq [[granularity target-id] targets]
         (is (= (old-reads ctx granularity target-id) (new-reads ctx granularity target-id))
             (str granularity " " target-id)))
@@ -239,7 +241,7 @@
         (is (= 2 (count (ontology/get-enforcing-claims ctx :tree-class enforcing))))
         (is (seq (ontology/get-retired-claims ctx :tree-class retiring)))
         (is (= "wholesale over a claim-backed body"
-               (:summary (ontology/get-description ctx :tree-class overwritten))))))))
+               (:summary (ontology/get-description ctx :tree-fingerprint overwritten))))))))
 
 ;; --- Assembly parity ---
 

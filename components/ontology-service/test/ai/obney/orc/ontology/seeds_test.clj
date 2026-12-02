@@ -94,6 +94,14 @@
                  expected-behavioral-children-count " behavioral-children). Got "
                  (count results)))))))
 
+(defn- seeded-knowledge
+  "What a seed states and a claim carries: its summary, its graph keys and the content of
+   every section, without the confidence, evidence count and dates an assembly derives."
+  [body]
+  (-> (select-keys body [:capabilities :representative-uses :avoid-when :summary :parent-tree-id])
+      (assoc :strengths (mapv #(select-keys % [:trait :good-when :recommended-pattern]) (:strengths body))
+             :weaknesses (mapv #(select-keys % [:trait :avoid-when :recommended-alternative]) (:weaknesses body)))))
+
 (deftest seeded-bodies-round-trip-via-public-get-description
   (testing "C-Baseline: after seed-baseline-corpus!, every seeded body is queryable verbatim through the public ontology/get-description API"
     (with-test-ctx [ctx]
@@ -109,9 +117,9 @@
           (is (= body (ontology/get-description ctx :tree-fingerprint target-id))
               (str "Tree-class seed " (pr-str target-id)
                    " should round-trip verbatim under :tree-fingerprint scope"))
-          (is (= body (ontology/get-description ctx :tree-class target-id))
+          (is (= (seeded-knowledge body) (seeded-knowledge (ontology/get-description ctx :tree-class target-id)))
               (str "Tree-class seed " (pr-str target-id)
-                   " should ALSO round-trip verbatim under :tree-class scope (dual-emit gives the R-Inject prepend assembler a non-nil body from bootstrap)")))
+                   " is recorded as authored claims, so it round-trips under :tree-class scope as its summary, its graph keys and every capability, use, guard, strength and weakness (a claim's confidence and dates are derived, not the seed's)")))
         (doseq [{:keys [target-id body]} behavioral-subtrees]
           (is (= body (ontology/get-description ctx :tree-fingerprint target-id))
               (str "Behavioral-subtree seed " (pr-str target-id)
@@ -130,21 +138,21 @@
                 (str "Child " (pr-str name) " body :summary round-trips verbatim"))))))))
 
 (deftest seed-baseline-corpus-is-idempotent
-  (testing "C-Baseline: re-running seed-baseline-corpus! is safe — the latest body wins as :current and the history grows by one entry per target"
+  (testing "C-Baseline: re-running seed-baseline-corpus! is safe — a tree-class seed that holds claims records nothing, and every other seed's latest body wins as :current with one more history entry"
     (with-test-ctx [ctx]
       (let [first-results (ontology/seed-baseline-corpus! ctx)
-            second-results (ontology/seed-baseline-corpus! ctx)]
-        (is (= (count first-results) (count second-results))
-            "Each run produces the same total dispatch count — no commands are dropped")
+            second-results (ontology/seed-baseline-corpus! ctx)
+            {:keys [tree-classes]} (ontology/baseline-seeds)]
+        (is (= (- (count first-results) (count tree-classes)) (count second-results))
+            "A second run dispatches the first run's commands except the tree-class seeds, which hold claims and record nothing")
         (Thread/sleep 200)
-        (let [{:keys [tree-classes]} (ontology/baseline-seeds)
-              {:keys [target-id body]} (first tree-classes)]
-          (is (= body (ontology/get-description ctx :tree-class target-id))
-              "After two seed runs the current body is still the seed body verbatim — re-emission doesn't corrupt content")
-          (let [history (ontology/get-description-history ctx :tree-class target-id)]
-            (is (= 2 (count history))
-                (str "Two seed-baseline-corpus! calls produce 2 history entries under :tree-class for "
-                     (pr-str target-id) ", got " (count history)))))))))
+        (let [{:keys [target-id body]} (first tree-classes)]
+          (is (= (seeded-knowledge body) (seeded-knowledge (ontology/get-description ctx :tree-class target-id)))
+              "After two seed runs the tree-class seed's knowledge is still the seed's — re-seeding doesn't corrupt content")
+          (is (= 1 (count (ontology/get-description-history ctx :tree-class target-id)))
+              (str "Two seed-baseline-corpus! calls record the claims of " (pr-str target-id) " once"))
+          (is (= 2 (count (ontology/get-description-history ctx :tree-fingerprint target-id)))
+              "The whole-body copy under :tree-fingerprint is re-emitted, as before"))))))
 
 
 (deftest e3-children-have-stable-derived-ids-not-random

@@ -10126,7 +10126,7 @@
           (get-description ctx :tree-fingerprint uuid-target))
         (catch Exception _ nil)))))
 
-(defn- derive-seed-name
+(defn derive-seed-name
   "Extract a human-readable seed name from the start of a `:summary`
    string. Most seeds begin with their own name followed by a stative
    verb or 'trees' / 'is' / 'evaluates' / etc.:
@@ -10164,6 +10164,18 @@
     :timeout-fallback " [reranker timed out (retry included) and fell back to ColBERT — treat with caution]"
     nil))
 
+(defn- fetch-target-name
+  "The name a decision gave a target in the learning ontology, through the ontology
+   capability: a converted seed carries the name its authored summary gave it. Nil when the
+   target has no name, the capability is absent, or the read fails (best-effort, like every
+   other fetch here)."
+  [ctx granularity target-id]
+  (when-let [uuid-target (->uuid target-id)]
+    (try
+      (when-let [learning-target-name (integrations/capability :ontology :learning-target-name)]
+        (learning-target-name ctx granularity uuid-target))
+      (catch Exception _ nil))))
+
 (defn- format-structural-candidate
   "Render one structural candidate with its full seed body.
    `idx` is the 1-based position in the top-N list (used to label
@@ -10174,7 +10186,7 @@
         target-id (:target-id document-metadata)
         body (fetch-tree-body ctx target-id)
         rich (format-seed-body body traits-per-seed-cap suppress-claims?)
-        seed-name (derive-seed-name content)
+        seed-name (or (fetch-target-name ctx :tree-class target-id) (derive-seed-name content))
         rank-label (cond
                      (= 1 idx) "Top match"
                      :else (str "Alternative #" (dec idx)))

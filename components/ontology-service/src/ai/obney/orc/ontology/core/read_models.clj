@@ -583,6 +583,25 @@
   [ctx granularity target-id]
   (:label (read-target-state ctx granularity target-id)))
 
+(defn learning-target-name
+  "The name a decision gave a target: its concept's label, unless it is the identifier the
+   target is labelled by before it is named, or the domain label of a domain family. Nil when
+   the target has no name."
+  [ctx granularity target-id]
+  (let [{:keys [label class]} (read-target-state ctx granularity target-id)]
+    (when (and (some? label) (not= label (str target-id)) (not= learning/learning-domain-family-class class))
+      label)))
+
+(defn learning-claim-backed?
+  "Whether a target holds claims in the learning ontology: its concept is claim-backed,
+   whether or not a claim of it is still live. Read through the library's point read of the
+   target, so it costs one read."
+  [ctx granularity target-id]
+  (let [concept (ontology-lib/get-concept-by-uri ctx learning/learning-ontology-id
+                                                 (logic/learning-target-uri granularity target-id))]
+    (boolean (and (map? concept) (nil? (:cognitect.anomalies/category concept))
+                  (:claim-backed? (:attributes concept))))))
+
 (defn learning-current-description
   "A target's current description body from the learning ontology, nil when it holds none.
    The body is the target concept's stored `:living-description`, so this is one library

@@ -127,6 +127,22 @@
           :summary summary :version 1 :consolidated-from-event-count 0}
          extra))
 
+(defn- append-whole-body!
+  "Append the whole-body decision of a tree class as an ORC that predates the claim fence
+   committed it: the decision event with its learning-ontology writes, in one append. The
+   command refuses a tree class that holds claims."
+  [ctx target body]
+  (let [event (es/->event
+               {:type :living-description/tree-description-updated
+                :tags #{[:description-target (logic/stable-uuid-from (str "tree-class:" target))]}
+                :body {:target-type :tree-class :target-id target :body body
+                       :recorded-at (logic/now-str)}})
+        prepared (ontology/learning-writes ctx [event])]
+    (es/append (:event-store ctx)
+               {:tenant-id (:tenant-id ctx)
+                :events (into [event] (:command-result/events prepared))
+                :cas (:command-result/cas prepared)})))
+
 (defn- store-events [ctx]
   (into [] (es/read (:event-store ctx) {:tenant-id (:tenant-id ctx)})))
 
@@ -141,9 +157,17 @@
                    [target-id node] by-id]
                [[granularity target-id] (logic/description-value node)]))))
 
+(defn- refused-whole-body?
+  "Whether a whole-body command was refused because its tree class holds claims: `incorrect`,
+   naming the claims, and recorded nowhere."
+  [result]
+  (and (= :cognitect.anomalies/incorrect (:cognitect.anomalies/category result))
+       (boolean (re-find #"holds claims" (str (:cognitect.anomalies/message result))))
+       (empty? (:command-result/events result))))
+
 (defn- drive-every-write-path!
   "Consolidator claim path, a retirement at exhausted support, a wholesale body at each
-   granularity and a wholesale body written to a claim-backed target."
+   granularity and a wholesale body refused for a claim-backed target."
   [ctx]
   (let [a (random-uuid) r (random-uuid) g (random-uuid)
         sheet (random-uuid) node (random-uuid)]
@@ -180,12 +204,12 @@
                :provenance :agent-minted})
     (with-window! ctx g 2)
     (consolidate! ctx g [{:operation :add :kind :strength :content "g first strength"}])
-    (command! ctx :ontology/record-tree-class-description
-              {:target-id g :body (wholesale-body "wholesale over a claim-backed body" :version 9)})
+    (is (refused-whole-body? (command! ctx :ontology/record-tree-class-description
+                                       {:target-id g :body (wholesale-body "wholesale over a claim-backed body" :version 9)})))
     (with-window! ctx g 1)
     (consolidate! ctx g [{:operation :support :target-claim (claim-id-of ctx g "g first strength")}])
-    (command! ctx :ontology/record-tree-class-description
-              {:target-id g :body (wholesale-body "wholesale again, left until the next decision" :version 12)})))
+    (is (refused-whole-body? (command! ctx :ontology/record-tree-class-description
+                                       {:target-id g :body (wholesale-body "wholesale again" :version 12)})))))
 
 (deftest the-live-path-writes-the-folds-value
   (with-ctx [ctx]
@@ -417,8 +441,7 @@
                                       :deltas [(judged-delta :add :guard "prepared second" [e2])]
                                       :evidence-event-count 0
                                       :claim-set-version (ontology/get-claim-set-version ctx :tree-class t)})]
-        (command! ctx :ontology/record-tree-class-description
-                  {:target-id t :body (wholesale-body "written meanwhile")})
+        (append-whole-body! ctx t (wholesale-body "written meanwhile"))
         (is (conflict? (append-result! ctx prepared)))
         (is (= ["settled"] (mapv :content (:claims (ontology/learning-description ctx :tree-class t))))
             "the conflicting decision wrote nothing"))))
@@ -461,22 +484,25 @@
   (with-ctx [ctx]
     (let [t (random-uuid)
           others (repeatedly 20 random-uuid)
+          whole (random-uuid)
           [e1 e2] (with-window! ctx t 2)]
       (doseq [o others]
         (let [[o1] (with-window! ctx o 1)]
           (record-deltas! ctx o [(judged-delta :add :strength "other" [o1])])))
       (command! ctx :ontology/record-tree-class-description {:target-id (random-uuid) :body (wholesale-body "other body")})
       (record-deltas! ctx t [(judged-delta :add :strength "mine" [e1])])
-      (command! ctx :ontology/record-tree-class-description {:target-id t :body (wholesale-body "mine, whole")})
+      (append-whole-body! ctx t (wholesale-body "mine, whole"))
+      (command! ctx :ontology/record-tree-class-description {:target-id whole :body (wholesale-body "its first body")})
       (let [own (count (filter #(and (contains? (set/union logic/description-events logic/claim-events) (:event/type %))
                                      (= [:tree-class t] (logic/decision-target %)))
                                (store-events ctx)))
             version (ontology/get-claim-set-version ctx :tree-class t)
             claim-reads (learning-events-read-during
                          #(record-deltas! ctx t [(judged-delta :add :guard "mine too" [e2])] version))
+            own-whole (count (filter #(= [:tree-class whole] (logic/decision-target %)) (store-events ctx)))
             body-reads (learning-events-read-during
                         #(command! ctx :ontology/record-tree-class-description
-                                   {:target-id t :body (wholesale-body "mine, again")}))]
+                                   {:target-id whole :body (wholesale-body "its second body")}))]
         (is (= 2 own))
         (is (<= claim-reads own) (str "a claim decision reads only its target's events: " claim-reads))
-        (is (<= body-reads (* 2 own)) (str "a wholesale decision reads only its target's events: " body-reads))))))
+        (is (<= body-reads (* 2 own-whole)) (str "a wholesale decision reads only its target's events: " body-reads))))))
