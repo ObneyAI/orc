@@ -585,8 +585,11 @@ contract LearningOntology {
         -- a decision names is derived from those events, the same way on the
         -- live path and in a cutover replay, and a relationship that was
         -- retracted is never named again. So a decision never reads the stored
-        -- claims back before it writes, and its cost does not grow with the
-        -- number of claims its target holds.
+        -- claims back before it writes: its store reads, appends and library
+        -- calls are the same number whatever the claims its target holds. The
+        -- one exception is the claim-set version check, which counts the
+        -- target's own recorded claim decisions, merges and deletions, as it
+        -- did before the learning ontology.
 
     @invariant ResearcherReadsWhatItsTreeTaught
         -- When a researcher's tree completes, the decision about recording that
