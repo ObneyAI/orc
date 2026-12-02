@@ -1002,7 +1002,6 @@
      [:node-id :uuid]
      [:checkpoint :map]
      [:resume? {:optional true} :boolean]
-     [:lease-start? {:optional true} :boolean]
      [:inputs logic/workflow-values]]
     [:map
      [:sheet-id :uuid]
@@ -1012,7 +1011,6 @@
      [:iteration-record researcher-iteration-record]
      [:sandbox-snapshot-interval {:optional true} [:and :int [:> 0]]]
      [:resume? {:optional true} :boolean]
-     [:lease-start? {:optional true} :boolean]
      [:inputs logic/workflow-values]]]
 
    :sheet/record-researcher-action

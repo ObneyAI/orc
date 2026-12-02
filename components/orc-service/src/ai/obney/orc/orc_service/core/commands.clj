@@ -2719,29 +2719,24 @@
 
 (defn- successor-start-body
   "The body of the start a yielding researcher quantum appends for its
-   successor. `lease-start?` (set by the quantum's own worker) leases it to that
-   worker from the moment it is recorded and keeps the lease renewed while it
-   waits to run, as every other start of a researcher is
-   (OwnedWorkIsNotAbandoned). Without it the start carries no lease and counts
-   as abandoned, which is how a checkpoint written by a crashed worker is
-   recovered."
-  [ctx {:keys [sheet-id tick-id node-id inputs lease-start?]} extra]
-  (let [body (merge {:sheet-id sheet-id
-                     :tick-id tick-id
-                     :node-id node-id
-                     :inputs inputs
-                     :researcher-resume? true}
-                    extra)]
-    (if lease-start?
-      (stamp ctx
-             (get-in (rm/get-tick-execution-context ctx tick-id)
-                     [:nodes-by-id node-id])
-             body)
-      body)))
+   successor. The start is always leased from the moment it is recorded, and the
+   lease is kept renewed while it waits to run, as every other start of a
+   researcher is (OwnedWorkIsNotAbandoned). Recovery therefore takes it for
+   abandoned only once that lease has expired."
+  [ctx {:keys [sheet-id tick-id node-id inputs]} extra]
+  (stamp ctx
+         (get-in (rm/get-tick-execution-context ctx tick-id)
+                 [:nodes-by-id node-id])
+         (merge {:sheet-id sheet-id
+                 :tick-id tick-id
+                 :node-id node-id
+                 :inputs inputs
+                 :researcher-resume? true}
+                extra)))
 
 (defn- commit-researcher-iteration-v2
   [{{:keys [sheet-id tick-id node-id resume-state iteration-record inputs resume?
-            sandbox-snapshot-interval lease-start?]}
+            sandbox-snapshot-interval]}
     :command :as ctx}]
   (let [iteration-index (:iteration-index iteration-record)
         attempt-ordinal (:attempt-ordinal iteration-record)
@@ -2827,7 +2822,7 @@
                     :body (successor-start-body
                            ctx
                            {:sheet-id sheet-id :tick-id tick-id :node-id node-id
-                            :inputs inputs :lease-start? lease-start?}
+                            :inputs inputs}
                            {:checkpoint-version (:version resume-state)
                             :checkpoint-next-iteration (:next-iteration resume-state)})}))))}
       (not already-recorded?)
@@ -2921,7 +2916,7 @@
   {:authorized? logic/commands-authenticated?}
   "Atomically persist a completed researcher iteration and enqueue its next quantum."
   [{{:keys [sheet-id tick-id node-id checkpoint resume-state iteration-record
-            inputs resume? lease-start?]}
+            inputs resume?]}
     :command :as ctx}]
   (if (and resume-state iteration-record)
     (commit-researcher-iteration-v2 ctx)
@@ -2957,7 +2952,7 @@
                     :body (successor-start-body
                            ctx
                            {:sheet-id sheet-id :tick-id tick-id :node-id node-id
-                            :inputs inputs :lease-start? lease-start?}
+                            :inputs inputs}
                            {:checkpoint-version (:version checkpoint)
                             :checkpoint-next-iteration (:next-iteration checkpoint)})}))))}
       (not already-recorded?)
