@@ -57,4 +57,7 @@ The user asked for certainty that nothing ORC does with the ontology is lost, th
 | Bug 4 | Model-authored pattern fields in whole bodies | Done |
 | Bug 5 | A model step cannot render a durable timestamp (found live) | Done |
 | O3b | The write-cost test counts work | Done |
+| Bug 6 | A windowed map-each item's start carried no lease; children inherit both origins (found by the whole-spec weed) | Done |
+| Parity | Tier 1 replayed on the branch against main's recording | Done: every request identical; decided additions only |
+| Gate | `poly test :all-bricks`, once, after the last fix | Running |
 
