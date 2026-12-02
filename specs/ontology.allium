@@ -330,8 +330,9 @@ contract TaskClassification {
         -- cause. When the reranker answers but its ranking names none of the
         -- candidates it was offered, or names one twice, or names one it was not
         -- offered, the reranker has failed: the classification defers on the
-        -- fitness axes with the reranker-failure fallback source, recording
-        -- what the ranking named, and nothing is assigned or minted. The
+        -- fitness axes with the fallback source of a reranker that could not
+        -- rank, recording what the ranking named, and nothing is assigned or
+        -- minted. The
         -- reranker names a candidate by its position among those it was
         -- offered, from a closed set its reply contract declares; a candidate
         -- the ranking leaves out ranks after the ranked ones and is recorded
