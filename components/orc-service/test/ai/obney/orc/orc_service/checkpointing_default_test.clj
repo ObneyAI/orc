@@ -180,7 +180,9 @@
             (let [reopened
                   (h/create-async-test-context
                    {:context {:llm-provider :test
-                              :lease-owned? (constantly true)}
+                              :lease-owned? (constantly true)
+                              :orc/clock-fn #(.plus (java.time.Instant/now)
+                                                    (java.time.Duration/ofHours 1))}
                     :event-store-conn event-store-conn})]
               (reset! reopened-context reopened)
               (let [scan (sheet/resume-in-progress! reopened)]
