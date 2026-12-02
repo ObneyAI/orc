@@ -5455,6 +5455,17 @@ per input candidate."))
   [m k v]
   (if (contains? m k) m (assoc m k v)))
 
+(defn- usage-by-node-entries
+  "A recorded run's per-node usage is a map keyed by node PATHS (vectors of
+   segments), which the model call's lossless input identity cannot carry as
+   keys. The same information as a vector of {:node path :usage usage} entries,
+   in a stable order. A value already a vector, or no map, is returned as is."
+  [by-node]
+  (if (map? by-node)
+    (into [] (map (fn [[path usage]] {:node path :usage usage}))
+          (sort-by (comp pr-str key) by-node))
+    by-node))
+
 (defn project-observation
   "Reduce one observation's value payloads to shape, keeping every field the
    evidence identity depends on.
@@ -5467,6 +5478,10 @@ per input candidate."))
    `[sheet-id tick-id]` occurrence pair CC-4's guard and CC-7's support counts
    resolve against — is passed through untouched.
 
+   `:total-usage :by-node` (a map keyed by node paths) becomes a vector of
+   `{:node path :usage usage}` entries: the usage is kept, in a form the model
+   call can carry. The recorded event is unchanged.
+
    Pure, total, and idempotent: a non-map, or an observation with no value
    payload (every `:tree-class` observation, for instance), comes back
    unchanged."
@@ -5478,6 +5493,8 @@ per input candidate."))
           exec-context (into {} (filter (fn [[k _]] (namespaced-key? k))) inputs)
           read-values (into {} (remove (fn [[k _]] (namespaced-key? k))) inputs)]
       (cond-> observation
+        (map? (get-in observation [:total-usage :by-node]))
+        (update-in [:total-usage :by-node] usage-by-node-entries)
         (some? inputs)     (dissoc :inputs)
         (seq exec-context) (assoc :inputs exec-context)
         (seq read-values)  (-> (retain :read-keys (vec (keys read-values)))
@@ -6012,6 +6029,22 @@ per input candidate."))
                              :value (:ontology-consolidator-output-mode context)})))
   (:ontology-consolidator-output-mode context))
 
+(def derived-principle-entry-keys
+  "The principle-entry fields assembly DERIVES from a strength's exact pattern
+   source (`pattern-key-bindings`, RR-22). A model never authors them."
+  #{:pattern-reads :pattern-writes :pattern-outputs})
+
+(def reflection-principle-entry
+  "A strengths/weaknesses entry as the whole-body reflection may ANSWER it:
+   `schemas/principle-entry` without the derived pattern fields, so the reply
+   contract neither offers them to the model nor lets a model-authored value
+   reach a stored body. The full `schemas/principle-entry` still describes an
+   assembled entry."
+  (into [:map]
+        (comp (remove (comp derived-principle-entry-keys first))
+              (map (fn [[k props schema]] (if props [k props schema] [k schema]))))
+        (m/children (m/schema schemas/principle-entry))))
+
 (defn- reflection-workflow*
   "The whole-body reflection workflow, named by its content, with the target types
    its blackboard accepts, the instruction it is given and the extra evidence
@@ -6031,8 +6064,8 @@ per input candidate."))
          :recent-vs-historical-delta [:maybe history-delta-schema]
          :structural-context [:maybe target-identity-schema]
          :capabilities [:vector :string]
-         :strengths [:vector schemas/principle-entry]
-         :weaknesses [:vector schemas/principle-entry]
+         :strengths [:vector reflection-principle-entry]
+         :weaknesses [:vector reflection-principle-entry]
          :representative-uses [:vector :string]
          :avoid-when [:vector :string]
          :summary :string}

@@ -799,15 +799,16 @@
         (into {}
               (keep (fn [[sheet tick node :as campaign-key]]
                       (when (and sheet tick node)
-                        (when-let [records (seq (->> (es/read (:event-store ctx)
-                                                              {:types #{:rlm/researcher-iteration-recorded}
-                                                               :tenant-id (:tenant-id ctx)
-                                                               :tags #{[:tick tick] [:node node]}})
-                                                     (into [])
-                                                     (filter #(= sheet (:sheet-id %)))
-                                                     (sort-by (juxt :iteration-index :attempt-ordinal))
-                                                     (mapv :iteration-record)))]
-                          [campaign-key records]))))
+                        (let [records (->> (es/read (:event-store ctx)
+                                                    {:types #{:rlm/researcher-iteration-recorded}
+                                                     :tenant-id (:tenant-id ctx)
+                                                     :tags #{[:tick tick] [:node node]}})
+                                           (into [])
+                                           (filter #(= sheet (:sheet-id %)))
+                                           (sort-by (juxt :iteration-index :attempt-ordinal))
+                                           (mapv :iteration-record))]
+                          (when (seq records)
+                            [campaign-key records])))))
               occurrence-keys)
         joined (mapv (fn [tc]
                        (let [sheet-id (:source-sheet-id tc)
