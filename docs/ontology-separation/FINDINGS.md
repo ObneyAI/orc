@@ -1698,3 +1698,11 @@ Eight statements in `orc-skills` (in `orc-runtime-bootstrap/references/concurren
 - **The enrichment race is gone (O8).** Across 17 emitted-tree completions in two live runs, the enrichment decision lands about 250 ms after the tree completes and the researcher's next model call follows at about 550 ms, after it: 0 misses, where main missed 1 in 8 and the branch before O8 missed 6 in 8. When there is nothing to record (`r1-marathon`'s first tree), the researcher goes on at once.
 - Run outputs: `~/Desktop/Code/orc-c10-run/runs/c10c-try1/` (outside the repository).
 
+## Whole-spec weed (check mode) of the sections this pass tended
+- **All touched specs check and analyse with 0 errors** (ontology, llm, orc-service, evaluation, gepa).
+- **One code bug:** the windowed map-each handler starts its next item without the lease every leaf, delegate and researcher start carries (`OwnedWorkIsNotAbandoned`); it binds the node it would stamp and never uses it. Recovery could start a second invocation of healthy work from another worker, the class of defect behind the resume race. Bug 6 fixes it.
+- **A hazard, closed with bug 6:** assessment origin reached child runs only where each call site passed it; optimization origin is inherited centrally. Bug 6 inherits both centrally.
+- **A spec gap, tended:** when corroboration fails, harvest still copies the description as it stands, with the failure logged; `HarvestCopiesCorroboratedDescriptions` says so.
+- **Three stale docstrings** (lease renewal names only leaves and delegates; an invalid request mode "refused before anything else", though the budget check runs first; "five" failure classes, now six) are corrected in bug 6.
+- Every other checked obligation conforms by reading: the learning-ontology invariants, the consolidation contract, the policy entity and its config, the read/write opt-in separation, rendering of durable values, the scripted provider, run origins, optimization work not auto-assessed, judge request modes, and GEPA's runs carrying their origin.
+

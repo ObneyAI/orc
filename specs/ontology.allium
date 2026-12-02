@@ -605,6 +605,8 @@ contract LearningOntology {
         -- corroboration of the class's worked patterns lands before harvest
         -- copies the class's description into a behaviour. A harvested
         -- behaviour therefore carries the support that the verdict earned.
+        -- When the corroboration fails, the failure is logged and harvest
+        -- copies the description as it stands.
 
     @invariant LivingDescriptionIsDerived
         -- Moving descriptions into the learning ontology preserves today's
