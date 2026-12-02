@@ -92,10 +92,17 @@ Each run logs how often each synchronization waited and whether it timed out.
 - Emitted-tree consolidation fails with "Input identity cannot be represented losslessly".
 - A model-made key can reach a claim as a keyword with spaces.
 
+## Tier 1 again, after the certainty pass and the consolidation port
+The branch, with the library's certainty-pass slices, ORC's slices O1 to O10, the consolidation redesign and the fixes for main's bugs, replays main's tier 1 recording:
+- **Every model request is identical to main's:** 0 misses, 0 live calls, no race.
+- **ORC's events are identical except for three decided additions:** `:living-description/relevant-learning-event-recorded` (the learning gate counts each relevant event), `:living-description/tree-enrichment-considered` (the researcher waits for its tree's enrichment decision), and the lease a researcher's successor start carries (the resume-race fix).
+- **The learned state:** no target differs and the families are equal. The branch alone holds the 9 targets read by a uuid's text form (decision 11), as in the first comparison.
+- **Not ORC's:** symbols in events and outputs appear as `#sym` text, because the current driver writes them so and main's run predates that; the researchers' outputs differ only in wall-clock fields (start, end, duration and provider latency of each iteration).
+
 ## Known races in main (also present on the branch)
-1. **Checkpointed-researcher race.** Two resume deliveries for one researcher node: the loser's node start stays in the history, and the winner's next provider-call reservation is rejected ("CAS failed"). The code is identical on both sides. Seen on both.
-2. **Enrichment against the researcher's next prompt.** On main the claim usually lands 10–20 ms before the read. On the branch it is about 20 ms later, and the next prompt misses the within-run strength in most runs.
-3. **Harvest against corroboration.** Both react to the same occurrence event. The harvested behaviour copies the class description, so which processor lands first changes the copy, for example a strength's confidence of 0.40 against 0.50.
+1. **Checkpointed-researcher race (fixed on the branch).** A recovery scan took a researcher's lease-less successor start for abandoned and started a duplicate; the loser's node start stayed in the history, and the winner's next provider-call reservation was rejected ("CAS failed"). The branch leases every successor start and admits a campaign reservation for any start of its execution.
+2. **Enrichment against the researcher's next prompt (a guarantee on the branch).** On main the claim usually lands 10–20 ms before the read, and misses it in about 1 run in 8. The branch's researcher waits, bounded, for its tree's enrichment decision: 0 misses in 17 live tree completions.
+3. **Harvest against corroboration (a guarantee on the branch).** On main both react to the same occurrence event, so which lands first changes the harvested copy (a strength's confidence of 0.40 against 0.50). On the branch corroboration is the first step of the harvest handler.
 
 ## Re-running
 `prototypes/parity/README.md` gives the commands. The scripts hard-code the scratchpad directory of the session that wrote them, so change `P=` in the shell scripts first.
