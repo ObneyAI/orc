@@ -49,3 +49,33 @@ ORC uses the ontology library as a true ontology for its learning knowledge.
   - field-selectable indexes
 - **Migration** replays ORC's claim log into the learning ontology. It must reproduce today's assembled bodies field for field, including the summary text that R-Inject parses. The two old managed graphs are left read-only and unused.
 - **The description projection and reindex processors are deleted.** The description index is a library index over the derived field.
+
+## Amendment: every learning target is claim-backed
+
+**Context.** This ADR kept node types, node instances, tree fingerprints, behaviours and seeded tree classes as whole
+description bodies. Mapping them showed three costs of that line:
+- their features cannot be walked, searched, evidenced or learned on one by one;
+- behaviours receive no learning signal after their birth;
+- the backfill that converts a seeded tree class on its first consolidation records its claims with no evidence basis,
+  so they are born unvalidated and the seed's guards stop enforcing (0 of 645 seed claims enforce after conversion).
+
+**Decision.** Every learning target keeps its knowledge as claims, and its Living Description is assembled from them.
+- Graph metadata (scope, parent, composed behaviours, refined behaviour, domain label) is set by a decision of its own,
+  and a target's name is its label.
+- Whole bodies convert once per tenant, idempotently: an unchanged seed as authored claims, anything else as legacy
+  claims. Each claim keeps its body's dates, and confidence is always derived from support.
+- Harvest copies a class's claims with their support and evidence.
+- A judged run counts toward the behaviours its classification assigned.
+- Tree summaries are claims and a searchable kind of their own.
+- Claim text is searchable through the library's index, narrowed at the source by kind, target and status.
+
+**Conditions.** ORC uses the ontology library's public interface correctly, adds no workaround, and nothing gets worse.
+Retrieval over converted seeds is measured on the parity corpus, and live runs compare classification and learning,
+before the change is accepted. If assembled seed descriptions retrieve worse, the authored text stays the index and
+guidance text until learned claims accrue.
+
+**Consequences.**
+- The mechanical summary is longer than authored prose, and its effect on retrieval is measured, not assumed.
+- A seed claim's derived confidence (0.4 at birth) ranks below a learned claim at 0.5 for R-Inject's top two.
+- A consolidator-written, harvested or agent-minted guard enforces only once validated, the rule tree classes follow.
+- Re-seeding records nothing for a target that already holds claims.
