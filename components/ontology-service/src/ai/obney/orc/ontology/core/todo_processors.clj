@@ -1765,8 +1765,8 @@
                                     [:capabilities :strengths :weaknesses
                                      :representative-uses :avoid-when :summary]))
                    {:capabilities                  (:capabilities outputs)
-                    :strengths                     (logic/parse-vector-of-maps (:strengths outputs))
-                    :weaknesses                    (logic/parse-vector-of-maps (:weaknesses outputs))
+                    :strengths                     (:strengths outputs)
+                    :weaknesses                    (:weaknesses outputs)
                     :representative-uses           (:representative-uses outputs)
                     :avoid-when                    (:avoid-when outputs)
                     :summary                       (:summary outputs)

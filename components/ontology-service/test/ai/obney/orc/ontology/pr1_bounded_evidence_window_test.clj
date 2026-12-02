@@ -228,13 +228,13 @@
         "the length CC-21 measured under — unchanged")
     (is (= 3920 @#'logic/banked-claim-reflection-instruction-chars)
         "the length CC-21 measured under — unchanged")
-    (is (= 5705 (count @#'logic/reflection-instruction))
+    (is (= 4660 (count @#'logic/reflection-instruction))
         "reflection-instruction length drifted: re-pin, and re-measure the CC-21 envelope")
     (is (= 4309 (count @#'logic/claim-reflection-instruction))
         "claim-reflection-instruction length drifted: re-pin, and re-measure the CC-21 envelope")
-    (is (= (+ 9000 (- 5705 5251))
+    (is (= (+ 9000 (- 4309 3920))
            (:overhead-chars (logic/evidence-density-constants :node-type)))
-        "overhead = the banked 9,000 + the exact instruction growth (the larger of the two paths)")))
+        "overhead = the banked 9,000 + the exact instruction growth (the larger of the two paths: the claim path now, since the reflection instruction is shorter than the length CC-21 banked)")))
 
 
 (deftest default-budget-is-derived-not-invented
