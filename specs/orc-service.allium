@@ -432,15 +432,27 @@ contract LeafExecutor {
     @invariant ModelAlternativeAdmissionUsesOwnedFailure
         -- The default model-alternative policy advances only after a final
         -- failed candidate attempt has typed, consistent temporary transport
-        -- evidence. Unknown evidence, authentication, quota, configuration and
-        -- output-schema failures are not temporary outages. An explicitly
-        -- selected all-transport policy may admit permanent transport failures.
+        -- evidence, or after the provider itself finished the candidate's
+        -- reply with an error. Unknown evidence, authentication, quota,
+        -- configuration and output-schema failures are not temporary outages.
+        -- An explicitly selected all-transport policy may admit permanent
+        -- transport failures and admits everything the default policy admits.
         -- Neither policy treats a valid negative answer, cancellation, a
         -- permission block or exhausted execution limits as an outage.
         -- Admission belongs to the exact tenant, tick, candidate and execution
         -- context, including mapped item and iteration. Duplicate or stale
         -- completion delivery cannot advance the chain again or borrow another
         -- execution's failure. Candidate retries finish before advancement.
+
+    @invariant ProviderFinishErrorIsTemporary
+        -- A reply the provider itself finished with an error is a temporary
+        -- failure, like a dropped connection or a temporary server error.
+        -- Another attempt at the same request can succeed, so every model
+        -- call retries it within its configured retries, and the
+        -- model-alternative policies may advance after it. It keeps its own
+        -- failure kind and the provider's finish evidence; it is never
+        -- recorded as a transport failure. The recorded admission reason
+        -- names a provider finish error, distinct from eligible transport.
 
     @invariant ModelAlternativesRetainLimitsAndEvidence
         -- Every candidate consumes the existing family call budget and original
