@@ -201,7 +201,7 @@
                       {"key" (walk (:key-node node) k)
                        "value" (walk (:value-node node) val)})
                     v)
-              :vector (mapv #(walk (:child node) %) v)
+              :vector (if (sequential? v) (mapv #(walk (:child node) %) v) v)
               :maybe (when (some? v) (walk (:child node) v))
               (:enum :=) (if (keyword? v) (wire-name v) v)
               v))

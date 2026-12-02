@@ -11,8 +11,6 @@
             [ai.obney.orc.integrations.interface :as integrations]
             [ai.obney.orc.ontology.interface.schemas :as schemas]
             [ai.obney.orc.orc-service.interface :as orc]
-            [cheshire.core :as cheshire]
-            [clojure.data.json :as json]
             [clojure.edn :as edn]
             [clojure.java.io :as io]
             [clojure.pprint]
@@ -1579,6 +1577,12 @@ Answer with `true` when the explanation is anchored in real material, and
 `false` when it is not. When you cannot tell, answer `false` — an evaluation
 whose grounding cannot be established must not become a durable claim.")
 
+(def ^:private verdict-schema
+  "The verifier's declared reply: one closed field whose value is the word
+   `true` or `false`. ORC's strict reply mode holds the provider to it, so a
+   verdict is never prose. `grounding-established?` still reads the word."
+  [:enum "true" "false"])
+
 (defn- verifier-workflow
   [model]
   (let [orc #'orc/workflow
@@ -1586,15 +1590,14 @@ whose grounding cannot be established must not become a durable claim.")
         llm #'orc/llm]
     (orc "ontology-evidence-explanation-verifier"
          (blackboard {:explanation :string
-                      :grounded-verdict :string})
+                      :grounded-verdict verdict-schema})
          (llm "verify-explanation"
               :model model
               :instruction verifier-instruction
               :reads [:explanation]
               :writes [:grounded-verdict]
               :options {:max-retries 3
-                        :retry-delay-ms [500 1500 3000]
-                        :use-function-calling? true}))))
+                        :retry-delay-ms [500 1500 3000]}))))
 
 (def ^:private surrounding-quoting
   "Whitespace and the quoting a model wraps a one-word answer in. Deliberately
@@ -5676,16 +5679,15 @@ per input candidate."))
        "strength; consistent + substantial divergence across multiple recent observations IS.\n"
        "- :structural-context — for trees: the canonical tree-raw S-expression; "
        "for instances: the node config; for node-types: the keyword alone\n\n"
-       "OUTPUT — :description-body is a single map with ALL of these top-level keys:\n"
+       "OUTPUT — you write ALL of these six fields:\n"
        "  :capabilities         — vector of short strings, what the component CAN do\n"
        "  :strengths            — vector of principle-entry maps (see below)\n"
        "  :weaknesses           — vector of principle-entry maps (see below)\n"
        "  :representative-uses  — vector of short strings, concrete situations the component is good for\n"
        "  :avoid-when           — vector of short strings, contexts to AVOID using the component\n"
        "  :summary              — one-paragraph free-text synthesis (self-contained — NO file paths, NO internal slice names)\n"
-       "  :version              — int (any value; consolidator overwrites with computed)\n"
-       "  :consolidated-from-event-count — int (any value; consolidator overwrites with computed)\n\n"
-       "EVERY one of those 8 keys MUST be present in your output. Empty vectors are acceptable for\n"
+       "\n"
+       "EVERY one of those 6 fields MUST be present in your output. Empty vectors are acceptable for\n"
        ":capabilities, :strengths, :weaknesses, :representative-uses, :avoid-when when truly nothing applies,\n"
        "but you must include the key with an empty vector ([]) — DO NOT OMIT THE KEY.\n\n"
        "PRINCIPLE-ENTRY shape — every map in :strengths or :weaknesses must contain:\n"
@@ -5699,22 +5701,7 @@ per input candidate."))
        "  :first-observed-at       — ISO timestamp string\n"
        "  :last-reinforced-at      — ISO timestamp string\n\n"
        "NEVER produce status-shaped entries (avoid words like 'investigate', 'observed', "
-       "'unclear'). Every entry, even at low confidence, must carry concrete actionable guidance.\n\n"
-       "EXAMPLE OUTPUT (illustrative shape — your content will differ):\n"
-       "  {:capabilities [\"runs a sub-LLM call\" \"produces structured output\"]\n"
-       "   :strengths [{:trait \"...\" :good-when \"...\" :recommended-pattern \"...\"\n"
-       "                :confidence 1.0 :evidence-count 8\n"
-       "                :first-observed-at \"2026-05-20T00:00:00Z\"\n"
-       "                :last-reinforced-at \"2026-05-26T00:00:00Z\"}]\n"
-       "   :weaknesses [{:trait \"...\" :avoid-when \"...\" :recommended-alternative \"...\"\n"
-       "                 :confidence 1.0 :evidence-count 2\n"
-       "                 :first-observed-at \"2026-05-20T00:00:00Z\"\n"
-       "                 :last-reinforced-at \"2026-05-26T00:00:00Z\"}]\n"
-       "   :representative-uses [\"per-chunk extraction inside :map-each\"]\n"
-       "   :avoid-when [\"deterministic work — use :code instead\"]\n"
-       "   :summary \"One-paragraph synthesis.\"\n"
-       "   :version 1\n"
-       "   :consolidated-from-event-count 10}"))
+       "'unclear'). Every entry, even at low confidence, must carry concrete actionable guidance."))
 
 (def ^:private current-description-schema
   [:map
@@ -6010,13 +5997,15 @@ per input candidate."))
   (:ontology-consolidator-output-mode context))
 
 (def derived-principle-entry-keys
-  "The principle-entry fields assembly DERIVES from a strength's exact pattern
-   source (`pattern-key-bindings`, RR-22). A model never authors them."
-  #{:pattern-reads :pattern-writes :pattern-outputs})
+  "The principle-entry fields assembly DERIVES, so a model never authors them:
+   the pattern key bindings, read from a strength's exact pattern source
+   (`pattern-key-bindings`, RR-22), and the verdict corroboration count, which
+   `reinforce-claim` increments."
+  #{:pattern-reads :pattern-writes :pattern-outputs :verdict-corroborations})
 
 (def reflection-principle-entry
   "A strengths/weaknesses entry as the whole-body reflection may ANSWER it:
-   `schemas/principle-entry` without the derived pattern fields, so the reply
+   `schemas/principle-entry` without the derived fields, so the reply
    contract neither offers them to the model nor lets a model-authored value
    reach a stored body. The full `schemas/principle-entry` still describes an
    assembled entry."
@@ -6752,26 +6741,6 @@ per input candidate."))
   "Pull structural context for this target (tree-raw / node config / kw)."
   [_ctx _target-type target-id]
   target-id)
-
-(defn parse-vector-of-maps
-  "llm returns simple-typed vector fields as native Clojure data, but
-   vector-of-map fields (like :strengths / :weaknesses with their rich
-   per-entry schema) sometimes arrive as EDN-or-JSON-encoded strings.
-   Parse those back into native data. Pass already-parsed vectors through."
-  [v]
-  (cond
-    (vector? v) v
-    (sequential? v) (vec v)
-    (not (string? v)) v
-    (str/blank? v) []
-    :else
-    (try
-      (let [parsed (read-string v)]
-        (if (sequential? parsed) (vec parsed) v))
-      (catch Exception _
-        (try
-          (cheshire/parse-string v true)
-          (catch Exception _ v))))))
 
 (defn record-description-command
   "PR-2: `request-id` (optional, may be nil) is the consolidation request
