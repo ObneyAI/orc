@@ -34,7 +34,7 @@ runs:
         path: |
           ~/.m2/repository
           ~/.gitlibs
-        key: ${{ runner.os }}-clojure-${{ hashFiles('**/deps.edn') }}
+        key: ${{ runner.os }}-clojure-${{ hashFiles('**/deps.edn', '.github/actions/setup-clojure/action.yml') }}
         restore-keys: ${{ runner.os }}-clojure-
 
     - name: Prepare test dependencies
@@ -46,7 +46,7 @@ runs:
             (cd projects/orc && clojure -Sthreads 4 -P -M:test) &&
             (cd projects/orc-colbert && clojure -Sthreads 4 -P -M:test)
         }
-        for delay in 10 30; do
+        for delay in 30 90; do
           if prepare; then
             exit 0
           fi
