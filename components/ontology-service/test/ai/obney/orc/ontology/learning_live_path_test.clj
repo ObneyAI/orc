@@ -436,15 +436,24 @@
                (mapv :content (:claims (ontology/learning-description ctx :tree-class t)))))))))
 
 (defn- learning-events-read-during
-  "How many description and claim events the event store hands out while `f` runs."
+  "How many description and claim events the event store hands out while `f` runs, those
+   it reads for an append's guard included: the guard's own query is run against the store
+   as the store runs it."
   [f]
   (let [read-count (atom 0)
         real-read es/read
-        learning-types (set/union logic/description-events logic/claim-events)]
+        real-append es/append
+        learning-types (set/union logic/description-events logic/claim-events)
+        count-learning (fn [rows] (swap! read-count + (count (filter #(contains? learning-types (:event/type %)) rows))))]
     (with-redefs [es/read (fn [store query]
                             (let [rows (into [] (real-read store query))]
-                              (swap! read-count + (count (filter #(contains? learning-types (:event/type %)) rows)))
-                              rows))]
+                              (count-learning rows)
+                              rows))
+                  es/append (fn [store {:keys [cas tenant-id] :as args}]
+                              (when cas
+                                (count-learning (into [] (real-read store (-> (select-keys cas [:types :tags :after :as-of :reverse? :limit])
+                                                                              (assoc :tenant-id tenant-id))))))
+                              (real-append store args))]
       (f))
     @read-count))
 
@@ -469,5 +478,5 @@
                         #(command! ctx :ontology/record-tree-class-description
                                    {:target-id t :body (wholesale-body "mine, again")}))]
         (is (= 2 own))
-        (is (<= claim-reads (* 2 own)) "a claim decision reads only its target's events")
-        (is (<= body-reads (* 2 own)) "a wholesale decision reads only its target's events")))))
+        (is (<= claim-reads own) (str "a claim decision reads only its target's events: " claim-reads))
+        (is (<= body-reads (* 2 own)) (str "a wholesale decision reads only its target's events: " body-reads))))))

@@ -452,18 +452,18 @@
       (println "work of claims 41-80:" (vec (distinct (map #(select-keys % constant-work) next-forty))))
       (println "history events read, claims 1-40:" (mapv :history-events-read first-forty)
                "claims 41-80:" (mapv :history-events-read next-forty))
-      (doseq [counter (conj constant-work :history-events-read)]
+      (doseq [counter constant-work]
         (is (pos? (reduce + (map counter work))) (str "the " (name counter) " counter saw something")))
       (doseq [counter constant-work]
         (is (apply = (map counter (rest work)))
             (str "after the first decision, every decision makes the same " (name counter) ": "
                  (mapv counter work))))
-      (doseq [[counter ceiling] {:reads 16 :appends 1 :other-events-read 20 :library-calls 3}]
+      (doseq [[counter ceiling] {:reads 17 :appends 1 :other-events-read 21 :library-calls 3}]
         (is (<= (apply max (map counter work)) ceiling)
             (str "no decision makes more " (name counter) " than " ceiling " (what one costs today): "
                  (mapv counter work))))
-      (is (= (map :history-events-read work) (range (count work)))
-          "a decision reads the learning history of its own target and no more: the decisions already recorded for it"))))
+      (is (every? zero? (map :history-events-read work))
+          "a decision reads none of its target's recorded claim history: its version comes from the read model and its guard covers only what is recorded after the position it read"))))
 
 ;; --- Batches ---
 

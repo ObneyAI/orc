@@ -62,6 +62,23 @@
               [granularity target-id :history])
       []))
 
+(defn- fresh-descriptions
+  "The descriptions read model as of this call, whatever L1 TTL the model is registered
+   with: the projection is asked for with a TTL of 0, so it revalidates against the event
+   store before it answers. The claim-set version check is sound only on a projection that
+   has folded every event recorded before the read. The request is the one `rmp/project`
+   builds for this model, so both read the same cache, with only the TTL pinned."
+  [ctx]
+  (let [entry (get (rmp/global-read-model-registry) :living-description/descriptions)]
+    (rmp/p ctx (cond-> {:f (:reducer-fn entry)
+                        :query {:types (:events entry)}
+                        :name :living-description/descriptions
+                        :version (:version entry 1)
+                        :scope nil
+                        :l1-ttl-ms 0}
+                 (:partition-fn entry) (assoc :partition-fn (:partition-fn entry))
+                 (:entity-id-fn entry) (assoc :entity-id-fn (:entity-id-fn entry))))))
+
 (defn get-claims
   "CC-1 (ADR 0021): return the (granularity, target-id) target's current
    CLAIM SET — the vector of claims accumulated from every claim-delta
@@ -73,9 +90,7 @@
    `LivingDescription.claims` relationship. Disjoint targets never share
    claims."
   [ctx granularity target-id]
-  (or (get-in (rmp/project ctx :living-description/descriptions)
-              [granularity target-id :claims])
-      []))
+  (or (logic/claim-target-lookup (rmp/project ctx :living-description/descriptions) granularity target-id :claims) []))
 
 (defn get-retired-claims
   "CC-2 (ADR 0021): return the target's `ClaimRetired` facts, oldest first.
@@ -88,9 +103,7 @@
    from `get-claims` deliberately: an assembled body must not have to
    filter tombstones."
   [ctx granularity target-id]
-  (or (get-in (rmp/project ctx :living-description/descriptions)
-              [granularity target-id :retired-claims])
-      []))
+  (or (logic/claim-target-lookup (rmp/project ctx :living-description/descriptions) granularity target-id :retired-claims) []))
 
 (defn get-enforcing-claims
   "CC-7 (ADRs 0021/0022): return only the target's VALIDATED claims — the
@@ -133,12 +146,12 @@
    count of claim-delta events recorded against it. 0 when none.
 
    This is the value a consolidation must carry back when it records its
-   deltas; the append CAS compares it, so a consolidation that reasoned
-   over a stale claim set loses instead of silently overwriting."
+   deltas; the command compares it with the version read here, so a
+   consolidation that reasoned over a stale claim set loses instead of
+   silently overwriting. The read is fresh at call time whatever L1 TTL the
+   descriptions model is registered with (see `fresh-descriptions`)."
   [ctx granularity target-id]
-  (or (get-in (rmp/project ctx :living-description/descriptions)
-              [granularity target-id :claim-set-version])
-      0))
+  (or (logic/claim-target-lookup (fresh-descriptions ctx) granularity target-id :claim-set-version) 0))
 
 (rmp/defreadmodel :living-description consolidation-thresholds
   {:events (names/name-types :living-description/consolidation-threshold-set) :version 1}
