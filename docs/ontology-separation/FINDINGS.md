@@ -1801,7 +1801,7 @@ Measured before converting was accepted (the user's condition: nothing gets wors
 | Parity corpus, 30 query × option cells | 21 same order, 30 same members, 28 same top result | 30, 30, 30 |
 | Seeded corpus, 148 queries (tree-class, shape and all views) | 1, 4 and 0 identical orders | 148 of 148 identical in every view |
 | Own class's rank, 148 seeded queries | MRR 0.681 → 0.962, top 81 → 137 | unchanged (0.681, 81) |
-| Classifier's assigned class, 50 queries | 23 of 50 equal | 39 of 50 equal (the 11 being verified) |
+| Classifier's assigned class, 50 queries | 23 of 50 equal | 50 of 50 equal once mint ids are deterministic (the 11 that differed were fresh mints with random ids; outcomes `{:novel 17 :matched 33}` and routes `{:mint 11 :match 33 :bundle 6}` on both sides) |
 
 - The seeded queries are the seeds' own representative uses and capabilities, which assembly keeps verbatim, so they favour the assembled text. The parity corpus holds prose claims cannot carry, so it favours the authored text.
 - On the parity corpus the assembled text is worse: the recipe class loses its top place on the `recipe` query, because its authored summary carried a sentence its claims do not.
