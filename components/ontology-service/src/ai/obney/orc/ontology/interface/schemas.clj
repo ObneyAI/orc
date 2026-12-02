@@ -8,6 +8,7 @@
    - Problem Domain: What types of problems exist (Classification, InformationRetrieval)"
   (:require [ai.obney.ontology.interface]
             [ai.obney.orc.orc-service.interface :as names]
+            [malli.core :as m]
             [ai.obney.grain.schema-util.interface :refer [defschemas]]))
 
 ;; =============================================================================
@@ -139,6 +140,21 @@
    [:behavioral-subtree-ids    {:optional true} [:vector [:or :uuid :string]]]
    [:domain-label              {:optional true} :string]])
 
+(def target-metadata-keys
+  "The keys of a description body that are a target's place in the graph and not knowledge:
+   what makes it a behavior, its parent tree class or behavior, the shells it composes into,
+   the behaviors an observed tree is composed of, and its domain label. A claim assembly
+   carries them forward, and a metadata decision sets them."
+  [:scope :parent-tree-id :parent-behavior :composes-into :behavioral-subtree-ids :domain-label])
+
+(def target-metadata
+  "A target's graph metadata: the `target-metadata-keys` of `description-body`, each with
+   the schema it has there, and no other key."
+  (into [:map {:closed true}]
+        (comp (filter (comp (set target-metadata-keys) first))
+              (map (fn [[k props schema]] (if props [k props schema] [k schema]))))
+        (m/children description-body)))
+
 (def node-instance-target
   "Identity tuple for a node-instance description target —
    [sheet-id node-id]."
@@ -189,9 +205,10 @@
   "The FULL identity range `consolidate!` accepts, one shape per
    granularity: a keyword for :node-type (:llm), a [sheet-id node-id]
    tuple for :node-instance, a SHA string for :tree-fingerprint, a UUID
-   for :tree-class, the workflow's sheet id (a UUID) for :workflow. Wider than the claim events' [:or :string :uuid]
-   because BOTH reflection paths — claim and legacy body — must be able
-   to record their deaths."
+   for :tree-class, the workflow's sheet id (a UUID) for :workflow. It is
+   the identifier of a claim target too: every description target is
+   claim-backed, so the claim decision and its refusal and exclusion facts
+   name a target by it."
   [:or :keyword node-instance-target :string :uuid])
 
 (def chosen-run-record
@@ -760,7 +777,7 @@
    :living-description/claim-deltas-recorded
    [:map
     [:granularity          description-granularity]
-    [:target-identifier    [:or :string :uuid]]
+    [:target-identifier    consolidation-target-identifier]
     [:deltas               [:vector claim-delta]]
     [:evidence-event-count :int]
     [:claim-set-version    :int]
@@ -781,7 +798,7 @@
    :living-description/promotion-evidence-excluded
    [:map
     [:granularity       description-granularity]
-    [:target-identifier [:or :string :uuid]]
+    [:target-identifier consolidation-target-identifier]
     [:reason            [:enum :no-judge-evidence :starved-evidence
                          :judge-abstained :no-episodes
                          :unverified-explanation]]
@@ -796,7 +813,7 @@
    :living-description/claim-deltas-refused
    [:map
     [:granularity       description-granularity]
-    [:target-identifier [:or :string :uuid]]
+    [:target-identifier consolidation-target-identifier]
     [:reason            [:enum :stale-claim-set]]
     [:attempted-version :int]
     [:current-version   :int]
@@ -820,6 +837,14 @@
    [:map
     [:granularity        description-granularity]
     [:target-identifier  consolidation-target-identifier]
+    [:recorded-at        :string]]
+
+   :living-description/target-metadata-set
+   [:map
+    [:granularity        description-granularity]
+    [:target-identifier  consolidation-target-identifier]
+    [:metadata           {:optional true} target-metadata]
+    [:name               {:optional true} :string]
     [:recorded-at        :string]]
 
    :living-description/learning-history-replayed
@@ -1075,7 +1100,7 @@
    :living-description/record-claim-deltas
    [:map
     [:granularity          description-granularity]
-    [:target-identifier    [:or :string :uuid]]
+    [:target-identifier    consolidation-target-identifier]
     [:deltas               [:vector claim-delta]]
     [:evidence-event-count {:optional true} :int]
     [:claim-set-version    :int]
@@ -1097,6 +1122,13 @@
    [:map
     [:granularity       description-granularity]
     [:target-identifier consolidation-target-identifier]]
+
+   :living-description/set-target-metadata
+   [:map
+    [:granularity       description-granularity]
+    [:target-identifier consolidation-target-identifier]
+    [:metadata          {:optional true} target-metadata]
+    [:name              {:optional true} :string]]
 
    :living-description/record-consolidation-failure
    [:map
