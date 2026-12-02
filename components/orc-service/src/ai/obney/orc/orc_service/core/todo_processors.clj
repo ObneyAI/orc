@@ -5148,8 +5148,9 @@
 (defn- capture-classification-signature!
   "CV-1's convergence capture, as a claim operation (CC-6).
 
-   One `:add` delta of kind `:representative-use` carrying the task signature —
-   what this class was minted FOR, which is exactly what a representative use
+   One `:add` delta of kind `:representative-use` carrying the task AS
+   INSTRUCTED (the instruction text only, never the classifier's signature
+   scaffolding lines) — what this class was minted FOR, which is exactly what a representative use
    is, and the kind whose contents CC-3's `assemble-summary` renders into
    `:summary`, the field ColBERT indexes. So the corpus gains the signature by
    the same route as every other insight rather than by a competing write.
@@ -5169,7 +5170,8 @@
    wrapping the replacement would introduce a path where convergence silently
    stops working while every classification still looks fine — the failure
    shape hardest to notice and the one this whole arc is about."
-  [context class-id signature]
+  [context class-id instruction]
+  (when-let [instruction (logic/blank->nil instruction)]
   (let [claim-set-version (integrations/capability :ontology :get-claim-set-version)
         command {:command/name :living-description/record-claim-deltas
                  :command/id (random-uuid)
@@ -5178,7 +5180,7 @@
                  :target-identifier class-id
                  :deltas [{:operation :add
                            :kind :representative-use
-                           :content signature
+                           :content instruction
                            :context-guard nil
                            :recommendation nil
                            :episodes []
@@ -5189,52 +5191,54 @@
                  (claim-set-version context :tree-class class-id)}]
     (logic/run-or-defer-classification-effect!
      context :convergence-capture command
-     #(cp/process-command (assoc context :command command)))))
+     #(cp/process-command (assoc context :command command))))))
 
 (defn- birth-description-claims!
   "CV-A item 5 (`DomainFamilyDescribesItselfFromBirth`): on a family birth
    (the mint carries a `:merge-verdict`), record the birth claims in ONE
    dispatch through the claim path (CC-6), never a body write:
-     :capability          — the purpose (subject matter / material / output
-                            kind), drawn from the verdict's domain-reasoning.
-     :representative-use  — the birth signature.
+     :capability          — the reranker's `domain-description` of the task's
+                            family (subject matter, material, output kind),
+                            recorded as written. Absent or blank: NO
+                            capability claim, and the omission is logged; the
+                            coverage reasoning is never a substitute (it
+                            speaks about a candidate, not about this family).
+     :representative-use  — the task as instructed (the instruction text only).
    Inspection correction: no :guard claim. A guard assembles into the body's
    :avoid-when, which the domain penalty scores tasks against; a birth-shape
    note there is not an avoid-when condition. The birth shape lives in the
    concept's own description instead."
-  [context class-id domain-reasoning signature]
-  (let [claim-set-version (integrations/capability :ontology :get-claim-set-version)
-        capability-content
-        (str "Domain family born for a task whose subject matter, material "
-             "and output kind are: "
-             (or domain-reasoning "(no domain reasoning recorded at birth)"))
-        command {:command/name :living-description/record-claim-deltas
-                 :command/id (random-uuid)
-                 :command/timestamp (time/now)
-                 :granularity :tree-class
-                 :target-identifier class-id
-                 :deltas [{:operation :add
-                           :kind :capability
-                           :content capability-content
-                           :context-guard nil
-                           :recommendation nil
-                           :episodes []
-                           :from-legacy-corpus false
-                           :evidence-basis :classification-signature}
-                          {:operation :add
-                           :kind :representative-use
-                           :content signature
-                           :context-guard nil
-                           :recommendation nil
-                           :episodes []
-                           :from-legacy-corpus false
-                           :evidence-basis :classification-signature}]
-                 :evidence-event-count 0
-                 :claim-set-version
-                 (claim-set-version context :tree-class class-id)}]
-    (logic/run-or-defer-classification-effect!
-     context :convergence-capture command
-     #(cp/process-command (assoc context :command command)))))
+  [context class-id domain-description instruction]
+  (let [capability-content (logic/blank->nil domain-description)
+        use-content (logic/blank->nil instruction)
+        claim-set-version (integrations/capability :ontology :get-claim-set-version)
+        delta (fn [kind content]
+                {:operation :add
+                 :kind kind
+                 :content content
+                 :context-guard nil
+                 :recommendation nil
+                 :episodes []
+                 :from-legacy-corpus false
+                 :evidence-basis :classification-signature})
+        deltas (cond-> []
+                 capability-content (conj (delta :capability capability-content))
+                 use-content (conj (delta :representative-use use-content)))]
+    (when-not capability-content
+      (u/log ::birth-without-domain-description :class-id class-id))
+    (when (seq deltas)
+      (let [command {:command/name :living-description/record-claim-deltas
+                     :command/id (random-uuid)
+                     :command/timestamp (time/now)
+                     :granularity :tree-class
+                     :target-identifier class-id
+                     :deltas deltas
+                     :evidence-event-count 0
+                     :claim-set-version
+                     (claim-set-version context :tree-class class-id)}]
+        (logic/run-or-defer-classification-effect!
+         context :convergence-capture command
+         #(cp/process-command (assoc context :command command)))))))
 
 (defn maybe-auto-classify-and-set-context
   "C-2c-2: when the node is an :rlm repl-researcher with
@@ -5272,6 +5276,7 @@
             classify-behaviors (integrations/capability :ontology :classify-behaviors)
             build-sig (integrations/capability :ontology :build-task-signature)
             signature (build-sig node)
+            instruction (logic/blank->nil (:instruction node))
             classification-active? (or (:classification-active? context)
                                        (constantly true))
             ensure-classification-active!
@@ -5412,8 +5417,8 @@
                                            (logic/domain-family-birth-description
                                             (:domain-label result)
                                             (:summary (logic/fetch-tree-body context (:parent-tree-id result)))
-                                            (get-in result [:domain-verdict :domain-reasoning])
-                                            signature)))]
+                                            (get-in result [:domain-verdict :domain-description])
+                                            instruction)))]
                 (logic/run-or-defer-classification-effect!
                  context :domain-child-mint mint-command
                  #(cp/process-command (assoc context :command mint-command)))
@@ -5427,12 +5432,12 @@
               (if (:merge-verdict result)
                 (do
                   (birth-description-claims! context (:assigned-tree-id result)
-                                             (get-in result [:domain-verdict :domain-reasoning])
-                                             signature)
+                                             (get-in result [:domain-verdict :domain-description])
+                                             instruction)
                   (println (format "[DEBUG RLM] node '%s' CV-A BIRTH-DESCRIPTION recorded (capability+representative-use) for :tree-class %s"
                                    (or (:name node) (str (:id node)))
                                    (:assigned-tree-id result))))
-                (capture-classification-signature! context (:assigned-tree-id result) signature))
+                (capture-classification-signature! context (:assigned-tree-id result) instruction))
               (ensure-classification-active!)
               (println (format "[DEBUG RLM] node '%s' CONVERGENCE-CAPTURE recorded signature claim for :tree-class %s"
                                (or (:name node) (str (:id node)))
@@ -5472,7 +5477,7 @@
                                  (:reason deferral)))))
             (when (and (not domain-mint?) (:was-fresh-mint? result))
               (ensure-classification-active!)
-              (capture-classification-signature! context (:assigned-tree-id result) signature)
+              (capture-classification-signature! context (:assigned-tree-id result) instruction)
               (ensure-classification-active!)
               (println (format "[DEBUG RLM] node '%s' CONVERGENCE-CAPTURE recorded signature claim for :tree-class %s"
                                (or (:name node) (str (:id node)))

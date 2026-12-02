@@ -419,7 +419,8 @@
    [:fitness-score [:and number? [:>= 0.0] [:<= 1.0]]]
    [:domain-coverage  {:optional true} [:enum :covered :partial :uncovered :unknown]]
    [:domain-label     {:optional true} [:maybe :string]]
-   [:domain-reasoning {:optional true} [:maybe :string]]])
+   [:domain-reasoning {:optional true} [:maybe :string]]
+   [:domain-description {:optional true} [:maybe :string]]])
 
 (def reranked-results
   "Vector of reranked-result entries, descending by :fitness-score
@@ -444,7 +445,8 @@
   [:map
    [:domain-coverage  {:optional true} [:maybe [:enum :covered :partial :uncovered :unknown]]]
    [:domain-label     {:optional true} [:maybe :string]]
-   [:domain-reasoning {:optional true} [:maybe :string]]])
+   [:domain-reasoning {:optional true} [:maybe :string]]
+   [:domain-description {:optional true} [:maybe :string]]])
 
 (def domain-deferral
   "RS-2's `:domain-deferral` marker: the domain axis could not be resolved.

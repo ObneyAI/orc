@@ -28,14 +28,12 @@
   (testing "A reranker payload carrying the six keys parses to an entry with
             :domain-coverage / :domain-label / :domain-reasoning beside the
             three canonical keys, and the entry validates"
-    (let [payload (json/write-str
-                    [{:document_id "a"
-                      :reasoning "Fits the caller's structured-output need."
-                      :fitness_score 0.87
-                      :domain_reasoning "Shares subject matter (training plans) but not the output kind (a schedule, not a narrative)."
-                      :domain_coverage "partial"
-                      :domain_label "marathon-training-plan"}])
-          result {:outputs {:reranked-json payload}}
+    (let [result {:outputs {:domain_label "marathon-training-plan"
+                            :ranked [{:document_id "a"
+                                      :reasoning "Fits the caller's structured-output need."
+                                      :fitness_score 0.87
+                                      :domain_reasoning "Shares subject matter (training plans) but not the output kind (a schedule, not a narrative)."
+                                      :domain_coverage :partial}]}}
           parsed (#'logic/parse-reranked-json result)
           entry (first parsed)]
       (is (= 1 (count parsed)))
@@ -59,9 +57,11 @@
       (is (str/includes? instr (str @#'logic/domain-coverage-section))
           "The instruction must include the domain-coverage section byte-for-byte")))
 
-  (testing "The output contract now asks for EXACTLY six keys, not three"
+  (testing "The output contract now asks for EXACTLY five keys per entry plus the reply-level label and description, not three"
     (let [instr (str @#'logic/reranker-instruction)]
-      (is (str/includes? instr "EXACTLY these six keys"))
+      (is (str/includes? instr "EXACTLY these five keys"))
+      (is (str/includes? instr "\"domain_label\""))
+      (is (str/includes? instr "\"domain_description\""))
       (is (not (str/includes? instr "EXACTLY these three keys"))
           "The shipped three-key output contract must be fully replaced"))))
 
@@ -132,11 +132,9 @@
   (testing "A pre-RS-1 payload (the three shipped keys only, domain keys ABSENT)
             parses to an entry with :domain-coverage :unknown and nil label/
             reasoning, and the entry still validates"
-    (let [payload (json/write-str
-                    [{:document_id "a"
-                      :reasoning "Fits the intent."
-                      :fitness_score 0.6}])
-          result {:outputs {:reranked-json payload}}
+    (let [result {:outputs {:ranked [{:document_id "a"
+                                      :reasoning "Fits the intent."
+                                      :fitness_score 0.6}]}}
           parsed (#'logic/parse-reranked-json result)
           entry (first parsed)]
       (is (= 1 (count parsed)))
@@ -149,14 +147,12 @@
 
   (testing "A MALFORMED domain_coverage (not one of the four values) is read
             as :unknown rather than coerced to the given string"
-    (let [payload (json/write-str
-                    [{:document_id "a"
-                      :reasoning "Fits the intent."
-                      :fitness_score 0.6
-                      :domain_reasoning "Some reasoning."
-                      :domain_coverage "maybe"
-                      :domain_label "some-label"}])
-          result {:outputs {:reranked-json payload}}
+    (let [result {:outputs {:domain_label "some-label"
+                            :ranked [{:document_id "a"
+                                      :reasoning "Fits the intent."
+                                      :fitness_score 0.6
+                                      :domain_reasoning "Some reasoning."
+                                      :domain_coverage :maybe}]}}
           parsed (#'logic/parse-reranked-json result)
           entry (first parsed)]
       (is (= 1 (count parsed)))

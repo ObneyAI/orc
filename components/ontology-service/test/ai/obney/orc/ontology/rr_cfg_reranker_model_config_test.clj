@@ -91,11 +91,13 @@
    provider returns, including the resolved :model, so the executor records a
    faithful completion event."
   [f]
-  (let [payload (json/write-str [{:document_id "a" :reasoning "fits"
-                                  :fitness_score 0.9}])]
+  (let [payload [{:document_id "a" :reasoning "fits" :fitness_score 0.9
+                  :domain_reasoning "" :domain_coverage :unknown}]]
     (with-redefs [ai.obney.orc.llm.interface/predict
                   (fn [_provider _module _inputs options]
-                    {:outputs {:reranked-json payload}
+                    {:outputs {:domain_description "A fake domain description."
+                               :domain_label "fake-domain"
+                               :ranked payload}
                      :usage {:total-tokens 100}
                      :model (:model options)})]
       (f))))

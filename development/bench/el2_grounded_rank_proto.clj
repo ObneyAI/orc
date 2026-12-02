@@ -150,9 +150,12 @@ matches it. Do NOT let a strong shape/summary match override a matching
 avoid-when. Weight DOMAIN fit (what the task IS) over structural shape (what
 the task LOOKS like).
 
-PRODUCE a JSON string of a vector, descending by fitness_score. Each element:
-  {\"document_id\":\"<echo>\",\"reasoning\":\"<concrete; quote avoid-when if it fired>\",\"fitness_score\":<0.0-1.0>}
-Raw JSON only, starting with [ and ending with ]. Return ALL candidates.")
+PRODUCE the ranked vector, descending by fitness_score. Each entry has
+\"document_id\" (echo the candidate's), \"reasoning\" (concrete; quote avoid-when
+if it fired), \"fitness_score\" (0.0-1.0), \"domain_reasoning\" and
+\"domain_coverage\" (covered|partial|uncovered|unknown). Beside the vector, once:
+\"domain_label\" (2-4 word kebab-case) and \"domain_description\" (one sentence,
+no instance). Return ALL candidates.")
 
 (defn -main [& _]
   (println "=== EL-2 PROTO: grounded domain rank (reranker reads :avoid-when) ===")
@@ -248,14 +251,21 @@ Raw JSON only, starting with [ and ending with ]. Return ALL candidates.")
                                                      [:label :string]
                                                      [:description :string]
                                                      [:score :double]]]
-                               :reranked-json :string})
+                               :existing-domain-labels [:vector :string]
+                               :domain_description :string
+                               :domain_label :string
+                               :ranked [:vector [:map {:closed true}
+                                                 [:document_id :string]
+                                                 [:reasoning :string]
+                                                 [:fitness_score [:double {:min 0.0 :max 1.0}]]
+                                                 [:domain_reasoning :string]
+                                                 [:domain_coverage [:enum :covered :partial :uncovered :unknown]]]]})
                             (ai.obney.orc.orc-service.interface/llm "rerank"
                               :instruction hard-avoid-when-instruction
-                              :reads [:query :intent :candidates]
-                              :writes [:reranked-json]
-                              :options {:max-retries 3 :retry-delay-ms [500 1500 3000]
-                                        :use-function-calling? true}))]
-              (with-redefs [ontology-logic/reranker-workflow hard-wf]
+                              :reads [:query :intent :candidates :existing-domain-labels]
+                              :writes [:domain_description :domain_label :ranked]
+                              :options {:max-retries 3 :retry-delay-ms [500 1500 3000]}))]
+              (with-redefs [ontology-logic/reranker-workflow (fn [_model] hard-wf)]
                 (let [reranked2 (ontology-logic/reranker-rerank! ctx {:query (build-sig refactor-instruction)
                                                        :intent el2-behavioral-intent
                                                        :candidates clean})
