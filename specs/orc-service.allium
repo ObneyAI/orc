@@ -617,7 +617,11 @@ contract LeafExecutor {
     @invariant RequestModeFollowsCapability
         -- A model leaf or researcher request that names no request mode uses
         -- strict mode when its provider is OpenRouter and its declared reply
-        -- contract compiles to a strict schema, and marker mode otherwise. A
+        -- contract compiles to a strict schema, and marker mode otherwise. The
+        -- one exception is the researcher's own code reply (its reasoning and
+        -- its code, both text): it prefers marker mode, because measured strict
+        -- replies corrupted the end of the code; that preference yields to a
+        -- mode configured on the node or on its provider. A
         -- caller that streams the reply uses the same mode a non-streaming
         -- caller would. The mode is chosen before the request is sent and
         -- recorded with it; a failed request is never retried in another mode.
@@ -626,6 +630,16 @@ contract LeafExecutor {
         -- request mode always applies. The request's instructions describe
         -- field values and never prescribe a framing that contradicts its
         -- request mode.
+
+    @invariant ResearcherSeesWhereItsCodeBroke
+        -- When a researcher's code fails to read, its next request shows where:
+        -- the unexpected character's line, column and offset, the delimiter
+        -- expected and the form it would close, the forms still open outermost
+        -- first, and the closing sequence the code read so far needs. When its
+        -- emitted tree fails validation, the request names the offending value,
+        -- its type and its position. All of it is derived by reading the stored
+        -- code, never by matching patterns, and never changes the code: the
+        -- researcher repairs it. Valid code gets no such feedback.
 
     @invariant ReplyMapsAdmitOnlyDeclaredKeys
         -- Every map in a model's reply contract admits exactly its declared
