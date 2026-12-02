@@ -1586,7 +1586,7 @@
                                                                   (:model candidate) (assoc :model (:model candidate))
                                                                   timeout (assoc :timeout-ms (max 1 timeout))))]
                                                {:status :success :result prediction :outputs (:outputs prediction)
-                                                :usage (:usage prediction) :model (:model prediction)})
+                                                :usage (logic/accounting-usage (:usage prediction)) :model (:model prediction)})
                                              (catch Exception e
                                                (let [timeout? (llm/transport-timeout? e)]
                                                  (cond-> (merge {:status :failure
@@ -1595,8 +1595,8 @@
                                                                           (or (.getMessage e)
                                                                               (when (logic/checkpointed? node)
                                                                                 (.getName (class e)))))
-                                                                 :usage (get-in (ex-data e) [:provider-evidence :usage])}
-                                                                (select-keys (ex-data e) [:failure-kind :provider-evidence]))
+                                                                 :usage (logic/accounting-usage (get-in (ex-data e) [:provider-evidence :usage]))}
+                                                                (select-keys (ex-data e) [:failure-kind :provider-evidence :provider-observations]))
                                                    timeout? (assoc :timeout-kind :provider)))))]
                                 (logic/persist! (:record-request! callbacks)
                                           (assoc receipt :phase :completed
@@ -1628,7 +1628,7 @@
         (:model-fallback outcome) (assoc :model-fallback (:model-fallback outcome)))
       (throw (ex-info (or (:error outcome)
                           (when (:model-call-in-flight? outcome) "Model request is already in progress"))
-                      (select-keys outcome [:status :usage :failure-kind :provider-evidence :model-fallback :model-call-in-flight? :timeout-kind]))))))
+                      (select-keys outcome [:status :usage :failure-kind :provider-evidence :provider-observations :model-fallback :model-call-in-flight? :timeout-kind]))))))
 
 (defn execute-llm-primitive
   "Execute an LLM primitive from the RLM sandbox.
@@ -3828,7 +3828,7 @@
                              (let [e (:throwable provider-call)]
                                (dbg "llm/predict EXCEPTION:" (.getMessage e))
                                (cond-> (merge {:code nil :error (.getMessage e)}
-                                              (select-keys (ex-data e) [:usage :failure-kind :provider-evidence :model-fallback
+                                              (select-keys (ex-data e) [:usage :failure-kind :provider-evidence :provider-observations :model-fallback
                                                                         :model-call-in-flight?]))
                                  (and (not (:model-fallback (ex-data e))) (logic/transport-timeout? e))
                                  (assoc :timeout-kind :provider)))
@@ -3977,7 +3977,7 @@
                                            {:code code
                                             :reasoning reasoning
                                             :provider-latency-ms provider-latency-ms
-                                            :provider-usage (logic/normalize-usage (:usage llm-result))
+                                            :provider-usage (logic/accounting-usage (:usage llm-result))
                                             :result nil
                                             :stdout nil
                                             :error (if reply-truncated?
@@ -4069,7 +4069,7 @@
                     (cond-> {:code code
                              :reasoning reasoning
                              :provider-latency-ms provider-latency-ms
-                             :provider-usage (logic/normalize-usage (:usage llm-result))
+                             :provider-usage (logic/accounting-usage (:usage llm-result))
                              :result (:result exec-result)
                              :stdout (:stdout exec-result)
                              :error-class (:error-class exec-result)
@@ -4161,7 +4161,7 @@
                                            {:code code
                                             :reasoning reasoning
                                             :provider-latency-ms provider-latency-ms
-                                            :provider-usage (logic/normalize-usage (:usage llm-result))
+                                            :provider-usage (logic/accounting-usage (:usage llm-result))
                                             :result nil
                                             :stdout (:stdout exec-result)
                                             :error-class (:error-class exec-result)
@@ -4199,7 +4199,7 @@
                                             {:code code
                                              :reasoning reasoning
                                              :provider-latency-ms provider-latency-ms
-                                             :provider-usage (logic/normalize-usage (:usage llm-result))
+                                             :provider-usage (logic/accounting-usage (:usage llm-result))
                                              :result nil
                                              :stdout (:stdout exec-result)
                                              :error guard-error

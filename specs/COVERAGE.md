@@ -1,5 +1,17 @@
 # ORC Allium distillation coverage
 
+## Researcher rich usage receipt boundary
+
+`ProviderAttemptObservation.ObservationsRemainSeparate` now explicitly covers
+numeric accounting separately from rich usage observations in researcher request
+receipts, exact recovery and typed receipt-persistence failure. The named
+RICH-PROVIDER-USAGE integration obligation is open until the full HTTP/SIO/Grain
+workflow and public readback are executed. This isolated main snapshot reports
+36 warnings, 116 informational diagnostics and zero errors before the annotation;
+`analyse` reports zero process findings. This is a diagnostic baseline, not a
+clean check. The differing older snapshots below retain their original context.
+
+
 ## Durable workflow values
 
 The ORC service specification covers the serializable value boundary for

@@ -687,8 +687,16 @@ contract ProviderAttemptObservation {
         -- Available provider observations retain exact presence, choice ordering,
         -- opaque details and reported usage. Absent observations remain absent.
         -- These records neither populate authored blackboard writes nor increment
-        -- existing token accounting. Invalid task output does not erase a received
-        -- observation. No credentials, request dumps or exception dumps are stored.
+        -- existing token accounting. Researcher request receipts and accumulated
+        -- usage keep numeric accounting separate from nested usage details and
+        -- nonnumeric provider observations. A valid received response must not be
+        -- rejected because those observations contain detail maps or a false flag.
+        -- Complete receipts retain the original observations through recovery,
+        -- without another provider call or an extra accounting increment.
+        -- Invalid task output does not erase a received observation. If receipt
+        -- persistence fails, the execution records observation_persistence_failed;
+        -- reporting that failure must itself satisfy the completion contract.
+        -- No credentials, request dumps or exception dumps are stored.
     @invariant InspectableAfterReplay
         -- Authorized tenant-scoped inspection reconstructs the same attempts and
         -- observations from events, including failed attempts before a later
@@ -1434,7 +1442,8 @@ enum EffectClaimStatus { claimed | completed | indeterminate }
 enum StructuredFailureKind {
     transport_failure | missing_forced_tool_call | tool_call_parsing_failed |
     schema_validation_failed | empty_provider_response | provider_finish_error |
-    provider_not_configured | budget_history_unavailable | undecided
+    provider_not_configured | budget_history_unavailable | undecided |
+    observation_persistence_failed
 }
 
 ------------------------------------------------------------
