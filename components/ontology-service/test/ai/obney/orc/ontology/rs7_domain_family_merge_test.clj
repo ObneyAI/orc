@@ -29,7 +29,7 @@
    short-circuit, the shown-candidates membership check, fail-closed on a
    neighbourhood-read exception).
 
-   Seam 3 (reranker) — the instruction byte-pin and `parse-merge-answer`.
+   Seam 3 (reranker) — the instruction byte-pin.
 
    Seam 4 (rs3-style durable) — a merge landing records no concept and
    carries the verdict on the classified event."
@@ -322,25 +322,6 @@
           "output keys are EXACTLY merge_reasoning/verdict/family")
       (is (str/includes? instr "\"verdict\""))
       (is (str/includes? instr "\"family\"")))))
-
-(deftest parse-merge-answer-accepts-a-map
-  (testing "function calling returns a MAP — the RS-P3 run-1 defect this must not repeat"
-    (is (= {:merge_reasoning "shares both axes" :verdict "same" :family "abc"}
-           (#'logic/parse-merge-answer
-            {:merge_reasoning "shares both axes" :verdict "same" :family "abc"})))))
-
-(deftest parse-merge-answer-accepts-a-json-string
-  (testing "a JSON string, optionally with surrounding prose/fences, still parses"
-    (is (= {:merge_reasoning "r" :verdict "new" :family nil}
-           (#'logic/parse-merge-answer
-            "```json\n{\"merge_reasoning\": \"r\", \"verdict\": \"new\", \"family\": null}\n```")))))
-
-(deftest parse-merge-answer-malformed-input-returns-nil
-  (testing "unparseable / absent input returns nil -> caller reads as :unknown"
-    (is (nil? (#'logic/parse-merge-answer "not json at all")))
-    (is (nil? (#'logic/parse-merge-answer nil)))
-    (is (nil? (#'logic/parse-merge-answer 42)))))
-
 
 (defn- mint-command [parent-id child-id label]
   {:command/name :classification/mint-domain-child

@@ -96,19 +96,21 @@
 
 (defn- with-faked-rerank-llm
   "Run body with llm/predict stubbed to return a deterministic
-   reranked-results vector. The workflow's :writes is :reranked-json
-   (a JSON string) — the fake produces that shape; the production
-   rerank! fn parses + canonicalizes it back to Clojure."
+   reranked-results vector. The workflow's :writes include :ranked
+   (a vector of typed entries) — the fake produces that shape; the
+   production rerank! fn joins + canonicalizes it back to Clojure."
   [reranked-results f]
-  (let [json-keyed (mapv (fn [r]
-                           {:document_id (:document-id r)
-                            :reasoning (:reasoning r)
-                            :fitness_score (:fitness-score r)})
-                         reranked-results)
-        payload (clojure.data.json/write-str json-keyed)]
+  (let [payload (mapv (fn [r]
+                        {:document_id (:document-id r)
+                         :reasoning (:reasoning r)
+                         :fitness_score (:fitness-score r)
+                         :domain_reasoning "" :domain_coverage :unknown})
+                      reranked-results)]
     (with-redefs [ai.obney.orc.llm.interface/predict
                   (fn [_provider _module _inputs _options]
-                    {:outputs {:reranked-json payload}
+                    {:outputs {:domain_description "A fake domain description."
+                               :domain_label "fake-domain"
+                               :ranked payload}
                      :usage {:total-tokens 100}
                      :model "fake-model"})]
       (f))))
@@ -459,16 +461,18 @@
    so callers can assert on the RESOLVED :model that actually rides the
    request — not just the workflow-def's static shape."
   [reranked-results captured-atom f]
-  (let [json-keyed (mapv (fn [r]
-                           {:document_id (:document-id r)
-                            :reasoning (:reasoning r)
-                            :fitness_score (:fitness-score r)})
-                         reranked-results)
-        payload (clojure.data.json/write-str json-keyed)]
+  (let [payload (mapv (fn [r]
+                        {:document_id (:document-id r)
+                         :reasoning (:reasoning r)
+                         :fitness_score (:fitness-score r)
+                         :domain_reasoning "" :domain_coverage :unknown})
+                      reranked-results)]
     (with-redefs [ai.obney.orc.llm.interface/predict
                   (fn [_provider _module _inputs options]
                     (reset! captured-atom options)
-                    {:outputs {:reranked-json payload}
+                    {:outputs {:domain_description "A fake domain description."
+                               :domain_label "fake-domain"
+                               :ranked payload}
                      :usage {:total-tokens 100}
                      :model (:model options)})]
       (f))))

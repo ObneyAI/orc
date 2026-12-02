@@ -96,14 +96,19 @@
     :document_metadata {:granularity "tree-fingerprint" :target-id "c"
                         :confidence 0.4 :last-update "2026"}}])
 
-(def ^:private reranked-json
-  "A well-formed reranker payload echoing the three candidate document-ids."
-  (str "[{\"document_id\":\"a\",\"reasoning\":\"chunking fits the long-document read\",\"fitness_score\":0.91},"
-       "{\"document_id\":\"b\",\"reasoning\":\"risk framing is adjacent but not the task\",\"fitness_score\":0.44},"
-       "{\"document_id\":\"c\",\"reasoning\":\"comparison needs two inputs; task has one\",\"fitness_score\":0.20}]"))
+(def ^:private reranked-outputs
+  "A well-formed reranker reply echoing the three candidate document-ids."
+  {:domain_description "A fake domain description."
+   :domain_label "fake-domain"
+   :ranked [{:document_id "a" :reasoning "chunking fits the long-document read" :fitness_score 0.91
+             :domain_reasoning "" :domain_coverage :unknown}
+            {:document_id "b" :reasoning "risk framing is adjacent but not the task" :fitness_score 0.44
+             :domain_reasoning "" :domain_coverage :unknown}
+            {:document_id "c" :reasoning "comparison needs two inputs; task has one" :fitness_score 0.20
+             :domain_reasoning "" :domain_coverage :unknown}]})
 
 (defn- timeout-result [] {:status :timeout :error "Execution timed out" :duration-ms 900001})
-(defn- success-result [] {:status :success :outputs {:reranked-json reranked-json}})
+(defn- success-result [] {:status :success :outputs reranked-outputs})
 
 (def ^:private worst-observed-ms 421000)
 
@@ -115,7 +120,7 @@
         (with-redefs [orc/execute (fn [_ctx _sheet-id _inputs & opts]
                                     (swap! seen conj (apply hash-map opts))
                                     {:status :success
-                                     :outputs {:reranked-json "[]"}})]
+                                     :outputs {:domain_description "d" :domain_label "l" :ranked []}})]
           (logic/reranker-rerank! ctx {:query "q" :intent "i" :candidates sample-candidates}))
         (is (= 1 (count @seen))
             "Sanity: the reranker workflow was executed exactly once on the success path")
