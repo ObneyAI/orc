@@ -1,5 +1,5 @@
 (ns ai.obney.orc.orc-service.ontology-indexes-support
-  "The learning ontology's description and family indexes for an async test context, built as
+  "The learning ontology's description, family and claim indexes for an async test context, built as
    `ontology-host-context` of orc-dev builds them. Loading this namespace registers it as the
    provider of `test-helpers/create-async-test-context`'s `:ontology-indexes?`, which a
    real-LLM run turns on by default. The ontology's ColBERT companion stays off the classpath
@@ -15,7 +15,7 @@
 
 (defn indexes-context
   "The context keys: a store id, an index store in a fresh temporary directory
-   (`::h/index-root`, deleted when the context stops), the two indexes on the companion's
+   (`::h/index-root`, deleted when the context stops), the three indexes on the companion's
    model, and the domain-penalty model."
   []
   (let [root (.toFile (java.nio.file.Files/createTempDirectory
@@ -27,7 +27,9 @@
      :ontology/indexes {ontology/family-index-id
                         (ontology/family-index-definition description-model)
                         ontology/description-index-id
-                        (ontology/description-index-definition description-model)}
+                        (ontology/description-index-definition description-model)
+                        ontology/claim-index-id
+                        (ontology/claim-index-definition description-model)}
      :domain-penalty-model (colbert/model @encoder ontology/domain-penalty-model-settings)
      ::h/index-root root}))
 
