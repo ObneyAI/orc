@@ -323,7 +323,9 @@ Execute an LLM call with structured input/output.
   `:prompt-cache? true` places a nonblank instruction in its own text part with
   `cache_control {:type "ephemeral"}`, before the input guide, values and images.
   This applies to function-calling and strict JSON requests. Marker prompts keep
-  their existing layout. Blank or absent instructions do not create an empty
+  their layout and end with the output requirements: every output marker in
+  declared order, a format note beside each field whose value is JSON, an
+  integer, a number, a boolean or an enum value, then the completed marker. Blank or absent instructions do not create an empty
   cacheable message part.
   `:generic-tool-description? true` applies to function calling: it replaces the
   duplicate instruction in `submit_response`'s description with a generic

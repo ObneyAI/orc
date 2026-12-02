@@ -14,7 +14,7 @@ required by consumers.
 Use typed, described blackboard entries and explicit node reads/writes. Input
 guides explain the fields actually supplied, including nested fields. Native
 decision requests omit absent inputs while preserving explicit null, false and
-empty values. Marker prompts retain their established ordering; conversational
+empty values. Marker prompts keep their ordering: input guide, output contract, interaction markers, node instruction, input values, then the output requirements; conversational
 structured requests and native decision questions carry the guide with the
 instruction in their respective formats.
 
