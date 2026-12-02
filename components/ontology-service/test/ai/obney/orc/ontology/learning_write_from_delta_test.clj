@@ -397,32 +397,73 @@
 
 ;; --- Cost ---
 
-(defn- median [xs]
-  (let [sorted (vec (sort xs))] (nth sorted (quot (count sorted) 2))))
+(defn- history-read?
+  "Whether `query` reads one target's own learning history, by the claim-target tag."
+  [query]
+  (boolean (and (map? query) (some #(= :claim-target (first %)) (:tags query)))))
 
-(defn- decision-times
-  "The nanoseconds each of `n` claim decisions takes, one after another, on one tree class."
+(defn- decision-work
+  "What each of `n` claim decisions does, one after another, on one tree class, as counts: the
+   event-store reads and appends it makes; the events those reads return, those of the target's
+   own history apart from the rest; and the calls it makes of the ontology library's public
+   interface. It is the decision's own work: the claim-set version its command carries is read
+   before the count starts."
   [ctx target n]
-  (vec (for [i (range n)]
-         (let [started (System/nanoTime)
-               result (claim-deltas! ctx target (inc i) [(add-delta (str "claim " i))])]
-           (is (not (category result)) (pr-str result))
-           (- (System/nanoTime) started)))))
+  (let [counts (atom {})
+        tally! (fn [counter by] (swap! counts update counter (fnil + 0) by))
+        real-read es/read
+        real-append es/append
+        library-fns (into {} (filter (comp fn? deref val)) (ns-publics 'ai.obney.ontology.interface))]
+    (with-redefs [es/read (fn [store query]
+                            (let [rows (into [] (real-read store query))]
+                              (tally! :reads 1)
+                              (tally! (if (history-read? query) :history-events-read :other-events-read)
+                                      (count rows))
+                              rows))
+                  es/append (fn [store args]
+                              (tally! :appends 1)
+                              (real-append store args))]
+      (with-redefs-fn (into {} (map (fn [[_ v]]
+                                      (let [f @v]
+                                        [v (fn [& args] (tally! :library-calls 1) (apply f args))])))
+                            library-fns)
+        (fn []
+          (vec (for [i (range n)]
+                 (let [command {:command/name :living-description/record-claim-deltas
+                                :command/id (uid (+ 9000 i)) :command/timestamp (stamp i)
+                                :granularity :tree-class :target-identifier target
+                                :deltas [(add-delta (str "claim " i))] :evidence-event-count 0
+                                :claim-set-version (ontology/get-claim-set-version ctx :tree-class target)}]
+                   (reset! counts {})
+                   (let [result (cp/process-command (assoc ctx :command command))]
+                     (is (not (category result)) (pr-str result))
+                     (merge {:reads 0 :appends 0 :history-events-read 0 :other-events-read 0 :library-calls 0}
+                            @counts))))))))))
 
 (deftest a-claim-decision-costs-the-same-for-a-targets-next-forty-claims-as-for-its-first-forty
   (with-ctx [ctx]
-    (decision-times ctx (uid 90) 15)
-    (let [attempts 3
-          ratio-of (fn [attempt]
-                     (let [times (decision-times ctx (uid (+ 100 attempt)) 80)]
-                       (double (/ (median (subvec times 40 80)) (median (subvec times 0 40))))))
-          ratios (loop [attempt 0 ratios []]
-                   (let [ratios (conj ratios (ratio-of attempt))]
-                     (if (or (<= (peek ratios) 1.3) (>= (inc attempt) attempts))
-                       ratios
-                       (recur (inc attempt) ratios))))]
-      (is (<= (peek ratios) 1.3)
-          (str "the median decision time of claims 41-80 over that of claims 1-40, per attempt: " ratios)))))
+    (decision-work ctx (uid 90) 15)
+    (let [work (decision-work ctx (uid 100) 80)
+          first-forty (subvec work 0 40)
+          next-forty (subvec work 40 80)
+          constant-work [:reads :appends :other-events-read :library-calls]]
+      (println "work of claims 1-40: first decision" (select-keys (first first-forty) constant-work)
+               "; the other thirty-nine" (vec (distinct (map #(select-keys % constant-work) (rest first-forty)))))
+      (println "work of claims 41-80:" (vec (distinct (map #(select-keys % constant-work) next-forty))))
+      (println "history events read, claims 1-40:" (mapv :history-events-read first-forty)
+               "claims 41-80:" (mapv :history-events-read next-forty))
+      (doseq [counter (conj constant-work :history-events-read)]
+        (is (pos? (reduce + (map counter work))) (str "the " (name counter) " counter saw something")))
+      (doseq [counter constant-work]
+        (is (apply = (map counter (rest work)))
+            (str "after the first decision, every decision makes the same " (name counter) ": "
+                 (mapv counter work))))
+      (doseq [[counter ceiling] {:reads 16 :appends 1 :other-events-read 20 :library-calls 3}]
+        (is (<= (apply max (map counter work)) ceiling)
+            (str "no decision makes more " (name counter) " than " ceiling " (what one costs today): "
+                 (mapv counter work))))
+      (is (= (map :history-events-read work) (range (count work)))
+          "a decision reads the learning history of its own target and no more: the decisions already recorded for it"))))
 
 ;; --- Batches ---
 
