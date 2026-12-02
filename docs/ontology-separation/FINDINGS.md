@@ -1692,3 +1692,9 @@ Eight statements in `orc-skills` (in `orc-runtime-bootstrap/references/concurren
 - **For the SIO library's owner:** SIO still throws on these values when called directly. A fix there would let callers other than ORC's llm component rely on it.
 - **My miss:** the consolidation port's S4 exported `unrepresentable-input` from the llm interface without updating `core-test`'s pinned boundary, so that test failed on the branch from S4 until bug 5's slice updated it. My combined runs did not include `core-test`; the integrated gate runs every test.
 
+## The live proof of the port (tier 2a, extend mode, after bug 5)
+- **Every step succeeds** (8 researcher runs, 2 commands), with no checkpointed-researcher race and no rejected provider-call reservation; 20 of 20 live calls answered.
+- **Both consolidations main never completed now complete with a real model.** The tree-class consolidation recorded 6 claim deltas (claim-set version 7). The emitted-tree (`:tree-fingerprint`) consolidation wrote a whole tree description (capabilities, strengths, weaknesses, summary). No consolidation failed, and no keyword containing a space appears in any event.
+- **The enrichment race is gone (O8).** Across 17 emitted-tree completions in two live runs, the enrichment decision lands about 250 ms after the tree completes and the researcher's next model call follows at about 550 ms, after it: 0 misses, where main missed 1 in 8 and the branch before O8 missed 6 in 8. When there is nothing to record (`r1-marathon`'s first tree), the researcher goes on at once.
+- Run outputs: `~/Desktop/Code/orc-c10-run/runs/c10c-try1/` (outside the repository).
+

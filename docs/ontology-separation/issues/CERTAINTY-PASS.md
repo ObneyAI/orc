@@ -51,9 +51,10 @@ The user asked for certainty that nothing ORC does with the ontology is lost, th
 | S5 | Tree tracking and tree summaries; `learning:Workflow` for existing tenants; description search unchanged | Done |
 | S6 | The evidence fact share | Done |
 | S7a | Docs, `orc-skills` and the live tests | Done |
-| S7b | Live runs with a real model, including a successful tree-class consolidation | After bugs 2–4 |
+| S7b | Live runs with a real model, including a successful tree-class consolidation | Done: tier 2a live, both consolidations complete; living-description live tests pass |
 | Bug 1 / 1b | The resume race: successor starts leased; campaign reservations name any start | Done |
-| Bugs 2, 3 | Lazy researcher iterations; vector-keyed usage in facts | Fixed, merging with bug 4 |
-| Bug 4 | Model-authored pattern fields in whole bodies | In progress |
+| Bugs 2, 3 | Lazy researcher iterations; vector-keyed usage in facts | Done |
+| Bug 4 | Model-authored pattern fields in whole bodies | Done |
+| Bug 5 | A model step cannot render a durable timestamp (found live) | Done |
 | O3b | The write-cost test counts work | Done |
 
