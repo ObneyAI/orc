@@ -100,15 +100,17 @@
 (defn- with-faked-edges
   "ColBERT bridge + LLM provider only. Everything between is real."
   [f]
-  (let [payload (json/write-str
-                  (mapv (fn [c] {:document_id (:document-id c)
-                                 :reasoning "fits the caller's intent"
-                                 :fitness_score 0.95})
-                        colbert-hit))]
+  (let [payload (mapv (fn [c] {:document_id (:document-id c)
+                               :reasoning "fits the caller's intent"
+                               :fitness_score 0.95
+                               :domain_reasoning "" :domain_coverage :unknown})
+                      colbert-hit)]
     (with-redefs [queries/recall-descriptions (fn [_ctx _opts] (mapv ontology-logic/normalize-search-result colbert-hit))
                   ai.obney.orc.llm.interface/predict
                   (fn [_provider _module _inputs options]
-                    {:outputs {:reranked-json payload}
+                    {:outputs {:domain_description "A fake domain description."
+                               :domain_label "fake-domain"
+                               :ranked payload}
                      :usage {:total-tokens 100}
                      :model (:model options)})]
       (f))))

@@ -251,7 +251,9 @@
                                  (assoc :rerank-source :reranker)
                                  (assoc :domain-coverage (:domain-coverage r))
                                  (assoc :domain-label (:domain-label r))
-                                 (assoc :domain-reasoning (:domain-reasoning r)))))
+                                 (assoc :domain-reasoning (:domain-reasoning r))
+                                 (cond-> (some? (:domain-description r))
+                                   (assoc :domain-description (:domain-description r))))))
                          reranked)
             penalty-config (merge logic/default-penalty-config
                                   (:domain-penalty-config ctx))
