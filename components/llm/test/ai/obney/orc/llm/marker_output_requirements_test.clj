@@ -75,7 +75,7 @@
     (is (< (.lastIndexOf text "Textbook chapter 3")
            (.lastIndexOf text "Respond with the corresponding output fields"))))
   (testing "its markers are the interaction format's output markers, in order"
-    (is (= (output-markers text) (butlast (requirement-markers text))))
+    (is (= (output-markers text) (requirement-markers text)))
     (is (= "completed" (last (requirement-markers text))))
     (is (= ["reasoning" "sources" "band" "supported" "verdict" "details" "note" "completed"]
            (requirement-markers text))))

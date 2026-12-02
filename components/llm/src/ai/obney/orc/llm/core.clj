@@ -370,10 +370,16 @@
     (:prompt-cache? options)
     (assoc :cache_control cache-marker)))
 
-(defn- marker-request [spec inputs options]
-  (let [prompt (str (sio/spec->prompt (wire-spec-outputs spec) inputs)
+(defn- marker-request
+  "A marker or streaming request: the interaction format, the input values, then
+   the output requirements the interaction format's output markers set out."
+  [spec inputs options]
+  (let [wire-spec (wire-spec-outputs spec)
+        prompt (str (sio/spec->prompt wire-spec inputs)
                     "\n\n"
-                    (input-section (shown-inputs spec inputs) inputs true))]
+                    (input-section (shown-inputs spec inputs) inputs true)
+                    (when-let [requirements (sio/marker-output-requirements wire-spec)]
+                      (str "\n\n" requirements)))]
     (merge {:messages [{:role :user
                         :content (sio/build-message-content spec prompt inputs)}]}
            (request-options options))))
