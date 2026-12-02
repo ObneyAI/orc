@@ -666,8 +666,11 @@ contract LearningOntology {
         -- the body. A converted target keeps its body's summary as its
         -- description text, the text search reads and the guidance shows, until
         -- a learned claim accrues; from then its description text is assembled
-        -- from its claims. The first consolidation of a target's legacy body
-        -- converts it by the same rule.
+        -- from its claims. A conversion is not a consolidation: it counts
+        -- toward no consolidation budget, and converting a node instance is no
+        -- change to its node's summary, so it counts toward no workflow. The
+        -- first consolidation of a target's legacy body converts it by the
+        -- same rule.
 
     @invariant BehavioursLearnFromTheRunsThatUseThem
         -- A judged run counts toward each behaviour its classification
