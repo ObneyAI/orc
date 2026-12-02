@@ -26,6 +26,12 @@
   [ctx]
   (assoc ctx :orc/clock-fn #(.plusSeconds (java.time.Instant/now) 3600)))
 
+(defn- hour-later-clock
+  "The lease clock of a runtime reopened an hour after the crashed owner's last
+   renewal."
+  []
+  #(.plusSeconds (java.time.Instant/now) 3600))
+
 (defn- with-checkpoint-effect-capabilities
   "Supply the durable-effect seam to direct executor tests.
 
@@ -163,7 +169,8 @@
                            :usage {:prompt_tokens 2
                                    :completion_tokens 1
                                    :total_tokens 3}})]
-            (let [base-ctx (dissoc ctx :processors)
+            (let [base-ctx (assoc (dissoc ctx :processors)
+                                  :orc/clock-fn (hour-later-clock))
                   processors (h/start-test-processors base-ctx)
                   _ (reset! rebuilt-processors processors)
                   triggers
@@ -366,9 +373,11 @@
                                    :completion_tokens 1
                                    :total_tokens 3}})]
             (let [reopened (h/create-async-test-context
-                            {:context {:llm-provider :test
-                                       :campaign-now-ms-fn
-                                       (constantly now-ms)}
+                            {:context (assoc {:llm-provider :test
+                                              :campaign-now-ms-fn
+                                              (constantly now-ms)}
+                                             :orc/clock-fn
+                                             (hour-later-clock))
                              :event-store-conn event-store-conn})
                   _ (reset! reopened-context reopened)
                   triggers
@@ -841,8 +850,9 @@
                                    :total_tokens 3}})]
             (let [reopened
                   (h/create-async-test-context
-                   {:context {:llm-provider :test
-                              :campaign-now-ms-fn (constantly 1000)}
+                   {:context (assoc {:llm-provider :test
+                                     :campaign-now-ms-fn (constantly 1000)}
+                                    :orc/clock-fn (hour-later-clock))
                     :event-store-conn event-store-conn})
                   _ (reset! reopened-context reopened)
                   triggers
@@ -1035,7 +1045,8 @@
                            :usage {:prompt_tokens 2
                                    :completion_tokens 1
                                    :total_tokens 3}})]
-            (let [base-ctx (dissoc ctx :processors)
+            (let [base-ctx (assoc (dissoc ctx :processors)
+                                  :orc/clock-fn (hour-later-clock))
                   processors (h/start-test-processors base-ctx)
                   _ (reset! rebuilt-processors processors)
                   triggers
@@ -1156,7 +1167,8 @@
                            :usage {:prompt_tokens 2
                                    :completion_tokens 1
                                    :total_tokens 3}})]
-            (let [base-ctx (dissoc ctx :processors)
+            (let [base-ctx (assoc (dissoc ctx :processors)
+                                  :orc/clock-fn (hour-later-clock))
                   processors (h/start-test-processors base-ctx)
                   _ (reset! rebuilt-processors processors)
                   process-command cp/process-command
@@ -1173,8 +1185,8 @@
                                       @release
                                       (process-command command-ctx))
                                     (process-command command-ctx)))]
-                    (let [workers [(future (sheet/resume-in-progress! ctx))
-                                   (future (sheet/resume-in-progress! ctx))]]
+                    (let [workers [(future (sheet/resume-in-progress! (an-hour-later ctx)))
+                                   (future (sheet/resume-in-progress! (an-hour-later ctx)))]]
                       (is (.await ready 2 java.util.concurrent.TimeUnit/SECONDS)
                           "both scanners reach the same abandoned frontier")
                       (deliver release true)
@@ -1188,7 +1200,7 @@
               (is (h/settle-until!
                    #(some? (service-commands/durable-terminal-result ctx tick-id))
                    :timeout-ms 7000))
-              (let [post-completion-scan (sheet/resume-in-progress! ctx)
+              (let [post-completion-scan (sheet/resume-in-progress! (an-hour-later ctx))
                     events (into [] (es/read (:event-store ctx)
                                             {:tenant-id (:tenant-id ctx)}))
                     recovery-starts
@@ -1663,6 +1675,57 @@
                (mapv :event/type (:command-result/events first-result))))
         (is (empty? (:command-result/events duplicate-result)))
         (is (= checkpoint (:checkpoint projected)))))))
+
+(deftest checkpoint-command-leases-the-successor-start-without-options
+  (testing "a successor start recorded with no options is owned until its lease expires"
+    (let [staged (atom [])]
+      (with-redefs [service-processors/execute-repl-researcher-node #(swap! staged conj %)]
+        (h/with-async-test-context [ctx {:context {:llm-provider :test}}]
+          (let [sheet-id (sheet/build-workflow!
+                          ctx
+                          (sheet/workflow "checkpoint-command-leases-successor"
+                            (sheet/blackboard {:summary :string})
+                            (sheet/repl-researcher "researcher"
+                              :instruction "finish"
+                              :writes [:summary]
+                              :max-iterations 4
+                              :rlm {:checkpointed? true
+                                    :quantum {:max-iterations 1}
+                                    :timeouts {:provider-ms 5000 :iteration-ms 8000
+                                               :campaign-ms 30000}})))
+                node-id (:id (first (sheet/get-nodes-for-sheet ctx sheet-id)))
+                tick-id (random-uuid)]
+            (h/run-and-apply! ctx {:command/id (random-uuid)
+                                   :command/timestamp (time/now)
+                                   :command/name :sheet/tick-tree
+                                   :sheet-id sheet-id :tick-id tick-id :inputs {}
+                                   :options {:timeout-ms 30000 :llm-call-budget 5}})
+            (is (h/settle-until! #(= 1 (count @staged)) :timeout-ms 5000))
+            (h/run-and-apply!
+             ctx (checkpoint-command sheet-id tick-id node-id
+                                     {:version 1 :next-iteration 1
+                                      :history [{:code "(store! :memo 1)" :result 1}]
+                                      :sandbox-vars {:memo 1}
+                                      :var-creation-times {:memo 1}
+                                      :usage {:prompt-tokens 2 :completion-tokens 1
+                                              :total-tokens 3}
+                                      :cumulative-tree-ms 0
+                                      :campaign-started-at-ms 100
+                                      :campaign-deadline-ms 10000}))
+            (let [starts (filterv #(and (= :sheet/node-execution-started (:event/type %))
+                                        (= node-id (:node-id %)))
+                                  (h/read-tick-events ctx tick-id))
+                  successor (last starts)]
+              (is (= 2 (count starts)))
+              (is (true? (:researcher-resume? successor)))
+              (is (some? (:lease-owner successor)) (pr-str successor))
+              (is (some? (:lease-expires-at successor)) (pr-str successor))
+              (is (empty? (filter :resumed? (sheet/resume-in-progress! ctx)))
+                  "a scan before the lease expires does not resume it")
+              (is (= 2 (count (filterv #(and (= :sheet/node-execution-started (:event/type %))
+                                             (= node-id (:node-id %)))
+                                       (h/read-tick-events ctx tick-id))))
+                  "the scan appended no duplicate start"))))))))
 
 (deftest abandoned-frontier-resume-is-cas-fenced
   (let [ctx (h/create-test-context)]
