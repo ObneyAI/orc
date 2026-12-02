@@ -11,8 +11,6 @@
             [ai.obney.orc.integrations.interface :as integrations]
             [ai.obney.orc.ontology.interface.schemas :as schemas]
             [ai.obney.orc.orc-service.interface :as orc]
-            [cheshire.core :as cheshire]
-            [clojure.data.json :as json]
             [clojure.edn :as edn]
             [clojure.java.io :as io]
             [clojure.pprint]
@@ -1579,6 +1577,12 @@ Answer with `true` when the explanation is anchored in real material, and
 `false` when it is not. When you cannot tell, answer `false` — an evaluation
 whose grounding cannot be established must not become a durable claim.")
 
+(def ^:private verdict-schema
+  "The verifier's declared reply: one closed field whose value is the word
+   `true` or `false`. ORC's strict reply mode holds the provider to it, so a
+   verdict is never prose. `grounding-established?` still reads the word."
+  [:enum "true" "false"])
+
 (defn- verifier-workflow
   [model]
   (let [orc #'orc/workflow
@@ -1586,15 +1590,14 @@ whose grounding cannot be established must not become a durable claim.")
         llm #'orc/llm]
     (orc "ontology-evidence-explanation-verifier"
          (blackboard {:explanation :string
-                      :grounded-verdict :string})
+                      :grounded-verdict verdict-schema})
          (llm "verify-explanation"
               :model model
               :instruction verifier-instruction
               :reads [:explanation]
               :writes [:grounded-verdict]
               :options {:max-retries 3
-                        :retry-delay-ms [500 1500 3000]
-                        :use-function-calling? true}))))
+                        :retry-delay-ms [500 1500 3000]}))))
 
 (def ^:private surrounding-quoting
   "Whitespace and the quoting a model wraps a one-word answer in. Deliberately
@@ -2779,20 +2782,19 @@ kebab-case label of the TASK's own domain (the same label for every candidate
 of this task), e.g. \"marathon-training-plan\", \"recipe-scaling\",
 \"security-findings-haiku\".
 
-PRODUCE a JSON string of a vector, descending by fitness_score. Each
-element is an object with EXACTLY these six keys:
-  {\"document_id\":     \"<echo the candidate's document-id verbatim>\",
-   \"reasoning\":       \"<concrete, actionable; references specific content>\",
-   \"fitness_score\":   <number in [0.0, 1.0]>,
-   \"domain_reasoning\": \"<the representative use / guard matched, or the gap>\",
-   \"domain_coverage\": \"<covered|partial|uncovered|unknown>\",
-   \"domain_label\":    \"<2-4 word kebab-case label of the task's domain>\"}
-
-Example shape:
-  [{\"document_id\":\"a\",\"reasoning\":\"...\",\"fitness_score\":0.91,
-    \"domain_reasoning\":\"...\",\"domain_coverage\":\"covered\",\"domain_label\":\"contract-comparison\"},
-   {\"document_id\":\"b\",\"reasoning\":\"...\",\"fitness_score\":0.42,
-    \"domain_reasoning\":\"...\",\"domain_coverage\":\"uncovered\",\"domain_label\":\"contract-comparison\"}]")
+PRODUCE the ranked vector, descending by fitness_score. Each entry has
+EXACTLY these five keys:
+  \"document_id\"      — echo the candidate's document-id verbatim
+  \"reasoning\"        — concrete, actionable; references specific content
+  \"fitness_score\"    — a number in [0.0, 1.0]
+  \"domain_reasoning\" — the representative use / guard matched, or the gap
+  \"domain_coverage\"  — covered|partial|uncovered|unknown
+Beside the vector, once for the whole reply:
+  \"domain_label\"       — a 2-4 word kebab-case label of the task's domain
+  \"domain_description\" — ONE sentence describing the task's domain: its
+                          subject matter, the material it reads and the kind
+                          of output it produces, naming no instance (no dates,
+                          names or numbers)")
 
 (def ^:private reranker-instruction
   (str "You are ranking candidate descriptions by their fitness for a caller's intent.
@@ -2837,10 +2839,6 @@ matches the task.
 "
        domain-coverage-section
        "
-
-The output MUST be a raw JSON string starting with `[` and ending with
-`]`. No surrounding prose, no code fences, no leading/trailing
-explanation.
 
 SCORE DEFINITION
 1.0 = perfect fit for the caller's intent.
@@ -2917,6 +2915,19 @@ per input candidate."))
     "ontology-description-reranker"
     (str "ontology-description-reranker--" model)))
 
+(def ^:private ranked-entry-schema
+  "One ranked candidate in the reranker's declared reply. Closed, every key
+   required, so ORC's strict reply mode holds the provider to it: a reply that
+   does not fit is refused before ORC reads it. The keys are the snake_case
+   names the instruction uses. `schemas/reranked-result` stays the validation
+   of the joined result."
+  [:map {:closed true}
+   [:document_id :string]
+   [:reasoning :string]
+   [:fitness_score [:double {:min 0.0 :max 1.0}]]
+   [:domain_reasoning :string]
+   [:domain_coverage [:enum :covered :partial :uncovered :unknown]]])
+
 (defn reranker-workflow
   "Build the single-:llm-node ORC workflow for the description reranker,
    pinning the 'rerank' node's :model to `model` (RR-2). Pure data — no
@@ -2924,14 +2935,14 @@ per input candidate."))
    call.
 
    Inputs (blackboard): :query, :intent, :candidates, :existing-domain-labels
-   Output (one :writes slot): :reranked-json
-     — a JSON string of the reranked list (parsed back to Clojure in
-       `rerank!`). We use a JSON-string output rather than a native
-       vector-of-maps because some LLM providers (including
-       gemini-3-flash-preview) hang or fail when asked to produce
-       deeply-nested structured output via U11 :output-schemas. A
-       string output trivially passes structured-output validation;
-       we own the parse + validate step downstream."
+   Output (three :writes slots, in the order the model is asked for them):
+     :domain_description — one instance-free sentence on the task's domain
+     :domain_label       — the task's domain family label
+     :ranked             — the closed vector of ranked entries
+   The reply is a declared structured output: the node names no request
+   mode, so ORC's strict reply mode applies and the provider returns valid
+   JSON matching this contract. Nothing is parsed out of a string;
+   `parse-reranked-json` joins the typed entries back by :document_id."
   [model]
   (orc/workflow (reranker-workflow-name model)
     (orc/blackboard
@@ -2939,16 +2950,17 @@ per input candidate."))
        :intent                  :string
        :candidates              [:vector candidate-schema]
        :existing-domain-labels  [:vector :string]
-       :reranked-json           :string})
+       :domain_description      :string
+       :domain_label            :string
+       :ranked                  [:vector ranked-entry-schema]})
 
     (orc/llm "rerank"
       :model model
       :instruction reranker-instruction
       :reads [:query :intent :candidates :existing-domain-labels]
-      :writes [:reranked-json]
+      :writes [:domain_description :domain_label :ranked]
       :options {:max-retries 3
-                :retry-delay-ms [500 1500 3000]
-                :use-function-calling? true})))
+                :retry-delay-ms [500 1500 3000]})))
 
 (def ^:private max-timeout-retries
   "How many times a TIMED-OUT rerank call is retried (same model, same
@@ -3006,45 +3018,29 @@ per input candidate."))
   #{:covered :partial :uncovered :unknown})
 
 (defn- parse-reranked-json
-  "Parse + canonicalize + validate the reranker's JSON payload from a
-   SUCCESSFUL execution result. Extracted from `rerank!` unchanged when
-   RR-1 gave that function its budget/retry/timeout concerns — pure over
-   the result map, no execution semantics."
+  "Join the reranker's typed reply from a SUCCESSFUL execution result into
+   canonical entries: each ranked entry's keys become kebab-case, and the
+   reply-level :domain_label and :domain_description ride on every entry.
+   Pure over the result map; there is no text to parse. An entry whose
+   :domain_coverage is not one of the four values (or is absent) reads as
+   :unknown. Entries that fail `schemas/reranked-result` are dropped and
+   logged."
   [result]
-  (let [raw-json (get-in result [:outputs :reranked-json])
-        json-payload (when (string? raw-json)
-                       (let [start (.indexOf raw-json "[")
-                             end (.lastIndexOf raw-json "]")]
-                         (when (and (>= start 0) (> end start))
-                           (subs raw-json start (inc end)))))
-        parsed (try
-                 (when json-payload
-                   (json/read-str json-payload :key-fn keyword))
-                 (catch Throwable t
-                   (u/log :ai.obney.orc.ontology.core.reranker/rerank-parse-failed
-                           :error (.getMessage t)
-                           :raw-preview (when raw-json
-                                          (subs raw-json 0
-                                                (min 200 (count raw-json)))))
-                   nil))
-        canon (when (sequential? parsed)
+  (let [outputs (:outputs result)
+        ranked (:ranked outputs)
+        label (:domain_label outputs)
+        description (:domain_description outputs)
+        canon (when (sequential? ranked)
                 (mapv (fn [e]
-                        (cond-> e
-                          (:document_id e)   (-> (assoc :document-id (:document_id e))
-                                                 (dissoc :document_id))
-                          (:fitness_score e) (-> (assoc :fitness-score (:fitness_score e))
-                                                 (dissoc :fitness_score))
-                          true (assoc :domain-coverage
-                                      (let [v (some-> (:domain_coverage e) keyword)]
-                                        (if (contains? domain-coverage-values v)
-                                          v
-                                          :unknown)))
-                          true (assoc :domain-label (:domain_label e))
-                          true (assoc :domain-reasoning (:domain_reasoning e))
-                          true (dissoc :domain_coverage :domain_label :domain_reasoning)
-                          true (select-keys [:document-id :reasoning :fitness-score
-                                              :domain-coverage :domain-label :domain-reasoning])))
-                      parsed))
+                        {:document-id (:document_id e)
+                         :reasoning (:reasoning e)
+                         :fitness-score (:fitness_score e)
+                         :domain-coverage (let [v (some-> (:domain_coverage e) name keyword)]
+                                            (if (contains? domain-coverage-values v) v :unknown))
+                         :domain-label label
+                         :domain-description description
+                         :domain-reasoning (:domain_reasoning e)})
+                      ranked))
         valid (when (sequential? canon)
                 (filterv #(m/validate schemas/reranked-result %) canon))]
     (when (and (sequential? canon)
@@ -3114,6 +3110,7 @@ per input candidate."))
       (u/log :ai.obney.orc.ontology.core.reranker/rerank-workflow-failed
               :status (:status result)
               :error (:error result)
+              :terminal-reason (:terminal-reason result)
               :duration-ms (:duration-ms result)))
     (case (:status result)
       :timeout (do (u/log :ai.obney.orc.ontology.core.reranker/rerank-timeout-exhausted
@@ -3189,14 +3186,13 @@ per input candidate."))
        "  new     — when no candidate is the same family (at least one axis differs from every "
        "candidate)\n"
        "  unknown — when you cannot tell from what is shown\n\n"
-       "Respond with a JSON object with EXACTLY these five keys:\n"
-       "  {\"merge_reasoning\": \"<name the candidate compared; state what is shared and what "
-       "differs in subject matter and output kind>\",\n"
-       "   \"subject_matter_same\": \"yes\"|\"no\"  (for the candidate you compared, at its own level),\n"
-       "   \"output_kind_same\": \"yes\"|\"no\"  (for the candidate you compared),\n"
-       "   \"verdict\": \"same\"|\"new\"|\"unknown\",\n"
-       "   \"family\": \"<the compared candidate's id when verdict is same, otherwise null>\"}\n"
-       "No surrounding prose, no code fences."))
+       "Answer with EXACTLY these five fields, in this order:\n"
+       "  \"merge_reasoning\" — name the candidate compared; state what is shared and what "
+       "differs in subject matter and output kind\n"
+       "  \"subject_matter_same\" — yes or no (for the candidate you compared, at its own level)\n"
+       "  \"output_kind_same\" — yes or no (for the candidate you compared)\n"
+       "  \"verdict\" — same, new or unknown\n"
+       "  \"family\" — the compared candidate's id when verdict is same, otherwise null"))
 
 (defn- domain-family-merge-workflow-name
   "Same deterministic-sheet-identity reasoning as `reranker-workflow-name`:
@@ -3212,43 +3208,31 @@ per input candidate."))
    (no I/O), mirroring `reranker-workflow`'s shape.
 
    Inputs (blackboard): :task, :reasoning, :candidates
-   Output (one :writes slot): :merge-json — a JSON string (function-calling
-     may hand back a MAP directly; `parse-merge-answer` accepts both — see
-     its docstring for the RS-P3 run-1 parser defect this guards)."
+   Output (five :writes slots, in the order the model is asked for them):
+     :merge_reasoning, :subject_matter_same, :output_kind_same, :verdict,
+     :family. The reply is a declared structured output answered in ORC's
+     strict reply mode (the node names no request mode), so each answer
+     arrives typed: the axis answers and the verdict as keywords, :family a
+     string or nil. Nothing is parsed out of text."
   [model]
   (orc/workflow (domain-family-merge-workflow-name model)
     (orc/blackboard
-      {:task       :string
-       :reasoning  :string
-       :candidates [:vector family-schema]
-       :merge-json :string})
+      {:task                :string
+       :reasoning           :string
+       :candidates          [:vector family-schema]
+       :merge_reasoning     :string
+       :subject_matter_same [:enum :yes :no]
+       :output_kind_same    [:enum :yes :no]
+       :verdict             [:enum :same :new :unknown]
+       :family              [:maybe :string]})
 
     (orc/llm "merge"
       :model model
       :instruction family-merge-instruction
       :reads [:task :reasoning :candidates]
-      :writes [:merge-json]
+      :writes [:merge_reasoning :subject_matter_same :output_kind_same :verdict :family]
       :options {:max-retries 3
-                :retry-delay-ms [500 1500 3000]
-                :use-function-calling? true})))
-
-(defn- parse-merge-answer
-  "CV-C: the merge workflow's structured answer arrives either as a MAP
-   (function calling — the shipped path) or as a JSON STRING. Accept both:
-   RS-P3 run 1 expected a string only and silently dropped 16 valid map
-   verdicts, every one counted as :unknown
-   (`development/bench/ood-stress-results/rs-p3-family-merge-probe/FINDINGS.md`,
-   'Run 1 (parser defect)'). A malformed/unparseable answer returns nil —
-   the caller reads that as verdict :unknown, never coerced."
-  [raw]
-  (cond
-    (map? raw) (into {} (map (fn [[k v]] [(keyword (name k)) v])) raw)
-    (string? raw)
-    (let [s (.indexOf raw "{") e (.lastIndexOf raw "}")]
-      (when (and (>= s 0) (> e s))
-        (try (json/read-str (subs raw s (inc e)) :key-fn keyword)
-             (catch Throwable _ nil))))
-    :else nil))
+                :retry-delay-ms [500 1500 3000]})))
 
 (defn combine-merge-verdict
   "The judge's verdict, held to its own two axis answers. A \"same\" stands only
@@ -3260,7 +3244,8 @@ per input candidate."))
    axis answers are the judge's structured output, not a reading of its prose.
    :new and :unknown pass through; anything out of set is :unknown."
   [verdict-kind subject-matter-same output-kind-same]
-  (let [axis (fn [v] ({"yes" :yes "no" :no} (some-> v str str/trim str/lower-case)))
+  (let [axis (fn [v] ({"yes" :yes "no" :no}
+                      (some-> (if (keyword? v) (name v) v) str str/trim str/lower-case)))
         sm (axis subject-matter-same)
         ok (axis output-kind-same)]
     (case verdict-kind
@@ -3309,18 +3294,14 @@ per input candidate."))
       (do (u/log :ai.obney.orc.ontology.core.reranker/merge-family-workflow-failed
                   :status (:status result)
                   :error (:error result)
+                  :terminal-reason (:terminal-reason result)
                   :duration-ms (:duration-ms result))
           {:kind :unknown :family nil :reasoning nil :usage nil})
-      (let [parsed (parse-merge-answer (get-in result [:outputs :merge-json]))
+      (let [parsed (:outputs result)
             verdict-kind (some-> (:verdict parsed) name keyword)
             kind (combine-merge-verdict verdict-kind
                                         (:subject_matter_same parsed)
                                         (:output_kind_same parsed))]
-        (when (nil? verdict-kind)
-          (u/log :ai.obney.orc.ontology.core.reranker/merge-answer-unparseable
-                  :raw-preview (let [raw (get-in result [:outputs :merge-json])]
-                                (cond (string? raw) (subs raw 0 (min 200 (count raw)))
-                                      (some? raw) (pr-str raw)))))
         (cond-> {:kind kind :family nil :reasoning nil :usage (:usage result)}
           (:family parsed) (assoc :family (:family parsed))
           (:merge_reasoning parsed) (assoc :reasoning (:merge_reasoning parsed)))))))
@@ -4280,7 +4261,7 @@ per input candidate."))
                                (= :tree-class (-> top-1 :document-metadata :granularity)))]
     (if tree-class-match?
       (run-domain-axis-for-match ctx result candidates
-                                 (select-keys top-1 [:domain-coverage :domain-label :domain-reasoning])
+                                 (select-keys top-1 [:domain-coverage :domain-label :domain-reasoning :domain-description])
                                  threshold signature)
       result)))
 
@@ -5698,16 +5679,15 @@ per input candidate."))
        "strength; consistent + substantial divergence across multiple recent observations IS.\n"
        "- :structural-context — for trees: the canonical tree-raw S-expression; "
        "for instances: the node config; for node-types: the keyword alone\n\n"
-       "OUTPUT — :description-body is a single map with ALL of these top-level keys:\n"
+       "OUTPUT — you write ALL of these six fields:\n"
        "  :capabilities         — vector of short strings, what the component CAN do\n"
        "  :strengths            — vector of principle-entry maps (see below)\n"
        "  :weaknesses           — vector of principle-entry maps (see below)\n"
        "  :representative-uses  — vector of short strings, concrete situations the component is good for\n"
        "  :avoid-when           — vector of short strings, contexts to AVOID using the component\n"
        "  :summary              — one-paragraph free-text synthesis (self-contained — NO file paths, NO internal slice names)\n"
-       "  :version              — int (any value; consolidator overwrites with computed)\n"
-       "  :consolidated-from-event-count — int (any value; consolidator overwrites with computed)\n\n"
-       "EVERY one of those 8 keys MUST be present in your output. Empty vectors are acceptable for\n"
+       "\n"
+       "EVERY one of those 6 fields MUST be present in your output. Empty vectors are acceptable for\n"
        ":capabilities, :strengths, :weaknesses, :representative-uses, :avoid-when when truly nothing applies,\n"
        "but you must include the key with an empty vector ([]) — DO NOT OMIT THE KEY.\n\n"
        "PRINCIPLE-ENTRY shape — every map in :strengths or :weaknesses must contain:\n"
@@ -5721,22 +5701,7 @@ per input candidate."))
        "  :first-observed-at       — ISO timestamp string\n"
        "  :last-reinforced-at      — ISO timestamp string\n\n"
        "NEVER produce status-shaped entries (avoid words like 'investigate', 'observed', "
-       "'unclear'). Every entry, even at low confidence, must carry concrete actionable guidance.\n\n"
-       "EXAMPLE OUTPUT (illustrative shape — your content will differ):\n"
-       "  {:capabilities [\"runs a sub-LLM call\" \"produces structured output\"]\n"
-       "   :strengths [{:trait \"...\" :good-when \"...\" :recommended-pattern \"...\"\n"
-       "                :confidence 1.0 :evidence-count 8\n"
-       "                :first-observed-at \"2026-05-20T00:00:00Z\"\n"
-       "                :last-reinforced-at \"2026-05-26T00:00:00Z\"}]\n"
-       "   :weaknesses [{:trait \"...\" :avoid-when \"...\" :recommended-alternative \"...\"\n"
-       "                 :confidence 1.0 :evidence-count 2\n"
-       "                 :first-observed-at \"2026-05-20T00:00:00Z\"\n"
-       "                 :last-reinforced-at \"2026-05-26T00:00:00Z\"}]\n"
-       "   :representative-uses [\"per-chunk extraction inside :map-each\"]\n"
-       "   :avoid-when [\"deterministic work — use :code instead\"]\n"
-       "   :summary \"One-paragraph synthesis.\"\n"
-       "   :version 1\n"
-       "   :consolidated-from-event-count 10}"))
+       "'unclear'). Every entry, even at low confidence, must carry concrete actionable guidance."))
 
 (def ^:private current-description-schema
   [:map
@@ -6032,13 +5997,15 @@ per input candidate."))
   (:ontology-consolidator-output-mode context))
 
 (def derived-principle-entry-keys
-  "The principle-entry fields assembly DERIVES from a strength's exact pattern
-   source (`pattern-key-bindings`, RR-22). A model never authors them."
-  #{:pattern-reads :pattern-writes :pattern-outputs})
+  "The principle-entry fields assembly DERIVES, so a model never authors them:
+   the pattern key bindings, read from a strength's exact pattern source
+   (`pattern-key-bindings`, RR-22), and the verdict corroboration count, which
+   `reinforce-claim` increments."
+  #{:pattern-reads :pattern-writes :pattern-outputs :verdict-corroborations})
 
 (def reflection-principle-entry
   "A strengths/weaknesses entry as the whole-body reflection may ANSWER it:
-   `schemas/principle-entry` without the derived pattern fields, so the reply
+   `schemas/principle-entry` without the derived fields, so the reply
    contract neither offers them to the model nor lets a model-authored value
    reach a stored body. The full `schemas/principle-entry` still describes an
    assembled entry."
@@ -6774,26 +6741,6 @@ per input candidate."))
   "Pull structural context for this target (tree-raw / node config / kw)."
   [_ctx _target-type target-id]
   target-id)
-
-(defn parse-vector-of-maps
-  "llm returns simple-typed vector fields as native Clojure data, but
-   vector-of-map fields (like :strengths / :weaknesses with their rich
-   per-entry schema) sometimes arrive as EDN-or-JSON-encoded strings.
-   Parse those back into native data. Pass already-parsed vectors through."
-  [v]
-  (cond
-    (vector? v) v
-    (sequential? v) (vec v)
-    (not (string? v)) v
-    (str/blank? v) []
-    :else
-    (try
-      (let [parsed (read-string v)]
-        (if (sequential? parsed) (vec parsed) v))
-      (catch Exception _
-        (try
-          (cheshire/parse-string v true)
-          (catch Exception _ v))))))
 
 (defn record-description-command
   "PR-2: `request-id` (optional, may be nil) is the consolidation request
