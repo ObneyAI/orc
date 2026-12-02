@@ -138,14 +138,17 @@
    [:composes-into             {:optional true} [:vector [:or :uuid :string]]]
    [:parent-behavior           {:optional true} [:or :uuid :string]]
    [:behavioral-subtree-ids    {:optional true} [:vector [:or :uuid :string]]]
-   [:domain-label              {:optional true} :string]])
+   [:domain-label              {:optional true} :string]
+   [:authored-summary          {:optional true} :string]])
 
 (def target-metadata-keys
-  "The keys of a description body that are a target's place in the graph and not knowledge:
-   what makes it a behavior, its parent tree class or behavior, the shells it composes into,
-   the behaviors an observed tree is composed of, and its domain label. A claim assembly
-   carries them forward, and a metadata decision sets them."
-  [:scope :parent-tree-id :parent-behavior :composes-into :behavioral-subtree-ids :domain-label])
+  "The keys of a description body that claims cannot derive: a target's place in the graph
+   (what makes it a behavior, its parent tree class or behavior, the shells it composes into,
+   the behaviors an observed tree is composed of, its domain label), and the summary a whole
+   body was authored with, which a converted body keeps as its summary until learned claims
+   accrue. A claim assembly carries them forward, and a metadata decision sets them."
+  [:scope :parent-tree-id :parent-behavior :composes-into :behavioral-subtree-ids :domain-label
+   :authored-summary])
 
 (def target-metadata
   "A target's graph metadata: the `target-metadata-keys` of `description-body`, each with
@@ -351,7 +354,11 @@
    says nothing is read as `:legacy-corpus` when `:from-legacy-corpus` is set
    and `:judged-occurrences` otherwise, so every delta written before CC-6
    keeps exactly the meaning it had. `:from-legacy-corpus` therefore remains
-   the boolean spelling of one basis rather than a second, competing axis."
+   the boolean spelling of one basis rather than a second, competing axis.
+
+   `:created-at` dates the claim an `:add` creates, in place of the time the delta is
+   recorded: the date the knowledge a whole body held was first observed. Only a
+   conversion of a whole body sets it. A model-proposed operation cannot."
   [:map
    [:operation          claim-operation]
    [:target-claim       {:optional true} [:maybe :string]]
@@ -361,7 +368,8 @@
    [:recommendation     {:optional true} [:maybe :string]]
    [:episodes           [:vector episode-ref]]
    [:from-legacy-corpus :boolean]
-   [:evidence-basis     {:optional true} [:maybe evidence-basis]]])
+   [:evidence-basis     {:optional true} [:maybe evidence-basis]]
+   [:created-at         {:optional true} :string]])
 
 (def claim
   "One accumulated claim — the shape `get-claims` returns.
@@ -846,6 +854,12 @@
     [:metadata           {:optional true} target-metadata]
     [:name               {:optional true} :string]
     [:recorded-at        :string]]
+
+   :living-description/whole-bodies-converted
+   [:map
+    [:granularity  description-granularity]
+    [:converted    :int]
+    [:converted-at :string]]
 
    :living-description/learning-history-replayed
    [:map

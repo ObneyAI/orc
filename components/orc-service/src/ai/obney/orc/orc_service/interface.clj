@@ -71,6 +71,12 @@
    event-type filter."
   logic/name-types)
 
+(def derive-seed-name
+  "The name R-Inject shows for a seed: the words a seed's summary starts with, before its
+   first stative verb (`Document-analysis trees extract ...` is `Document-analysis`), or nil
+   when the summary names none."
+  logic/derive-seed-name)
+
 (def same-name?
   "True when two names are the same learning name, whichever generation each is."
   logic/same-name?)

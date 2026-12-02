@@ -619,13 +619,41 @@
   "Replay the tenant's learning history, recorded by an earlier ORC as ORC events before the
    learning ontology existed, into its learning ontology. A host runs it for each tenant
    before serving the tenant's traffic, because readers see none of the history until then;
-   otherwise the tenant's first learning decision runs it. A consolidation and a
-   classification run it before they read, through the `:cut-over!` capability of the
-   `:ontology` integration. Running it again writes nothing.
+   otherwise the tenant's first learning decision runs it. Running it again writes nothing.
    Returns `{:batches n}`, n being the replay batches this call appended, or the anomaly that
    stopped it; an interrupted cutover resumes on the next call."
   [ctx]
   (commands/cut-over! ctx))
+
+(defn convert-whole-bodies!
+  "Convert the whole bodies of the tenant's tree classes to claims, once per tenant, after
+   the history replay (`cut-over!`). Each target converts as `convert-whole-body!` converts
+   it. Returns `{:converted n}`, or the anomaly that stopped it. A tenant that has no
+   learning ontology yet, or whose conversion is recorded by its
+   `:living-description/whole-bodies-converted` marker, is left as it is and gains no event.
+   The marker is appended after the last target converts, so an interrupted conversion
+   resumes on the next call without converting a target twice."
+  [ctx]
+  (commands/convert-whole-bodies! ctx))
+
+(defn bring-up-to-date!
+  "`cut-over!` and then `convert-whole-bodies!`: what a consolidation and a classification run
+   before they read, through the `:cut-over!` capability of the `:ontology` integration.
+   Returns the replay's `{:batches n}`, or the anomaly that stopped either step."
+  [ctx]
+  (commands/cut-over-and-convert! ctx))
+
+(defn convert-whole-body!
+  "Convert the whole body a target holds to claims. Returns nil when the target holds no
+   whole body to convert: it has no capability, strength, weakness, representative use or
+   guard, or it already holds claims (a target that has only graph metadata is not legacy).
+   A tree-class seed the baseline corpus recorded and nobody has changed converts as authored
+   knowledge, whose guards enforce as the whole body's did, and is given the name R-Inject
+   shows for it; any other body converts as the legacy corpus. The claims carry the dates of
+   the body, and their identifiers are a function of the target and its body. Otherwise
+   returns the claim decision's result."
+  [ctx granularity target-id]
+  (commands/convert-whole-body! ctx granularity target-id))
 
 (defn await-tree-enrichment
   "Wait, within a bound, for the enrichment decision about the Phase-2 tree that
@@ -637,19 +665,27 @@
   [ctx tick-id opts]
   (processors/await-tree-enrichment ctx tick-id opts))
 
+(defn learning-target-name
+  "The name a decision gave a target, as R-Inject shows it: the label of the target's concept
+   unless it is still the identifier the target is labelled by before it is named, or the
+   domain label of a domain family. Nil when the target has no name."
+  [ctx granularity target-id]
+  (read-models/learning-target-name ctx granularity target-id))
+
 (integrations/register-capabilities!
  :ontology
  {:await-tree-enrichment #'await-tree-enrichment
   :build-task-signature #'logic/build-task-signature
   :classify-behaviors #'classify-behaviors
   :classify-task #'classify-task
-  :cut-over! #'cut-over!
+  :cut-over! #'bring-up-to-date!
   :default-rerank-timeout-ms #'logic/default-rerank-timeout-ms
   :existing-domain-families #'existing-domain-families
   :get-behavior-mint-by-logical-action #'get-behavior-mint-by-logical-action
   :get-claim-set-version #'get-claim-set-version
   :get-description #'get-description
   :get-narrower-concepts #'logic/get-narrower-concepts
+  :learning-target-name #'learning-target-name
   :learning-writes #'learning-writes
   :merge-guards #'merge-guards
   :merge-anchored-guards #'merge-anchored-guards

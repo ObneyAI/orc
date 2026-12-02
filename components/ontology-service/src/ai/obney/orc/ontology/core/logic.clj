@@ -7071,7 +7071,7 @@ per input candidate."))
    operations — VALIDATES, rides through the command, lands on the event, and
    its data is then never read by anything. Silent. Rejecting the operation
    here is the only place that failure is visible at all."
-  (into #{} (map first) (m/children (m/schema schemas/claim-delta))))
+  (into #{} (comp (map first) (remove #{:created-at})) (m/children (m/schema schemas/claim-delta))))
 
 (def ^:private operation-precedence
   "Which operation wins when a consolidation names the same claim twice.
@@ -7269,28 +7269,67 @@ per input candidate."))
                   "content=" (pr-str (:content c)))))
          (str/join "\n"))))
 
-(defn legacy-body->claim-deltas
-  "Every insight a legacy whole-body description holds, expressed as `:add`
-   deltas — the body's sections mapped onto the claim kinds CC-3 assembles them
-   back out of."
+(defn legacy-knowledge?
+  "Whether a description body holds knowledge: a capability, a strength, a weakness, a
+   representative use or a guard. A body that holds none, such as the graph metadata of a
+   target that has no claims yet, is not a whole body to convert."
   [body]
-  (let [add (fn [kind content guard recommendation]
-              (when-not (str/blank? (str content))
-                {:operation :add
-                 :kind kind
-                 :content (str content)
-                 :context-guard guard
-                 :recommendation recommendation
-                 :episodes []
-                 :from-legacy-corpus true}))]
-    (vec (concat
-           (keep #(add :capability % nil nil) (:capabilities body))
-           (keep #(add :representative-use % nil nil) (:representative-uses body))
-           (keep #(add :guard % nil nil) (:avoid-when body))
-           (keep #(add :strength (:trait %) (:good-when %) (:recommended-pattern %))
-                 (:strengths body))
-           (keep #(add :weakness (:trait %) (:avoid-when %) (:recommended-alternative %))
-                 (:weaknesses body))))))
+  (boolean (some #(seq (get body %)) [:capabilities :strengths :weaknesses :representative-uses :avoid-when])))
+
+(defn legacy-body->claim-deltas
+  "Every insight a whole-body description holds, expressed as `:add` deltas: the body's
+   sections mapped onto the claim kinds `assemble-body` assembles them back out of.
+
+   `basis` is what the knowledge rests on: `:authored` for a seed the baseline corpus
+   recorded and nobody has changed, which is born validated and enforces as the whole body
+   did, and `:legacy-corpus` (the default) for any other body, which is visible and does
+   not enforce until it is reinforced by judged occurrences.
+
+   Each delta is dated: a strength or a weakness by its `:first-observed-at`, and every
+   other entry by the earliest date the body holds. A confidence is never carried, because
+   a claim's confidence is derived from its support."
+  ([body] (legacy-body->claim-deltas body :legacy-corpus))
+  ([body basis]
+   (let [earliest (first (sort (keep :first-observed-at (concat (:strengths body) (:weaknesses body)))))
+         add (fn [kind content guard recommendation observed]
+               (when-not (str/blank? (str content))
+                 (let [created (or observed earliest)]
+                   (cond-> {:operation :add
+                            :kind kind
+                            :content (str content)
+                            :context-guard guard
+                            :recommendation recommendation
+                            :episodes []
+                            :from-legacy-corpus (not= :authored basis)
+                            :evidence-basis basis}
+                     created (assoc :created-at created)))))]
+     (vec (concat
+            (keep #(add :capability % nil nil nil) (:capabilities body))
+            (keep #(add :representative-use % nil nil nil) (:representative-uses body))
+            (keep #(add :guard % nil nil nil) (:avoid-when body))
+            (keep #(add :strength (:trait %) (:good-when %) (:recommended-pattern %) (:first-observed-at %))
+                  (:strengths body))
+            (keep #(add :weakness (:trait %) (:avoid-when %) (:recommended-alternative %) (:first-observed-at %))
+                  (:weaknesses body)))))))
+
+(def ^:private tree-class-seed-bodies
+  "The bodies of the tree-class seeds the baseline corpus records, by target identifier."
+  (delay (into {} (map (juxt :target-id :body)) (read-seeds "seeds/tree-classes.edn"))))
+
+(defn seed-body
+  "The body the baseline corpus records for the tree-class seed `target-id`, or nil when the
+   corpus has no such seed."
+  [target-id]
+  (get @tree-class-seed-bodies target-id))
+
+(defn conversion-timestamp
+  "The timestamp of the command that records the claims a whole body converts to: the
+   earliest date its deltas carry, else the epoch. It is a function of the body alone, so
+   the claim identifiers derived from it are the same in every process."
+  [deltas]
+  (or (some->> (keep :created-at deltas) sort first
+               (#(try (java.time.OffsetDateTime/parse %) (catch Exception _ nil))))
+      (java.time.OffsetDateTime/ofInstant java.time.Instant/EPOCH java.time.ZoneOffset/UTC)))
 
 (def orphan-request-grace-ms
   "How old an unanswered consolidation request must be before the sweep may
@@ -7563,8 +7602,8 @@ per input candidate."))
            :contradicting-episodes []
            :legacy-provenance      (boolean (:from-legacy-corpus delta))
            :evidence-basis         basis
-           :created-at             recorded-at
-           :updated-at             recorded-at})))
+           :created-at             (or (:created-at delta) recorded-at)
+           :updated-at             (or (:created-at delta) recorded-at)})))
 
 (defn- post-guard-episode-count
   "The spec's `post_guard_episode_count(claim)` — how many of this claim's
@@ -8054,10 +8093,14 @@ per input candidate."))
                                                (of-kind :strength))
                     :weaknesses          (mapv #(principle-entry % :avoid-when :recommended-alternative)
                                                (of-kind :weakness))}
-        prev-version (:version prev-body)]
-    (merge (select-keys (or prev-body {}) carried-body-keys)
+        prev-version (:version prev-body)
+        carried (select-keys (or prev-body {}) carried-body-keys)
+        learned? (some #(not (contains? #{:authored :legacy-corpus} (:evidence-basis %))) claims)]
+    (merge carried
            sections
-           {:summary (assemble-summary sections)
+           {:summary (if (and (:authored-summary carried) (not learned?))
+                       (:authored-summary carried)
+                       (assemble-summary sections))
             :version (inc (if (int? prev-version) prev-version 0))
             :consolidated-from-event-count (or evidence-event-count 0)})))
 
@@ -8660,6 +8703,12 @@ per input candidate."))
    keyword, tree-fingerprint hash)."
   [v]
   (java.util.UUID/nameUUIDFromBytes (.getBytes (str v) "UTF-8")))
+
+(defn conversion-marker-tag
+  "The tag of the marker that records the conversion of the whole bodies of the targets of
+   `granularity` for a tenant."
+  [granularity]
+  [:whole-bodies-converted (stable-uuid-from (str "whole-bodies-converted:" (name granularity)))])
 
 (defn relevant-learning-target-uuid
   "The stable `:description-target` tag value of a counted target."
