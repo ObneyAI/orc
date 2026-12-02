@@ -5,7 +5,7 @@
 
         tech.unravel/litellm-clj
         {:git/url "https://github.com/ObneyAI/litellm-clj.git"
-         :git/sha "4e0019f89b187a77928547c135d99bc4c3373edb"}
+         :git/sha "b2ecb4420d67b6e35c1d3006422f3c8bb1c5b17d"}
 
         hato/hato {:mvn/version "0.9.0"}
 
