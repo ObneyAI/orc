@@ -241,40 +241,56 @@
                             :query query
                             :error (.getMessage t))
                      nil))]
-    (if (seq reranked)
-      (let [by-doc-id (into {} (map (juxt :document-id identity)) enriched)
-            joined (keep (fn [r]
-                           (when-let [orig (get by-doc-id (:document-id r))]
-                             (-> orig
-                                 (assoc :reasoning (:reasoning r))
-                                 (assoc :fitness-score (:fitness-score r))
-                                 (assoc :rerank-source :reranker)
-                                 (assoc :domain-coverage (:domain-coverage r))
-                                 (assoc :domain-label (:domain-label r))
-                                 (assoc :domain-reasoning (:domain-reasoning r))
-                                 (cond-> (some? (:domain-description r))
-                                   (assoc :domain-description (:domain-description r))))))
-                         reranked)
-            penalty-config (merge logic/default-penalty-config
-                                  (:domain-penalty-config ctx))
-            penalized (logic/penalize-candidates ctx joined query penalty-config)]
-        (mapv #(dissoc % :ai.obney.orc.ontology.core.domain-penalty/enforcing-avoid-when) (take k penalized)))
-      (let [
-            timeout? (logic/timed-out? reranked)
-            source (if timeout? :timeout-fallback :colbert-fallback)]
-        (u/log :ai.obney.orc.ontology.interface/rerank-failed
-               :query query
-               :rerank-source source
-               :note (if timeout?
-                       "Reranker timed out (including its retry); falling back to pure ColBERT ordering."
-                       "Reranker returned no results; falling back to pure ColBERT ordering."))
-        (->> candidates
-             (take k)
-             (mapv (fn [c]
-                     (-> c
-                         (assoc :reasoning nil)
-                         (assoc :fitness-score nil)
-                         (assoc :rerank-source source)))))))))
+    (let [by-doc-id (into {} (map (juxt :document-id identity)) enriched)
+          joined (vec (keep (fn [r]
+                              (when-let [orig (get by-doc-id (:document-id r))]
+                                (-> orig
+                                    (assoc :reasoning (:reasoning r))
+                                    (assoc :fitness-score (:fitness-score r))
+                                    (assoc :rerank-source :reranker)
+                                    (assoc :domain-coverage (:domain-coverage r))
+                                    (assoc :domain-label (:domain-label r))
+                                    (assoc :domain-reasoning (:domain-reasoning r))
+                                    (cond-> (some? (:domain-description r))
+                                      (assoc :domain-description (:domain-description r))))))
+                            reranked))]
+      (if (seq joined)
+        (let [penalty-config (merge logic/default-penalty-config
+                                    (:domain-penalty-config ctx))
+              penalized (logic/penalize-candidates ctx joined query penalty-config)
+              ranked-ids (into #{} (map :document-id) joined)
+              unranked (into [] (comp (remove #(contains? ranked-ids (:document-id %)))
+                                      (map #(-> %
+                                                (assoc :reasoning nil)
+                                                (assoc :fitness-score nil)
+                                                (assoc :rerank-source :unranked))))
+                             enriched)]
+          (mapv #(dissoc % :ai.obney.orc.ontology.core.domain-penalty/enforcing-avoid-when)
+                (take k (concat penalized unranked))))
+        (let [timeout? (logic/timed-out? reranked)
+              failure (or (:rerank-invalid (meta reranked))
+                          (when (seq reranked)
+                            {:reason :names-no-candidate
+                             :positions (mapv :position reranked)
+                             :offered (count candidates)
+                             :out-of-range [] :duplicates []}))
+              source (if timeout? :timeout-fallback :colbert-fallback)]
+          (u/log :ai.obney.orc.ontology.interface/rerank-failed
+                 :query query
+                 :rerank-source source
+                 :rerank-failure failure
+                 :note (cond
+                         timeout? "Reranker timed out (including its retry); falling back to pure ColBERT ordering."
+                         failure "Reranker answered but its ranking named no usable offered candidate; falling back to pure ColBERT ordering."
+                         :else "Reranker returned no results; falling back to pure ColBERT ordering."))
+          (->> candidates
+               (take k)
+               (mapv (fn [c]
+                       (cond-> (-> c
+                                   (assoc :reasoning nil)
+                                   (assoc :fitness-score nil)
+                                   (assoc :rerank-source source))
+                         failure (assoc :rerank-failure failure))))))))))
 
 (defn- description-row
   "The row the retired ColBERT description index gave for one hit of the library's index:
@@ -983,6 +999,7 @@
        :top-candidates   (vec surfaced-candidates)
        :ranked-candidates ranked-candidates
        :reasoning        (or (:reasoning top-1)
+                             (some-> (:rerank-failure top-1) logic/rerank-failure-reasoning)
                              "Reranker fell back to raw ColBERT; classification deferred (uncertain).")
        :outcome          :uncertain
        :parent-tree-id   nil
@@ -1051,16 +1068,25 @@
                                             threshold
                                             nil
                                             model)]
-            (-> walk-result
-                (assoc :top-candidates (vec surfaced-candidates))
-                (assoc :ranked-candidates ranked-candidates)
-                (assoc :assigned-via
-                       (cond
-                         (:was-fresh-mint? walk-result) :mint
-                         (= (:assigned-tree-id walk-result) top-1-id) :match
-                         :else :walk-down))
-                (assoc :outcome :matched)
-                (assoc :rerank-fallback? rerank-fallback?))))))
+            (if-let [failure (:rerank-failure walk-result)]
+              {:assigned-tree-id nil
+               :confidence       top-score
+               :top-candidates   (vec surfaced-candidates)
+               :ranked-candidates ranked-candidates
+               :reasoning        (logic/rerank-failure-reasoning failure)
+               :outcome          :uncertain
+               :parent-tree-id   nil
+               :rerank-fallback? true}
+              (-> walk-result
+                  (assoc :top-candidates (vec surfaced-candidates))
+                  (assoc :ranked-candidates ranked-candidates)
+                  (assoc :assigned-via
+                         (cond
+                           (:was-fresh-mint? walk-result) :mint
+                           (= (:assigned-tree-id walk-result) top-1-id) :match
+                           :else :walk-down))
+                  (assoc :outcome :matched)
+                  (assoc :rerank-fallback? rerank-fallback?)))))))
       top-1 candidates threshold signature)
      threshold)))))
 

@@ -2784,7 +2784,7 @@ of this task), e.g. \"marathon-training-plan\", \"recipe-scaling\",
 
 PRODUCE the ranked vector, descending by fitness_score. Each entry has
 EXACTLY these five keys:
-  \"document_id\"      — echo the candidate's document-id verbatim
+  \"position\"         — the candidate's position number, as given in its input entry
   \"reasoning\"        — concrete, actionable; references specific content
   \"fitness_score\"    — a number in [0.0, 1.0]
   \"domain_reasoning\" — the representative use / guard matched, or the gap
@@ -2805,7 +2805,9 @@ INPUTS DESCRIBED
 - candidates  — a JSON vector of candidate descriptions, each with
                   content (the description's summary text),
                   score (raw ColBERT similarity),
-                  document-id (stable id you must echo back),
+                  position (the candidate's 1-based position in this list;
+                    name each ranked entry by it),
+                  document-id (the candidate's stable identifier),
                   document-metadata {granularity, target-id, confidence, last-update},
                   avoid-when (OPTIONAL — a vector of judge-grounded DOMAIN
                     guards: contexts where this candidate is the WRONG choice
@@ -2886,6 +2888,7 @@ per input candidate."))
   [:map
    [:content :string]
    [:score number?]
+   [:position {:optional true} :int]
    [:document-id :string]
    [:document-metadata {:optional true}
     [:map
@@ -2915,14 +2918,22 @@ per input candidate."))
     "ontology-description-reranker"
     (str "ontology-description-reranker--" model)))
 
+(def ^:private position-enum
+  "The positions a ranked entry may name: the static enum 1..`rerank-hard-cap`,
+   so the workflow stays content-stable. The provider holds the reply to it; a
+   position beyond the candidates actually offered is still schema-valid, and
+   `check-ranking` refuses it."
+  (into [:enum] (range 1 (inc rerank-hard-cap))))
+
 (def ^:private ranked-entry-schema
-  "One ranked candidate in the reranker's declared reply. Closed, every key
-   required, so ORC's strict reply mode holds the provider to it: a reply that
-   does not fit is refused before ORC reads it. The keys are the snake_case
-   names the instruction uses. `schemas/reranked-result` stays the validation
-   of the joined result."
+  "One ranked candidate in the reranker's declared reply, named by its
+   `:position` in the candidates offered. Closed, every key required, so ORC's
+   strict reply mode holds the provider to it: a reply that does not fit is
+   refused before ORC reads it. The keys are the snake_case names the
+   instruction uses. `schemas/reranked-result` stays the validation of the
+   joined result."
   [:map {:closed true}
-   [:document_id :string]
+   [:position position-enum]
    [:reasoning :string]
    [:fitness_score [:double {:min 0.0 :max 1.0}]]
    [:domain_reasoning :string]
@@ -3017,38 +3028,96 @@ per input candidate."))
    `:unknown` rather than coercing it."
   #{:covered :partial :uncovered :unknown})
 
+(defn rerank-failure-reasoning
+  "The words a deferral records for a reranker that answered but whose ranking
+   could not be used: why, the positions it named, and how many candidates it
+   was offered. `failure` is the `:rerank-invalid` map `check-ranking` makes."
+  [{:keys [reason positions offered out-of-range duplicates]}]
+  (str "Reranker answered but its ranking was unusable (" (name reason) "): it named positions "
+       (pr-str (vec positions)) " of " offered " offered"
+       (when (seq out-of-range) (str "; outside 1.." offered ": " (pr-str (vec out-of-range))))
+       (when (seq duplicates) (str "; named twice: " (pr-str (vec duplicates))))
+       "; classification deferred (uncertain)."))
+
+(defn- check-ranking
+  "Check the positions a reranker's ranking names against the `offered` count.
+   Returns nil when the ranking is usable, else the failure map
+   `{:reason :positions :offered :out-of-range :duplicates}`. A position
+   outside 1..offered, a position named twice, and a ranking that names no
+   offered candidate each fail it. A candidate the ranking leaves out is not a
+   failure."
+  [positions offered]
+  (let [in-range? #(and (integer? %) (<= 1 % offered))
+        out-of-range (vec (remove in-range? positions))
+        duplicates (vec (map key (filter #(< 1 (val %)) (frequencies (filter in-range? positions)))))
+        reason (cond
+                 (seq out-of-range) :position-out-of-range
+                 (seq duplicates) :duplicate-position
+                 (empty? positions) :names-no-candidate)]
+    (when reason
+      {:reason reason :positions (vec positions) :offered offered
+       :out-of-range out-of-range :duplicates duplicates})))
+
 (defn- parse-reranked-json
   "Join the reranker's typed reply from a SUCCESSFUL execution result into
-   canonical entries: each ranked entry's keys become kebab-case, and the
+   canonical entries, mapping each entry's `:position` to the candidate at that
+   position in `candidates`, in the order they were offered. Each entry carries
+   that candidate's `:document-id` (taken from the offered candidate, never from
+   the model) and its `:position`; its keys become kebab-case, and the
    reply-level :domain_label and :domain_description ride on every entry.
    Pure over the result map; there is no text to parse. An entry whose
    :domain_coverage is not one of the four values (or is absent) reads as
    :unknown. Entries that fail `schemas/reranked-result` are dropped and
-   logged."
-  [result]
+   logged.
+
+   A ranking that fails `check-ranking` is a reranker failure: an empty vector
+   whose metadata `:rerank-invalid` holds the failure, logged with the positions
+   named. Callers that test `(seq …)` take their fallback path, as for a
+   timeout. Candidates the ranking leaves out are logged with their count."
+  [result candidates]
   (let [outputs (:outputs result)
         ranked (:ranked outputs)
         label (:domain_label outputs)
         description (:domain_description outputs)
-        canon (when (sequential? ranked)
-                (mapv (fn [e]
-                        {:document-id (:document_id e)
-                         :reasoning (:reasoning e)
-                         :fitness-score (:fitness_score e)
-                         :domain-coverage (let [v (some-> (:domain_coverage e) name keyword)]
-                                            (if (contains? domain-coverage-values v) v :unknown))
-                         :domain-label label
-                         :domain-description description
-                         :domain-reasoning (:domain_reasoning e)})
-                      ranked))
-        valid (when (sequential? canon)
-                (filterv #(m/validate schemas/reranked-result %) canon))]
-    (when (and (sequential? canon)
-               (not= (count canon) (count (or valid []))))
-      (u/log :ai.obney.orc.ontology.core.reranker/rerank-dropped-malformed-entries
-              :raw-count (count canon)
-              :valid-count (count valid)))
-    valid))
+        offered (count candidates)
+        positions (when (sequential? ranked) (mapv :position ranked))
+        failure (cond
+                  (not (sequential? ranked)) nil
+                  (> offered rerank-hard-cap) {:reason :more-candidates-than-positions
+                                               :positions positions :offered offered
+                                               :out-of-range [] :duplicates []}
+                  :else (check-ranking positions offered))]
+    (if failure
+      (do (u/log :ai.obney.orc.ontology.core.reranker/rerank-ranking-unusable
+                 :reason (:reason failure)
+                 :positions (:positions failure)
+                 :offered offered)
+          (with-meta [] {:rerank-invalid failure}))
+      (let [canon (when (sequential? ranked)
+                    (mapv (fn [e]
+                            {:position (:position e)
+                             :document-id (:document-id (nth candidates (dec (:position e))))
+                             :reasoning (:reasoning e)
+                             :fitness-score (:fitness_score e)
+                             :domain-coverage (let [v (some-> (:domain_coverage e) name keyword)]
+                                                (if (contains? domain-coverage-values v) v :unknown))
+                             :domain-label label
+                             :domain-description description
+                             :domain-reasoning (:domain_reasoning e)})
+                          ranked))
+            valid (when (sequential? canon)
+                    (filterv #(m/validate schemas/reranked-result %) canon))]
+        (when (and (sequential? canon)
+                   (not= (count canon) (count (or valid []))))
+          (u/log :ai.obney.orc.ontology.core.reranker/rerank-dropped-malformed-entries
+                  :raw-count (count canon)
+                  :valid-count (count valid)))
+        (when (and (sequential? valid) (< (count valid) offered))
+          (u/log :ai.obney.orc.ontology.core.reranker/rerank-left-candidates-unranked
+                  :offered offered
+                  :ranked (count valid)
+                  :unranked (- offered (count valid))))
+        valid))))
 
 (defn reranker-rerank!
   "Invoke the reranker workflow with (query, intent, candidates).
@@ -3092,9 +3161,10 @@ per input candidate."))
   (let [budget-ms (resolve-timeout-ms ctx timeout-ms)
         resolved-model (resolve-model ctx model)
         sheet-id (orc/build-workflow! ctx (reranker-workflow resolved-model))
+        offered  (vec candidates)
         inputs   {:query query
                   :intent intent
-                  :candidates candidates
+                  :candidates (into [] (map-indexed (fn [i c] (assoc c :position (inc i)))) offered)
                   :existing-domain-labels (or existing-domain-labels [])}
         result   (loop [attempt 0]
                    (let [r (orc/execute ctx sheet-id inputs :timeout-ms budget-ms)]
@@ -3117,7 +3187,7 @@ per input candidate."))
                            :timeout-ms budget-ms
                            :attempts (inc max-timeout-retries))
                    timed-out-result)
-      :success (parse-reranked-json result)
+      :success (parse-reranked-json result offered)
       nil)))
 
 ;; --- Task classifier ---
@@ -3417,7 +3487,12 @@ per input candidate."))
 (defn- pick-best-child
   "Re-rank a candidate list of children against the caller's intent.
    Returns {:target-id :fitness-score :reasoning} for the best child
-   that meets the auto-classify threshold, or nil if no child does.
+   that meets the auto-classify threshold, or nil if no child does. When the
+   reranker answered but its ranking named no usable offered child, returns
+   {:rerank-failure <the failure>} instead: that is a reranker failure, not
+   'no child met the threshold'. The best child is the one whose document-id
+   the top entry carries; `parse-reranked-json` takes that id from the child
+   offered at the position the reranker named, never from the model.
 
    RR-2: `model` is an OPTIONAL reranker :model override, threaded
    straight through to `rerank!`'s own :model opt — nil is a no-op.
@@ -3445,14 +3520,16 @@ per input candidate."))
                                  :candidates candidates
                                  :model model})
           top-1 (first reranked)]
-      (when (and top-1 (>= (or (:fitness-score top-1) 0.0) threshold))
-        (let [matching (some (fn [c]
-                               (when (= (str (:target-id c)) (:document-id top-1))
-                                 c))
-                             children)]
-          {:target-id (:target-id matching)
-           :fitness-score (:fitness-score top-1)
-           :reasoning (or (:reasoning top-1) "")})))))
+      (if-let [failure (:rerank-invalid (meta reranked))]
+        {:rerank-failure failure}
+        (when (and top-1 (>= (or (:fitness-score top-1) 0.0) threshold))
+          (let [matching (some (fn [c]
+                                 (when (= (str (:target-id c)) (:document-id top-1))
+                                   c))
+                               children)]
+            {:target-id (:target-id matching)
+             :fitness-score (:fitness-score top-1)
+             :reasoning (or (:reasoning top-1) "")}))))))
 
 (defn walk-down-from
   "Descend the tree-class hierarchy from `current` until a leaf is
@@ -3506,6 +3583,14 @@ per input candidate."))
         :else
         (let [best (pick-best-child ctx intent children auto-threshold model)]
           (cond
+            (:rerank-failure best)
+            {:assigned-tree-id (:target-id current)
+             :confidence (:fitness-score current)
+             :reasoning (rerank-failure-reasoning (:rerank-failure best))
+             :parent-tree-id parent-id
+             :was-fresh-mint? false
+             :rerank-failure (:rerank-failure best)}
+
             (nil? best)
             (if (pos? depth)
               {:assigned-tree-id (random-uuid)
@@ -8995,7 +9080,9 @@ per input candidate."))
                                (-> c :document-metadata :target-id))
                 :confidence (or (:fitness-score c) 0.0)
                 :was-fresh-mint? false
-                :reasoning (or (:reasoning c) "")
+                :reasoning (or (:reasoning c)
+                               (some-> (:rerank-failure c) rerank-failure-reasoning)
+                               "")
                 :rerank-source (:rerank-source c)})
              (take top-n filtered))
        :outcome :uncertain

@@ -240,7 +240,7 @@
                              :avoid-when []}))
           fake-rerank (fn [_ctx {:keys [candidates]}]
                         (mapv (fn [c]
-                                {:document-id (:document-id c)
+                                {:position (inc (.indexOf ^java.util.List candidates c)) :document-id (:document-id c)
                                  :reasoning "Tighter match at the leaf level."
                                  :fitness-score 0.92})
                               candidates))]
@@ -325,7 +325,7 @@
                         (swap! seen-ids into (map #(-> % :document-metadata :target-id) candidates))
                         (mapv (fn [c]
                                 (let [tid (-> c :document-metadata :target-id)]
-                                  {:document-id (:document-id c)
+                                  {:position (inc (.indexOf ^java.util.List candidates c)) :document-id (:document-id c)
                                    :reasoning "x"
                                    :fitness-score (if (= tid family-id) 0.95 0.6)}))
                               candidates))]
@@ -365,7 +365,7 @@
                              :avoid-when []}))
           fake-rerank (fn [_ {:keys [candidates]}]
                         (mapv (fn [c]
-                                {:document-id (:document-id c)
+                                {:position (inc (.indexOf ^java.util.List candidates c)) :document-id (:document-id c)
                                  :reasoning "Loose, not a real fit."
                                  :fitness-score 0.5})
                               candidates))]
@@ -420,7 +420,7 @@
                                             (= target-id c1-id) 0.92
                                             (= target-id c2-id) 0.40
                                             :else 0.0)]
-                                  {:document-id (:document-id c)
+                                  {:position (inc (.indexOf ^java.util.List candidates c)) :document-id (:document-id c)
                                    :reasoning (str "depth-aware reasoning for " target-id)
                                    :fitness-score fit}))
                               candidates))]
@@ -468,7 +468,7 @@
                              :representative-uses [] :avoid-when []}))
           fake-rerank (fn [_ {:keys [candidates]}]
                         (mapv (fn [c]
-                                {:document-id (:document-id c)
+                                {:position (inc (.indexOf ^java.util.List candidates c)) :document-id (:document-id c)
                                  :reasoning "Always fits"
                                  :fitness-score 0.95})
                               candidates))]
@@ -530,7 +530,7 @@
           fake-rerank (fn [_ctx {:keys [candidates model]}]
                         (reset! captured-model model)
                         (mapv (fn [c]
-                                {:document-id (:document-id c)
+                                {:position (inc (.indexOf ^java.util.List candidates c)) :document-id (:document-id c)
                                  :reasoning "Tighter match at the leaf level."
                                  :fitness-score 0.92})
                               candidates))]

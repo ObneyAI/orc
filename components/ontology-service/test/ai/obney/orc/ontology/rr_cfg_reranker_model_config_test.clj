@@ -91,7 +91,7 @@
    provider returns, including the resolved :model, so the executor records a
    faithful completion event."
   [f]
-  (let [payload [{:document_id "a" :reasoning "fits" :fitness_score 0.9
+  (let [payload [{:position 1 :reasoning "fits" :fitness_score 0.9
                   :domain_reasoning "" :domain_coverage :unknown}]]
     (with-redefs [ai.obney.orc.llm.interface/predict
                   (fn [_provider _module _inputs options]

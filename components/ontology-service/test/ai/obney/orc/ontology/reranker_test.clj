@@ -100,17 +100,19 @@
    (a vector of typed entries) — the fake produces that shape; the
    production rerank! fn joins + canonicalizes it back to Clojure."
   [reranked-results f]
-  (let [payload (mapv (fn [r]
-                        {:document_id (:document-id r)
-                         :reasoning (:reasoning r)
-                         :fitness_score (:fitness-score r)
-                         :domain_reasoning "" :domain_coverage :unknown})
-                      reranked-results)]
+  (let [payload-of (fn [inputs]
+                     (mapv (fn [r]
+                             {:position (:position (first (filter #(= (:document-id r) (:document-id %))
+                                                                  (:candidates inputs))))
+                              :reasoning (:reasoning r)
+                              :fitness_score (:fitness-score r)
+                              :domain_reasoning "" :domain_coverage :unknown})
+                           reranked-results))]
     (with-redefs [ai.obney.orc.llm.interface/predict
                   (fn [_provider _module _inputs _options]
                     {:outputs {:domain_description "A fake domain description."
                                :domain_label "fake-domain"
-                               :ranked payload}
+                               :ranked (payload-of _inputs)}
                      :usage {:total-tokens 100}
                      :model "fake-model"})]
       (f))))
@@ -461,18 +463,20 @@
    so callers can assert on the RESOLVED :model that actually rides the
    request — not just the workflow-def's static shape."
   [reranked-results captured-atom f]
-  (let [payload (mapv (fn [r]
-                        {:document_id (:document-id r)
-                         :reasoning (:reasoning r)
-                         :fitness_score (:fitness-score r)
-                         :domain_reasoning "" :domain_coverage :unknown})
-                      reranked-results)]
+  (let [payload-of (fn [inputs]
+                     (mapv (fn [r]
+                             {:position (:position (first (filter #(= (:document-id r) (:document-id %))
+                                                                  (:candidates inputs))))
+                              :reasoning (:reasoning r)
+                              :fitness_score (:fitness-score r)
+                              :domain_reasoning "" :domain_coverage :unknown})
+                           reranked-results))]
     (with-redefs [ai.obney.orc.llm.interface/predict
                   (fn [_provider _module _inputs options]
                     (reset! captured-atom options)
                     {:outputs {:domain_description "A fake domain description."
                                :domain_label "fake-domain"
-                               :ranked payload}
+                               :ranked (payload-of _inputs)}
                      :usage {:total-tokens 100}
                      :model (:model options)})]
       (f))))
