@@ -66,14 +66,15 @@
   "The classes the description index covers: the description targets that are
    description-search documents. The index covers the instances of each class and of
    its subclasses, so a behavior (a tree fingerprint) and a domain family (a tree
-   class) are covered through theirs. A workflow's tree summary is a description
-   target but not a description-search document, so `workflow-class` is not among
-   them, and a class declared under `target-class` is not covered until it is named
-   here."
+   class) are covered through theirs. A workflow's tree summary is a description-search
+   document of its own kind, `workflow-class`, so a search that names no kind finds it
+   and a search that names other kinds does not. A class declared under `target-class`
+   is not covered until it is named here."
   [(:tree-class learning-target-classes)
    (:node-type learning-target-classes)
    (:tree-fingerprint learning-target-classes)
-   (:node-instance learning-target-classes)])
+   (:node-instance learning-target-classes)
+   (:workflow learning-target-classes)])
 
 (def workflow-class
   "The class of a workflow's tree summary."

@@ -1,8 +1,9 @@
 (ns ai.obney.orc.ontology.learning-workflow-summary-search-test
-  "A workflow's tree summary is a learning target and not a description-search document
-   (spec contract LearningOntology): the description index covers exactly the classes it
-   covered before workflows had a class, so no description search returns a tree summary and
-   a tree summary never occupies the classifier's fetch window, whatever it says."
+  "A workflow's tree summary is a description-search document of its own kind
+   (DescriptionsAreSearchedInTheLearningOntology): a search names the kinds it wants, and the
+   library narrows to them before ranking, so a tree summary is found by a `:workflow` search
+   or one that names no kind, and by no search that names other kinds, the classifiers' among
+   them."
   (:require [ai.obney.orc.ontology.description-search-parity :as parity]
             [ai.obney.orc.ontology.core.learning-ontology :as learning]
             [ai.obney.orc.ontology.core.logic :as logic]
@@ -53,32 +54,105 @@
   (let [direct (get class-supers class)]
     (into direct (mapcat ancestors-of) direct)))
 
-(deftest the-description-index-covers-no-workflow-class
+(deftest the-description-index-covers-every-description-target-class
   (let [covered (set (:classes (ontology/description-index-definition nil)))
         covered? (fn [class] (or (contains? covered class) (boolean (some covered (ancestors-of class)))))
         targets (filter #(contains? (ancestors-of %) learning/target-class) (keys class-supers))
         abstract #{learning/shape-class}]
-    (is (= #{"learning:TreeClass" "learning:NodeType" "learning:TreeFingerprint" "learning:NodeInstance"}
+    (is (= #{"learning:TreeClass" "learning:NodeType" "learning:TreeFingerprint" "learning:NodeInstance"
+             "learning:Workflow"}
            covered)
-        "the classes of the targets that were description-search documents before workflows had a class")
+        "the classes of the description-search documents, the workflow's tree summary among them")
     (is (contains? (set targets) (ontology/learning-target-class :workflow))
         "the workflow class is a description target")
-    (is (= #{(ontology/learning-target-class :workflow)}
-           (into #{} (remove covered?) (remove abstract targets)))
-        "every concrete description target class but the workflow's is covered, itself or through a super-class")))
+    (is (empty? (into #{} (remove covered?) (remove abstract targets)))
+        "every concrete description target class is covered, itself or through a super-class")))
 
-(deftest a-recorded-tree-summary-is-in-no-description-search-result
+(deftest a-recorded-tree-summary-is-a-description-search-document-of-its-own-kind
   (with-ctx [ctx]
     (let [tree-class (parity/id 20)
-          workflow (parity/id 21)]
+          workflow (parity/id 21)
+          q "translate supplier invoices into ledger entries"]
       (record! ctx :living-description/record-tree-class-description tree-class text)
       (record! ctx :living-description/record-workflow-description workflow text)
       (is (= text (:summary (ontology/get-description ctx :workflow workflow))) "the tree summary is recorded")
-      (testing "a search for exactly its text finds the tree class and never the tree summary"
-        (let [ids (mapv #(-> % :document-metadata :target-id)
-                        (ontology/search-descriptions ctx {:query "translate supplier invoices into ledger entries" :k 50}))]
-          (is (= [(str tree-class)] ids))
-          (is (not-any? #{(str workflow)} ids))))
-      (testing "the index holds the tree class alone: the tree summary is not a document"
+      (testing "a search that names no kind finds the tree class and the tree summary"
+        (is (= #{(str tree-class) (str workflow)}
+               (set (map #(-> % :document-metadata :target-id) (ontology/search-descriptions ctx {:query q :k 50}))))))
+      (testing "a search for the tree class's kind finds the tree class alone"
+        (is (= [(str tree-class)]
+               (mapv #(-> % :document-metadata :target-id)
+                     (ontology/search-descriptions ctx {:query q :k 50 :granularity :tree-class})))))
+      (testing "the index holds both"
         (let [uris (set (map :uri (lib/index-entries ctx learning/learning-ontology-id ontology/description-index-id)))]
-          (is (= #{(ontology/learning-target-uri :tree-class tree-class)} uris)))))))
+          (is (= #{(ontology/learning-target-uri :tree-class tree-class)
+                   (ontology/learning-target-uri :workflow workflow)}
+                 uris)))))))
+
+(deftest a-recorded-tree-summary-is-found-by-a-workflow-search-at-once
+  (with-ctx [ctx]
+    (let [workflow (parity/id 31)]
+      (record! ctx :living-description/record-workflow-description workflow text)
+      (let [rows (ontology/search-descriptions ctx {:query "translate supplier invoices into ledger entries"
+                                                    :k 5 :granularity :workflow})]
+        (is (= [1] (mapv :rank rows)))
+        (is (= [:workflow] (mapv #(-> % :document-metadata :granularity) rows)))
+        (is (= [(str workflow)] (mapv #(-> % :document-metadata :target-id) rows))
+            "the row names the tree summary's sheet")))))
+
+(defn- stub-reranker
+  "A deterministic stand-in for the LLM reranker: each candidate's fitness follows from its
+   document id, in the candidates' order."
+  [_ctx {:keys [candidates]}]
+  (mapv (fn [{:keys [document-id]}]
+          {:document-id document-id
+           :fitness-score (/ (double (mod (Math/abs (long (.hashCode ^String document-id))) 1000)) 1000.0)
+           :reasoning (str "stub reasoning for " document-id)})
+        candidates))
+
+(def ^:private minted (java.util.UUID. 0 77))
+
+(defn- classifications
+  "What the two classifiers answer for each parity query, with a fixed mint and a stubbed reranker."
+  [ctx]
+  (with-redefs [logic/reranker-rerank! stub-reranker
+                random-uuid (constantly minted)]
+    (into (sorted-map)
+          (for [[query-key q] parity/queries]
+            [query-key {:task (ontology/classify-task ctx {:task-signature q :threshold 0.5})
+                        :behaviors (ontology/classify-behaviors ctx {:task-signature q :threshold 0.0 :top-n 2})}]))))
+
+(deftest tree-summaries-change-no-classification
+  (with-ctx [ctx]
+    (parity/build-world! ctx)
+    (let [before (classifications ctx)]
+      (doseq [[n [query-key q]] (map-indexed vector parity/queries)]
+        (record! ctx :living-description/record-workflow-description (parity/id (+ 100 n)) q)
+        (record! ctx :living-description/record-workflow-description (parity/id (+ 200 n)) (str q " " q)))
+      (testing "the tree summaries are in the index, and a search that names no kind finds them first"
+        (doseq [[query-key q] parity/queries]
+          (is (= :workflow (-> (ontology/search-descriptions ctx {:query q :k 1}) first :document-metadata :granularity))
+              (str "a tree summary equal to the query outranks the world's descriptions, " query-key))))
+      (testing "the classifiers answer exactly as they did with no tree summaries"
+        (is (= before (classifications ctx)))))))
+
+(deftest a-search-that-names-other-kinds-never-returns-a-tree-summary
+  (with-ctx [ctx]
+    (parity/build-world! ctx)
+    (let [q (:verify parity/queries)
+          all-before (ontology/search-descriptions ctx {:query q :k 50})]
+      (is (not-any? #{:workflow} (map #(-> % :document-metadata :granularity) all-before)))
+      (record! ctx :living-description/record-workflow-description (parity/id 301) q)
+      (testing ":all returns the tree summary alongside the other kinds, and never fewer than exist"
+        (let [rows (ontology/search-descriptions ctx {:query q :k 50})
+              kinds (set (map #(-> % :document-metadata :granularity) rows))]
+          (is (contains? kinds :workflow))
+          (is (every? kinds [:tree-class :tree-fingerprint :behavioral-subtree :node-type :node-instance]))
+          (is (= (inc (count all-before)) (count rows)))
+          (is (= (range 1 (inc (count rows))) (map :rank rows)))))
+      (testing "a search that names other kinds never returns one"
+        (doseq [granularity [:tree-class :tree-fingerprint :behavioral-subtree :node-type :node-instance
+                             #{:tree-class :tree-fingerprint} #{:tree-fingerprint :behavioral-subtree}]]
+          (let [rows (ontology/search-descriptions ctx {:query q :k 50 :granularity granularity})]
+            (is (seq rows) (str granularity))
+            (is (not-any? #{:workflow} (map #(-> % :document-metadata :granularity) rows)) (str granularity))))))))
