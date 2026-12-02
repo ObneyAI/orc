@@ -100,7 +100,7 @@ contract SemanticReranking {
 -- rejected outright (1,571,414 tokens vs a 1,048,576 limit), 0/3 after four
 -- retries each, leaving NO event — indistinguishable from health.
 contract ClaimConsolidation {
-    consolidate: (target_type: String, target_identifier: String) -> Boolean
+    consolidate: (target_type: String, target_identifier: Any) -> Boolean
 
     @invariant FailureIsVisible
         -- A reflection call that fails — provider rejection, timeout,
@@ -537,7 +537,7 @@ contract CustomOntologyMutation {
 -- the knowledge, its schema and its indexes.
 contract LearningOntology {
     learning_ontology: (consumer: OntologyConsumer) -> graph/Ontology
-    living_description: (granularity: DescriptionGranularity, target_identifier: String) -> LivingDescription
+    living_description: (granularity: DescriptionGranularity, target_identifier: Any) -> LivingDescription
 
     @invariant OneLearningOntologyPerTenant
         -- Each tenant has exactly one learning ontology. It holds every
@@ -625,24 +625,58 @@ contract LearningOntology {
     @invariant HarvestCopiesCorroboratedDescriptions
         -- For one recorded tree-class occurrence, the campaign verdict's
         -- corroboration of the class's worked patterns lands before harvest
-        -- copies the class's description into a behaviour. A harvested
-        -- behaviour therefore carries the support that the verdict earned.
-        -- When the corroboration fails, the failure is logged and harvest
-        -- copies the description as it stands.
+        -- copies the class's claims into a behaviour. Harvest copies each claim
+        -- that is not retired with its content, guard, recommendation, support,
+        -- evidence, status and dates, so a harvested behaviour carries the
+        -- support and evidence the class earned. When the corroboration fails,
+        -- the failure is logged and harvest copies the claims as they stand.
 
     @invariant LivingDescriptionIsDerived
         -- Moving descriptions into the learning ontology preserves today's
         -- behaviour exactly. Every claim decision re-assembles the Living
         -- Description from the target's claims that have not been retired, and
         -- stores it on the target. A retired claim remains in the learning
-        -- ontology, marked retired, and takes no part in assembly. A whole body
-        -- written to a claim-backed target replaces the stored description
-        -- until the next claim decision re-assembles it, as it does today.
+        -- ontology, marked retired, and takes no part in assembly. Once a target
+        -- holds claims, no whole body is written to it.
 
-    @invariant WholesaleTargetsKeepTheirBodies
-        -- Targets that receive a whole description body rather than claims keep
-        -- that body as their description. Converting them to claims is not part
-        -- of this contract.
+    @invariant EveryTargetIsClaimBacked
+        -- Every learning target keeps its knowledge as claims: tree classes,
+        -- node types, node instances, tree fingerprints, behavioural subtrees
+        -- and workflows' tree summaries. Each feature (capability,
+        -- representative use, strength, weakness, guard) is a claim linked to
+        -- its target by its kind, which can be walked, searched, carry evidence
+        -- and status, and be learned on, and the target's Living Description
+        -- is assembled from its claims. A target's graph metadata (its scope,
+        -- its parent, the behaviours it composes, the behaviour it refines, its
+        -- domain label) is set by a decision of its own, never carried in a
+        -- claim, and a target's name is its label. A first consolidation of a
+        -- target with no claims adds them; a mint or a harvest records a
+        -- behaviour's metadata and claims in one append.
+
+    @invariant WholeBodiesConvertToClaimsOnce
+        -- A target that holds only a whole body converts once per tenant: its
+        -- capabilities, representative uses, strengths, weaknesses and guards
+        -- become claims, its graph metadata and name are set, and its claims
+        -- keep the dates the body recorded. A seed recorded by the baseline
+        -- corpus and unchanged since converts as authored claims, so its guards
+        -- enforce as before; any other body converts as legacy claims. The
+        -- conversion is replayable and idempotent: a target that already holds
+        -- claims is not converted again, and a conversion interrupted part way
+        -- resumes. Confidence is derived from support and never carried from
+        -- the body. The first consolidation of a target's legacy body converts
+        -- it by the same rule.
+
+    @invariant BehavioursLearnFromTheRunsThatUseThem
+        -- A judged run counts toward each behaviour its classification
+        -- assigned, as it counts toward its tree class, and a behaviour
+        -- consolidates on its claims when enough such runs accrue. Its claims'
+        -- evidence is those runs.
+
+    @invariant ClaimsAreSearchable
+        -- A claim's text is searchable through the ontology library's index,
+        -- and a search narrows at the source by kind (the relationship that
+        -- links the claim to its target), by target or family, and by status,
+        -- before ranking.
 
     @invariant DescriptionsAreSearchedInTheLearningOntology
         -- A description search reads the learning ontology's Living
@@ -656,8 +690,11 @@ contract LearningOntology {
         -- tenant searches only its own descriptions. ORC keeps its learning
         -- indexes caught up as learning changes arrive, through the library's
         -- index processor, and rebuilds no index of its own.
-        -- A workflow's tree summary is a learning target but not a description
-        -- search document, so tree summaries change no description search.
+        -- A search names the kinds of description it wants, and the library
+        -- narrows to them before ranking, so a search returns the top results
+        -- of those kinds with ranks from 1 and never fewer than exist. A
+        -- workflow's tree summary is a description search document of its own
+        -- kind, so it changes no search that does not ask for it.
 
     @invariant DecisionAndKnowledgeCommitTogether
         -- Every learning decision commits atomically: ORC's record of the
@@ -945,7 +982,9 @@ config {
 
 entity LivingDescription {
     granularity: DescriptionGranularity
-    target_identifier: String
+    -- A tree class, tree fingerprint or workflow is identified by a UUID or
+    -- its text, a node type by a keyword, a node instance by its sheet and node.
+    target_identifier: Any
     -- Assembled from this description's claims; no longer authored wholesale.
     current_body: DescriptionBody
     -- The search key. NOT CURRENTLY PRODUCED — see ADR 0026. Retained as an
@@ -1003,6 +1042,7 @@ entity Claim {
     -- a reworded authored guard from being laundered into weaker
     -- earned-evidence accounting.
     evidence_basis: EvidenceBasis?
+    -- A claim converted from a body keeps the date the body recorded.
     created_at: Timestamp
     updated_at: Timestamp
 
@@ -1042,6 +1082,8 @@ entity ConsolidationPolicy {
 rule SeedBaselineDescriptions {
     when: BaselineCorpusSeedingRequested(consumer)
 
+    -- Each seed is recorded as authored claims with its name as its label and
+    -- its dates kept; a seed target that already holds claims records nothing.
     ensures: BaselineDescriptionsRecorded(
         scopes: { node_type, tree_class, behavioral_subtree },
         preserve_history: true
