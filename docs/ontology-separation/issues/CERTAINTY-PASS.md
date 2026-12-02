@@ -39,3 +39,21 @@ The user asked for certainty that nothing ORC does with the ontology is lost, th
 
 ## Close
 - Parity re-run on the result (tiers 1, 2b, 2a), the enrichment race re-measured, the integrated gate once, then release slice 44.
+
+## Consolidation port and main's bugs
+| Slice | What | Status |
+|---|---|---|
+| S0 | Scripted provider | Done |
+| S1 | Optimization origin, recorded at start and inherited; a run started without inputs records its options | Done |
+| S2 | The learning gate; the new counter's crossings have their own identity | Done |
+| S3 | Consolidator request mode; an invalid setting is a failure with no attempts; reflection workflows named by content | Done |
+| S4 | Recorded values for chosen runs; origin-free windows; an unrepresentable chosen run is left out and recorded | Done |
+| S5 | Tree tracking and tree summaries; `learning:Workflow` for existing tenants; description search unchanged | Done |
+| S6 | The evidence fact share | Done |
+| S7a | Docs, `orc-skills` and the live tests | In progress |
+| S7b | Live runs with a real model, including a successful tree-class consolidation | After bugs 2–4 |
+| Bug 1 / 1b | The resume race: successor starts leased; campaign reservations name any start | Done |
+| Bugs 2, 3 | Lazy researcher iterations; vector-keyed usage in facts | Fixed, merging with bug 4 |
+| Bug 4 | Model-authored pattern fields in whole bodies | In progress |
+| O3b | The write-cost test counts work | Done |
+
