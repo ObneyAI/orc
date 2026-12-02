@@ -36,7 +36,7 @@ attachment is not proof that the completion processor ran or emitted a score.
 
 ## Merged attachment and lifecycle correction
 
-Source review at `250de6e6de2ad95647ef6da4c69220c2bd631279` supersedes the historical enablement, attachment and identity restrictions below. Explicit attachments run without Living Description and can target any existing sheet node. Default researcher judges remain flag-gated; an explicit empty attachment disables defaults. Native assessment requests are durable before execution, identified by subject completion ID, judge name and judge revision, and terminate as scored, failed or ungradable. Legacy score identity is not the complete assessment identity.
+The enablement, attachment and identity restrictions in the historical notes below do not apply. Explicit attachments run without Living Description and can target any existing sheet node. Default researcher judges remain gated by the learning-judges switch, which is also the tenant's learning setting: while it is off no judge result counts toward a description. An explicit empty attachment disables defaults. Native assessment requests are durable before execution, identified by subject completion ID, judge name and judge revision, and terminate as scored, failed or ungradable. Legacy score identity is not the complete assessment identity.
 
 The assessment-request processor still launches a process-local future and checkpoints after that launch. A pending request remains visible after interruption, but this does not establish automatic restart execution or a bounded worker queue. Keep that lifetime distinct from managed GEPA's task-ledger recovery, described in [GEPA readiness](gepa-readiness.md). Verify actual body draining separately.
 

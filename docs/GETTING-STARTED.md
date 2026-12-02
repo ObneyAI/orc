@@ -1263,9 +1263,9 @@ before the model starts Phase 1:
    instruction — capabilities, worked-example DSL snippets, observed strengths with
    evidence-counts, observed weaknesses with recommended fixes, representative uses.
 4. **Post-execution body evolution**: after the tree runs, the execution events feed the
-   Living Description loop. Strength/weakness confidence counts increment; when the
-   pattern hits the consolidation threshold, a consolidator cycle updates the pattern
-   body so the next task that matches the same pattern sees enriched examples.
+   Living Description loop. While the learning setting is on, counted events accumulate
+   toward the pattern's targets; when a target hits the consolidation threshold, a
+   consolidator cycle updates the pattern body so the next task that matches the same pattern sees enriched examples.
 
 `:auto-classify?` is independent of `:recursive?` — you can enable either without the
 other. The corpus prepend improves tree **design**; recursive mode improves tree

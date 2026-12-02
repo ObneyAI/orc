@@ -82,7 +82,7 @@ If you're building or operating an ORC workflow, here's how to think about Livin
 
 ### What a description looks like
 
-Every entity — a node type (`:llm`, `:map-each`, etc.), a specific node in a specific workflow, or a tree shape (like "chunked-extraction") — has a description that looks roughly like this:
+Every entity — a node type (`:repl-researcher`), a specific node in a specific workflow, a whole workflow, or a tree shape (like "chunked-extraction") — has a description that looks roughly like this:
 
 ```clojure
 {:capabilities ["chunks large documents", "extracts entities per chunk"]
@@ -111,14 +111,15 @@ Every strength and weakness is **principle-shaped**: a concrete trait, a context
 
 > **`:avoid-when` is enforced, not just stored.** A weakness's `:avoid-when` guard is an active signal in classification (ADRs 0015 / 0016). The loop has three steps: the consolidator **learns** `:avoid-when` from judge evidence (this doc) → the classification reranker **reads** each candidate's `:avoid-when` → a deterministic contrastive domain penalty **enforces** it after the rerank, down-weighting a candidate whose avoid-condition the task matches more than its use-case. So a guard a description accrues here directly biases which pattern future tasks retrieve. See [SELF-IMPROVING-LOOP.md § How novelty is handled](SELF-IMPROVING-LOOP.md#2-how-novelty-is-handled--detect-and-defer--the-emergence-loop) and [EVALUATION-COMPONENT.md](EVALUATION-COMPONENT.md).
 
-### Five granularities
+### Six granularities
 
 Each is a kind of **description target** in the learning ontology.
 
 | Granularity | What it groups | Example use |
 |---|---|---|
-| **node-type** | All instances of `:llm` (or `:map-each`, etc.) across all workflows | *"In general, what do `:map-each` nodes tend to do well?"* |
+| **node-type** | All instances of one node type across all workflows. Consolidation keeps a node-type description only for the REPL researcher | *"In general, what do `:repl-researcher` nodes tend to do well?"* |
 | **node-instance** | One specific node in one specific workflow | *"The 'validator' LLM in my report-generation workflow has been reliable in the last 50 runs."* — [see in action (GETTING-STARTED.md Phase 2)](GETTING-STARTED.md#phase-2--llm-judges) |
+| **workflow** (tree summary) | A whole workflow, rolled up from its node summaries. It exists only while tree tracking is on for that workflow | *"This contract-review workflow's clause nodes are reliable; its summary node drops citations on long inputs."* |
 | **tree-fingerprint** | Trees with the same structural shape (regardless of content) | *"Chunked-extraction trees with a final synthesizer step work well for medium-large docs."* |
 | **tree-class** | Trees assigned to one class by classification, including domain families | *"Contract-analysis trees that fan out per clause."* |
 | **behavioral-subtree** | A reusable behavior that composes into tree classes | *"Per-dimension parallel analysis."* |
@@ -128,11 +129,31 @@ Each is a kind of **description target** in the learning ontology.
 Descriptions update through two sources:
 
 1. **Hand-authored seeds.** `seed-baseline-corpus!` writes an initial catalog of descriptions: node types, structural tree classes and behavioral subtrees. They ground each claim in benchmark evidence.
-2. **Rolling consolidation.** As the system observes execution events (successes, failures, and judge scores from the per-event evaluator runtime; see "Judge integration" below), a reflection step proposes **claim deltas**: add a claim, support one, contradict one. The Living Description is reassembled from the claim set.
+2. **Rolling consolidation.** As the system counts relevant execution events (see "What counts toward consolidation" below), a reflection step proposes **claim deltas**: add a claim, support one, contradict one. The Living Description is reassembled from the claim set.
+
+#### What counts toward consolidation
+
+Nothing counts unless the tenant's learning setting is on. The learning setting is the evaluation component's learning-judges switch: `:evaluation/set-learning-judges-enabled`, read with `get-learning-judges-enabled?`, off by default.
+
+- A **REPL researcher's** completions count toward its own targets: its node type, its node in its workflow, the tree it emitted and its task family.
+- For **any other node**, only the results of its **learning judges** that carry feedback count, toward that node in its workflow. A node without such judges never consolidates, and a monitoring judge's result never counts.
+- Work done for an **assessment** or an **optimization**, every child run of it, and a consolidation's own reflection never count and never enter an evidence window.
+- Each counted event is recorded as a `:living-description/relevant-learning-event-recorded` event, so the count behind any consolidation is auditable from the store. Tree-class occurrences are counted for harvest whatever the learning setting.
+- While the setting is off, a threshold request that was already queued ends in a durable `:learning-off` skip, decided before any history is replayed. An on-demand request (`:living-description/request-consolidation` with `:on-demand? true`) is an explicit ask: it consolidates any node, with or without judges, whether or not the setting is on, and the threshold does not hold it back.
+
+#### Tree summaries
+
+A workflow's **tree summary** is its Living Description, rolled up from its node summaries. It is read with `(get-description ctx :workflow sheet-id)`.
+
+- **Tree tracking** switches it on per workflow: `:living-description/set-tree-tracking` with `:sheet-id` and `:enabled?`, recorded per tenant, off until switched on (`get-tree-tracking?`, `get-tracked-workflows`). Judging some nodes of an untracked workflow gives those nodes summaries and nothing more.
+- The tree summary is consolidated again each time one of the workflow's node summaries changes (its threshold defaults to one), never on every run, and only while the learning setting is on. An on-demand request consolidates any workflow, tracked or not.
+- Its reflection reads the node summaries, a line of facts for every node that completed in each run of its window (judged or not), a few chosen complete runs with every node's recorded inputs and outputs, and the feedback of a judge attached to the workflow's root. A run's score is the mean of its root judges' scores when it has any, else the mean of its learning judges' scores. The window holds the workflow's finished runs (successful, failed or timed out), newest first and only as far as the window can hold.
+- A tracked workflow it delegates to contributes its own tree summary, not its runs. An untracked one contributes its completed nodes to the run where they completed.
+- A tree summary is a learning target of class `learning:Workflow` in the tenant's learning ontology. It is not a description-search document: classification and `search-descriptions` never return it.
 
 ### What protects descriptions from over-reacting to recent runs
 
-1. **Threshold and window.** Consolidation triggers when about 10 new events accumulate for a target (`get-consolidation-threshold`). Each consolidation reads a bounded window of the newest evidence, sized by a token budget (`get-evidence-token-budget`). A window the budget cuts is recorded, so the exclusion is auditable.
+1. **Threshold and window.** Consolidation triggers when about 10 counted events accumulate for a target (`get-consolidation-threshold`). Each consolidation reads a bounded window of the newest evidence, sized by a token budget (`get-evidence-token-budget`). A window the budget cuts is recorded, so the exclusion is auditable. Over budget, the facts take at most the evidence fact share (see "Judge integration") and the chosen complete runs are guaranteed the rest. A chosen run the model call cannot represent is left out whole and recorded, and no recorded value is ever cut short.
 2. **Aggregate and delta in the prompt.** The reflection sees all-time aggregate metrics alongside the recent window, and is told to propose a change only when recent evidence is consistent and substantial.
 3. **Support, not assertion.** A claim's confidence is derived from the support it has earned. Contradicting evidence lowers it. A claim retires only when its support is exhausted, and `get-retired-claims` keeps the record.
 4. **An evidence guard.** A delta whose evidence cannot be trusted is refused and recorded (`get-excluded-evidence`). A consolidation that read a stale claim set loses instead of overwriting (`get-claim-delta-refusals`).
@@ -146,13 +167,13 @@ Most developers won't interact with the system directly — they just write thei
 
 2. **Cross-task behavioral retrieval** — when the model designs a new tree, behavioral subtrees that match the task's accomplishment shape are surfaced as candidates. The model can adopt, adapt, or — if nothing fits — contribute a new behavior via the `(mint-behavior! ...)` sandbox primitive. Minted behaviors persist for future retrieval across all tasks.
 
-> **LD loop and GEPA are orthogonal.** The Living Description consolidation loop feeds GEPA with per-run score+feedback signal; GEPA is the static-instruction actuator that tunes `:llm` node instruction strings from that signal. Neither requires the other.
+> **LD loop and GEPA are orthogonal.** GEPA is the static-instruction actuator that tunes `:llm` node instruction strings offline. Neither requires the other, and work done for an optimization never counts toward a description.
 
 For developers who want explicit control:
 
 - Read the current description for any tree-class, behavioral subtree, node-instance, or node-type via `ontology/get-description`.
 - Inspect a description's history (`ontology/get-description-history`) to see how the body evolved across consolidation cycles.
-- Tune the consolidation threshold per granularity via `:living-description/set-consolidation-threshold` (default 10 events accumulated per target before a reflection cycle fires).
+- Tune the consolidation threshold per granularity via `:living-description/set-consolidation-threshold` (default 10 counted events per target before a reflection cycle fires; 1 for a tree summary).
 - See [`SELF-IMPROVING-LOOP.md`](SELF-IMPROVING-LOOP.md) for the end-to-end consumer guide with example workflows.
 
 ## Part 3 — Implementer's view (architecture + status)
@@ -163,11 +184,13 @@ For developers who want explicit control:
 EVENT STREAM — :sheet/node-execution-completed,
   :sheet/rlm-tree-execution-completed, :judge/score-emitted
         ↓
-ROLLING AGGREGATOR
-  per-node-instance | per-node-type (cross-sheet) | per-tree-fingerprint | per-tree-class
+RELEVANT-EVENT COUNTING (only while the learning setting is on)
+  one :living-description/relevant-learning-event-recorded per counted event and target:
+  per-node-instance | per-node-type (researcher only) | per-tree-fingerprint |
+  per-tree-class | per-workflow (tree summary of a tracked workflow)
         ↓
 CONSOLIDATION TRIGGER (Grain todo processor)
-  threshold (default 10) OR on-demand (:living-description/request-consolidation)
+  threshold (default 10; 1 for a tree summary) OR on-demand (:living-description/request-consolidation)
         ↓
 CONSOLIDATOR (Grain todo processor)
   Pulls a budgeted window of recent events + accumulated metrics + structural context.
@@ -190,6 +213,8 @@ SEMANTIC RETRIEVAL
 The consolidator's reflection input includes judge scores alongside raw execution events:
 
 - **Per-event evaluator runtime** (`components/evaluation-service/src/ai/obney/orc/evaluation/core/todo_processors.clj`) subscribes to `:sheet/node-execution-completed` and requests one durable assessment per attached judge, default or custom. Attaching a judge enables it. The learning-judges switch gates only the defaults: when it is on, repl-researcher nodes without an explicit `:judges` get 5 default judges auto-attached: heuristic-structural + grounding + reasoning + completeness + instruction-following.
+- **Consolidator model and request mode.** A consolidation's reflection runs on the context's `:ontology-consolidator-model`, otherwise the runtime's model, and in the context's `:ontology-consolidator-output-mode` (`:json-schema` for strict, `:function-calling` or `:marker`), otherwise the request mode the provider chooses for any model step. The setting applies to every reflection: node summaries, tree summaries and claim reflections. A value outside the three modes fails the consolidation before any model call: the request is answered with an `:invalid-setting` failure, with no attempts and a message naming `:ontology-consolidator-output-mode`. Anthropic strict mode rejects a reply contract with more than 16 union or nullable fields, and a description reply has 20, so on Anthropic models set `:marker` or `:function-calling`; Claude Haiku 5.5 consolidates in both.
+- **Evidence budget and fact share.** A reflection's prompt is bounded by the evidence token budget (`:living-description/set-evidence-token-budget`). When the run facts and the chosen runs together exceed it, the facts take at most the evidence fact share (`:living-description/set-evidence-fact-share`, a number from 0 to 1, half by default) of what the budget leaves after the fixed instructions and summaries, and the chosen runs are guaranteed the rest. Space either side leaves unused goes to the other, a chosen run's facts are always sent with it, and a share of 1 gives the facts the whole budget first.
 - **Auditable model evidence** — LLM-authored description updates and rejections
   persist model provenance with the event, including provider/model identity and
   available usage metadata. Replaying events reconstructs the recorded decision;
@@ -211,7 +236,7 @@ The following capabilities are part of the shipped self-improving loop:
 |---|---|
 | **Hand-authored seed corpus** | Initial body for tree-classes (structural patterns) and behavioral subtrees (accomplishment patterns), shipped with confidence-weighted strengths and weaknesses. |
 | **Rolling consolidation** | A periodic reflection step reads recent execution events alongside accumulated metrics and records claim deltas. Anti-recency safeguards prevent single-bad-burst overcorrection. |
-| **Per-event judges** | Default judges (heuristic-structural, grounding, reasoning, completeness, instruction-following) attach to repl-researcher nodes when the opt-in flag is on. Scores feed the consolidator alongside raw success/failure signal. |
+| **Per-event judges** | Default judges (heuristic-structural, grounding, reasoning, completeness, instruction-following) attach to repl-researcher nodes when the learning-judges switch is on. Scores feed the consolidator alongside raw success/failure signal. |
 | **Custom judges** | Consumers plug in their own per-task quality criteria as `:type :custom` judges referencing a sheet-id of their own evaluation workflow. |
 | **Composite scoring** | When a subject has two or more learning judges, one weighted composite of those that scored is emitted alongside the per-judge scores, with its coverage. Default is even-weight; consumers can set explicit weights that normalize to 1.0. |
 | **Behavioral mint affordance** | The recursive RLM sandbox primitive `(mint-behavior! ...)` lets the model contribute a new pattern when none of the existing corpus entries fits at meaningful confidence. The minted behavior persists in the corpus and is retrievable for future tasks. |

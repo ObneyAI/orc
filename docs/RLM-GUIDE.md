@@ -1097,6 +1097,8 @@ Consumers can override defaults by explicitly calling `:sheet/set-node-judges` o
           :enabled? true}))
 ```
 
+This is the tenant's learning setting: it also decides whether a repl-researcher's completions and its learning judges' results count toward consolidation. While it is off, nothing counts.
+
 After that, every repl-researcher terminal `:sheet/node-execution-completed`
 event produces 5 `:judge/score-emitted` events. A campaign that emitted a tree
 also produces one terminal `:rlm/tree-generated` event for its last tree; the

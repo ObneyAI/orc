@@ -237,14 +237,14 @@ An outcome is `:matched`, `:novel` or `:uncertain`. An uncertain task is deferre
 
 ## Consolidation and harvest
 
-Executions and judge scores accumulate as evidence against each target. A **consolidation** reads the evidence window and proposes claim deltas, which a command records as a batch. It reads the target's claim-set version first, and the append compares it, so a consolidation that reasoned over a stale claim set loses instead of overwriting.
+Counted executions and judge scores accumulate as evidence against each target while the tenant's learning setting is on. A **consolidation** reads the evidence window and proposes claim deltas, which a command records as a batch. It reads the target's claim-set version first, and the append compares it, so a consolidation that reasoned over a stale claim set loses instead of overwriting.
 
-- **Triggers.** A threshold of new events per target type fires a consolidation. `get-consolidation-threshold`, `get-consolidation-delta`, `get-consolidation-budget` and `get-evidence-token-budget` read the settings. The `:living-description/set-consolidation-threshold`, `:living-description/set-consolidation-budget` and `:living-description/set-evidence-token-budget` commands change them.
+- **Triggers.** A threshold of counted events per target type fires a consolidation. A REPL researcher's completions count toward its node type, its node in its workflow, its emitted tree and its task family. Any other node counts only through its learning judges' results that carry feedback. Work done for an assessment or an optimization never counts. While the learning setting is off nothing counts and a queued threshold request ends in a `:learning-off` skip; an on-demand request still consolidates. A workflow with tree tracking on (`:living-description/set-tree-tracking`, `get-tree-tracking?`) has a tree summary, read with `(get-description ctx :workflow sheet-id)`; it is consolidated again each time one of its node summaries changes, and it is not a description-search document. `get-consolidation-threshold`, `get-consolidation-delta`, `get-consolidation-budget` and `get-evidence-token-budget` read the settings. The `:living-description/set-consolidation-threshold`, `:living-description/set-consolidation-budget` and `:living-description/set-evidence-token-budget` commands change them, and `:living-description/set-evidence-fact-share` sets the share of an over-full evidence budget the run facts may take (0 to 1, half by default; the chosen complete runs are guaranteed the rest).
 - **Outcomes.** Every consolidation request ends in a durable outcome. `get-consolidation-outcome` reads one, and `get-unanswered-consolidation-requests` finds requests with none.
 - **Refusals and exclusions.** `get-claim-delta-refusals` and `get-excluded-evidence` list what the system refused to record.
 - **Harvest.** A campaign's verdict records a tree-class occurrence (`:harvest/tree-class-occurrence-recorded`). A tree class whose occurrences pass the harvest gate becomes a named behavior. The occurrence counter's source is that verdict occurrence.
 
-The judge switch that decides which judges feed this loop lives in the evaluation component. See [EVALUATION-COMPONENT.md](EVALUATION-COMPONENT.md) and [SELF-IMPROVING-LOOP.md](SELF-IMPROVING-LOOP.md).
+The learning setting, the evaluation component's learning-judges switch, decides whether anything counts toward this loop. See [EVALUATION-COMPONENT.md](EVALUATION-COMPONENT.md) and [SELF-IMPROVING-LOOP.md](SELF-IMPROVING-LOOP.md).
 
 ## Description search
 

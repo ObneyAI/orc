@@ -169,20 +169,54 @@ and what does *not*:**
 - `:recursive? true` is what turns on **iteration and mid-tree
   failure recovery** (Phase 1 ↔ Phase 2 looping). Without it the
   researcher emits one tree and returns the Phase-2 result directly.
-- The **learning-judges switch** is a system-level boolean,
-  `get-learning-judges-enabled?` in the evaluation component (set via the
-  `:evaluation/set-learning-judges-enabled` command; default `false`; the
-  legacy `:ontology/set-living-description-enabled` name is still accepted).
-  It gates only whether the five default learning judges run for
-  `:repl-researcher` nodes. Claim recording and consolidation do not check
-  it. Consolidation fires on its counters, threshold, request and budget.
-  Reading (`:auto-classify?`) and writing (Living Descriptions) are
-  independent: you can prepend from the corpus without evolving it, or
-  evolve it without a researcher reading from it.
-- Nothing fires for nodes **other than** `:repl-researcher`. A static
-  `:llm` node in the same tree is untouched by `:auto-classify?` — that's
-  GEPA's territory (see
-  [Two orthogonal improvement actuators](#two-orthogonal-improvement-actuators)).
+- The **write side** is gated *separately* by the tenant's learning
+  setting: the learning-judges switch of the evaluation component
+  (`get-learning-judges-enabled?`, set with the
+  `:evaluation/set-learning-judges-enabled` command; default `false`). It
+  decides whether the five default learning judges run for `:repl-researcher`
+  nodes, and whether anything counts toward a description. While it is off
+  nothing counts, a threshold request already queued ends in a `:learning-off`
+  skip, and an on-demand request is still honoured. Reading
+  (`:auto-classify?`) and writing (Living Descriptions) are independent: you
+  can prepend from the corpus without evolving it, or evolve it without a
+  researcher reading from it. The full loop needs both turned on.
+- What counts, while the setting is on: a `:repl-researcher`'s completions
+  count toward its node type, its node in its workflow, the tree it emitted
+  and its task family. Any other node counts only through its **learning
+  judges**: each scored result that carries feedback counts toward that node
+  in its workflow, so a node without such judges never consolidates (a
+  monitoring-only judge, or a result without feedback, never counts). Each
+  counted event is recorded as a
+  `:living-description/relevant-learning-event-recorded` event, so the count
+  of any target is auditable from the store. Work done for an assessment or an
+  optimization, every child run of it, and a consolidation's own reflection
+  never count.
+- A workflow can also have a **tree summary**: the Living Description of the
+  whole workflow, rolled up from its node summaries rather than from raw data.
+  It exists only while **tree tracking** is switched on for the workflow
+  (`:living-description/set-tree-tracking`, per workflow and per tenant,
+  default off; read with `get-tree-tracking?`) and the learning setting is on;
+  judging some nodes of a workflow without tracking gives those nodes
+  summaries and nothing more. Each change of one of the workflow's node
+  summaries counts toward the tree summary
+  (`(get-description ctx :workflow sheet-id)`; its consolidation threshold
+  defaults to one), never each run. Its reflection reads the node summaries, a
+  line of facts for every node of every run in the window (judged or not), a
+  few chosen complete runs with every node's recorded inputs and outputs, and
+  the feedback of a judge attached to the root. A run's score is the root
+  judge's when there is one, else the mean of its learning judges' scores. A
+  delegated workflow that is itself tracked contributes its tree summary
+  instead of its runs; an untracked one has its nodes in the parent's runs. An
+  on-demand request for a workflow consolidates it whatever the setting,
+  tracking or judges, from the facts and chosen runs alone when no node
+  summary exists yet.
+- A reflection's prompt is bounded by the evidence token budget. When the run
+  facts and the chosen complete runs together exceed it, the facts take at
+  most the **evidence fact share** of what the budget leaves after the fixed
+  instructions and summaries (half unless the tenant sets another share from 0
+  to 1) and the chosen runs are guaranteed the rest; space either side leaves
+  unused goes to the other. A chosen run the model call cannot represent is
+  left out whole and recorded, and no recorded value is ever cut short.
 - Structural classification (`classify-task`) is **detect-and-defer**:
   it never creates a durable behavior at runtime. A *novel* task accrues
   evidence on a tree-class identity (or bundles onto a near one); an
@@ -807,9 +841,10 @@ injection flow rather than the current corpus-driven prepend loop.
    the model's instruction before Phase 1 starts.
 4. **Post-execution body evolution** (stage 7): after the tree runs,
    execution events and judge scores feed the Living Description loop.
-   Strength/weakness confidence counts increment; when the pattern hits
-   the consolidation threshold a consolidator cycle updates the pattern
-   body so the next matching task sees enriched examples.
+   Counted events accumulate toward the pattern's targets while the learning
+   setting is on; when a target hits the consolidation threshold a
+   consolidator cycle updates the pattern body so the next matching task
+   sees enriched examples.
 
 **What `:recursive? true` activates** (stage 5):
 
@@ -935,10 +970,14 @@ strengths or weaknesses.
    events tagged with the sheet's tick. If no judge events exist,
    the learning-judges switch may be off, or the judges may not
    be auto-attached.
-2. Has the consolidation threshold been hit? The default is ~10 events
-   accumulated per pattern target before a consolidation cycle fires.
-   Early runs may not trigger a cycle — check the event count.
-3. Read the description history to see the last consolidation timestamp.
+2. Is the learning setting on? Nothing counts toward a description while
+   `get-learning-judges-enabled?` is false, and a threshold request handled
+   then ends in a `:learning-off` consolidation skip.
+3. Has the consolidation threshold been hit? The default is ~10 counted
+   events (`:living-description/relevant-learning-event-recorded`) per
+   pattern target before a consolidation cycle fires. Early runs may not
+   trigger a cycle — check the event count.
+4. Read the description history to see the last consolidation timestamp.
 
 ```clojure
 ;; Check version and history

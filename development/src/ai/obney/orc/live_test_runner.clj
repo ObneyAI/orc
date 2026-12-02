@@ -8,7 +8,7 @@
   '{ai.obney.orc.orc-service.end-to-end-integration-test 1
     ai.obney.orc.orc-service.real-llm-adaptive-loop-e2e-test 2
     ai.obney.orc.orc-service.real-llm-gepa-e2e-test 3
-    ai.obney.orc.orc-service.real-llm-living-description-e2e-test 2
+    ai.obney.orc.orc-service.real-llm-living-description-e2e-test 3
     ai.obney.orc.orc-service.real-llm-ontology-builder-e2e-test 2
     ai.obney.orc.orc-service.real-llm-projection-replay-e2e-test 1
     ai.obney.orc.orc-service.real-llm-recursive-rlm-e2e-test 3
