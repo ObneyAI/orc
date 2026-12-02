@@ -3935,8 +3935,8 @@ per input candidate."))
 (defn description-index-definition
   "The definition of the description index for a late-interaction `model`: the `:summary` of the
    Living Description of every learning target that is a description-search document
-   (`learning/description-search-classes`). A workflow's tree summary is a learning target and
-   not such a document, so no description search returns one."
+   (`learning/description-search-classes`), a workflow's tree summary among them, as a document of
+   its own kind: only a search that names `:workflow`, or none, returns one."
   [model]
   {:kind :late-interaction
    :fields [[:attributes :living-description :summary]]
