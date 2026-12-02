@@ -3975,8 +3975,8 @@
                                  tick-id node-id ownership-epoch)]
                                (keep :command-result/cas)
                                (conj results learning))
-                  merged (apply (integrations/capability :ontology :merge-guards)
-                                guards)]
+                  merged (apply (integrations/capability :ontology :merge-anchored-guards)
+                                ctx guards)]
               (if (:cognitect.anomalies/category merged)
                 merged
                 {:command-result/events (into events (:command-result/events learning))

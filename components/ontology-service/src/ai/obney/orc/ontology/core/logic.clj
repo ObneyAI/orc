@@ -8646,6 +8646,30 @@ per input candidate."))
    (stable-uuid-from
     (str "researcher-logical-action:" logical-action-identity))])
 
+(def ^:private uuid-text-pattern
+  #"(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+
+(defn canonical-target-identifier
+  "The identifier a claim target is known by. A tree class and a workflow are identified by
+   a UUID, and a UUID and its text are one target: the text spelling is read as the UUID, so
+   the claim-set tag, the read model's key and the recorded body all name the same target.
+   Every other identifier is returned as given."
+  [granularity target-identifier]
+  (if (and (contains? #{:tree-class :workflow} granularity)
+           (string? target-identifier)
+           (re-matches uuid-text-pattern target-identifier))
+    (java.util.UUID/fromString target-identifier)
+    target-identifier))
+
+(defn claim-target-lookup
+  "What the descriptions model `model` holds at `leaf` under the target, read by the
+   identifier the target is canonically known by (see `canonical-target-identifier`) and,
+   for a target recorded before that, by the identifier as given."
+  [model granularity target-id leaf]
+  (let [canonical (canonical-target-identifier granularity target-id)]
+    (or (get-in model [granularity canonical leaf])
+        (when (not= canonical target-id) (get-in model [granularity target-id leaf])))))
+
 (defn claim-target-uuid
   "Tag value for a claim set. Event-store tags must be UUIDs, and a
    target-identifier may be a UUID (tree-class) or a string (fingerprint),

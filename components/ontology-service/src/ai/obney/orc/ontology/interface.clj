@@ -605,6 +605,16 @@
   [& guards]
   (apply ontology-grain/merge-guards guards))
 
+(defn merge-anchored-guards
+  "Merge Grain CAS guards into one that rejects exactly when at least one input would,
+   after bounding each to the events after the tenant's latest event as it is now, so the
+   merged guard reads the events since that position and not the tenant's history. Use it
+   wherever a host guard is merged with a library guard: a guard without `:after` covers all
+   history, and a merged guard reads the widest read of its parts. Returns an anomaly on an
+   invalid input."
+  [ctx & guards]
+  (apply commands/merge-anchored-guards ctx guards))
+
 (defn learning-writes
   "The learning-ontology writes of the learning decisions among `events` (description
    bodies, claim deltas, domain-family and behavior mints), prepared once, in order, for
@@ -652,6 +662,7 @@
   :get-narrower-concepts #'logic/get-narrower-concepts
   :learning-writes #'learning-writes
   :merge-guards #'merge-guards
+  :merge-anchored-guards #'merge-anchored-guards
   :rerank-fallback-sources #'logic/rerank-fallback-sources
   :search-descriptions #'search-descriptions})
 

@@ -112,21 +112,38 @@
   [ctx delta]
   (:grounded? (queries/evidence-verdict ctx delta)))
 
-(defn recorded-claim-delta-count
-  "The target's CURRENT claim-set version, computed exactly as the append
-   CAS computes it: the number of claim-delta, merge and deletion events
-   carrying this target's tag.
+(defn tenant-head
+  "The id of the tenant's latest event, or nil for an empty history: one row, whatever the
+   history holds. Read BEFORE the state a guard protects, so the state is at least as new as
+   the position, as the ontology library reads its own."
+  [{:keys [event-store tenant-id]}]
+  (:event/id (first (into [] (es/read event-store {:tenant-id tenant-id :reverse? true :limit 1})))))
 
-   Read from the STORE rather than the descriptions projection on purpose.
-   The projection is one fold away from the log and could lag, and a
-   staleness verdict that disagrees with the CAS would either refuse a
-   valid consolidation or emit a refusal for a write that then succeeded.
-   Same query, same answer."
-  [{:keys [event-store tenant-id]} target-uuid]
-  (count (into [] (es/read event-store
-                           {:types logic/claim-set-events
-                            :tags #{[:claim-target target-uuid]}
-                            :tenant-id tenant-id}))))
+(defn anchor-guard
+  "`guard` bounded to the events after `head`, with its meaning unchanged. A guard without
+   `:after` covers all history, and a merged guard reads the widest read of its parts, so one
+   such guard widens the whole append's read to the tenant. Here the guard's own events up to
+   and including `head` (its tags bound that read to one target, tick or crossing) are read
+   once, now, and its predicate sees them followed by the events after `head`: the same
+   events it saw before, now read once at the position they were read at. A guard that has an
+   `:after`, a bound, an order, a limit or parts of its own is returned as it is."
+  [{:keys [event-store tenant-id]} head guard]
+  (if (or (nil? head) (some guard [:after :as-of :limit :reverse? :guards]))
+    guard
+    (let [prior (into [] (es/read event-store (-> (select-keys guard [:types :tags])
+                                                  (assoc :tenant-id tenant-id :as-of head))))
+          predicate (:predicate-fn guard)]
+      (assoc guard :after head :predicate-fn (fn [after] (predicate (into prior after)))))))
+
+(defn merge-anchored-guards
+  "Merge guards into the one guard of an append, every one of them bounded to the events
+   after the tenant's head as it is now (see `anchor-guard`), so the merged read is the
+   events since that position and not the tenant's history. Returns an anomaly on an invalid
+   guard, as `grain/merge-guards` does."
+  [ctx & guards]
+  (let [head (when (some (complement :after) (mapcat #(or (:guards %) [%]) guards))
+               (tenant-head ctx))]
+    (apply grain/merge-guards (map #(anchor-guard ctx head %) guards))))
 
 (defn ensure-learning-ontology!
   "Return `{:ontology-id uuid}` of the tenant's learning ontology, creating it with its
@@ -441,7 +458,7 @@
                   (update :command-result/events into (:command-result/events prepared))
                   (assoc :command-result/cas
                          (if-let [own (:command-result/cas result)]
-                           (grain/merge-guards own (:command-result/cas prepared))
+                           (merge-anchored-guards ctx own (:command-result/cas prepared))
                            (:command-result/cas prepared))))))))
 
 (cp/defcommand :classification mint-domain-child
@@ -580,17 +597,32 @@
    claim set. Emits :living-description/claim-deltas-recorded.
 
    Appends under CAS on the claim-set version. The version IS the count of
-   claim-delta events already recorded for this target, so the predicate
-   compares the caller's `:claim-set-version` against that count inside the
-   store's own transaction: a consolidation computed against a stale
-   version writes nothing, rather than racing a concurrent consolidation
-   and last-write-winning.
+   claim-set events (claim deltas, merges, deletions) recorded for this
+   target, which the descriptions read model holds; the handler compares the
+   caller's `:claim-set-version` against it. The tenant's latest event is
+   read FIRST, so the version is at least as new as that position, and the
+   append's guard is \"no claim-set event for this target after it\". A
+   consolidation computed against a stale version writes nothing, and one
+   that goes stale between the read and the append loses at the store, rather
+   than racing a concurrent consolidation and last-write-winning. Both cost
+   what one decision costs, however much history the target has.
+
+   The guard is sound because of two facts. First, event ids follow commit
+   order within a tenant: the store assigns them inside the append's own
+   serialisation, after the tenant's last committed id, so an event committed
+   after the head read here has a greater id and the guard's `:after` sees it,
+   and none is ever assigned an id at or below the head after it was read.
+   Second, the version read is fresh at call time: `get-claim-set-version`
+   asks the projection with an L1 TTL of 0 whatever the model is registered
+   with, so it has folded every event up to the head. If it could miss an
+   event at or before the head, a stale decision would pass the version check
+   and the guard would not see that event either.
 
    CC-4 adds the two things that make a REJECTED write observable, since
    both are the same concern and both live on this seam:
 
    1. The stale-refusal FACT — the spec's `ClaimDeltasRefused`. The
-      handler compares the caller's version against the store's own count
+      handler compares the caller's version against the target's current version
       first and emits `:living-description/claim-deltas-refused` (carrying BOTH
       versions) instead of recording. The CAS stays as the authority for
       a consolidation that goes stale between that read and the append:
@@ -624,8 +656,10 @@
             evidence-event-count claim-set-version model-provenance
             request-id]} :command
     :as ctx}]
-  (let [target-uuid (logic/claim-target-uuid granularity target-identifier)
-        current-version (recorded-claim-delta-count ctx target-uuid)]
+  (let [target-identifier (logic/canonical-target-identifier granularity target-identifier)
+        target-uuid (logic/claim-target-uuid granularity target-identifier)
+        head (tenant-head ctx)
+        current-version (read-models/get-claim-set-version ctx granularity target-identifier)]
     (if (not= claim-set-version current-version)
       {:command-result/events
        [(es/->event
@@ -685,10 +719,10 @@
                              (assoc :request-id request-id))})]
                  exclusion-events)
            :command-result/cas
-           {:types logic/claim-set-events
-            :tags #{[:claim-target target-uuid]}
-            :predicate-fn (fn [existing]
-                            (= claim-set-version (count (into [] existing))))}}))))))
+           (cond-> {:types logic/claim-set-events
+                    :tags #{[:claim-target target-uuid]}
+                    :predicate-fn logic/no-events?}
+             head (assoc :after head))}))))))
 
 (cp/defcommand :living-description record-tree-enrichment-considered
   "O8: record that the enrichment of a tree class from one Phase-2 tree has
