@@ -21,6 +21,8 @@ Run the cutover for each tenant **before it serves traffic**, for example at dep
 - **Concurrent processes are safe.** A second process either finds the marker or finishes the replay itself. The marker is written once.
 - **Cost.** The cutover reads the tenant's learning history once and writes one batch per history event that changes the learning ontology. Run it for large tenants in a deploy window.
 - **Indexes.** The description and family indexes are derived data, so the first search after the cutover catches them up.
+- **The description index rebuilds once.** Its definition names the classes it covers (tree classes, node types, trees and node instances, with their sub-classes), so tree summaries stay out of description search. A host that keeps index files between starts builds a fresh description index once, re-encoding every description; orc-dev builds its indexes at every start anyway. To keep the first classification after a deploy from waiting on the rebuild, catch the index up at deploy (`catch-up-index!` from the ontology library), after the cutover.
+- **A tenant's learning ontology gains the workflow class** (`learning:Workflow`) with its first tree summary, in that summary's append. Nothing needs to run for it.
 
 ## What the cutover writes, and what it leaves
 - **It writes the learning ontology only,** creating it with its schema when it does not exist.

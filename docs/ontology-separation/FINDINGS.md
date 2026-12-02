@@ -1665,3 +1665,8 @@ Lib slices 43i to 43o are merged: a stable batch-read cache (43i); one check per
 - **Follow-up (bug 1b):** the command leases only when asked, so a sender without the flag could still record a lease-less start; bug 1b makes the lease unconditional and moves the tests that relied on immediate recovery onto the injected clock.
 - **Not reproduced:** the milder form (a refused commit costing the owner an iteration's reasoning); its new test was green before the fix and is kept as a guard.
 
+## Found while porting tree summaries (S5)
+- **The description index rebuilds once for a host that keeps its index files.** Its definition now names the classes it covers instead of the description-target class, so tree summaries (class `learning:Workflow`) stay out of description search. The library keys an index directory by its definition, so the next catch-up builds a fresh index; rows are reused by text only within one index. Documented in CUTOVER.md, with catching up at deploy.
+- **Two concurrent first tree summaries on a tenant whose learning ontology predates the class** both declare it; the whole-ontology guard refuses the second, which returns a conflict with no retry. It can happen once per tenant; not tested.
+- **The write-cost test in `learning_write_from_delta_test` asserted a timing ratio** (claims 41–80 against 1–40, bound 1.3) and failed once at 1.307 under load on unchanged code. O3b replaces it with counted work.
+
