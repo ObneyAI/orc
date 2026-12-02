@@ -397,7 +397,9 @@ contract TaskClassification {
         -- was born under and that shape's role, and the task that minted it, as
         -- that task is instructed. The verdict's reasoning, which explains why a
         -- candidate did or did not cover the task, is never taken for the
-        -- purpose. What it learns later arrives as the claims consolidation
+        -- purpose. When the reranker gives no description of the task's
+        -- domain, the family is born without a stated purpose and without a
+        -- capability claim, and the omission is logged. What it learns later arrives as the claims consolidation
         -- records about it.
         -- Its full description, the birth description and what it has learned
         -- since, is indexed for meaning passage by passage, so the search
