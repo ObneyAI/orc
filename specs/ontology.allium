@@ -336,7 +336,13 @@ contract TaskClassification {
         -- reranker names a candidate by its position among those it was
         -- offered, from a closed set its reply contract declares; a candidate
         -- the ranking leaves out ranks after the ranked ones and is recorded
-        -- as unranked. A context with no description index is not a failure; the
+        -- as unranked. During walk-down, a matched class is already assigned:
+        -- when the reranker fails while choosing among its children (it times
+        -- out, returns nothing, or its ranking is unusable), the descent stops
+        -- at the deepest class already matched, the classification records
+        -- that walk-down stopped there and the failure, and nothing is minted.
+        -- Only children judged and found below the threshold mint a new leaf.
+        -- A context with no description index is not a failure; the
         -- classification takes its cold path. "Uncertain" and "nothing happened" are
         -- different facts; the deferral rate is a measured number PER AXIS,
         -- partitioned by fallback source, never an inference from missing
