@@ -106,14 +106,25 @@
              :target-type target-type
              :target-id target-id))))
 
+(defn- tracked-targets
+  "The targets that may count: every target but a workflow's tree summary, which
+   counts only while tree tracking is switched on for the workflow."
+  [context targets]
+  (filterv (fn [[target-type target-id]]
+             (or (not= :workflow target-type)
+                 (read-models/get-tree-tracking? context target-id)))
+           targets))
+
 (defn- count-toward-targets!
   "Decide whether the source event counts. Nothing counts while the learning
    setting is off or when the event belongs to work done for an assessment or an
    optimization; otherwise each target the event is relevant to records one
-   relevant learning event and is checked against its threshold."
+   relevant learning event and is checked against its threshold. A change of a
+   node summary counts toward its workflow only while tree tracking is on for
+   it."
   [context]
   (let [{:keys [event]} context
-        targets (logic/relevant-learning-targets event)]
+        targets (tracked-targets context (logic/relevant-learning-targets event))]
     (when (and (seq targets)
                (logic/learning-setting-on? context)
                (not (under-an-origin? context event)))
@@ -124,6 +135,15 @@
 (defn on-node-execution-completed
   "Threshold-trigger logic for :sheet/node-execution-completed. Only a REPL
    researcher's completion counts, toward its node type and its node."
+  [context]
+  (count-toward-targets! context))
+
+(defn on-node-summary-updated
+  "Threshold-trigger logic for :living-description/node-instance-description-updated.
+   A changed node summary of a tracked workflow counts toward the workflow's tree
+   summary, once per change: the relevant learning event is fenced on the
+   change's own event id, so a delivery repeated or handled concurrently
+   records nothing further."
   [context]
   (count-toward-targets! context))
 
@@ -825,6 +845,144 @@
                      task-classifieds)]
     joined))
 
+(defn- tick-node-completions
+  "The node completions of one tick, in event-store order."
+  [ctx tick-id]
+  (into [] (es/read (:event-store ctx) {:types #{:sheet/node-execution-completed}
+                                        :tenant-id (:tenant-id ctx)
+                                        :tags #{[:tick tick-id]}})))
+
+(defn- delegate-run-family
+  "The node completions that make up one run of a workflow, in execution order,
+   and the ticks they came from. A delegate node's completion names the tick of
+   the child run it started (`:completion-id`); when the child's workflow is
+   TRACKED it contributes its own tree summary, not its run, so only the
+   delegate's own completion stays; otherwise the child's completions (and those
+   of any workflow it delegated to) complete inside the delegate, so they are
+   placed before the delegate's completion.
+   Returns {:completions [...] :tick-ids [...] :tracked-delegates {node-id sheet-id}}."
+  [ctx tick-id completions]
+  (reduce
+    (fn [acc completion]
+      (let [child-tick (when (= :delegate (:node-type completion)) (:completion-id completion))
+            child-completions (when child-tick (tick-node-completions ctx child-tick))
+            child-sheet (when child-tick
+                          (or (:target-sheet-id (orc/get-node ctx (:sheet-id completion) (:node-id completion)))
+                              (:sheet-id (first child-completions))))]
+        (cond
+          (nil? child-tick)
+          (update acc :completions conj completion)
+
+          (and child-sheet (read-models/get-tree-tracking? ctx child-sheet))
+          (-> acc
+              (update :completions conj completion)
+              (assoc-in [:tracked-delegates (:node-id completion)] child-sheet))
+
+          :else
+          (let [child (delegate-run-family ctx child-tick child-completions)]
+            (-> acc
+                (update :tick-ids into (:tick-ids child))
+                (update :completions into (:completions child))
+                (update :completions conj completion)
+                (update :tracked-delegates merge (:tracked-delegates child)))))))
+    {:completions [] :tick-ids [tick-id] :tracked-delegates {}}
+    completions))
+
+(def ^:private learnable-run-statuses
+  "How a run of a workflow may have ended to be an observation of it. A cancelled,
+   blocked or still running tick is not an outcome the workflow produced."
+  #{:success :failure :timeout})
+
+(defn- finished-workflow-runs
+  "The finished runs of the workflow, oldest first, each `{:tick-id :status :at}`
+   from its tick's terminal `:sheet/tree-tick-completed` — one small event per
+   run, the index the window is walked through."
+  [ctx sheet-id]
+  (->> (es/read (:event-store ctx) {:types #{:sheet/tree-tick-completed}
+                                    :tenant-id (:tenant-id ctx)
+                                    :tags #{[:sheet sheet-id]}})
+       (into [])
+       (filter #(contains? learnable-run-statuses (:root-status %)))
+       (reduce (fn [acc event]
+                 (if (contains? (:seen acc) (:tick-id event))
+                   acc
+                   (-> acc
+                       (update :seen conj (:tick-id event))
+                       (update :runs conj {:tick-id (:tick-id event) :status (:root-status event)
+                                           :at (str (:event/timestamp event))}))))
+               {:seen #{} :runs []})
+       :runs))
+
+(defn- workflow-run-fact-of
+  "The fact of ONE finished run (the expensive read: its completions, its delegated
+   children and its judge results), or nil for a run done for an assessment or an
+   optimization. `:on-workflow-run-examined` on the context, when present, is
+   told each tick whose run is read."
+  [ctx sheet-id root-id names-of {:keys [tick-id status]}]
+  (when-let [examined (:on-workflow-run-examined ctx)] (examined tick-id))
+  (when-not (under-origin-tick? ctx tick-id)
+    (let [own (filterv #(= sheet-id (:sheet-id %)) (tick-node-completions ctx tick-id))
+          {:keys [completions tick-ids tracked-delegates]} (delegate-run-family ctx tick-id own)
+          scores (into []
+                       (mapcat #(into [] (es/read (:event-store ctx)
+                                                  {:types #{:judge/score-emitted}
+                                                   :tenant-id (:tenant-id ctx)
+                                                   :tags #{[:tick %]}})))
+                       tick-ids)
+          node-names (into {} (mapcat names-of) (distinct (map :sheet-id completions)))]
+      (with-meta
+        (logic/workflow-run-fact {:sheet-id sheet-id :tick-id tick-id :root-node-id root-id
+                                  :run-status status
+                                  :completions completions :node-names node-names
+                                  :tracked-delegates tracked-delegates :scores scores})
+        {::raw {:sheet-id sheet-id :tick-id tick-id :completions completions
+                :node-names node-names}
+         ::judge-node-ids (into #{} (keep :node-id) scores)}))))
+
+(defn- workflow-run-reader
+  "A function from a finished run to its fact (or nil), for the workflow."
+  [ctx sheet-id]
+  (let [root-id (:id (orc/get-root-node ctx sheet-id))
+        names-of (memoize (fn [sid] (into {} (map (juxt :id :name)) (orc/get-nodes-for-sheet ctx sid))))]
+    (fn [run] (when root-id (workflow-run-fact-of ctx sheet-id root-id names-of run)))))
+
+(defn gather-workflow-window-facts
+  "Every finished run of the workflow `sheet-id` as a FACT, oldest first, reading
+   ALL of them (a run is finished by its tick's terminal
+   `:sheet/tree-tick-completed`; a composite root that no judge is attached to
+   records no completion of its own): a line of facts for every node of the run
+   (the nodes of an untracked delegated workflow included, a tracked one
+   summarised by its own tree summary) joined to the learning-judge results of
+   the run's ticks. Runs done for an assessment or an optimization are not part of
+   the window (`under-origin-tick?`: such a run is no candidate). Each fact carries, as
+   metadata, the run's completions (`::raw`) and the node ids its judges scored
+   (`::judge-node-ids`) so a chosen run's recorded values can be resolved. The
+   consolidation does not use this: it walks the runs newest first and stops when
+   the window is full (`bounded-workflow-window`); this is the whole history, the
+   reference the bounded window is the newest suffix of."
+  [ctx sheet-id]
+  (into [] (keep (workflow-run-reader ctx sheet-id)) (finished-workflow-runs ctx sheet-id)))
+
+(defn- bounded-workflow-window
+  "The evidence window of a workflow, selected as `logic/select-evidence-window`
+   would from `gather-workflow-window-facts`, reading only the runs the window
+   holds and the first one that overflows it: the runs are walked newest first.
+   Older runs are not read; they are returned among `:excluded` as stand-ins
+   carrying only their completion time, so the exclusion record still counts and
+   dates them (a run of that history done under an origin is counted too, since it
+   is not examined)."
+  [ctx sheet-id constants budget]
+  (let [runs (finished-workflow-runs ctx sheet-id)
+        read-fact (workflow-run-reader ctx sheet-id)
+        examined (atom 0)
+        newest-first (keep (fn [run] (swap! examined inc) (read-fact run)) (rseq runs))
+        {:keys [selected overflow] :as walked} (logic/walk-evidence-window newest-first constants budget)
+        unread (- (count runs) @examined)]
+    (assoc (select-keys walked [:selected :predicted-prompt-chars :predicted-prompt-tokens])
+           :selected selected
+           :excluded (cond-> (mapv (fn [run] {:timestamp (:at run)}) (take unread runs))
+                       overflow (conj overflow)))))
+
 (defn- gather-window-facts
   "Every observation of this target as a FACT (the cleaned, shape-projected
    event, with its joined judge scores), in event-store order (most recent
@@ -838,8 +996,9 @@
    observations with their execution outcomes — see
    gather-tree-class-window-facts."
   [ctx target-type target-id]
-  (if (= :tree-class target-type)
-    (gather-tree-class-window-facts ctx target-id)
+  (case target-type
+    :tree-class (gather-tree-class-window-facts ctx target-id)
+    :workflow (gather-workflow-window-facts ctx target-id)
     (let [event-type (logic/source-event-type-for-target target-type)
           source-events (->> (es/read (:event-store ctx)
                                       {:types (names/name-types event-type)
@@ -887,8 +1046,9 @@
    completions for a tree-class occurrence, every node of the tick for a
    tree-fingerprint run."
   [ctx target-type raw {:keys [sheet-id tick-id node-id]}]
-  (if (contains? #{:node-type :node-instance} target-type)
-    [raw]
+  (case target-type
+    (:node-type :node-instance) [raw]
+    :workflow (:completions raw)
     (->> (es/read (:event-store ctx) {:types #{:sheet/node-execution-completed}
                                       :tenant-id (:tenant-id ctx)
                                       :tags #{[:tick tick-id]}})
@@ -925,7 +1085,14 @@
   [ctx target-type {:keys [index class]} fact]
   (let [raw (::raw (meta fact))
         ref (logic/learning-run-ref target-type raw)
-        nodes (mapv #(node-record ctx %) (run-completions ctx target-type raw ref))
+        node-names (:node-names raw)
+        nodes (mapv (fn [completion]
+                      (cond-> (node-record ctx completion)
+                        (contains? node-names (:node-id completion))
+                        (assoc :node-name (get node-names (:node-id completion)))
+                        (and (= :workflow target-type) (not= (:sheet-id ref) (:sheet-id completion)))
+                        (assoc :sheet-id (:sheet-id completion))))
+                    (run-completions ctx target-type raw ref))
         status (or (:status fact) (get-in fact [:execution :status]))
         duration-ms (or (:duration-ms fact) (get-in fact [:execution :duration-ms]))
         record (cond-> {:class class
@@ -937,9 +1104,42 @@
                  (seq (:judge-scores fact)) (assoc :judge-scores (:judge-scores fact))
                  (seq (::judge-node-ids (meta fact))) (assoc :judged-node-ids
                                                               (vec (sort-by str (::judge-node-ids (meta fact))))))
-        narrowed (when (> (count nodes) 1) (logic/narrow-learning-run record))]
+        narrowed (when (> (count nodes) 1)
+                   (if (= :workflow target-type)
+                     (logic/narrow-workflow-run record)
+                     (logic/narrow-learning-run record)))]
     {:id ref :class class :index index :record record
      :narrowed-record (when (and narrowed (not= (:nodes narrowed) nodes)) narrowed)}))
+
+(defn- workflow-summaries
+  "What a tree summary reads of the level below it: the current summaries of the
+   workflow's nodes, and the tree summaries of the tracked workflows it
+   delegates to (which stand for those workflows' runs). Summaries are read as
+   they stand from the learning ontology, never rebuilt from raw data."
+  [ctx sheet-id]
+  (let [nodes (orc/get-nodes-for-sheet ctx sheet-id)
+        node-summaries (into [] (keep (fn [node]
+                                        (when-let [summary (read-models/learning-current-description
+                                                             ctx :node-instance [sheet-id (:id node)])]
+                                          {:node-id (:id node) :node-name (:name node)
+                                           :node-type (:type node) :body summary})))
+                             nodes)
+        delegated-summaries (into []
+                                  (comp (filter #(= :delegate (:type %)))
+                                        (keep (fn [node]
+                                                (let [child (:target-sheet-id node)]
+                                                  (when (and child (read-models/get-tree-tracking? ctx child))
+                                                    (when-let [summary (read-models/learning-current-description
+                                                                         ctx :workflow child)]
+                                                      {:sheet-id child :node-name (:name node) :body summary}))))))
+                                  nodes)]
+    {:node-summaries node-summaries
+     :delegated-summaries (second (reduce (fn [[seen kept] entry]
+                                            (if (contains? seen (:sheet-id entry))
+                                              [seen kept]
+                                              [(conj seen (:sheet-id entry)) (conj kept entry)]))
+                                          [#{} []]
+                                          delegated-summaries))}))
 
 (defn gather-learning-evidence
   "The reflection's evidence (spec contract ClaimConsolidation, invariants
@@ -960,10 +1160,15 @@
    :narrowed-runs. ONE durable :living-description/reflection-evidence-excluded
    record when anything was excluded or narrowed; nothing otherwise."
   [ctx target-type target-id]
-  (let [facts (gather-window-facts ctx target-type target-id)
-        budget (evidence-budget ctx target-type target-id)
-        constants (logic/evidence-density-constants target-type)
-        {:keys [selected excluded]} (logic/select-evidence-window facts constants budget)
+  (let [budget (evidence-budget ctx target-type target-id)
+        summaries (when (= :workflow target-type) (workflow-summaries ctx target-id))
+        constants (cond-> (logic/evidence-density-constants target-type)
+                    summaries (update :overhead-chars + (count (pr-str summaries))))
+        {:keys [selected excluded]} (if (= :workflow target-type)
+                                      (bounded-workflow-window ctx target-id constants budget)
+                                      (logic/select-evidence-window
+                                        (gather-window-facts ctx target-type target-id)
+                                        constants budget))
         counts (or (read-config ctx :learning-run-selection target-type target-id)
                    (if (logic/on-demand-request? ctx)
                      logic/default-on-demand-learning-run-counts
@@ -1029,12 +1234,14 @@
          :chosen-runs-narrowed (count narrowed-runs)
          :excluded-runs excluded-runs
          :narrowed-runs narrowed-runs}))
-    {:recent-events selected
-     :learning-runs (:learning-runs fit)
-     :budget-tokens budget
-     :predicted-prompt-tokens (:predicted-prompt-tokens fit)
-     :excluded-runs excluded-runs
-     :narrowed-runs narrowed-runs}))
+    (cond-> {:recent-events selected
+             :learning-runs (:learning-runs fit)
+             :budget-tokens budget
+             :predicted-prompt-tokens (:predicted-prompt-tokens fit)
+             :predicted-prompt-chars (:predicted-prompt-chars fit)
+             :excluded-runs excluded-runs
+             :narrowed-runs narrowed-runs}
+      summaries (merge summaries))))
 
 (defn- tree-class-aggregate-metrics
   "C-Loop-1: build the cross-observation baseline for a :tree-class
@@ -1488,16 +1695,21 @@
         model (or (:ontology-consolidator-model context)
                   (:model context))
         output-mode (logic/consolidator-output-mode context)
-        sheet-id (orc/build-workflow! context (logic/reflection-workflow model output-mode))
+        workflow? (= :workflow target-type)
+        sheet-id (orc/build-workflow! context (if workflow?
+                                                (logic/workflow-reflection-workflow model output-mode)
+                                                (logic/reflection-workflow model output-mode)))
         exec-result (logic/execute-reflection context sheet-id
-                                        {:target-type target-type
-                                         :target-id target-id
-                                         :current-description current-description
-                                         :recent-events recent-events
-                                         :learning-runs learning-runs
-                                         :aggregate-metrics aggregate-metrics
-                                         :recent-vs-historical-delta recent-vs-historical-delta
-                                         :structural-context structural-context})
+                                        (cond-> {:target-type target-type
+                                                 :target-id target-id
+                                                 :current-description current-description
+                                                 :recent-events recent-events
+                                                 :learning-runs learning-runs
+                                                 :aggregate-metrics aggregate-metrics
+                                                 :recent-vs-historical-delta recent-vs-historical-delta
+                                                 :structural-context structural-context}
+                                          workflow? (merge (select-keys evidence [:node-summaries
+                                                                                  :delegated-summaries]))))
         model-completion (some #(when (and (= (:trace-id exec-result) (:tick-id %))
                                            (:model %))
                                   %)
@@ -1723,9 +1935,10 @@
         :verdict (:status event)}))))
 
 (tp/defprocessor :ontology on-execution-completed-check-threshold
-  {:topics (into (names/name-types :harvest/tree-class-occurrence-recorded)
-                 #{:sheet/node-execution-completed :sheet/rlm-tree-execution-completed
-                   :judge/score-emitted})}
+  {:topics (-> (names/name-types :harvest/tree-class-occurrence-recorded)
+               (into (names/name-types :living-description/node-instance-description-updated))
+               (into #{:sheet/node-execution-completed :sheet/rlm-tree-execution-completed
+                       :judge/score-emitted}))}
   "C-2a-3a + RR-19: decide whether each source event counts toward a
    description target (see `count-toward-targets!`), record it as a relevant
    learning event, and check whether the target's delta-counter has crossed its
@@ -1739,6 +1952,7 @@
     :harvest/tree-class-occurrence-recorded
     (on-tree-class-occurrence-recorded context)
     :judge/score-emitted (on-judge-score-emitted context)
+    :living-description/node-instance-description-updated (on-node-summary-updated context)
     nil))
 
 (tp/defprocessor :ontology on-emit-enrich-tree-class

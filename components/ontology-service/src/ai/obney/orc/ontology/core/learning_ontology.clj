@@ -14,7 +14,8 @@
    :node-instance "learning:NodeInstance"
    :tree-fingerprint "learning:TreeFingerprint"
    :tree-class "learning:TreeClass"
-   :behavioral-subtree "learning:BehavioralSubtree"})
+   :behavioral-subtree "learning:BehavioralSubtree"
+   :workflow "learning:Workflow"})
 
 (def learning-claim-class
   "The class of a description claim."
@@ -61,6 +62,29 @@
   "The class of the targets a behavior composes into: tree classes and observed trees."
   "learning:Shape")
 
+(def description-search-classes
+  "The classes the description index covers: the description targets that are
+   description-search documents. The index covers the instances of each class and of
+   its subclasses, so a behavior (a tree fingerprint) and a domain family (a tree
+   class) are covered through theirs. A workflow's tree summary is a description
+   target but not a description-search document, so `workflow-class` is not among
+   them, and a class declared under `target-class` is not covered until it is named
+   here."
+  [(:tree-class learning-target-classes)
+   (:node-type learning-target-classes)
+   (:tree-fingerprint learning-target-classes)
+   (:node-instance learning-target-classes)])
+
+(def workflow-class
+  "The class of a workflow's tree summary."
+  (:workflow learning-target-classes))
+
+(def workflow-class-operation
+  "The schema operation that declares the workflow class, `[operation request]` without
+   its ontology identifier. A tenant whose learning ontology was created before the class
+   existed gains it with this operation, committed with the first write that needs it."
+  [:declare-class {:class workflow-class :super-classes [target-class] :uri-stable? true}])
+
 (def schema-operations
   "The schema as ordered library operations, each `[operation request]` without its
    ontology identifier. Predicates follow the classes they name, and the exactly-once
@@ -74,6 +98,7 @@
                     :super-classes [(:tree-fingerprint learning-target-classes)]
                     :uri-stable? true}]
    [:declare-class {:class (:node-instance learning-target-classes) :super-classes [target-class] :uri-stable? true}]
+   workflow-class-operation
    [:declare-class {:class learning-domain-family-class :super-classes [(:tree-class learning-target-classes)]}]
    [:declare-class {:class learning-claim-class :disjoint-with [target-class]
                     :write-once [[:attributes :evidence-basis]]}]

@@ -148,7 +148,24 @@
   "Return the configured threshold for a target-type, or the default 10."
   [ctx target-type]
   (or (get (rmp/project ctx :living-description/consolidation-thresholds) target-type)
+      (get logic/default-consolidation-thresholds target-type)
       logic/default-consolidation-threshold))
+
+(rmp/defreadmodel :living-description tree-tracking
+  {:events #{:living-description/tree-tracking-set} :version 1}
+  [state event] (logic/tree-tracking* state event))
+
+(defn get-tree-tracking?
+  "True while tree tracking is switched on for the workflow `sheet-id`;
+   false by default."
+  [ctx sheet-id]
+  (true? (get (rmp/project ctx :living-description/tree-tracking) sheet-id)))
+
+(defn get-tracked-workflows
+  "The set of workflow sheet ids tree tracking is switched on for."
+  [ctx]
+  (into #{} (keep (fn [[sheet-id enabled?]] (when enabled? sheet-id)))
+        (rmp/project ctx :living-description/tree-tracking)))
 
 (rmp/defreadmodel :living-description consolidation-budgets
   {:events (names/name-types :living-description/consolidation-budget-set) :version 1}
@@ -448,6 +465,16 @@
           category found
           (nil? found) :absent
           :else :present)))
+
+(defn learning-class-declared?
+  "Whether the tenant's learning ontology declares the class `class`. A tenant whose
+   learning ontology predates a class does not, until a write that needs it declares it.
+   False when the ontology is absent or the read returned an anomaly."
+  [ctx class]
+  (let [found (ontology-lib/get-ontology ctx learning/learning-ontology-id)]
+    (and (map? found)
+         (nil? (:cognitect.anomalies/category found))
+         (contains? (:classes found) class))))
 
 (def ^:private claim-kinds-by-predicate
   "The claim kind each claim relationship stands for."

@@ -189,7 +189,7 @@
   "The FULL identity range `consolidate!` accepts, one shape per
    granularity: a keyword for :node-type (:llm), a [sheet-id node-id]
    tuple for :node-instance, a SHA string for :tree-fingerprint, a UUID
-   for :tree-class. Wider than the claim events' [:or :string :uuid]
+   for :tree-class, the workflow's sheet id (a UUID) for :workflow. Wider than the claim events' [:or :string :uuid]
    because BOTH reflection paths — claim and legacy body — must be able
    to record their deaths."
   [:or :keyword node-instance-target :string :uuid])
@@ -638,7 +638,7 @@
 
    :living-description/tree-description-updated
    [:map
-    [:target-type [:enum :tree-fingerprint :tree-class]]
+    [:target-type [:enum :tree-fingerprint :tree-class :workflow]]
     [:target-id [:or :string :uuid]]
     [:body description-body]
     [:model-provenance {:optional true} [:maybe [:map
@@ -828,7 +828,7 @@
 
    :ontology/anti-recency-rejection
    [:map
-    [:target-type     [:enum :node-type :node-instance :tree-fingerprint :tree-class]]
+    [:target-type     [:enum :node-type :node-instance :tree-fingerprint :tree-class :workflow]]
     [:target-id       consolidation-target-identifier]
     [:bucket          [:enum :strengths :weaknesses]]
     [:entry-trait     :string]
@@ -844,7 +844,7 @@
 
    :ontology/anti-recency-clamp-applied
    [:map
-    [:target-type     [:enum :node-type :node-instance :tree-fingerprint :tree-class]]
+    [:target-type     [:enum :node-type :node-instance :tree-fingerprint :tree-class :workflow]]
     [:target-id       consolidation-target-identifier]
     [:bucket          [:enum :strengths :weaknesses]]
     [:entry-trait     :string]
@@ -856,21 +856,21 @@
 
    :living-description/consolidation-requested
    [:map
-    [:target-type [:enum :node-type :node-instance :tree-fingerprint :tree-class]]
+    [:target-type [:enum :node-type :node-instance :tree-fingerprint :tree-class :workflow]]
     [:target-id [:or :keyword [:tuple :uuid :uuid] :string :uuid]]
     [:on-demand? :boolean]
     [:requested-at :string]]
 
    :living-description/relevant-learning-event-recorded
    [:map
-    [:target-type [:enum :node-type :node-instance :tree-fingerprint :tree-class]]
+    [:target-type [:enum :node-type :node-instance :tree-fingerprint :tree-class :workflow]]
     [:target-id [:or :keyword [:tuple :uuid :uuid] :string :uuid]]
     [:source-event-id :uuid]
     [:recorded-at :string]]
 
    :living-description/consolidation-skipped
    [:map
-    [:target-type [:enum :node-type :node-instance :tree-fingerprint :tree-class]]
+    [:target-type [:enum :node-type :node-instance :tree-fingerprint :tree-class :workflow]]
     [:target-id [:or :keyword [:tuple :uuid :uuid] :string :uuid]]
     [:reason [:enum :budget-exhausted :no-operations-proposed :history-not-cut-over :learning-off]]
     [:budget {:optional true} :int]
@@ -880,13 +880,19 @@
 
    :living-description/consolidation-threshold-set
    [:map
-    [:target-type [:enum :node-type :node-instance :tree-fingerprint :tree-class]]
+    [:target-type [:enum :node-type :node-instance :tree-fingerprint :tree-class :workflow]]
     [:threshold :int]
+    [:set-at :string]]
+
+   :living-description/tree-tracking-set
+   [:map
+    [:sheet-id :uuid]
+    [:enabled? :boolean]
     [:set-at :string]]
 
    :living-description/consolidation-budget-set
    [:map
-    [:target-type [:enum :node-type :node-instance :tree-fingerprint :tree-class]]
+    [:target-type [:enum :node-type :node-instance :tree-fingerprint :tree-class :workflow]]
     [:budget :int]
     [:set-at :string]]
 
@@ -897,7 +903,7 @@
 
    :living-description/reflection-evidence-excluded
    [:map
-    [:target-type [:enum :node-type :node-instance :tree-fingerprint :tree-class]]
+    [:target-type [:enum :node-type :node-instance :tree-fingerprint :tree-class :workflow]]
     [:target-id [:or :keyword [:tuple :uuid :uuid] :string :uuid]]
     [:budget-tokens :int]
     [:selected-count :int]
@@ -916,7 +922,7 @@
 
    :living-description/learning-run-selection-set
    [:map
-    [:target-type {:optional true} [:enum :node-type :node-instance :tree-fingerprint :tree-class]]
+    [:target-type {:optional true} [:enum :node-type :node-instance :tree-fingerprint :tree-class :workflow]]
     [:failed :int]
     [:lowest-scored :int]
     [:highest-scored :int]
@@ -1030,6 +1036,18 @@
     [:model-provenance {:optional true} [:maybe :map]]
     [:request-id {:optional true} :uuid]]
 
+   :living-description/record-workflow-description
+   [:map
+    [:target-id :uuid]
+    [:body description-body]
+    [:model-provenance {:optional true} [:maybe :map]]
+    [:request-id {:optional true} :uuid]]
+
+   :living-description/set-tree-tracking
+   [:map
+    [:sheet-id :uuid]
+    [:enabled? :boolean]]
+
    :living-description/record-tree-class-description
    [:map
     [:target-id [:or :string :uuid]]
@@ -1074,13 +1092,13 @@
 
    :living-description/record-relevant-learning-event
    [:map
-    [:target-type [:enum :node-type :node-instance :tree-fingerprint :tree-class]]
+    [:target-type [:enum :node-type :node-instance :tree-fingerprint :tree-class :workflow]]
     [:target-id [:or :keyword [:tuple :uuid :uuid] :string :uuid]]
     [:source-event-id :uuid]]
 
    :living-description/record-consolidation-skip
    [:map
-    [:target-type [:enum :node-type :node-instance :tree-fingerprint :tree-class]]
+    [:target-type [:enum :node-type :node-instance :tree-fingerprint :tree-class :workflow]]
     [:target-id [:or :keyword [:tuple :uuid :uuid] :string :uuid]]
     [:reason [:enum :budget-exhausted :no-operations-proposed :history-not-cut-over :learning-off]]
     [:budget {:optional true} :int]
@@ -1168,18 +1186,18 @@
 
    :living-description/request-consolidation
    [:map
-    [:target-type [:enum :node-type :node-instance :tree-fingerprint :tree-class]]
+    [:target-type [:enum :node-type :node-instance :tree-fingerprint :tree-class :workflow]]
     [:target-id [:or :keyword [:tuple :uuid :uuid] :string :uuid]]
     [:on-demand? {:optional true} :boolean]]
 
    :living-description/set-consolidation-threshold
    [:map
-    [:target-type [:enum :node-type :node-instance :tree-fingerprint :tree-class]]
+    [:target-type [:enum :node-type :node-instance :tree-fingerprint :tree-class :workflow]]
     [:threshold :int]]
 
    :living-description/set-consolidation-budget
    [:map
-    [:target-type [:enum :node-type :node-instance :tree-fingerprint :tree-class]]
+    [:target-type [:enum :node-type :node-instance :tree-fingerprint :tree-class :workflow]]
     [:budget :int]]
 
    :living-description/set-evidence-token-budget
@@ -1188,7 +1206,7 @@
 
    :living-description/set-learning-run-selection
    [:map
-    [:target-type {:optional true} [:enum :node-type :node-instance :tree-fingerprint :tree-class]]
+    [:target-type {:optional true} [:enum :node-type :node-instance :tree-fingerprint :tree-class :workflow]]
     [:failed [:and :int [:>= 0]]]
     [:lowest-scored [:and :int [:>= 0]]]
     [:highest-scored [:and :int [:>= 0]]]
@@ -1198,7 +1216,7 @@
 
    :living-description/record-reflection-evidence-exclusion
    [:map
-    [:target-type [:enum :node-type :node-instance :tree-fingerprint :tree-class]]
+    [:target-type [:enum :node-type :node-instance :tree-fingerprint :tree-class :workflow]]
     [:target-id [:or :keyword [:tuple :uuid :uuid] :string :uuid]]
     [:budget-tokens :int]
     [:selected-count :int]
