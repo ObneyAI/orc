@@ -1719,3 +1719,11 @@ Eight statements in `orc-skills` (in `orc-runtime-bootstrap/references/concurren
 - **Also ported:** the other lane's marker-prompt fix (marker and streaming requests end with their output requirements), with SIO bumped from `e61e11a` to `37817a0` (its merged PR #16; the range holds only that feature and a JSON-note rewording).
 - **Same family, separate look (Q3):** consolidation's strengths and weaknesses sometimes arrive as strings that ORC decodes by hand (`read-string`, then `cheshire`).
 
+## Quality review: consolidation replies decoded by hand (Q3 root cause)
+- **The decode is dead code.** `parse-vector-of-maps` (consolidation's whole-body path) decodes `:strengths` and `:weaknesses` arriving as EDN or JSON strings. It dates from the Living Descriptions system's first version (May 2026), when the dscloj marker parser sometimes returned vector-of-map fields as strings. Today the reflection workflows declare both as typed vectors, and the node validates every reply against them before the decode runs: probed in the default, strict, function and marker modes with native, JSON, EDN, garbage, double-encoded and blank replies, 24 calls, none reached it with a string. A string reply fails its contract and retries, as it should. The decode also calls `read-string` on model text without disabling read-eval, a risk if it were ever reached.
+- **The reflection instruction is written for that era:** it shows an EDN example and names two keys that are not declared outputs (`:version`, `:consolidated-from-event-count`), in every mode.
+- **The evidence verifier has the reranker's setup:** it forces function calling and returns its verdict as a free string.
+- **`:verdict-corroborations` sits in the model-facing entry** though it is derived, like the pattern fields of bug 4.
+- **To check:** a blank string for an array field decodes as `[]` in strict and function modes on the scripted provider; whether SIO's strict decoder or the scripted provider does it is not yet established.
+- **Plan (Q3, after Q1 merges):** delete the decode; describe the declared fields plainly in the instruction; take the derived field out of the model's contract; give the verifier a typed strict reply; establish where the blank-to-empty decode happens.
+
