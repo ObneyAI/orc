@@ -991,6 +991,22 @@
       :body {:budget-tokens budget-tokens
              :set-at (logic/now-str)}})]})
 
+(cp/defcommand :living-description set-evidence-fact-share
+  "Set the evidence fact share: the most of a reflection's evidence budget that
+   the run facts take when facts and chosen runs together exceed it (spec
+   invariant BoundedReflectionEvidence); the chosen runs are guaranteed the rest,
+   and space either side leaves unused goes to the other. A number from 0 to 1,
+   GLOBAL. Emits :living-description/evidence-fact-share-set; the evidence-fact-share
+   read-model projects it. `logic/default-evidence-fact-share` applies when none
+   is set."
+  [{{:keys [share]} :command}]
+  {:command-result/events
+   [(es/->event
+     {:type :living-description/evidence-fact-share-set
+      :tags #{[:description-target (logic/stable-uuid-from "evidence-fact-share-config")]}
+      :body {:share share
+             :set-at (logic/now-str)}})]})
+
 (cp/defcommand :living-description set-learning-run-selection
   "LD-2: set how many runs of each class (failed, lowest scored, highest
    scored, and optionally the most recent) a reflection receives in full, and

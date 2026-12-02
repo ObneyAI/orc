@@ -901,6 +901,11 @@
     [:budget-tokens :int]
     [:set-at :string]]
 
+   :living-description/evidence-fact-share-set
+   [:map
+    [:share [:and number? [:>= 0] [:<= 1]]]
+    [:set-at :string]]
+
    :living-description/reflection-evidence-excluded
    [:map
     [:target-type [:enum :node-type :node-instance :tree-fingerprint :tree-class :workflow]]
@@ -1203,6 +1208,11 @@
    :living-description/set-evidence-token-budget
    [:map
     [:budget-tokens :int]]
+
+   :living-description/set-evidence-fact-share
+   [:map
+    [:share [:fn {:error/message "share must be a number from 0 to 1 inclusive"}
+             (fn [share] (and (number? share) (<= 0 share 1)))]]]
 
    :living-description/set-learning-run-selection
    [:map
