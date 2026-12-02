@@ -54,3 +54,23 @@ values. Function-call replies do not stream yet.
   normal repair attempt.
 - A run whose model plan was recorded in marker mode resumes in marker mode.
 - An explicit `:output-mode` or `:use-function-calling?` on a node or provider still wins.
+
+## Amendment: the researcher's code reply prefers marker mode
+
+**Context.** The researcher replies with two text fields, its reasoning and its code, an `(emit-tree! ...)` form.
+Strict mode adds no structure to them. Live replies from `google/gemini-3-flash-preview` started corrupting the end of
+the code at a measurable moment (none of 23 tree replies before it, 69 of 145 after), with the same requests and
+code path. Re-sending 20 recorded requests three times each corrupted 17 of 60 strict replies, 13 of 60 function-call
+replies, 6 of 60 strict replies pinned to another endpoint, and 2 of 60 marker replies. A researcher that sees the
+reader error usually says it fixed the bracket and repeats it, so a streak ends the task at its iteration limit.
+
+**Decision.** The researcher's code reply prefers marker mode. The preference beats only the strict default: a mode
+named on the node or on its provider still applies, and every other model call keeps this ADR's rule. When the
+researcher's code fails to read or its tree fails validation, its next request shows where the code broke, derived by
+reading the stored code.
+
+**Consequences.**
+- The researcher's request ends with the marker output requirements for its two fields.
+- A deployment that wants strict replies for the researcher sets `:output-mode :json-schema` on the node or provider.
+- Reader feedback is a second layer: measured on recorded failures, precise feedback repaired 14 of 30 retries against
+  2 of 10 with the plain reader message, and the model often breaks the ending another way after fixing the named spot.
