@@ -40,11 +40,17 @@ runs:
     - name: Prepare test dependencies
       shell: bash
       run: |
+        prepare() {
+          clojure -Sthreads 4 -P -M:dev:test &&
+            clojure -Sthreads 4 -P -M:poly &&
+            (cd projects/orc && clojure -Sthreads 4 -P -M:test) &&
+            (cd projects/orc-colbert && clojure -Sthreads 4 -P -M:test)
+        }
         for delay in 10 30; do
-          if clojure -Sthreads 4 -P -M:dev:test; then
+          if prepare; then
             exit 0
           fi
           echo "::warning::Dependency preparation failed. Retrying in ${delay}s."
           sleep "$delay"
         done
-        clojure -Sthreads 4 -P -M:dev:test
+        prepare
