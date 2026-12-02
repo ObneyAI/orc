@@ -883,3 +883,12 @@ Two adversarial reviews of the consolidated plan, checked against the code, refi
   - **The library's search gains general filters:** excluded classes, required relationships (property, direction, optional other end, sub-properties included), and required attribute values. All apply before floors, windows, fusion and the limit.
   - **ORC narrows every search at the source,** and a claim index makes claim text searchable by kind, target, family and status.
   - Behaviour is preserved by default; any case where it cannot be is brought to the user. The design follows the mapping of every whole-body write path.
+- **How every target becomes claims (A1 and A2), decided.** The user agreed to all eight, on three conditions: ORC uses the ontology library correctly, there are no workarounds, and nothing gets worse. "Nothing gets worse" is a gate: retrieval over converted seeds is measured on the parity corpus, and live runs compare classification and learning, before a slice is accepted.
+  1. Seeded targets convert as authored claims, so their guards keep enforcing. This also fixes main's legacy backfill, which converts seeds with no basis and so disarms their guards.
+  2. A converted target's description text is the mechanical claim summary, as learned tree classes already have. If retrieval over converted seeds measures worse, the authored summary stays the index and guidance text until learned claims accrue.
+  3. A seed's name is stored as its target's label in the learning ontology, and R-Inject reads the label first.
+  4. Confidence is derived from support, never authored; a converted claim keeps its seed's dates. A seed claim at 0.4 ranks below a learned claim at 0.5 for R-Inject's top two.
+  5. One enforcement rule everywhere: a non-seed guard (consolidator-written, harvested, agent-minted) enforces once validated.
+  6. Behaviours receive learning signals, so they learn like other targets.
+  7. Harvest copies the class's claims with their support and evidence.
+  8. Tree summaries become claims too, and searchable as their own kind.
