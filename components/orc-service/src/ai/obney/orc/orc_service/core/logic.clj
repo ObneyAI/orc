@@ -9806,21 +9806,31 @@
     (swap! effects conj {:kind kind :command command})
     (run!)))
 
+(defn blank->nil
+  "The trimmed string `s`, or nil when it is nil or blank."
+  [s]
+  (when (string? s)
+    (let [t (str/trim s)] (when (seq t) t))))
+
 (defn domain-family-birth-description
   "CV-A item 5, as corrected in inspection: the rich, self-contained text
    minted onto the family's OWN concept :description and embedded at birth
    (`DomainFamilyDescribesItselfFromBirth`). Carries substance only: the
-   family's label, its purpose (the verdict's domain-reasoning), the birth
-   shape's OWN summary (the role it plays), and the birth task signature. No
-   ids: the embedding and the merge judge read this text, and an id means
-   nothing to either. Pure — no I/O."
-  [domain-label parent-summary domain-reasoning signature]
-  (str "Domain family \"" domain-label "\". "
-       "Purpose (subject matter, material, output kind): "
-       (or domain-reasoning "(no domain reasoning recorded at birth)") " "
-       "It specialises the shape: "
-       (or parent-summary "(the birth shape's summary was unavailable)") " "
-       "Birth task: " signature))
+   family's label, its purpose (the reranker's `domain-description`: subject
+   matter, material and output kind), the birth shape's OWN summary (the role
+   it plays), and the birth task as instructed (the instruction text, not the
+   classifier's signature scaffolding). No ids: the embedding and the merge
+   judge read this text, and an id means nothing to either. A blank
+   `domain-description` leaves the purpose sentence out; the coverage
+   reasoning is never a substitute. Pure — no I/O."
+  [domain-label parent-summary domain-description instruction]
+  (let [present blank->nil]
+    (str "Domain family \"" domain-label "\". "
+         (when-let [d (present domain-description)]
+           (str "Purpose (subject matter, material, output kind): " d " "))
+         "It specialises the shape: "
+         (or parent-summary "(the birth shape's summary was unavailable)") " "
+         "Birth task: " (or (present instruction) "(no instruction recorded)"))))
 
 (defn ->uuid
   "Normalize a target-id to a java.util.UUID before the read-model lookup.

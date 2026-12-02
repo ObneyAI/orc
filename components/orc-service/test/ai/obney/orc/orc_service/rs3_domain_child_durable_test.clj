@@ -95,8 +95,14 @@
         (graph/get-relationships ctx learning/learning-ontology-id)))
 
 
+(def ^:private family-description
+  "The reranker's `domain_description` for the test task: what the family covers."
+  "Week-by-week training plans for a runner: sessions, distances and purpose.")
+
 (defn- tree-class-candidate
-  [id fitness & {:keys [domain-coverage domain-label domain-reasoning]}]
+  [id fitness & {:keys [domain-coverage domain-label domain-reasoning
+                        domain-description]
+                 :or {domain-description family-description}}]
   {:content "x" :score fitness :rank 1
    :document-id (str id)
    :document-metadata {:granularity :tree-class :target-id (str id) :confidence 1.0}
@@ -105,7 +111,8 @@
    :rerank-source :reranker
    :domain-coverage domain-coverage
    :domain-label domain-label
-   :domain-reasoning domain-reasoning})
+   :domain-reasoning domain-reasoning
+   :domain-description domain-description})
 
 (defmacro with-domain-candidate
   "Stub the retrieval seam so classify-task's top-1 :tree-class candidate
@@ -145,7 +152,8 @@
                 "canonicalised label")
             (is (= {:domain-coverage :partial
                     :domain-label "Marathon Training Plan"
-                    :domain-reasoning "Shares subject matter but not the output kind."}
+                    :domain-reasoning "Shares subject matter but not the output kind."
+                    :domain-description family-description}
                    (:domain-verdict event))
                 "the RAW verdict is carried")
             (is (= [] (:domain-children-considered event)))

@@ -97,12 +97,14 @@
 
 (deftest fresh-mint-capture-lands-as-a-claim-not-a-body
   (testing "the wedge's convergence capture records a :representative-use claim
-            carrying the task signature; NO whole-body tree-class write happens;
+            carrying the task as instructed (the instruction text, without the
+            signature's scaffolding lines); NO whole-body tree-class write happens;
             and the assembled description still carries the signature so the
             next identical signature can retrieve it"
     (with-test-ctx [ctx]
       (let [class-id (random-uuid)
             n (node)
+            instruction (:instruction n)
             signature (ontology-logic/build-task-signature n)]
         (with-redefs [ontology/classify-task (fn [_ _] (fresh-mint-result class-id))
                       ontology/classify-behaviors (fn [_ _] no-behaviors)]
@@ -111,8 +113,10 @@
               c (first cs)]
           (is (= 1 (count cs))
               "exactly one claim was captured for the freshly-minted class")
-          (is (= signature (:content c))
-              "and its content is the task signature the classifier keyed on")
+          (is (= instruction (:content c))
+              "and its content is the instruction the classifier keyed on")
+          (is (not= signature (:content c))
+              "not the signature, whose READS:/WRITES: lines are scaffolding")
           (is (= :representative-use (:kind c))
               "captured as a representative use — what this class was minted FOR")
           (is (false? (:legacy-provenance c))
@@ -123,8 +127,8 @@
         (let [body (ontology/get-description ctx :tree-class class-id)]
           (is (some? body)
               "the class still has a description (assembled from its claim)")
-          (is (clojure.string/includes? (:summary body) signature)
-              "and the signature is in :summary — the field ColBERT indexes, so
+          (is (clojure.string/includes? (:summary body) instruction)
+              "and the instruction is in :summary — the field ColBERT indexes, so
                convergence still works"))))))
 
 
