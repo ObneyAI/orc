@@ -53,16 +53,17 @@
                     owner)]
         (recur (:parent-tick-id start) (conj seen tick-id) owner)))))
 
-(defn- inherit-optimization-origin
+(defn- inherit-origins
   [context parent-tick-id options]
-  (if (and parent-tick-id (nil? (:optimization-origin options)))
-    (if-let [origin (get-in (first-start context parent-tick-id) [:options :optimization-origin])]
-      (assoc options :optimization-origin origin)
-      options)
+  (if parent-tick-id
+    (let [parent-start (first-start context parent-tick-id)]
+      (-> options
+          (logic/inherit-origin parent-start :optimization-origin)
+          (logic/inherit-origin parent-start :assessment-origin)))
     options))
 
 (defn start-options [context sheet-id tick-id parent-tick-id options]
-  (let [options (inherit-optimization-origin context parent-tick-id options)
+  (let [options (inherit-origins context parent-tick-id options)
         parent-root (when parent-tick-id (root context parent-tick-id))
         budget (:llm-call-budget options)]
     (cond

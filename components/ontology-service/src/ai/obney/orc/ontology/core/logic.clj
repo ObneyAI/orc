@@ -5817,7 +5817,9 @@ per input candidate."))
    PURE, and public for test access. The reason classes are the CLOSED set
    `ontology-schemas/consolidation-failure-reason`; the matching here is a
    heuristic over the executor's terminal shapes, but what it PRODUCES is
-   always one of the five contract classes:
+   always one of five of the six contract classes in `consolidation-failure-reason`
+   (the sixth, :invalid-setting, is recorded by `consolidate!` before any
+   reflection call, so it is never produced here):
 
      :timeout           — the exec-result's own :status. The executor does
        not surface which attempt the deadline died on, so :attempts is the

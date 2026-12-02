@@ -2702,7 +2702,7 @@
 
 (defcommand :sheet renew-node-execution-lease
   {:authorized? logic/commands-authenticated?}
-  "Extend the durable ownership lease of one running leaf or delegate start."
+  "Extend the durable ownership lease of one running leaf, delegate or researcher start."
   [{{:keys [sheet-id tick-id node-id exec-context start-event-id
             lease-owner lease-expires-at]} :command}]
   {:command-result/events
