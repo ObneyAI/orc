@@ -215,26 +215,33 @@
           (is (= :position-out-of-range (-> result :rerank-failure :reason)))
           (is (= [7 8] (-> result :rerank-failure :positions)))
           (is (false? (:was-fresh-mint? result)))))))
-  (testing "deeper in a walk: a failed ranking does not mint a fresh leaf under the ancestor"
+  (testing "deeper in a walk: a failed ranking does not mint a fresh leaf under the ancestor; the walk stops at the matched class"
     (with-scripted [ctx provider (reply (entry 7 0.95))]
       (with-redefs [logic/get-tree-class-children (fn [_ parent]
                                                     (if (= parent :parent) (children child-ids) []))]
         (let [result (logic/walk-down-from ctx "intent" {:target-id :parent :fitness-score 0.8}
                                            1 0.7 :grandparent nil)]
           (is (some? (:rerank-failure result)))
-          (is (false? (:was-fresh-mint? result))))))))
+          (is (false? (:was-fresh-mint? result)))
+          (is (= :parent (:assigned-tree-id result)) "the matched class stays assigned")
+          (is (= :parent (-> result :walk-down-stopped :at)))
+          (is (= :position-out-of-range (-> result :walk-down-stopped :failure :reason))))))))
 
-(deftest classification-defers-when-the-walk-down-ranking-fails
+(deftest classification-keeps-the-matched-class-when-the-walk-down-ranking-fails
   (with-scripted [ctx provider (apply reply (entry 1 0.5) (map #(entry % 0.1) (range 2 11)))]
-    (with-redefs [logic/walk-down-from
-                  (fn [& _] {:assigned-tree-id :x :confidence 0.5 :reasoning "r"
-                             :was-fresh-mint? false
-                             :rerank-failure {:reason :position-out-of-range :positions [9]
-                                              :offered 2 :out-of-range [9] :duplicates []}})]
-      (let [result (with-redefs [queries/recall-descriptions (fn [_ _] (rows recipe-targets))]
-                     (ontology/classify-task ctx {:task-signature "s" :threshold 0.4
-                                                  :specificity-threshold 0.99 :walk-down? true}))]
-        (is (= :uncertain (:outcome result)))
-        (is (nil? (:assigned-tree-id result)))
-        (is (not (:was-fresh-mint? result)))
-        (is (str/includes? (:reasoning result) "position-out-of-range"))))))
+    (let [failure {:reason :position-out-of-range :positions [9]
+                   :offered 2 :out-of-range [9] :duplicates []}]
+      (with-redefs [logic/walk-down-from
+                    (fn [& _] {:assigned-tree-id :x :confidence 0.5
+                               :reasoning (logic/walk-down-stopped-reasoning :x failure)
+                               :was-fresh-mint? false
+                               :rerank-failure failure
+                               :walk-down-stopped {:at :x :failure failure}})]
+        (let [result (with-redefs [queries/recall-descriptions (fn [_ _] (rows recipe-targets))]
+                       (ontology/classify-task ctx {:task-signature "s" :threshold 0.4
+                                                    :specificity-threshold 0.99 :walk-down? true}))]
+          (is (= :matched (:outcome result)))
+          (is (= :x (:assigned-tree-id result)) "the matched class is assigned")
+          (is (not (:was-fresh-mint? result)))
+          (is (= {:at :x :failure failure} (:walk-down-stopped result)))
+          (is (str/includes? (:reasoning result) "position-out-of-range")))))))

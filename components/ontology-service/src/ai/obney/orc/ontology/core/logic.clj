@@ -3021,6 +3021,13 @@ per input candidate."))
    so nothing downstream changes shape."
   (with-meta [] {:rerank-timeout? true}))
 
+(defn timed-out?
+  "True when a `rerank!` return value is the exhausted-timeout marker (the
+   call timed out and so did its retry). False for every other result,
+   including nil, a genuine empty result, and success."
+  [rerank-result]
+  (boolean (:rerank-timeout? (meta rerank-result))))
+
 (def ^:private domain-coverage-values
   "RS-1: the four values of `specs/ontology.allium`'s `enum DomainCoverage`.
    `parse-reranked-json` reads any `:domain_coverage` outside this set
@@ -3038,6 +3045,23 @@ per input candidate."))
        (when (seq out-of-range) (str "; outside 1.." offered ": " (pr-str (vec out-of-range))))
        (when (seq duplicates) (str "; named twice: " (pr-str (vec duplicates))))
        "; classification deferred (uncertain)."))
+
+(defn walk-down-stopped-reasoning
+  "The words a classification records when the reranker fails while choosing
+   among the children of a class already matched: the walk-down stopped at
+   that class, why, and that nothing was minted. `failure` is a map with a
+   `:reason`: `:timeout`, `:no-result`, or the `:rerank-invalid` map
+   `check-ranking` makes."
+  [class-id {:keys [reason positions offered]}]
+  (str "Walk-down stopped at already matched class " class-id
+       " because the reranker failed while choosing among its children ("
+       (case reason
+         :timeout "it timed out"
+         :no-result "it returned no result"
+         (str "its ranking was unusable (" (name reason) ")"
+              (when (seq positions)
+                (str ": it named positions " (pr-str (vec positions)) " of " offered " offered"))))
+       "); the class stays assigned and nothing was minted."))
 
 (defn- check-ranking
   "Check the positions a reranker's ranking names against the `offered` count.
@@ -3490,7 +3514,10 @@ per input candidate."))
    that meets the auto-classify threshold, or nil if no child does. When the
    reranker answered but its ranking named no usable offered child, returns
    {:rerank-failure <the failure>} instead: that is a reranker failure, not
-   'no child met the threshold'. The best child is the one whose document-id
+   'no child met the threshold'. A reranker timeout is
+   {:rerank-failure {:reason :timeout}} and a reranker that returned nothing
+   (a nil, failed execution) is {:rerank-failure {:reason :no-result}}.
+   'No children' and 'top child below the threshold' stay nil. The best child is the one whose document-id
    the top entry carries; `parse-reranked-json` takes that id from the child
    offered at the position the reranker named, never from the model.
 
@@ -3520,16 +3547,24 @@ per input candidate."))
                                  :candidates candidates
                                  :model model})
           top-1 (first reranked)]
-      (if-let [failure (:rerank-invalid (meta reranked))]
-        {:rerank-failure failure}
-        (when (and top-1 (>= (or (:fitness-score top-1) 0.0) threshold))
-          (let [matching (some (fn [c]
-                                 (when (= (str (:target-id c)) (:document-id top-1))
-                                   c))
-                               children)]
-            {:target-id (:target-id matching)
-             :fitness-score (:fitness-score top-1)
-             :reasoning (or (:reasoning top-1) "")}))))))
+      (cond
+        (timed-out? reranked)
+        {:rerank-failure {:reason :timeout}}
+
+        (nil? reranked)
+        {:rerank-failure {:reason :no-result}}
+
+        :else
+        (if-let [failure (:rerank-invalid (meta reranked))]
+          {:rerank-failure failure}
+          (when (and top-1 (>= (or (:fitness-score top-1) 0.0) threshold))
+            (let [matching (some (fn [c]
+                                   (when (= (str (:target-id c)) (:document-id top-1))
+                                     c))
+                                 children)]
+              {:target-id (:target-id matching)
+               :fitness-score (:fitness-score top-1)
+               :reasoning (or (:reasoning top-1) "")})))))))
 
 (defn walk-down-from
   "Descend the tree-class hierarchy from `current` until a leaf is
@@ -3537,7 +3572,11 @@ per input candidate."))
    threshold.
 
    Returns {:assigned-tree-id :confidence :reasoning :parent-tree-id
-            :was-fresh-mint?}.
+            :was-fresh-mint?}. When the reranker fails while choosing among
+   the children of the current class (a timeout, no result, an unusable
+   ranking), at any depth, the walk stops at the current class (already
+   matched, so already assigned, nothing minted) and the result also carries
+   :rerank-failure and :walk-down-stopped {:at <target-id> :failure <map>}.
 
    Specificity-threshold is the ENTRY gate (handled by `classify-task`
    before invoking this fn); it does not affect mid-walk behavior. Once
@@ -3586,10 +3625,12 @@ per input candidate."))
             (:rerank-failure best)
             {:assigned-tree-id (:target-id current)
              :confidence (:fitness-score current)
-             :reasoning (rerank-failure-reasoning (:rerank-failure best))
+             :reasoning (walk-down-stopped-reasoning (:target-id current) (:rerank-failure best))
              :parent-tree-id parent-id
              :was-fresh-mint? false
-             :rerank-failure (:rerank-failure best)}
+             :rerank-failure (:rerank-failure best)
+             :walk-down-stopped {:at (:target-id current)
+                                 :failure (:rerank-failure best)}}
 
             (nil? best)
             (if (pos? depth)
@@ -8863,13 +8904,6 @@ per input candidate."))
          events)))
 
 ;; --- Reranker ---
-
-(defn timed-out?
-  "True when a `rerank!` return value is the exhausted-timeout marker (the
-   call timed out and so did its retry). False for every other result,
-   including nil, a genuine empty result, and success."
-  [rerank-result]
-  (boolean (:rerank-timeout? (meta rerank-result))))
 
 ;; --- Unified ontology ---
 

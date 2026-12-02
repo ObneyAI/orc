@@ -1068,25 +1068,16 @@
                                             threshold
                                             nil
                                             model)]
-            (if-let [failure (:rerank-failure walk-result)]
-              {:assigned-tree-id nil
-               :confidence       top-score
-               :top-candidates   (vec surfaced-candidates)
-               :ranked-candidates ranked-candidates
-               :reasoning        (logic/rerank-failure-reasoning failure)
-               :outcome          :uncertain
-               :parent-tree-id   nil
-               :rerank-fallback? true}
-              (-> walk-result
-                  (assoc :top-candidates (vec surfaced-candidates))
-                  (assoc :ranked-candidates ranked-candidates)
-                  (assoc :assigned-via
-                         (cond
-                           (:was-fresh-mint? walk-result) :mint
-                           (= (:assigned-tree-id walk-result) top-1-id) :match
-                           :else :walk-down))
-                  (assoc :outcome :matched)
-                  (assoc :rerank-fallback? rerank-fallback?)))))))
+            (-> walk-result
+                (assoc :top-candidates (vec surfaced-candidates))
+                (assoc :ranked-candidates ranked-candidates)
+                (assoc :assigned-via
+                       (cond
+                         (:was-fresh-mint? walk-result) :mint
+                         (= (:assigned-tree-id walk-result) top-1-id) :match
+                         :else :walk-down))
+                (assoc :outcome :matched)
+                (assoc :rerank-fallback? rerank-fallback?))))))
       top-1 candidates threshold signature)
      threshold)))))
 

@@ -5397,7 +5397,9 @@
                   (some? (:domain-selection result))
                   (assoc :domain-selection (:domain-selection result))
                   (some? (:merge-verdict result))
-                  (assoc :merge-verdict (:merge-verdict result)))
+                  (assoc :merge-verdict (:merge-verdict result))
+                  (some? (:walk-down-stopped result))
+                  (assoc :walk-down-stopped (:walk-down-stopped result)))
                 domain-mint? (contains? #{:mint-domain-child :mint-sibling-domain-child}
                                         (:assigned-via result))
                 birth-family-mint? (and domain-mint? (some? (:merge-verdict result)))]
