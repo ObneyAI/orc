@@ -327,7 +327,15 @@ contract TaskClassification {
         -- because its retrieval signal fails, the classification defers on the
         -- fitness axes with the retrieval-failure fallback source: nothing is
         -- assigned or minted, and the deferral names the failed signal and its
-        -- cause. A context with no description index is not a failure; the
+        -- cause. When the reranker answers but its ranking names none of the
+        -- candidates it was offered, or names one twice, or names one it was not
+        -- offered, the reranker has failed: the classification defers on the
+        -- fitness axes with the reranker-failure fallback source, recording
+        -- what the ranking named, and nothing is assigned or minted. The
+        -- reranker names a candidate by its position among those it was
+        -- offered, from a closed set its reply contract declares; a candidate
+        -- the ranking leaves out ranks after the ranked ones and is recorded
+        -- as unranked. A context with no description index is not a failure; the
         -- classification takes its cold path. "Uncertain" and "nothing happened" are
         -- different facts; the deferral rate is a measured number PER AXIS,
         -- partitioned by fallback source, never an inference from missing
