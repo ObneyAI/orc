@@ -663,8 +663,11 @@ contract LearningOntology {
         -- conversion is replayable and idempotent: a target that already holds
         -- claims is not converted again, and a conversion interrupted part way
         -- resumes. Confidence is derived from support and never carried from
-        -- the body. The first consolidation of a target's legacy body converts
-        -- it by the same rule.
+        -- the body. A converted target keeps its body's summary as its
+        -- description text, the text search reads and the guidance shows, until
+        -- a learned claim accrues; from then its description text is assembled
+        -- from its claims. The first consolidation of a target's legacy body
+        -- converts it by the same rule.
 
     @invariant BehavioursLearnFromTheRunsThatUseThem
         -- A judged run counts toward each behaviour its classification
