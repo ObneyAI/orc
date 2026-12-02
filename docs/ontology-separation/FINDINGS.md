@@ -1792,3 +1792,17 @@ Eight statements in `orc-skills` (in `orc-runtime-bootstrap/references/concurren
 - Three fresh record-mode runs of tier 1: 0 of 29 researcher iterations had unparseable code (main, the same day: 15 of 46). 10 of 12 steps completed; main completed 8 of 12.
 - The two failed steps (sourdough and 10k in one run) never reached the researcher. A reranker call during classification ran 17 minutes (17:19:02 to 17:36:11 UTC), then two more ran 17.5 and 11 minutes, each ending "Execution deadline exhausted before provider retry backoff", and the researcher's classification expired. The same calls normally take 2 to 12 seconds.
 - **Main's setup lets one hung provider call outlast the researcher:** the reranker's per-call budget is 900,000 ms (`default-rerank-timeout-ms`, sized as a backstop for a degraded provider), while the researcher's classification deadline is shorter, so a hung call ends the researcher's wait before its one retry can run. A per-call budget bounded by the caller's remaining deadline, or a shorter first attempt with a retry, would recover from a single hung request. Raise on main.
+
+## Converting tree classes to claims: the retrieval gate
+Measured before converting was accepted (the user's condition: nothing gets worse), with separate tenants and stores per world.
+
+| Measure | Authored text vs converted (assembled) | Authored vs converted, keeping the authored summary |
+|---|---|---|
+| Parity corpus, 30 query × option cells | 21 same order, 30 same members, 28 same top result | 30, 30, 30 |
+| Seeded corpus, 148 queries (tree-class, shape and all views) | 1, 4 and 0 identical orders | 148 of 148 identical in every view |
+| Own class's rank, 148 seeded queries | MRR 0.681 → 0.962, top 81 → 137 | unchanged (0.681, 81) |
+| Classifier's assigned class, 50 queries | 23 of 50 equal | 39 of 50 equal (the 11 being verified) |
+
+- The seeded queries are the seeds' own representative uses and capabilities, which assembly keeps verbatim, so they favour the assembled text. The parity corpus holds prose claims cannot carry, so it favours the authored text.
+- On the parity corpus the assembled text is worse: the recipe class loses its top place on the `recipe` query, because its authored summary carried a sentence its claims do not.
+- So the decided fallback applies: a converted target keeps its body's summary as its description text until a learned claim accrues.
