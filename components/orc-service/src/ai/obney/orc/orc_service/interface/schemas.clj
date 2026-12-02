@@ -1657,7 +1657,7 @@
     [:candidate-node-id :uuid] [:candidate-index :int] [:predecessor-event-id :uuid]
     [:next-node-id {:optional true} :uuid]
     [:policy [:enum :temporary-transport :all-transport]]
-    [:reason [:enum :selected :blocked :timeout :candidates-exhausted :policy-refused :eligible-transport]]
+    [:reason [:enum :selected :blocked :timeout :candidates-exhausted :policy-refused :eligible-transport :eligible-provider-finish-error]]
     [:advanced? :boolean] [:inputs {:optional true} :map]]
 
    :sheet/node-execution-completed
