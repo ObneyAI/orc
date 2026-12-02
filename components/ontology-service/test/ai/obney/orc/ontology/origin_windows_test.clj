@@ -206,3 +206,9 @@
         (is (= 1 (:success-count agg)))
         (is (= 1 (:distinct-tree-shapes agg)))
         (is (empty? (exclusions ctx :tree-class tree-class)))))))
+
+(deftest the-workflow-window-still-holds-the-plain-run-only
+  (with-ctx [ctx _provider]
+    (let [{:keys [sheet plain]} (three-ticks! ctx)
+          ev (processors/gather-learning-evidence ctx :workflow sheet)]
+      (is (= [plain] (mapv :tick-id (:recent-events ev)))))))

@@ -91,6 +91,7 @@
    - :node-type        → keyword (e.g. :llm, :map-each)
    - :node-instance    → [sheet-id node-id] tuple of UUIDs
    - :tree-fingerprint → string (the canonical-tree-raw hash)
+   - :workflow         → the workflow's sheet id (a UUID): its tree summary
 
    Returns nil if no description has been recorded for the target.
 
@@ -305,6 +306,19 @@
    :living-description/set-consolidation-threshold."
   [ctx target-type]
   (read-models/get-consolidation-threshold ctx target-type))
+
+(defn get-tree-tracking?
+  "LD-3: true while tree tracking is switched on for the workflow `sheet-id`
+   (`:living-description/set-tree-tracking`); false by default. A tracked
+   workflow has a tree summary, `(get-description ctx :workflow sheet-id)`,
+   while the learning setting is on."
+  [ctx sheet-id]
+  (read-models/get-tree-tracking? ctx sheet-id))
+
+(defn get-tracked-workflows
+  "LD-3: the set of workflow sheet ids tree tracking is switched on for."
+  [ctx]
+  (read-models/get-tracked-workflows ctx))
 
 (defn get-consolidation-delta
   "C-2a-3a: return the current delta-counter (events-since-last-

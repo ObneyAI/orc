@@ -152,6 +152,19 @@
                (= :present (read-models/learning-ontology-state ctx))) created
           :else result)))))
 
+(defn- with-workflow-class
+  "The learning operations `operations`, with the declaration of the workflow class first
+   when they write a workflow target and the tenant's learning ontology does not declare
+   the class yet. The declaration is a schema change, committed with the first write that
+   needs it, in the same prepared batch, so the class and the target appear in one append;
+   the next write finds the class declared and declares nothing."
+  [ctx operations]
+  (if (and (some logic/workflow-class-operation? operations)
+           (not (read-models/learning-class-declared? ctx learning/workflow-class)))
+    (let [[operation request] learning/workflow-class-operation]
+      (into [[operation (assoc request :ontology-id learning/learning-ontology-id)]] operations))
+    operations))
+
 (defn learning-replay!
   "Write the state an ordered learning event log implies into the tenant's learning
    ontology: each target's kind and description, its claims, live and retired, and the
@@ -194,7 +207,7 @@
                                                   touched)})]
               (if (empty? operations)
                 (recur more batches)
-                (let [prepared (grain/prepare ctx operations)
+                (let [prepared (grain/prepare ctx (with-workflow-class ctx operations))
                       result (if (category prepared)
                                prepared
                                (es/append (:event-store ctx) {:tenant-id (:tenant-id ctx)
@@ -402,7 +415,7 @@
                         steps)]
             (if (empty? operations)
               nothing
-              (let [prepared (grain/prepare lctx operations)]
+              (let [prepared (grain/prepare lctx (with-workflow-class lctx operations))]
                 (if (category prepared)
                   prepared
                   (select-keys prepared [:command-result/events :command-result/cas]))))))))))
@@ -532,6 +545,30 @@
       :tags #{[:description-target (logic/stable-uuid-from
                                      (str "tree-class:" target-id))]}
       :body (cond-> {:target-type :tree-class
+                     :target-id target-id
+                     :body body
+                     :recorded-at (logic/now-str)
+                     :model-provenance model-provenance}
+              (some? request-id) (assoc :request-id request-id))})]}))
+
+(cp/defcommand :living-description record-workflow-description
+  "LD-3: record (or update) the TREE SUMMARY of a tracked workflow — keyed by
+   the workflow's sheet id. Emits :living-description/tree-description-updated
+   with :target-type :workflow, like a tree class's description, so the
+   descriptions read model, the re-index state and the consolidation ledger fold
+   it as they do every description. It commits, as the other record-*
+   commands do, with the learning-ontology writes of the decision (the
+   workflow's target, and the workflow class when the tenant's learning
+   ontology does not hold it yet)."
+  [{{:keys [target-id body model-provenance request-id]} :command :as ctx}]
+  (learning-decision ctx
+   {:command-result/events
+   [(es/->event
+     {:type :living-description/tree-description-updated
+      :tags #{[:sheet target-id]
+              [:description-target (logic/stable-uuid-from
+                                     (str "workflow:" target-id))]}
+      :body (cond-> {:target-type :workflow
                      :target-id target-id
                      :body body
                      :recorded-at (logic/now-str)
@@ -902,6 +939,26 @@
       :body {:target-type target-type
              :threshold threshold
              :set-at (logic/now-str)}})]})
+
+(cp/defcommand :living-description set-tree-tracking
+  "LD-3: switch tree tracking on or off for one workflow (default off). While
+   it is on, and the learning setting is on, each change of one of the
+   workflow's node summaries counts toward its tree summary. Switching to the
+   state it is already in records nothing, so the switch is idempotent; the
+   state is per tenant and replayed from :living-description/tree-tracking-set
+   events."
+  [{{:keys [sheet-id enabled?]} :command :as ctx}]
+  (if (= (boolean enabled?) (read-models/get-tree-tracking? ctx sheet-id))
+    {:command-result/events []}
+    {:command-result/events
+     [(es/->event
+       {:type :living-description/tree-tracking-set
+        :tags #{[:sheet sheet-id]
+                [:description-target (logic/stable-uuid-from
+                                       (str "tree-tracking:" sheet-id))]}
+        :body {:sheet-id sheet-id
+               :enabled? (boolean enabled?)
+               :set-at (logic/now-str)}})]}))
 
 (cp/defcommand :living-description set-consolidation-budget
   "C-2a-3c: set the hourly consolidation budget for a target-type.

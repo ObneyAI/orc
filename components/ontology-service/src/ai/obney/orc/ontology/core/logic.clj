@@ -3856,11 +3856,13 @@ per input candidate."))
 
 (defn description-index-definition
   "The definition of the description index for a late-interaction `model`: the `:summary` of the
-   Living Description of every learning target."
+   Living Description of every learning target that is a description-search document
+   (`learning/description-search-classes`). A workflow's tree summary is a learning target and
+   not such a document, so no description search returns one."
   [model]
   {:kind :late-interaction
    :fields [[:attributes :living-description :summary]]
-   :classes [learning/target-class]
+   :classes learning/description-search-classes
    :model model})
 
 (def ^:private nearest-families-expand-properties
@@ -5537,13 +5539,18 @@ per input candidate."))
                     Weaker provenance than the anchors, flagged as such.
      :tree-fingerprint 1.99 — unmeasurable today (CC-21 adjacent defect B:
                     0 events carry the target), so the global measured floor.
+     :workflow      1.99 — a tree summary's window is facts and chosen runs of
+                    mixed nodes, with no provider anchor of its own, so the
+                    global measured floor; LD-3's measurements compare it with
+                    the rendered prompt.
 
    Recovering headroom for an under-predicted type requires NEW anchors,
    not a bigger constant."
   {:node-type        1.99
    :node-instance    3.17
    :tree-fingerprint 1.99
-   :tree-class       3.47})
+   :tree-class       3.47
+   :workflow         1.99})
 
 (def ^:private evidence-density-fallback-chars-per-token
   "For a target-type outside the table: the global measured floor (the E
@@ -5605,6 +5612,34 @@ per input candidate."))
             (recur (rest remaining) (cons ev selected) sum' n')
             (result selected (vec (reverse remaining)) sum-chars n)))
         (result selected [] sum-chars n)))))
+
+(defn walk-evidence-window
+  "PURE, LAZY counterpart of `select-evidence-window` for a window whose runs are
+   costly to read. `facts-newest-first` is a (lazy) sequence, newest first; it is
+   consumed only as far as the first fact that does not fit, which is the last
+   one realised. Same arithmetic, so the same newest suffix is selected.
+   Returns {:selected (oldest first) :overflow (the first fact that did not fit,
+   or nil) :predicted-prompt-chars :predicted-prompt-tokens}."
+  [facts-newest-first {:keys [chars-per-token overhead-chars]} budget-tokens]
+  (let [predict-tokens (fn [chars] (long (Math/ceil (/ (double chars) (double chars-per-token)))))
+        window-chars (fn [sum-chars n] (if (zero? n) 2 (+ sum-chars n 1)))
+        result (fn [selected overflow sum-chars n]
+                 (let [chars (+ overhead-chars (window-chars sum-chars n))]
+                   {:selected (vec selected)
+                    :overflow overflow
+                    :predicted-prompt-chars chars
+                    :predicted-prompt-tokens (predict-tokens chars)}))]
+    (loop [remaining facts-newest-first
+           selected ()
+           sum-chars 0
+           n 0]
+      (if-let [fact (first remaining)]
+        (let [sum' (+ sum-chars (count (pr-str fact)))
+              n' (inc n)]
+          (if (<= (predict-tokens (+ overhead-chars (window-chars sum' n'))) budget-tokens)
+            (recur (rest remaining) (cons fact selected) sum' n')
+            (result selected fact sum-chars n)))
+        (result selected nil sum-chars n)))))
 
 (def ^:private reflection-instruction
   "Instruction text for the reflection LLM. The model is asked to
@@ -5977,6 +6012,48 @@ per input candidate."))
                              :value (:ontology-consolidator-output-mode context)})))
   (:ontology-consolidator-output-mode context))
 
+(defn- reflection-workflow*
+  "The whole-body reflection workflow, named by its content, with the target types
+   its blackboard accepts, the instruction it is given and the extra evidence
+   blackboard keys (`extra-schema`, a map of key -> schema) it reads beside the
+   common ones. `output-mode` is the consolidator's configured request mode."
+  [model output-mode target-types instruction extra-schema]
+  (named-by-content "ontology-consolidator-reflection"
+   (orc/workflow "ontology-consolidator-reflection"
+    (orc/blackboard
+      (merge
+        {:target-type (into [:enum] target-types)
+         :target-id target-identity-schema
+         :current-description [:maybe current-description-schema]
+         :recent-events [:vector recent-event-schema]
+         :learning-runs [:vector learning-run-schema]
+         :aggregate-metrics [:maybe aggregate-metrics-schema]
+         :recent-vs-historical-delta [:maybe history-delta-schema]
+         :structural-context [:maybe target-identity-schema]
+         :capabilities [:vector :string]
+         :strengths [:vector schemas/principle-entry]
+         :weaknesses [:vector schemas/principle-entry]
+         :representative-uses [:vector :string]
+         :avoid-when [:vector :string]
+         :summary :string}
+        extra-schema))
+
+    (cond->
+      (orc/llm "reflect"
+        :instruction instruction
+        :reads (into [:target-type :target-id :current-description
+                      :recent-events :learning-runs :aggregate-metrics
+                      :recent-vs-historical-delta :structural-context]
+                     (keys extra-schema))
+        :writes [:capabilities :strengths :weaknesses
+                 :representative-uses :avoid-when :summary]
+        :options (reflection-options output-mode))
+      model (assoc :model model)))))
+
+(def ^:private reflection-target-types
+  "The target types the whole-body reflection workflow accepts."
+  [:node-type :node-instance :tree-fingerprint :tree-class])
+
 (defn reflection-workflow
   "Single-:llm-node ORC workflow for the consolidator's reflection call.
 
@@ -5993,34 +6070,53 @@ per input candidate."))
   ([model]
    (reflection-workflow model nil))
   ([model output-mode]
-  (named-by-content "ontology-consolidator-reflection"
-   (orc/workflow "ontology-consolidator-reflection"
-    (orc/blackboard
-      {:target-type [:enum :node-type :node-instance :tree-fingerprint :tree-class]
-       :target-id target-identity-schema
-       :current-description [:maybe current-description-schema]
-       :recent-events [:vector recent-event-schema]
-       :learning-runs [:vector learning-run-schema]
-       :aggregate-metrics [:maybe aggregate-metrics-schema]
-       :recent-vs-historical-delta [:maybe history-delta-schema]
-       :structural-context [:maybe target-identity-schema]
-       :capabilities [:vector :string]
-       :strengths [:vector schemas/principle-entry]
-       :weaknesses [:vector schemas/principle-entry]
-       :representative-uses [:vector :string]
-       :avoid-when [:vector :string]
-       :summary :string})
+   (reflection-workflow* model output-mode reflection-target-types reflection-instruction {})))
 
-    (cond->
-      (orc/llm "reflect"
-        :instruction reflection-instruction
-        :reads [:target-type :target-id :current-description
-                :recent-events :learning-runs :aggregate-metrics
-                :recent-vs-historical-delta :structural-context]
-        :writes [:capabilities :strengths :weaknesses
-                 :representative-uses :avoid-when :summary]
-        :options (reflection-options output-mode))
-      model (assoc :model model))))))
+(def workflow-instruction-addition
+  "What a tree summary's reflection is told beyond the whole-body reflection's
+   instruction."
+  (str "\n\nTHIS TARGET IS A WORKFLOW — you are writing its TREE SUMMARY, the description of how the "
+       "whole workflow performs. :target-id is the workflow; there is no :aggregate-metrics baseline.\n"
+       "  :node-summaries — the current summaries of the workflow's judged nodes, each with its :node-name: "
+       "what each does well and badly. Roll them up; do not repeat them.\n"
+       "  :delegated-summaries — the tree summaries of tracked workflows this one delegates to. They stand "
+       "for those workflows' runs, which are NOT shown: treat what they say as given.\n"
+       "  :recent-events — one entry per run of the workflow: a line of facts (:nodes) for EVERY node that "
+       "ran, judged or not — status, duration, fallback branch, failure message, key names and value "
+       "shapes — plus :judge-scores, each with the :node-id it judged. A score whose :node-id is the run's "
+       ":root-node-id is feedback on the WHOLE run. The run's score is the root judge's when there is one, "
+       "else the mean of its judges' scores.\n"
+       "  :learning-runs — chosen complete runs (failed, lowest scored, highest scored) with every node's "
+       "recorded inputs and outputs in order. A run marked :narrowed? lists only the nodes whose values it "
+       "keeps — the judged nodes, the nodes that produce what they read and the failed nodes; the facts "
+       "of its other nodes are in :recent-events under the same :tick-id.\n"
+       "WHAT TO WRITE: how the workflow performs and where it is weak, CONNECTING CAUSES ACROSS NODES — "
+       "for example an unjudged node whose failures, odd output shapes or slowness precede a judged "
+       "node's low scores. Name nodes by their :node-name. State patterns and causes, never recorded "
+       "data: what kind of input leads to what kind of result.\n"))
+
+(def workflow-reflection-instruction
+  (str reflection-instruction workflow-instruction-addition))
+
+(def ^:private workflow-summary-entry-schema
+  [:map {:closed false}
+   [:node-id {:optional true} :uuid]
+   [:sheet-id {:optional true} :uuid]
+   [:node-name {:optional true} :string]
+   [:node-type {:optional true} :keyword]
+   [:body schemas/description-body]])
+
+(defn workflow-reflection-workflow
+  "The whole-body reflection workflow of a tree summary: the common evidence
+   plus the workflow's node summaries and its tracked delegates' tree summaries.
+   Like the other reflection workflows it takes the consolidator's request mode
+   and is named by its content."
+  ([model]
+   (workflow-reflection-workflow model nil))
+  ([model output-mode]
+   (reflection-workflow* model output-mode [:workflow] workflow-reflection-instruction
+                         {:node-summaries [:vector workflow-summary-entry-schema]
+                          :delegated-summaries [:vector workflow-summary-entry-schema]})))
 
 (def ^:private claim-operation-proposal
   "What ONE reflection operation may look like ON THE WIRE.
@@ -6211,10 +6307,17 @@ per input candidate."))
 (def ^:private failed-run-statuses #{:failure :timeout})
 
 (defn learning-run-score
-  "The mean of a run's joined learning-judge scores; nil when no judge scored
-   it."
+  "The score of a run: the mean of its joined learning-judge scores; nil when
+   no judge scored it. A run of a workflow carries `:root-node-id`, and then the
+   score is the mean of the scores the judges attached to the ROOT gave it when
+   there are any (a root judge grades the whole run), else the mean of all of
+   its scores."
   [run]
-  (let [scores (keep :score (:judge-scores run))]
+  (let [entries (:judge-scores run)
+        root-id (:root-node-id run)
+        root-scores (when root-id
+                      (keep :score (filter #(= root-id (:node-id %)) entries)))
+        scores (if (seq root-scores) root-scores (keep :score entries))]
     (when (seq scores)
       (/ (reduce + 0.0 scores) (double (count scores))))))
 
@@ -6270,6 +6373,7 @@ per input candidate."))
     :tree-class {:sheet-id (:source-sheet-id raw) :tick-id (:source-tick-id raw)
                  :node-id (:source-node-id raw)}
     :tree-fingerprint {:sheet-id (:sheet-id raw) :tick-id (:tick-id raw)}
+    :workflow {:sheet-id (:sheet-id raw) :tick-id (:tick-id raw)}
     {:sheet-id (:sheet-id raw) :tick-id (:tick-id raw) :node-id (:node-id raw)}))
 
 (defn narrow-learning-run
@@ -6290,6 +6394,37 @@ per input candidate."))
     (assoc run
            :narrowed? true
            :nodes (mapv (fn [n] (if (keep-full? n) n (dissoc n :inputs :outputs))) nodes))))
+
+(def ^:private composite-node-types #{:sequence :fallback :parallel :map-each})
+
+(defn narrow-workflow-run
+  "PURE narrowing of a chosen run of a workflow: it keeps ONLY the nodes with
+   full recorded values — every node that failed, the judged nodes, and the nodes
+   that produce what a judged node reads — in execution order. The other nodes
+   are dropped from the record, not repeated as facts: the window already carries
+   a line of facts for every node of the run, and the record refers to that run
+   by its tick id. A kept node with nothing recorded (a judged composite) is
+   dropped too. A judged composite (the root, say)
+   reads nothing itself — it grades the whole — so what it reads is what it
+   writes: the producers of the workflow's outputs keep their values. `run`
+   carries `:nodes` (each with :node-id :node-type :status :read-keys
+   :write-keys, and :inputs/:outputs when full) and `:judged-node-ids`."
+  [{:keys [nodes judged-node-ids] :as run}]
+  (let [judged (set judged-node-ids)
+        judged-reads (into #{} (comp (filter #(contains? judged (:node-id %)))
+                                     (mapcat (fn [n] (concat (:read-keys n)
+                                                             (when (contains? composite-node-types (:node-type n))
+                                                               (:write-keys n))))))
+                           nodes)
+        keep-full? (fn [n] (or (contains? failed-run-statuses (:status n))
+                               (contains? judged (:node-id n))
+                               (some judged-reads (:write-keys n))))]
+    (assoc run
+           :narrowed? true
+           :nodes (into []
+                        (filter (fn [n] (and (keep-full? n)
+                                             (or (seq (:inputs n)) (seq (:outputs n)) (:error n)))))
+                        nodes))))
 
 (defn fit-learning-runs
   "PURE fitting of the chosen runs into what the facts leave of the budget
@@ -6353,6 +6488,18 @@ per input candidate."))
        (- (count reflection-instruction) banked-reflection-instruction-chars)
        (- (count claim-reflection-instruction) banked-claim-reflection-instruction-chars)))
 
+(def ^:private workflow-summary-schema-chars
+  "What the rendered prompt of a tree summary's reflection spends describing the
+   shape of the two summary keys (`:node-summaries`, `:delegated-summaries`: the
+   whole description-body schema, shown in the supplied-evidence listing and in
+   the declared contract), measured against the rendered prompt of a small tree
+   (`measured-prompt-sizes`): the rendered prompt, less the predicted prompt
+   without this constant, was 12,518 chars on the smallest tree (12,170 and 12,043
+   on the two other small cases), rounded up to the next hundred. Pinned by
+   `measured-prompt-sizes`, which fails when the prediction falls more than the
+   predictor's 1.6% envelope below the rendered prompt."
+  12600)
+
 (defn evidence-density-constants
   "The CC-21 density constants for one target-type, in the shape
    `select-evidence-window` consumes: {:chars-per-token :overhead-chars}.
@@ -6361,7 +6508,10 @@ per input candidate."))
   [target-type]
   {:chars-per-token (get evidence-density-chars-per-token target-type
                          evidence-density-fallback-chars-per-token)
-   :overhead-chars (+ evidence-prompt-overhead-chars evidence-instruction-growth-chars)})
+   :overhead-chars (+ evidence-prompt-overhead-chars evidence-instruction-growth-chars
+                      (if (= :workflow target-type)
+                        (+ (count workflow-instruction-addition) workflow-summary-schema-chars)
+                        0))})
 
 (defn source-event-type-for-target
   "Which source event-type carries observations for a given target-type?"
@@ -6370,7 +6520,8 @@ per input candidate."))
     :node-type        :sheet/node-execution-completed
     :node-instance    :sheet/node-execution-completed
     :tree-fingerprint :sheet/rlm-tree-execution-completed
-    :tree-class       :classification/task-classified))
+    :tree-class       :classification/task-classified
+    :workflow         :sheet/node-execution-completed))
 
 (defn event-matches-target?
   "Filter predicate for an event against a (target-type, target-id) target."
@@ -6380,7 +6531,8 @@ per input candidate."))
     :node-instance    (and (= (first target-id) (:sheet-id event))
                            (= (second target-id) (:node-id event)))
     :tree-fingerprint (= target-id (:tree-fingerprint event))
-    :tree-class       (= target-id (:assigned-tree-id event))))
+    :tree-class       (= target-id (:assigned-tree-id event))
+    :workflow         (= target-id (:sheet-id event))))
 
 (defn clean-event-for-llm
   "Strip non-JSON-serializable fields (event-store metadata, timestamps,
@@ -6393,6 +6545,51 @@ per input candidate."))
     (some? (:event/timestamp event))
     (assoc :timestamp (str (:event/timestamp event)))
     true project-observation))
+
+(def ^:private workflow-fact-node-keys
+  [:node-id :node-type :status :duration-ms :error :failure-kind :model-fallback
+   :decision :condition-answer :read-keys :write-keys :input-profile :write-profile
+   :rejected-write-keys :missing-write-keys :raw-response-chars])
+
+(defn- workflow-node-fact
+  "One node's line of facts in a run of the workflow `sheet-id`: what ran, how it
+   ended and how long it took, its fallback branch, its failure message and the
+   key names and shapes of its values — never a value. A node that belongs to
+   another sheet (an untracked workflow it delegated to) says which."
+  [sheet-id node-names tracked-delegates completion]
+  (let [node-id (:node-id completion)]
+    (cond-> (select-keys (clean-event-for-llm completion) workflow-fact-node-keys)
+      (contains? node-names node-id) (assoc :node-name (get node-names node-id))
+      (not= sheet-id (:sheet-id completion)) (assoc :sheet-id (:sheet-id completion))
+      (contains? tracked-delegates node-id) (assoc :delegated-to-tracked (get tracked-delegates node-id)))))
+
+(defn workflow-run-fact
+  "PURE: one run of a workflow as a FACT — a line of facts for every node that
+   completed in it, in the order they completed, and the learning-judge results
+   joined to it.
+
+   `completions` are the run's node completions in event-store order (those of
+   an untracked delegated workflow's nodes included); `node-names` maps a node
+   id to its name; `tracked-delegates` maps a delegate node's id to the tracked
+   workflow it delegated to; `scores` are the run's learning-judge results. The
+   run's `:status` is how its tick ended (`run-status`), else the root node's,
+   else :failure when any node failed. A
+   result carrying the root's id is the whole-run feedback (`learning-run-score`
+   reads `:root-node-id`)."
+  [{:keys [sheet-id tick-id root-node-id run-status completions node-names tracked-delegates scores]}]
+  (let [root (first (filter #(and (= root-node-id (:node-id %)) (= sheet-id (:sheet-id %))) completions))
+        status (or run-status
+                   (:status root)
+                   (if (some #(contains? #{:failure :timeout} (:status %)) completions) :failure :success))
+        started (some :event/timestamp completions)]
+    (cond-> {:sheet-id sheet-id
+             :tick-id tick-id
+             :root-node-id root-node-id
+             :status status
+             :nodes (mapv #(workflow-node-fact sheet-id (or node-names {}) (or tracked-delegates {}) %) completions)
+             :judge-scores (mapv #(select-keys % [:judge-name :node-id :score :feedback :dimensions]) scores)}
+      (some? (:duration-ms root)) (assoc :duration-ms (:duration-ms root))
+      (some? started) (assoc :timestamp (str started)))))
 
 (defn- success-rate
   "Fraction of events with :status :success. nil for empty input."
@@ -6455,7 +6652,8 @@ per input candidate."))
                     :node-type        :living-description/record-node-type-description
                     :node-instance    :living-description/record-node-instance-description
                     :tree-fingerprint :living-description/record-tree-description
-                    :tree-class       :living-description/record-tree-class-description)]
+                    :tree-class       :living-description/record-tree-class-description
+                    :workflow         :living-description/record-workflow-description)]
      (cond-> {:command/name cmd-name
               :command/id (random-uuid)
               :command/timestamp (time/now)
@@ -7718,6 +7916,14 @@ per input candidate."))
    consolidation request when no per-target-type override has been set."
   10)
 
+(def default-consolidation-thresholds
+  "Per-target-type defaults that differ from `default-consolidation-threshold`
+   (config `tree_summary_threshold`). A tree summary is refreshed by each change
+   of one of its node summaries, which is already a consolidation's outcome, so
+   the workflow target crosses at one. An operator changes it with
+   :living-description/set-consolidation-threshold."
+  {:workflow 1})
+
 (defmulti consolidation-thresholds*
   "Apply an event to the threshold-config state map.
    State: {target-type → int}."
@@ -7733,6 +7939,21 @@ per input candidate."))
   "Build the threshold-config state from a seq of events."
   [initial-state events]
   (reduce consolidation-thresholds* initial-state events))
+
+(defmulti tree-tracking*
+  "Apply an event to the tree-tracking state: {sheet-id enabled?}."
+  (fn [_state event] (names/canonical-name (:event/type event))))
+
+(defmethod tree-tracking* :default [state _] state)
+
+(defmethod tree-tracking* :living-description/tree-tracking-set
+  [state event]
+  (assoc state (:sheet-id event) (boolean (:enabled? event))))
+
+(defn tree-tracking
+  "Build the tree-tracking state from a seq of events."
+  [initial-state events]
+  (reduce tree-tracking* initial-state events))
 
 (def default-consolidation-budget
   "Default consolidations-per-hour-per-target-type allowed when no
@@ -7993,7 +8214,9 @@ per input candidate."))
    its workflow; a completion of the tree it emitted counts toward the tree; a
    verdict occurrence counts toward its tree class. A completion of any other
    node counts toward nothing; a learning judge's scored result that carries
-   feedback counts toward the judged node in its workflow."
+   feedback counts toward the judged node in its workflow; a change of a node
+   summary counts toward the workflow the node belongs to (the caller keeps it
+   only while tree tracking is switched on for that workflow)."
   [event]
   (case (names/canonical-name (:event/type event))
     :sheet/node-execution-completed
@@ -8016,6 +8239,12 @@ per input candidate."))
     :judge/score-emitted
     (if (and (some? (:feedback event)) (some? (:sheet-id event)) (some? (:node-id event)))
       [[:node-instance [(:sheet-id event) (:node-id event)]]]
+      [])
+
+    :living-description/node-instance-description-updated
+    (if-let [sheet-id (when (= :node-instance (:target-type event))
+                        (first (:target-id event)))]
+      [[:workflow sheet-id]]
       [])
 
     []))
@@ -8698,6 +8927,13 @@ per input candidate."))
   "The relationship that links a claim of a kind to its target."
   [kind]
   (get learning/claim-properties kind))
+
+(defn workflow-class-operation?
+  "Whether a learning operation, `[operation request]`, writes a concept of the workflow
+   class: it creates one or sets the class of one."
+  [[_ request]]
+  (or (= learning/workflow-class (:entity-type request))
+      (= learning/workflow-class (get-in request [:changes :entity-type]))))
 
 (defn learning-ontology-operations
   "The library operations that create the learning ontology and declare its whole
