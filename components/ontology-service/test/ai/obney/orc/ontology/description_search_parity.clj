@@ -193,7 +193,7 @@
    :reranked {:k 3 :granularity #{:tree-fingerprint :tree-class} :rerank-with-intent "choose the tree class that fits the task"}
    :reranked-excluding {:k 3 :granularity #{:tree-fingerprint :tree-class}
                         :rerank-with-intent "choose the tree class that fits the task"
-                        :exclude? (fn [_ c] (= (str tree-class-claims) (str (-> c :document-metadata :target-id))))}})
+                        :exclude-classes ["learning:TreeFingerprint"]}})
 
 (defn run-matrix
   "Every query under every option set through `ontology/search-descriptions`, keyed

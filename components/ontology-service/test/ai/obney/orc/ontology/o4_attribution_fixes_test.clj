@@ -1,8 +1,7 @@
 (ns ai.obney.orc.ontology.o4-attribution-fixes-test
   "ORC reads the learning ontology through the library's reads where the library already has
    them: a parent's children in a fixed number of reads, the top of a behavior's ancestry in one
-   walk, a search hit's family-ness from the hit itself, and a target not yet described from an
-   explicit marker. The retired Python-bridge shims leave a search row's shape and values as
+   walk, and a target not yet described from an explicit marker. The retired Python-bridge shims leave a search row's shape and values as
    they were."
   (:require [ai.obney.orc.ontology.core.read-models]
             [ai.obney.orc.ontology.core.queries :as queries]
@@ -197,68 +196,6 @@
         (is (empty? reads))))))
 
 ;; =============================================================================
-;; The per-hit family re-read in description search
-;; =============================================================================
-
-(defn- hit [id & {:keys [class label attributes] :or {class (:tree-class learning/learning-target-classes)}}]
-  {:uri (logic/learning-target-uri :tree-class id)
-   :entity-type class
-   :label (or label (str id))
-   :attributes (merge {:living-description (body (str "described " id))} attributes)
-   :best-passage {:text (str "passage " id)}
-   :signal-scores {:late-interaction 0.5}})
-
-(defn- search-ctx []
-  (assoc (fresh-ctx) :ontology/indexes {logic/description-index-id :index}))
-
-(deftest description-search-judges-a-hit-from-the-hit-with-no-further-read
-  (let [ctx (search-ctx)
-        ordinary [(random-uuid) (random-uuid) (random-uuid)]
-        family (random-uuid)
-        placeholder-family (random-uuid)
-        hits (-> (mapv hit ordinary)
-                 (conj (hit family :class learning/learning-domain-family-class :label "marathon training plan"))
-                 (conj (hit placeholder-family :class learning/learning-domain-family-class
-                            :attributes {:described? false})))]
-    (try
-      (with-redefs [lib/search (fn [& _] hits)]
-        (let [[found reads] (counting-reads
-                             (queries/search-descriptions
-                              ctx {:query "q" :k 10 :granularity #{:tree-fingerprint :tree-class}
-                                   :exclude? logic/family-candidate?}))
-              ids (into #{} (map #(-> % :document-metadata :target-id)) found)]
-          (is (= (into #{(str placeholder-family)} (map str) ordinary) ids)
-              "a domain family is excluded; a family-class target not yet described is not one")
-          (is (nil? (:point-reads reads)) "no hit is read again")))
-      (finally (stop-ctx ctx)))))
-
-(deftest a-hit-whose-record-lacks-its-class-or-label-is-excluded
-  (let [ctx (search-ctx)
-        no-class (random-uuid) no-label (random-uuid) fine (random-uuid)
-        hits [(assoc (hit no-class) :entity-type nil)
-              (assoc (hit no-label) :label nil)
-              (hit fine)]]
-    (try
-      (with-redefs [lib/search (fn [& _] hits)]
-        (is (= [(str fine)]
-               (mapv #(-> % :document-metadata :target-id)
-                     (queries/search-descriptions
-                      ctx {:query "q" :k 10 :granularity :tree-class :exclude? logic/family-candidate?})))))
-      (finally (stop-ctx ctx)))))
-
-(deftest an-injected-family-lookup-still-judges-a-searched-row
-  (let [family-by-seam (random-uuid) other (random-uuid)
-        ctx (assoc (search-ctx) :domain-family-parent-fn
-                   (fn [_ id] (when (= id family-by-seam) {:parent-id nil :domain-label "x"})))]
-    (try
-      (with-redefs [lib/search (fn [& _] [(hit family-by-seam) (hit other)])]
-        (is (= [(str other)]
-               (mapv #(-> % :document-metadata :target-id)
-                     (queries/search-descriptions
-                      ctx {:query "q" :k 10 :granularity :tree-class :exclude? logic/family-candidate?})))))
-      (finally (stop-ctx ctx)))))
-
-;; =============================================================================
 ;; Targets not yet described
 ;; =============================================================================
 
@@ -305,6 +242,9 @@
 ;; =============================================================================
 ;; The retired Python-bridge shims
 ;; =============================================================================
+
+(defn- search-ctx []
+  (assoc (fresh-ctx) :ontology/indexes {logic/description-index-id :index}))
 
 (def ^:private row-targets
   [[:node-type :orc/code]

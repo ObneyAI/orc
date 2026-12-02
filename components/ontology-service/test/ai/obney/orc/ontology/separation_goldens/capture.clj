@@ -39,6 +39,7 @@
             [clojure.string :as str]
             [ai.obney.orc.ontology.core.commands]
             [ai.obney.orc.ontology.core.logic :as logic]
+            [ai.obney.orc.ontology.core.learning-ontology :as learning]
             [ai.obney.orc.ontology.core.queries :as queries]
             [ai.obney.orc.ontology.core.todo-processors :as processors]
             [ai.obney.orc.evaluation.core.commands]
@@ -279,6 +280,17 @@
                                :last-update "2026"}})
         docs))
 
+(defn- stored-class
+  "The class a stubbed document's target has in the world's learning ontology, nil when it holds
+   none: the class the library's search would narrow by. A target the world does not hold is of
+   its granularity's class."
+  [ctx]
+  (fn [{:keys [document_metadata]}]
+    (let [{:keys [granularity target-id]} document_metadata
+          concept (lib/get-concept-by-uri ctx learning/learning-ontology-id
+                                          (logic/learning-target-uri (keyword granularity) target-id))]
+      (when (map? concept) (:entity-type concept)))))
+
 (defn- reranker-rows
   "The reranker stub: rows from the answer table whose document-id is among
    the candidates it was handed, in the table's (the model's) order."
@@ -312,9 +324,11 @@
           calls (atom {:colbert [] :reranker [] :merge-judge []})
           raw (colbert-docs->raw colbert-documents)]
       (with-redefs [queries/recall-descriptions
-                    (fn [_ctx opts]
-                      (swap! calls update :colbert conj {:query (:query opts) :k (:k opts)})
-                      (mapv logic/normalize-search-result (take (:k opts) raw)))
+                    (fn [ctx opts]
+                      (swap! calls update :colbert conj (cond-> {:query (:query opts) :k (:k opts)}
+                                                          (seq (:classes opts)) (assoc :classes (vec (:classes opts)))
+                                                          (seq (:exclude-classes opts)) (assoc :exclude-classes (vec (:exclude-classes opts)))))
+                      (mapv logic/normalize-search-result (th/narrow raw opts (stored-class ctx))))
 
                     logic/reranker-rerank!
                     (fn [_ctx opts]
@@ -381,20 +395,13 @@
                                               ctx (assoc (:query inputs) :proposed (:proposed inputs)))
                     :fused @seen})))))
 
-(defn- search-opts
-  "The EDN-safe name for the exclusion predicate classify-task hands
-   search-descriptions."
-  [opts]
-  (cond-> opts
-    (= :family-candidate? (:exclude? opts)) (assoc :exclude? logic/family-candidate?)))
-
 (defmethod replay 'ai.obney.orc.ontology.interface/search-descriptions
   [_ inputs]
   (run-world inputs
              (fn [ctx]
                (into {}
                      (map (fn [{:keys [name opts]}]
-                            [name (ontology/search-descriptions ctx (search-opts opts))]))
+                            [name (ontology/search-descriptions ctx opts)]))
                      (:searches inputs)))))
 
 (defmethod replay 'ai.obney.orc.ontology.core.logic/harvest-body
@@ -644,7 +651,7 @@
 
    :search/descriptions-granularity-exclude
    {:seam 'ai.obney.orc.ontology.interface/search-descriptions
-    :why "search-descriptions: the granularity filter, the family exclusion (CV-E), the tree-class representative fold, and the over-fetch k."
+    :why "search-descriptions: the granularity narrowing, the family exclusion (CV-E), the tree-class representative fold, and the fetch k."
     :inputs {:vocabulary vocabulary
              :seed [{:op :mint-domain-child :parent-tree-id (id 90) :child-tree-id (id 301)
                      :domain-label "recipe-scaling"
@@ -655,19 +662,17 @@
              :colbert-documents [(colbert-doc 100 :tree-class "ScalingShape: scale quantities of a fixed formula." 0.95 1)
                                  (colbert-doc 100 :tree-fingerprint "ScalingShape: scale quantities of a fixed formula." 0.93 2)
                                  (colbert-doc 301 :tree-class "Domain family recipe-scaling." 0.9 3)
-                                 (colbert-doc 302 :tree-fingerprint "Domain family marathon-training-plan (fingerprint row first)." 0.85 4)
-                                 (colbert-doc 302 :tree-class "Domain family marathon-training-plan." 0.84 5)
-                                 (colbert-doc 200 :behavioral-subtree "Extraction turns raw text into typed items." 0.7 6)
-                                 (colbert-doc 500 :node-type "The :llm node executes one model call." 0.6 7)]
+                                 (colbert-doc 302 :tree-class "Domain family marathon-training-plan." 0.84 4)
+                                 (colbert-doc 200 :behavioral-subtree "Extraction turns raw text into typed items." 0.7 5)
+                                 (colbert-doc 500 :node-type "The :llm node executes one model call." 0.6 6)]
              :reranker-answers [(answer (str ":tree-class:" (id 100)) 0.9 "Scaling shape fits the recipe task.")
-                                (answer (str ":tree-fingerprint:" (id 302)) 0.4 "Marathon fingerprint row is unrelated.")
                                 (answer (str ":tree-class:" (id 302)) 0.35 "Marathon plan is unrelated.")]
              :searches [{:name :tree-axes-excluding-families
                          :opts {:query "scale a bread recipe" :granularity #{:tree-fingerprint :tree-class}
-                                :k 4 :exclude? :family-candidate?}}
+                                :k 4 :exclude-classes ["learning:DomainFamily"]}}
                         {:name :tree-axes-excluding-families-reranked
                          :opts {:query "scale a bread recipe" :granularity #{:tree-fingerprint :tree-class}
-                                :k 4 :exclude? :family-candidate?
+                                :k 4 :exclude-classes ["learning:DomainFamily"]
                                 :rerank-with-intent "find the tree-class that best fits a recipe scaling task"}}
                         {:name :tree-class-only-no-exclusion
                          :opts {:query "scale a bread recipe" :granularity :tree-class :k 5}}

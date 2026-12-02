@@ -2668,7 +2668,7 @@ whose grounding cannot be established must not become a durable claim.")
    `child-id` is NOT a domain family — walk-down only ever descends into a
    non-family child; a family is a leaf on the domain axis, never a
    shape-ranking or walk-down candidate. Same discriminator CV-A's
-   `shape-candidates-only` / classify-task's own `family-candidate?` use,
+   `shape-candidates-only` / the family check's use,
    via the `:domain-family-parent-fn` seam (default: the real store read).
    Fail closed: a failed lookup is NOT knowledge that the child is safe to
    descend into — it is excluded too, same as a confirmed family."
@@ -3725,54 +3725,6 @@ per input candidate."))
                                  false))))))
              candidates)))
 
-(def search-hit-key
-  "The metadata key under which a description search row carries the concept record of the hit it
-   was made from: its `:uri`, `:entity-type`, `:label` and `:attributes`. Metadata does not
-   change the row's keys or its equality."
-  ::search-hit)
-
-(defn- hit-family?
-  "Whether the concept record `hit` of a description search is a domain family: of class
-   `learning:DomainFamily` and labelled, by `family-concept-id`. A record that lacks its class or
-   its label cannot be verified, so it counts as a family."
-  [hit]
-  (if (and (map? hit) (some? (:entity-type hit)) (some? (:label hit)))
-    (boolean (and (= learning/learning-domain-family-class (:entity-type hit))
-                  (family-concept-id hit)))
-    true))
-
-(defn family-candidate?
-  "The `:exclude?` predicate classify-task hands `search-descriptions`: true
-   when `candidate` is a domain family, so search-descriptions drops it
-   BEFORE the granularity-filtered set is handed to `tree-class-representatives`
-   and the reranker's take — never after, when it would already have crowded
-   out a generic seed (families carry specific birth descriptions and outrank
-   them). Same discriminator as `shape-candidates-only` / `family-concept?` —
-   a target of class `learning:DomainFamily` with a domain label that is not a
-   placeholder. Only :tree-class candidates are ever families; every other axis passes
-   straight through.
-
-   A row of the library's description search carries the concept record of its hit
-   (`search-hit-key`), so it is judged from that record with no read. A row without
-   one, and a context that injects `:domain-family-parent-fn`, are judged by that seam
-   (default: the real store read). Fail closed: a failed lookup, an id that fails to
-   resolve, or a record that lacks its class or its label EXCLUDES the candidate —
-   never lets an unverified class compete."
-  [ctx candidate]
-  (boolean
-    (and (tree-class-candidate? candidate)
-         (let [id (candidate-class-id candidate)
-               hit (search-hit-key (meta candidate))]
-           (or (nil? id)
-               (if (and (some? hit) (nil? (:domain-family-parent-fn ctx)))
-                 (hit-family? hit)
-                 (let [family-parent-fn (or (:domain-family-parent-fn ctx) default-domain-family-parent-fn)]
-                   (try (some? (family-parent-fn ctx id))
-                        (catch Throwable t
-                          (u/log :ai.obney.orc.ontology.core.task-classifier/classify-family-exclusion-lookup-failed
-                                 :target-id id :error (.getMessage t))
-                          true)))))))))
-
 (defn default-newborn?-fn
   "CV-A item 4 (`NewbornFamilyIsMatchableNotSurfaced`) — the real default
    for the `:newborn?-fn` injected capability: true when `target-id` is a
@@ -3954,6 +3906,25 @@ per input candidate."))
    description search finds nothing."
   "orc-descriptions")
 
+(defn granularity-narrowing
+  "The library class narrowing of a description search's `granularity`, a keyword of
+   `learning/learning-target-classes`, a set of them, or `:all`: `{:classes [...]
+   :exclude-classes [...]}`, with either key absent when it has no entry. A class covers its
+   sub-classes, so `:tree-fingerprint` names `learning:TreeFingerprint` and excludes
+   `learning:BehavioralSubtree`, a sub-class of it, unless `:behavioral-subtree` is wanted too.
+   `:all` is no narrowing."
+  [granularity]
+  (if (= :all granularity)
+    {}
+    (let [wanted (if (set? granularity) granularity #{granularity})
+          classes (mapv (fn [g] (or (get learning/learning-target-classes g)
+                                    (throw (ex-info "Unknown description granularity" {:granularity g}))))
+                        (sort wanted))
+          behaviours (:behavioral-subtree learning/learning-target-classes)]
+      (cond-> {:classes classes}
+        (and (contains? wanted :tree-fingerprint) (not (contains? wanted :behavioral-subtree)))
+        (assoc :exclude-classes [behaviours])))))
+
 (def description-model-settings
   "The settings of the ColBERT model behind the description index, the ones the retired
    colbert-service description index ran with: 464 query rows, the measured default of
@@ -3992,8 +3963,9 @@ per input candidate."))
    the tree class and the observed tree of each id) and, when the context
    defines `family-index-id`, a meaning signal (late-interaction match
    on the families' full descriptions, birth plus learned summary, floor 0.0), rank-fused (k 60, equal
-   weights), all in ONE library `search` (graph window and meaning window of 2 x limit, meaning floor 0.0). Only families are kept (an ordinary shape class anywhere in the
-   neighbourhood is never shown to the judge), bounded to merge-candidate-count.
+   weights), all in ONE library `search` limited to merge-candidate-count (graph window and meaning window of 2 x limit, meaning floor 0.0). Only families are candidates, by
+   `:classes` at the source (an ordinary shape class anywhere in the neighbourhood is
+   never shown to the judge, and never takes a place in either signal's window).
    Rank order PRESERVED; no score is ever read for a decision (grill C3) — the
    0.0 similarity floor admits any family a meaning match reaches, never a
    cutoff the spec forbids ('no similarity cutoff').
@@ -4016,7 +3988,7 @@ per input candidate."))
    as \"no families\"."
   [ctx {:keys [signature reasoning ranking proposed]}]
   (let [merge-candidate-count (or (:merge-candidate-count ctx) default-merge-candidate-count)
-        limit (* 4 merge-candidate-count)
+        limit merge-candidate-count
         oid learning/learning-ontology-id
         seed-uris (into []
                         (comp (filter tree-class-candidate?)
@@ -4035,6 +4007,7 @@ per input candidate."))
                  (ontology-lib/search ctx oid
                                       {:seed-uris seed-uris
                                        :query-text query-text
+                                       :classes [learning/learning-domain-family-class]
                                        :signals signals
                                        :late-interaction-index family-index-id
                                        :graph-options {:properties nearest-families-expand-properties
@@ -4058,8 +4031,7 @@ per input candidate."))
                  (when-let [concept (learning-family-concept ctx id)]
                    {:id id :label (:label concept) :description (:description concept)}))
         found (into []
-                    (comp (filter #(str/starts-with? (:uri %) "learning-target:tree-class:"))
-                          (keep family-of)
+                    (comp (keep family-of)
                           (take merge-candidate-count))
                     fused)]
     (if (or (nil? proposed) (some #(= proposed (:id %)) found))
@@ -4372,7 +4344,7 @@ per input candidate."))
    function first asked whether the assigned class was itself a family and,
    if so, rewrote the result into a match on the family's OWN parent shape.
    Now `search-descriptions` excludes every family from the ranking
-   (`family-candidate?`, passed as classify-task's own `:exclude?`) and
+   (the search's own `:exclude-classes`) and
    walk-down excludes them from its children (`get-tree-class-children`'s
    `non-family-child?`), so neither route can ever hand this function a
    family as the assigned class — the lookup and rewrite are UNREACHABLE

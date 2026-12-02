@@ -503,11 +503,18 @@
      ctx  - context map with :event-store, :tenant-id, etc.
      opts - options map:
        :query              - natural-language query string (REQUIRED)
-       :granularity        - filter to one of :node-type, :node-instance,
+       :granularity        - narrow to one of :node-type, :node-instance,
                              :tree-fingerprint, :tree-class,
                              :behavioral-subtree; OR a SET of those
-                             (membership filter, retrieve across axes);
-                             or :all (no filter; default :all)
+                             (retrieve across axes); or :all (no
+                             narrowing; default :all). The narrowing is
+                             made at the source, as library classes: the
+                             result is the top k of the granularity,
+                             ranked 1 to k. :tree-fingerprint excludes
+                             behaviours.
+       :exclude-classes    - optional vector of library class names whose
+                             instances (and sub-classes' instances) are
+                             not candidates, e.g. the domain families.
        :k                  - top-K to return (default 10)
        :rerank-with-intent - optional string. When provided, the
                              ColBERT top-(2k or capped 50) is run
@@ -519,32 +526,15 @@
                              :rerank-with-intent is also provided; nil
                              is a no-op (the reranker resolves its own
                              evidence-tested default).
-       :exclude?           - CV-E (`DomainFamilyIsALeafOnTheDomainAxis`,
-                             revised C5'): optional (fn [ctx candidate] ->
-                             truthy) applied WITH the granularity filter —
-                             before `tree-class-representatives` and any
-                             take — so an excluded candidate never reaches
-                             the reranker or a plain take-k result. Absent
-                             (the default for every caller but
-                             `classify-task`) leaves this function's
-                             behaviour byte-identical to before this opt
-                             existed. Invoked at most ONCE per distinct
-                             candidate id (a class's :tree-class and
-                             :tree-fingerprint rows share one answer) —
-                             the caller is free to make it expensive (a
-                             store read) without paying for it twice.
-                             When present, the ColBERT fetch over-fetches
-                             an EXTRA 2x (on top of the existing 3x
-                             granularity-filter over-fetch) so exclusion
-                             still leaves the reranker its usual candidate
-                             count wherever the index holds enough
-                             survivors.
-
    Returns a vector of result maps:
      [{:content \"...\" :score 0.87 :rank 1 :document-id \"...\"
        :document-metadata {:granularity :target-id :confidence :last-update}
        ;; Present only when :rerank-with-intent was provided:
        :reasoning \"...\" :fitness-score 0.87}]
+
+   Fetch size: the caller's k (the reranker's `rerank-fetch-k` pool when reranking). A search
+   across both tree axes asks for twice that, because a class is indexed on both axes and the two
+   rows fold into one candidate.
 
    Cold-search semantics: if the context defines no description index
    (`description-index-id` in `:ontology/indexes`), returns [] and logs
@@ -553,7 +543,7 @@
    Rerank-failure semantics: if the LLM call throws or returns nil,
    fall back to the pure-ColBERT top-K + log ::rerank-failed. The
    caller sees no exception."
-  {:arglists '([ctx {:keys [query granularity k rerank-with-intent model exclude?]
+  {:arglists '([ctx {:keys [query granularity k rerank-with-intent model exclude-classes]
         :or {granularity :all k 10}}])}
   [ctx options]
   (queries/search-descriptions ctx options))
