@@ -1085,7 +1085,7 @@
             behavioral-subtrees ranked-candidates assigned-via outcome
             researcher-ownership-epoch classification-context
             domain-verdict domain-label domain-children-considered
-            domain-deferral domain-selection merge-verdict]} :command
+            domain-deferral domain-selection merge-verdict walk-down-stopped]} :command
     :keys [event-store tenant-id]}]
   (let [existing (es/read event-store
                           {:tenant-id tenant-id
@@ -1133,7 +1133,9 @@
                   (some? domain-selection)
                   (assoc :domain-selection domain-selection)
                   (some? merge-verdict)
-                  (assoc :merge-verdict merge-verdict))})]
+                  (assoc :merge-verdict merge-verdict)
+                  (some? walk-down-stopped)
+                  (assoc :walk-down-stopped walk-down-stopped))})]
        :command-result/cas
        (logic/task-classification-occurrence-cas
         source-sheet-id source-tick-id source-node-id

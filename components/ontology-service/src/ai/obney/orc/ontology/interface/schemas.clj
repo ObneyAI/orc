@@ -469,6 +469,15 @@
    [:reason [:enum :unknown-coverage :children-lookup-failed
              :families-lookup-failed :merge-unresolved :label-taken]]])
 
+(def walk-down-stopped
+  "`DeferralIsVisible`: where a walk-down stopped because the reranker failed
+   while choosing among the children of an already matched class: `:at` is the
+   class it stopped at, `:failure` the failure (`{:reason :timeout}`,
+   `{:reason :no-result}`, or the unusable-ranking failure map)."
+  [:map
+   [:at [:or :uuid :string]]
+   [:failure [:map [:reason :keyword]]]])
+
 (def domain-selection
   "CV-A item 2 (`CoveredSeedProtection`): recorded on the classified event
    when a covered, childless tree-class candidate in the ranking wins the
@@ -671,6 +680,7 @@
     [:assigned-via {:optional true}
      [:enum :match :bundle :walk-down :mint
       :mint-domain-child :land-on-domain-child :mint-sibling-domain-child]]
+    [:walk-down-stopped {:optional true} walk-down-stopped]
     [:domain-verdict {:optional true} domain-verdict]
     [:domain-label {:optional true} [:maybe :string]]
     [:domain-children-considered {:optional true} [:vector [:maybe :string]]]
@@ -1132,6 +1142,7 @@
     [:assigned-via {:optional true}
      [:enum :match :bundle :walk-down :mint
       :mint-domain-child :land-on-domain-child :mint-sibling-domain-child]]
+    [:walk-down-stopped {:optional true} walk-down-stopped]
     [:domain-verdict {:optional true} domain-verdict]
     [:domain-label {:optional true} [:maybe :string]]
     [:domain-children-considered {:optional true} [:vector [:maybe :string]]]
