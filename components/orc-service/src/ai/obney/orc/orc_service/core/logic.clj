@@ -14164,3 +14164,13 @@
   "List all registered ORC LLM providers."
   []
   (llm/list-providers))
+
+(defn inherit-origin
+  "A child run carries its parent's recorded origin under `k` when the command
+   gives none."
+  [options parent-start k]
+  (if (nil? (get options k))
+    (if-let [origin (get-in parent-start [:options k])]
+      (assoc options k origin)
+      options)
+    options))

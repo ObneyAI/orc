@@ -1820,7 +1820,8 @@
    entries fall out of the window.
 
    A consolidator request mode (:ontology-consolidator-output-mode) outside
-   `orc/request-modes` is refused before anything else runs: one
+   `orc/request-modes` is refused once the hourly budget check has passed (an
+   exhausted budget is answered with the budget skip first): one
    :living-description/consolidation-failed record, reason :invalid-setting,
    zero attempts, an error naming the setting. It makes no reflection call and
    neither replays nor reads the history, so it is decided before the cutover.

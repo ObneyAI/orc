@@ -7754,10 +7754,12 @@
                   (->event
                    {:type :sheet/node-execution-started
                     :tags (node-execution-tags context sheet-id tick-id child-id)
-                    :body {:sheet-id sheet-id :tick-id tick-id :node-id child-id
-                           :inputs {item-key next-item
-                                    ::map-each-index (:next-index act)
-                                    ::map-each-parent map-each-parent-id}}})]})
+                    :body (commands/stamp
+                           context child
+                           {:sheet-id sheet-id :tick-id tick-id :node-id child-id
+                            :inputs {item-key next-item
+                                     ::map-each-index (:next-index act)
+                                     ::map-each-parent map-each-parent-id}})})]})
 
               {:result/events
                [(->event

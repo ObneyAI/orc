@@ -144,7 +144,7 @@
                                        :context (dissoc ctx :processors)})]
               (try
                 (is (= 1 (count (filter :resumed?
-                                        (sheet/resume-in-progress! ctx))))
+                                        (sheet/resume-in-progress! (an-hour-later ctx)))))
                     "the durable pending child is re-enqueued once")
                 (is (empty? (filter :resumed? (sheet/resume-in-progress! ctx)))
                     "a repeated recovery scan cannot duplicate the pending child")
@@ -232,7 +232,7 @@
                                        :context (dissoc ctx :processors)})]
               (try
                 (is (= 1 (count (filter :resumed?
-                                        (sheet/resume-in-progress! ctx)))))
+                                        (sheet/resume-in-progress! (an-hour-later ctx))))))
                 (let [recovered (deref result 5000 ::timeout)]
                   (is (not= ::timeout recovered))
                   (is (= :success (:status recovered)))
@@ -526,7 +526,7 @@
           (let [reopened (h/create-async-test-context
                           {:event-store-conn connection})]
             (reset! reopened-context reopened)
-            (sheet/resume-in-progress! reopened)
+            (sheet/resume-in-progress! (an-hour-later reopened))
             (is (h/settle-until!
                  #(some? (service-commands/durable-terminal-result reopened tick-id))
                  :timeout-ms 7000))
@@ -616,7 +616,7 @@
                     (reset! worker second-worker)
                     (try
                       (is (= 1 (count (filter :resumed?
-                                              (sheet/resume-in-progress! ctx))))
+                                              (sheet/resume-in-progress! (an-hour-later ctx)))))
                           "the public recovery boundary re-enqueues item 2")
                       (is (h/settle-until!
                            #(and (= [1 2] @calls)
