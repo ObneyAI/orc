@@ -452,6 +452,14 @@ contract LeafExecutor {
         -- and streaming alternatives may advance only before visible model output.
         -- Once output is exposed, a failed stream terminates without replacement.
 
+    @invariant DuplicateDeliveryStandsAsideForItsOwnStart
+        -- Two deliveries of one node start can run at the same time. A delivery
+        -- whose own node start already claimed or already finished the
+        -- candidate it is about to claim is behind that start's other delivery.
+        -- It sends no request, records no candidate outcome and leaves the
+        -- node's outcome to the delivery that is ahead; it never reports the
+        -- refused claim as the node's failure.
+
     @invariant ResearcherModelFallbackPreservesProgress
         -- Prime and specialist roles have separate defaults. Inline and emitted
         -- specialists inherit specialist options and backups unless overridden;

@@ -454,6 +454,8 @@
     (cond
       (not (owns? ctx owner)) (logic/model-call-journal-rejected "Model candidate does not own the current node start")
       incompatible-plan? (logic/model-call-journal-rejected "Retained model plan already owns this operation")
+      (and (= :sheet/model-candidate-recorded (:event/type same))
+           (= (:node-start-id owner) (:node-start-id same))) (assoc (logic/model-call-journal-rejected "Model candidate already completed by this node start") :model-call-in-flight? true)
       (= :sheet/model-candidate-recorded (:event/type same)) (logic/model-call-journal-rejected "Model candidate already completed")
       (= (:node-start-id owner) (:node-start-id same)) (assoc (logic/model-call-journal-rejected "Model candidate already claimed by this node start") :model-call-in-flight? true)
       :else (cond-> (append ctx owner :sheet/model-candidate-claimed {:candidate-index index}
