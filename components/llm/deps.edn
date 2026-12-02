@@ -1,7 +1,7 @@
 {:paths ["src"]
  :deps {io.github.ObneyAI/sio
         {:git/url "https://github.com/ObneyAI/sio.git"
-         :git/sha "e61e11a9abc6fdad4e19f772d9e32e2edd2dcc3b"}
+         :git/sha "37817a0c91ca27412c6493222e6ffec6d3aed7b4"}
 
         tech.unravel/litellm-clj
         {:git/url "https://github.com/ObneyAI/litellm-clj.git"
