@@ -606,10 +606,12 @@ contract LearningOntology {
         -- live path and in a cutover replay, and a relationship that was
         -- retracted is never named again. So a decision never reads the stored
         -- claims back before it writes: its store reads, appends and library
-        -- calls are the same number whatever the claims its target holds. The
-        -- one exception is the claim-set version check, which counts the
-        -- target's own recorded claim decisions, merges and deletions, as it
-        -- did before the learning ontology.
+        -- calls are the same number whatever the claims its target holds. Its
+        -- claim-set version check asks only whether a claim decision, merge or
+        -- deletion was recorded for its target since the version it read, so
+        -- the rows the decision reads, its append's guard included, are the
+        -- same whatever the history of its target or of its tenant. A target
+        -- has one identity however its identifier is spelled.
 
     @invariant ResearcherReadsWhatItsTreeTaught
         -- When a researcher's tree completes, the decision about recording that
