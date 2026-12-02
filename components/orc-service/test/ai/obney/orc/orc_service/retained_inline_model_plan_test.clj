@@ -291,9 +291,10 @@
                                                  :provider primary :requested-model "fixture/inline-original" :phase :started}
             _ (is (nil? (:cognitect.anomalies/category ((:claim! bound) 0 (first (:candidates plan))))))
             _ (is (nil? (:cognitect.anomalies/category ((:record-request! bound) request))))
-            read-real es/read gate (atom false) advanced (atom nil)
+            read-real es/read gate (atom false) advanced (atom nil) caller (Thread/currentThread)
             result (with-redefs [es/read (fn [store options]
-                      (when (and (contains? (:types options) :sheet/node-execution-started)
+                      (when (and (identical? caller (Thread/currentThread))
+                                 (contains? (:types options) :sheet/node-execution-started)
                                  (contains? (:types options) :sheet/model-request-recorded)
                                  (compare-and-set! gate false true))
                         (reset! advanced (p/frontier! ctx owner 2)))
@@ -316,9 +317,10 @@
             candidates [{:provider primary :model "fixture/old" :options {}}]
             old (processors/callbacks ctx legacy-owner candidates :temporary-transport)
             plan (p/profile-plan primary "fixture/current") authored {:fallback-models []}
-            reads (atom 0) retained (atom nil) read-real es/read
+            reads (atom 0) retained (atom nil) read-real es/read caller (Thread/currentThread)
             result (with-redefs [es/read (fn [store options]
-                      (when (and (= #{:sheet/tree-tick-started} (:types options)) (= 2 (swap! reads inc)))
+                      (when (and (identical? caller (Thread/currentThread))
+                                 (= #{:sheet/tree-tick-started} (:types options)) (= 2 (swap! reads inc)))
                         (reset! retained (h/run-and-apply! ctx (p/command :sheet/retain-model-plan
                                            (assoc owner :configuration-id (service-logic/retained-configuration-id plan)
                                                         :plan-scope-id (service-logic/inline-plan-scope-id owner authored) :plan plan)))))
@@ -633,9 +635,10 @@
             candidates [{:provider primary :model "fixture/old" :options {}}]
             old (processors/callbacks ctx legacy-owner candidates :temporary-transport)
             plan (p/profile-plan primary "fixture/current") authored {:fallback-models []}
-            reads (atom 0) retained (atom nil) read-real es/read
+            reads (atom 0) retained (atom nil) read-real es/read caller (Thread/currentThread)
             result (with-redefs [es/read (fn [store options]
-                      (when (and (= #{:sheet/tree-tick-started} (:types options)) (= 2 (swap! reads inc)))
+                      (when (and (identical? caller (Thread/currentThread))
+                                 (= #{:sheet/tree-tick-started} (:types options)) (= 2 (swap! reads inc)))
                         (reset! retained (h/run-and-apply! ctx (p/command :sheet/retain-model-plan
                                            (assoc owner :configuration-id (service-logic/retained-configuration-id plan)
                                                         :plan-scope-id (service-logic/inline-plan-scope-id owner authored) :plan plan)))))

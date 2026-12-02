@@ -127,7 +127,7 @@ are represented in a checked Allium specification.
 | `integrations` | Optional provider registration and persisted code-function lookup | `orc-service.allium` and provider specs | Shared implementation of existing package boundaries |
 | `langfuse` | Trace destination adapter | `observability.allium` | Distilled and checked with the managed exporter lifecycle exposed by `orc-service` |
 | `llm` | Structured provider prediction and streaming | `llm.allium` | Distilled and checked |
-| `mcp-sheet-builder` | Workflow generation and portable MCP transport lifecycle | `mcp-sheet-builder.allium`, `mcp-client.allium` | Distilled, specified, and verified through DET-E2E-145 |
+| `mcp-client` | Portable MCP connections, tool discovery and calls, registries and routing | `mcp-client.allium` | Specified and verified by the component's contract tests |
 | `ontology-service` | Ontology discovery, evolution, and retrieval | `ontology.allium` | Distilled and checked |
 | `orc-service` | Behavior-tree execution and RLM runtime | `orc-service.allium` | Distilled and checked |
 | `predict-rlm-image-tools` | Image benchmark deterministic transforms | `predict-rlm-tools.allium` | Distilled and checked |
@@ -272,7 +272,7 @@ explicitly excluded above.
 | `file-storage.allium` | 6 across contract, local, and S3 components |
 | `gepa.allium` | 13 |
 | `llm.allium` | 2 |
-| `mcp-sheet-builder.allium` | 18 |
+| `mcp-client.allium` | 4 |
 | `observability.allium` | 2 |
 | `ontology.allium` | 37 |
 | `orc-service.allium` | 39 |
@@ -1265,8 +1265,6 @@ transport or tool seam injected, plus gated REAL-model runs:
   resume command refuses a second resume), exactly as the scan resumed it before.
 - `DelegationBoundary` (4 + signature) — `delegation_boundary_test.clj`, `weed_followups_test.clj`
   (DET-E2E-307).
-- mcp-sheet-builder `ExecutorsUseTheNodesToolCaller` — `tool_seam_unification_test.clj`,
-  `weed_followups_test.clj` (DET-E2E-305).
 - gepa `EveryModelInstructionIsAComponent` — `components/gepa-service/.../decision_instructions_test.clj`
   (DET-E2E-308).
 - End to end on real models (Jev + Gemini): `real_llm_arc_e2e_test.clj` (DET-E2E-309).
@@ -1912,3 +1910,27 @@ all restart windows and hosted reasoning quality remain unproven. The repair
 adds no excluded production domain. The existing specification baseline remains
 12 modules, 39 warnings, 116 informational diagnostics, zero errors and zero
 process findings; check exits 1 and analyse exits 0. This is not a clean check.
+
+## Model calls are tree steps
+
+ADR 0011. Obligations and the tests that hold them:
+
+- orc-service `ProviderSetup` `ProvidersAreConfiguredThroughTheWorkflowInterface` —
+  `provider_setup_test.clj` (the workflow interface forwards the provider functions themselves).
+- orc-service `ProviderSetup` `ScriptedProviderAnswersFromItsScript` — `scripted_provider_test.clj`,
+  `scripted_provider_strict_test.clj` (the scripted provider stands in for a provider kind, OpenRouter
+  by default, so strict and paired modes apply as in production), `scripted_researcher_test.clj`,
+  `evaluation-service/.../scripted_judge_test.clj`, `llm/.../scripted_provider_test.clj`.
+- orc-service `ModelProviderConfiguration` `ModelCallsAreWorkflowSteps` and llm `EngineOnlyBoundary` —
+  `scripts/lint_llm_boundary.bb` with `scripts/tests/lint_llm_boundary_test.bb`. The lint allows
+  `evaluation-service` and `gepa-service` until their direct model calls move into workflows.
+- orc-service `DeterministicCondition` `ConditionFailureResultIsDeclared`, `FailedCheckIsExplained` —
+  `condition_on_fail_test.clj` (both `:on-fail` placements loop; conflicting and unsupported results
+  are refused at build; a failed check records key, comparison, expected value and a value profile on
+  the durable and ephemeral paths).
+- mcp-client `ClosedConnectionsRejectCalls`, `SchemaFaithfulness`, `ToolNamesUniqueWithinConnection`
+  — `mcp_transport_test.clj` (closed stdio connection; keyword-keyed discovered schema; duplicate tool
+  names on static, stdio and Streamable HTTP connections and a registry over them).
+- mcp-client `ToolErrorsFailTheCall` — `real_server_contract_test.clj`.
+- mcp-client `UnambiguousRouting` — `mcp_registry_test.clj`.
+

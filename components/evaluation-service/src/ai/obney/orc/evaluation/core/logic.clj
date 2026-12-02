@@ -885,22 +885,6 @@ Fill each of these fields with a value:
         (str/replace "{response}" (str response))
         (str/replace "{instruction}" instruction))))
 
-(defn- build-judge-module
-  "Build a ORC LLM module for a judge evaluation.
-
-   Args:
-     prompt: The rendered rubric prompt
-     output-fields: Vector of output field definitions
-
-   Returns:
-     ORC LLM module map"
-  [prompt output-fields]
-  {:inputs [{:name :evaluation_request
-             :spec :string
-             :description "The evaluation request with context and scoring criteria"}]
-   :outputs output-fields
-   :instructions prompt})
-
 (defn grounding-output-fields
   "PA-3 tier-1 grounding output fields, ordered to FORCE reason-before-score:
    the model fills :reasoning and the claim lists BEFORE it commits to a
@@ -1107,29 +1091,6 @@ Fill each of these fields with a value:
                     :description "Bounded durable evidence for the research attempts that produced the outcome."}))
    :outputs output-fields
    :instructions instruction})
-
-(defn call-llm-judge
-  "Call an LLM to evaluate using the given prompt and parse the response.
-
-   Args:
-     prompt: The rendered rubric prompt
-     output-fields: Vector of ORC LLM output field definitions
-     options: Optional map with :provider, :model
-
-   Returns:
-     Map with parsed output fields (e.g., {:score 0.8 :feedback \"...\" ...})"
-  [prompt output-fields & {:keys [provider model] :or {provider judges/*judge-provider*
-                                                        model judges/*judge-model*}}]
-  (let [module (build-judge-module prompt output-fields)
-        inputs {:evaluation_request "Please evaluate according to the rubric above."}
-        result (llm/predict provider module inputs
-                               {:with-metadata? true
-                                :validate? false
-                                :model model})]
-    (assoc (or (:outputs result) result)
-           :model-provenance {:provider provider
-                              :model (or (:model result) model)
-                              :usage (:usage result)})))
 
 (defn compose-task
   "RR-33: compose the task string a judge is told, in priority order: the

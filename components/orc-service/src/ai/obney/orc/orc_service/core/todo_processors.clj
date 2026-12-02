@@ -7041,13 +7041,8 @@
       (let [check (:check node)
             blackboard (resolve-blackboard-values context sheet-id tick-id
                                                   (if-let [k (:key check)] [k] []))
-            on-fail (get check :on-fail :failure)
-            passed? (if check
-                      (logic/evaluate-condition-check check blackboard)
-                      false)
-            status (if passed?
-                     :success
-                     on-fail)]
+            {:keys [status error check-failure]}
+            (logic/condition-outcome node blackboard)]
         {:result/events
          [(->event
            {:type :sheet/node-execution-completed
@@ -7058,6 +7053,8 @@
                            :tick-id tick-id
                            :node-id node-id
                            :status status}
+                    error (assoc :error error)
+                    check-failure (assoc :check-failure check-failure)
                     (seq exec-context) (assoc :inputs exec-context))})]})
 
       (= :llm-condition node-type)
@@ -7862,7 +7859,7 @@
                                      (= iteration (:iteration summary)))
                               (reduce (fn [m step]
                                         (if (= :condition (:node-type step))
-                                          (assoc m (:node-id step) (:status step))
+                                          (assoc m (:node-id step) step)
                                           m))
                                       result (:steps summary))
                               result))

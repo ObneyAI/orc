@@ -245,14 +245,10 @@ that verifies the stated observable results.
   `AbandonedWorkStaysRecoverable`. Verified by `execution_lease_recovery_test.clj` (9 tests);
   in-process restart tests (DET-E2E-108, 152/153, 205, 274) now view recovery through an injected
   clock an hour later, assertions unchanged. Open: the fresh-JVM SQLite restart probe.
-- [x] **DET-E2E-305 — Generated children honour contracts; MCP executors use the node's caller.**
+- [x] **DET-E2E-305 — Generated children honour contracts.**
   A researcher's declared tool contracts govern its generated child's tool calls (invalid arguments
-  never reach the tool). Both the generic and the generated MCP executors resolve their tool through
-  the node's gated, contract-checked caller, else the execution's MCP session (a generated executor
-  now sees a live session inside a real workflow), else a marked stand-in only on an explicit
-  `:mcp/dry-run?`, else an explicit failure — never a fabricated success. orc-service
-  `DeclaredToolContractsAreEnforced` (generated subtree), mcp-sheet-builder
-  `ExecutorsUseTheNodesToolCaller`. Verified by `tool_seam_unification_test.clj` (7 tests).
+  never reach the tool). orc-service `DeclaredToolContractsAreEnforced` (generated subtree).
+  Verified by `tool_seam_unification_test.clj` (1 test).
 - [x] **DET-E2E-306 — Generated-child tool calls are checkpointed; tool leaves call only authored
   tools.** A checkpointed campaign's generated child calls a checkpoint-safe tool and its worker
   dies; after lease-expiry recovery the child re-runs and the tool's durable receipt is returned
@@ -376,11 +372,7 @@ that verifies the stated observable results.
 - [x] **DET-E2E-142 — MCP sibling failure isolation.** Failure of one independently connected server leaves a healthy sibling callable.
 - [x] **DET-E2E-143 — Sanitized MCP lifecycle tracing.** Every required phase is queryable with identity, correlation, timing and status while header and environment secrets are absent.
 - [x] **DET-E2E-144 — Unified MCP transport contract.** Public schemas, documentation, and runtime dispatch enumerate the identical portable transport set.
-- [x] **DET-E2E-145 — Existing MCP workflow compatibility.** Generated ORC tool nodes retain discovery and invocation behavior through the portable client boundary.
 
-- [x] **DET-E2E-093 — MCP schema → workflow → execution.** Generated nodes retain their tool binding and tick-scoped MCP session, invoking the typed tool with the expected arguments.
-- [x] **DET-E2E-094 — Required/optional schema propagation.** Nested required/optional shape reaches the generated blackboard and is enforced at runtime.
-- [x] **DET-E2E-095 — Invalid generated workflow rejection.** Incompatible undeclared reads/writes are rejected by validation, with both missing keys reported before build or execution.
 - [x] **DET-E2E-096 — Tool failure propagation.** A reconstructed in-process tool caller throws; the leaf and tick fail and both returned and durable completion errors retain the tool exception detail.
 - [x] **DET-E2E-097 — PDF pipeline.** Both PDFBox fixtures retain exact page alignment across page count, 72-DPI PNG rendering, text extraction, and per-page metadata aggregation.
 - [x] **DET-E2E-098 — Redaction pipeline.** Multi-page replacements, counts, order, categories, and applied targets are exact; a second pass changes nothing and reports zero applications.
@@ -471,14 +463,6 @@ Record unexpected outcomes even when the final returned status is successful.
 - [x] **DET-E2E-112 — REAL-LLM: Optimized instruction publication isolation.**
   - **Purpose:** Prove that applying a real GEPA winner creates a new publishable workflow version without rewriting the optimized source version.
   - **Falsifiable predictions:** The winning candidate exists, has real OpenRouter provenance, and is linked to workflow v1; v1's canonical definition and instruction fingerprint are unchanged after application; published v2's targeted instruction fingerprint equals the winner's and differs from v1's; pinned-v1 execution traces report/use the original fingerprint while pinned-v2 traces report/use the winner; concurrent execution cannot mix the two; optimization provenance continues to name v1 as its source.
-
-- [x] **DET-E2E-113 — MCP discovery to portable execution.**
-  - **Purpose:** Prove that a generated MCP workflow remains self-contained and routes tools by stable identity rather than discovery order.
-  - **Falsifiable predictions:** Both overlapping tool names coexist under distinct server-qualified identities; generated executor schemas exactly preserve required, optional, and nested fields from discovery; validation succeeds before build and publication; exported package contains every definition needed for import but no live session identity/secret; after reverse-order reconnection, each invocation reaches the originally bound server exactly once with schema-valid arguments; imported and source workflows produce equivalent normalized outputs and traces.
-
-- [x] **DET-E2E-114 — MCP schema drift after publication.**
-  - **Purpose:** Prove that server schema drift is visible and cannot silently reinterpret a published workflow contract.
-  - **Falsifiable predictions:** The published workflow retains its captured schema fingerprint after the server changes; execution either succeeds against that captured compatible contract or terminates with an explicit schema/transport mismatch naming the changed field/type; no coerced or undeclared value reaches the blackboard; regeneration captures the new fingerprint and produces a distinct workflow/version identity; the original published definition and prior traces remain unchanged.
 
 - [x] **DET-E2E-115 — REAL-LLM: Multi-source ontology build with duplicate and failure recovery.**
   - **Purpose:** Prove that a real LLM-backed batch ontology build handles heterogeneous overlap, duplicate registration, and extraction failure without publishing partial state.
@@ -771,7 +755,6 @@ prove isolation, lineage, terminal fencing, or durable recovery.
 - [x] DET-E2E-105 — Recursive RLM targeted recovery journey
 - [x] DET-E2E-108 — Restart and resume an in-flight execution
 - [x] DET-E2E-110 — Real-LLM GEPA lifecycle to Pareto completion
-- [x] DET-E2E-113 — MCP discovery to portable execution
 - [x] DET-E2E-117 — Atomic ColBERT rebuild under concurrent search
 - [x] DET-E2E-119 — Cross-component projection replay equivalence
 - [x] DET-E2E-120 — Tenant isolation across the adaptive stack

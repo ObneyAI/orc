@@ -1714,7 +1714,7 @@ You can search ontologies directly from the REPL or any code:
   {:min-success-rate 0.8
    :min-confidence 0.7})
 
-;; 7. Full context building (for MCP sheet builder)
+;; 7. Full context building (for workflow generation)
 (ontology/build-ontology-context event-store
   {:problem-type "problem:Classification"
    :required-patterns #{"success:ExplicitSchema"}
@@ -2037,7 +2037,7 @@ Find similar trees and patterns to guide new workflow generation:
 ;;     ...]
 ```
 
-### MCP Sheet Builder Integration
+### Workflow Generation Context
 
 Build comprehensive context for AI workflow generation:
 

@@ -384,10 +384,6 @@
    :image :string
    :table [:vector [:map-of :string ::durable-value]]})
 
-(def decorator-type
-  "Decorator types that modify node behavior"
-  [:enum :retry :timeout :repeat])
-
 (def condition-op
   "Operators for condition node checks"
   [:enum :equals :not-equals :gt :lt :gte :lte :contains :exists :truthy])
@@ -396,6 +392,15 @@
   "What to return when a condition check fails"
   [:enum :failure :running])
 
+(def condition-check-failure
+  "Evidence recorded when a condition's check does not hold: the key read, the
+   comparison, the expected value and a profile of the value found."
+  [:map
+   [:key :keyword]
+   [:op condition-op]
+   [:expected {:optional true} logic/durable-value]
+   [:found-profile [:map-of :keyword :map]]])
+
 (def execution-mode
   "Which version to use for execution"
   [:enum :draft :published])
@@ -403,12 +408,6 @@
 ;; =============================================================================
 ;; Domain Value Objects
 ;; =============================================================================
-
-(def decorator
-  "Decorator that modifies node execution behavior"
-  [:map
-   [:type decorator-type]
-   [:config :map]])
 
 (def field-value
   "A typed field value for blackboard entries.
@@ -542,7 +541,6 @@
     [:instruction {:optional true} :string]
     [:reads [:vector :keyword]]
     [:writes [:vector :keyword]]
-    [:decorators [:vector decorator]]
     [:executor {:optional true} executor-type]
     [:model {:optional true} :string]
     [:options-from {:optional true} :keyword]
@@ -783,12 +781,6 @@
     [:node-id :uuid]
     [:reads [:vector :keyword]]
     [:writes [:vector :keyword]]]
-
-   :sheet/set-node-decorators
-   [:map
-    [:sheet-id :uuid]
-    [:node-id :uuid]
-    [:decorators [:vector decorator]]]
 
    :sheet/set-node-check
    [:map
@@ -1406,13 +1398,6 @@
     [:previous-reads {:optional true} [:vector :keyword]]
     [:previous-writes {:optional true} [:vector :keyword]]]
 
-   :sheet/node-decorators-set
-   [:map
-    [:sheet-id :uuid]
-    [:node-id :uuid]
-    [:decorators [:vector decorator]]
-    [:previous-decorators {:optional true} [:vector decorator]]]
-
    :sheet/node-check-set
    [:map
     [:sheet-id :uuid]
@@ -1656,7 +1641,9 @@
               [:node-id :uuid]
               [:trace-instance-id :uuid]
               [:status [:enum :success :failure :running :partial :timeout :blocked :cancelled]]
-              [:node-type [:enum :condition :sequence :fallback]]]]]]
+              [:node-type [:enum :condition :sequence :fallback]]
+              [:error {:optional true} :string]
+              [:check-failure {:optional true} condition-check-failure]]]]]
 
    :sheet/model-fallback-transition-recorded
    [:map [:sheet-id :uuid] [:tick-id :uuid] [:node-id :uuid]
@@ -1707,6 +1694,7 @@
     [:inputs {:optional true} logic/workflow-values]
     [:raw-response {:optional true} :string]
     [:condition-answer {:optional true} :boolean]
+    [:check-failure {:optional true} condition-check-failure]
     [:decision {:optional true} decision-record]
     [:failure-kind {:optional true} structured-failure-kind]
     [:provider-evidence {:optional true} provider-failure-evidence]
@@ -2315,6 +2303,8 @@
     [:outputs {:optional true} [:maybe :map]]
     [:rejected-outputs {:optional true} [:maybe :map]]
     [:failure-kind {:optional true} [:maybe structured-failure-kind]]
+    [:error {:optional true} [:maybe :string]]
+    [:check-failure {:optional true} [:maybe condition-check-failure]]
     [:condition-answer {:optional true} [:maybe :boolean]]
     [:decision {:optional true} [:maybe decision-record]]
     [:provider-evidence {:optional true} [:maybe provider-failure-evidence]]

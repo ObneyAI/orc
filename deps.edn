@@ -46,7 +46,7 @@
                               orc/evaluation-service        {:local/root "components/evaluation-service"}
                               orc/colbert-service           {:local/root "components/colbert-service"}
                               orc/ontology-service          {:local/root "components/ontology-service"}
-                              orc/mcp-sheet-builder {:local/root "components/mcp-sheet-builder"}
+                              orc/mcp-client {:local/root "components/mcp-client"}
                               orc/langfuse          {:local/root "components/langfuse"}
                               orc/file-store        {:local/root "components/file-store"}
                               orc/file-store-local  {:local/root "components/file-store-local"}
@@ -64,7 +64,7 @@
                                 "components/colbert-service/test"
                                 "components/evaluation-service/test"
                                 "components/ontology-service/test"
-                                "components/mcp-sheet-builder/test"
+                                "components/mcp-client/test"
                                 "components/predict-rlm-pdf/test"
                                 "components/predict-rlm-image-tools/test"
                                 "components/predict-rlm-redaction-tools/test"
