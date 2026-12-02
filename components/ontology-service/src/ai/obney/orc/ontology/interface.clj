@@ -548,6 +548,33 @@
   [ctx options]
   (queries/search-descriptions ctx options))
 
+(defn search-claims
+  "Search the text of the learning ontology's claims through the library's claim index
+   (`claim-index-id` in `:ontology/indexes`). Every narrowing is made at the source, before
+   ranking, through the library's search: the result is the top `k` of what was asked for,
+   ranked 1 to `k`, never a bulk fetch filtered afterwards. A claim recorded or changed before
+   a search is found, or found changed, by it, with no rebuild in between.
+
+   Options:
+     :query            the text to search for (required)
+     :k                how many claims to return (default 10)
+     :kind             one of :strength :weakness :guard :capability :representative-use, or a
+                       set of them: only claims linked to their target by the relationship of
+                       any named kind. An unknown kind throws, naming it.
+     :targets          a collection of `[granularity target-id]`: only claims of those targets
+     :family           the id of a domain family: only claims of its targets: the family,
+                       its sub-families (transitively, through skos:broader) and the observed
+                       trees that are instances of any of them. `:family` and
+                       `:targets` together narrow to the claims both name.
+     :status           :validated or :candidate
+     :include-retired? retired claims are excluded unless true
+
+   Returns a vector of `{:claim-id :kind :content :granularity :target-id :status :support
+   :retired? :matching-passage :score :rank}`, `:rank` from 1. A context that defines no claim
+   index, and a tenant that has no learning ontology, give []."
+  [ctx options]
+  (queries/search-claims ctx options))
+
 (def classify-task
   "C-2c-1: pure classification function. Given a task signature +
    optional parent-context summary + threshold, returns a tree-class
@@ -743,6 +770,17 @@
    Living Description of every learning target. A host puts it in `:ontology/indexes` under
    `description-index-id`."
   logic/description-index-definition)
+
+(def claim-index-id
+  "The id of the derived late-interaction index of the learning ontology's claims (the text of
+   each `learning:DescriptionClaim`), the key a host defines in `:ontology/indexes`."
+  logic/claim-index-id)
+
+(def claim-index-definition
+  "The definition of the claim index for a late-interaction model: the content of every claim.
+   A host puts it in `:ontology/indexes` under `claim-index-id`, on the same model as the
+   description index."
+  logic/claim-index-definition)
 
 (defn learning-description
   "A target's description as the learning ontology holds it, shaped as today's fold

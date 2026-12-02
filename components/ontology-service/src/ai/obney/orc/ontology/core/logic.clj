@@ -3943,6 +3943,23 @@ per input candidate."))
    :classes learning/description-search-classes
    :model model})
 
+(def claim-index-id
+  "The id of the derived late-interaction index of the learning ontology's claims. A host
+   defines it in `:ontology/indexes` with `claim-index-definition`; without it a claim search
+   finds nothing."
+  "orc-claims")
+
+(defn claim-index-definition
+  "The definition of the claim index for a late-interaction `model`: the text of every
+   `learning:DescriptionClaim`, which is the claim's concept description (its content, or its
+   identifier when the content is blank). The model is the description index's, with the same
+   settings."
+  [model]
+  {:kind :late-interaction
+   :fields [:description]
+   :classes [learning/learning-claim-class]
+   :model model})
+
 (def ^:private nearest-families-expand-properties
   "The hierarchy links, in both of their views: a followed link is a step by the view of the
    concept it leaves, so the inverse names are followed too."

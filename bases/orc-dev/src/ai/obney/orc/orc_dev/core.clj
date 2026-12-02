@@ -218,7 +218,7 @@
 
 (defn ontology-host-context
   "What the ontology library needs of its host, as context keys: the store id, the index store,
-   ORC's family and description indexes on the companion's description model, the domain-penalty
+   ORC's family, description and claim indexes on the companion's description model, the domain-penalty
    model and the query-length check. `encoder` is the companion's encoder (`description-encoder`),
    `store-id` names the event store the indexes derive from, and `index-store` holds their
    snapshots. One function builds it for orc-dev and for the bench runner."
@@ -230,7 +230,9 @@
      :ontology/indexes {ontology/family-index-id
                         (ontology/family-index-definition description-model)
                         ontology/description-index-id
-                        (ontology/description-index-definition description-model)}
+                        (ontology/description-index-definition description-model)
+                        ontology/claim-index-id
+                        (ontology/claim-index-definition description-model)}
      :domain-penalty-model (colbert/model encoder
                                           (with-query-row-override
                                             ontology/domain-penalty-model-settings))

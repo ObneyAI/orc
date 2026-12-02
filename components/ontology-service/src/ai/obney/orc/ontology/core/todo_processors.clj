@@ -2004,14 +2004,14 @@
 
 (tp/defprocessor :ontology on-learning-change-catch-up-indexes
   {:topics ontology-lib/graph-event-types}
-  "Keep ORC's learning indexes (the description and family indexes the context defines) caught
+  "Keep ORC's learning indexes (the description, family and claim indexes the context defines) caught
    up as learning-ontology changes arrive, through the ontology library's index processor.
    A search still catches its index up first, so freshness never depends on this processor.
    Changes to any other ontology are ignored."
   [{:keys [event] :as context}]
   (if (= learning/learning-ontology-id (:ontology-id event))
     (let [defined (set (keys (:ontology/indexes context)))
-          indexes (filterv defined [logic/description-index-id logic/family-index-id])]
+          indexes (filterv defined [logic/description-index-id logic/family-index-id logic/claim-index-id])]
       (if (seq indexes)
         ((ontology-lib/index-processor {:indexes indexes}) context)
         {}))

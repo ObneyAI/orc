@@ -18,6 +18,114 @@
             [malli.core :as m]
             [malli.error :as me]))
 
+;; --- Claim search ---
+
+(def ^:private claim-kinds-by-property
+  "The claim kind each kind relationship stands for."
+  (set/map-invert learning/claim-properties))
+
+(defn- family-scope-uris
+  "The target URIs of a domain family: the family's own, its sub-families (the concepts that
+   reach it through `skos:broader`, transitively, by the library's `descendants`), and the
+   observed trees that are `learning:instanceOf` any of them. Two library reads, whatever the
+   size of the family."
+  [ctx family-id]
+  (let [family-uri (logic/learning-target-uri :tree-class family-id)
+        subs (logic/checked-graph-result
+              (ontology-lib/descendants ctx learning/learning-ontology-id
+                                        {:concept family-uri :properties ["skos:broader"]}))
+        families (into [family-uri] (map :uri) subs)]
+    (into families
+          (map :source-uri)
+          (logic/checked-graph-result
+           (ontology-lib/get-relationships ctx learning/learning-ontology-id
+                                           {:property learning/instance-of-property
+                                            :concepts families
+                                            :direction :incoming})))))
+
+(defn- claim-search-requirements
+  "The library's `:related` and `:attributes` requirements of a claim search, so that every
+   narrowing is made at the source, before ranking."
+  [ctx {:keys [kind targets family status include-retired?]}]
+  (let [kinds (when kind (if (set? kind) kind #{kind}))
+        unknown (remove learning/claim-properties (sort kinds))
+        _ (when (seq unknown)
+            (throw (ex-info (str "Unknown claim kind " (pr-str (first unknown)))
+                            {:kind (first unknown) :kinds (keys learning/claim-properties)})))
+        requirement (if kinds
+                      {:properties (mapv learning/claim-properties (sort kinds))}
+                      {:property learning/description-claim-property})
+        scopes (cond-> []
+                 (seq targets) (conj (mapv (fn [[granularity id]] (logic/learning-target-uri granularity id)) targets))
+                 family (conj (family-scope-uris ctx family)))
+        related (if (seq scopes)
+                  (mapv (fn [uris] (assoc requirement :direction :incoming :concepts (vec (distinct uris)))) scopes)
+                  (if kinds [(assoc requirement :direction :incoming)] []))]
+    (when-not (contains? #{nil :validated :candidate} status)
+      (throw (ex-info "Unknown claim status" {:status status})))
+    {:related related
+     :attributes (cond-> []
+                   status (conj {:path [:status] :values [status]})
+                   (not include-retired?) (conj {:path [:retired?] :values [nil false]}))}))
+
+(defn- claim-rows
+  "The rows of a claim search's hits: each hit's claim, with the kind and the target read from
+   the claims' incoming relationships in one batch."
+  [ctx hits]
+  (let [uris (mapv :uri hits)
+        links (into {}
+                    (map (juxt :target-uri identity))
+                    (logic/checked-graph-result
+                     (ontology-lib/get-relationships ctx learning/learning-ontology-id
+                                                     {:property learning/description-claim-property
+                                                      :concepts uris :direction :incoming})))]
+    (into []
+          (map-indexed
+           (fn [i hit]
+             (let [link (get links (:uri hit))
+                   [granularity target-id] (when link (logic/learning-target-ref (:source-uri link)))
+                   attributes (:attributes hit)]
+               {:claim-id (:claim-id attributes)
+                :kind (get claim-kinds-by-property (:predicate link))
+                :content (:description hit)
+                :granularity granularity
+                :target-id target-id
+                :status (:status attributes)
+                :support (:support attributes)
+                :retired? (boolean (:retired? attributes))
+                :matching-passage (get-in hit [:best-passage :text])
+                :score (get-in hit [:signal-scores :late-interaction])
+                :rank (inc i)})))
+          hits)))
+
+(defn search-claims
+  "The top-`k` claims for `query`, ranked by the late-interaction match of the claim's text,
+   through the library's claim index (`logic/claim-index-id` in `:ontology/indexes`). Every
+   narrowing is made at the source, before ranking, so the result is the top `k` of what was
+   asked for, ranked 1 to `k`, whatever else the index holds.
+
+   Options: `:query` (required), `:k` (default 10), `:kind` (one kind of the keys of
+   `learning/claim-properties`, or a set of them: any of the kinds counts), `:targets` (a collection of `[granularity target-id]`),
+   `:family` (the id of a domain family: the claims of the family, of its sub-families
+   transitively, and of the observed trees that are instances of any of them), `:status` (`:validated` or `:candidate`) and `:include-retired?` (retired
+   claims are excluded unless true). A context that defines no claim index, and a tenant with no
+   learning ontology, give []."
+  [ctx {:keys [query k] :or {k 10} :as options}]
+  (if-not (contains? (:ontology/indexes ctx) logic/claim-index-id)
+    (do (u/log :ai.obney.orc.ontology.interface/search-claims-cold-no-index :query query
+               :note "The context defines no claim index. Returning empty results.")
+        [])
+    (let [{:keys [related attributes]} (claim-search-requirements ctx options)
+          result (ontology-lib/search ctx learning/learning-ontology-id
+                                      (cond-> {:query-text query :signals #{:late-interaction}
+                                               :late-interaction-index logic/claim-index-id :limit k}
+                                        (seq related) (assoc :related related)
+                                        (seq attributes) (assoc :attributes attributes)))]
+      (if (= :cognitect.anomalies/not-found (:cognitect.anomalies/category result))
+        []
+        (let [hits (vec (logic/checked-graph-result result))]
+          (if (seq hits) (claim-rows ctx hits) []))))))
+
 ;; --- Interface ---
 
 (defn get-behavior-mint-by-logical-action
