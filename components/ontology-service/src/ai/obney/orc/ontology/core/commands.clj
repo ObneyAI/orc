@@ -204,7 +204,11 @@
             stored (into {} (map (fn [[granularity target-id :as target]]
                                    [target (read-models/learning-description ctx granularity target-id)]))
                          targets)
-            resume (logic/replay-resume-points steps stored)]
+            resume (logic/replay-resume-points steps stored)
+            last-named (into {} (keep (fn [{:keys [event-index event]}]
+                                        (when (and (contains? logic/metadata-events (:event/type event)) (:name event))
+                                          [(logic/decision-target event) event-index])))
+                             steps)]
         (loop [[{:keys [event event-index touched before ledger] changed :targets} & more] steps
                batches 0]
           (if (nil? event-index)
@@ -215,7 +219,12 @@
                               {:values touched
                                :before before
                                :ledger ledger
-                               :mints (filterv #(contains? logic/learning-mint-events (:event/type %)) [event])
+                               :mints (into [] (comp (filter #(contains? logic/learning-fact-events (:event/type %)))
+                                                      (map #(cond-> %
+                                                              (and (contains? logic/metadata-events (:event/type %))
+                                                                   (not= event-index (get last-named (logic/decision-target %))))
+                                                              (dissoc :name))))
+                                                [event])
                                :skip-writes (into #{}
                                                   (keep (fn [[[granularity target-id :as target] _]]
                                                           (when-not (and (contains? changed target)
@@ -236,7 +245,7 @@
 
 (def ^:private history-events
   "The learning decision events a cutover replays, under every earlier name."
-  (set/union logic/description-events logic/claim-events logic/learning-mint-events))
+  (set/union logic/description-events logic/claim-events logic/metadata-events logic/learning-mint-events))
 
 (def ^:private replayed-event
   :living-description/learning-history-replayed)
@@ -362,7 +371,7 @@
   "The learning events recorded under the tags of one target, before any filter on which
    target they are about."
   [{:keys [event-store tenant-id]} [granularity target-id]]
-  (let [types (set/union logic/description-events logic/claim-events logic/lifecycle-events)]
+  (let [types (set/union logic/description-events logic/claim-events logic/metadata-events logic/lifecycle-events)]
     (for [tag (logic/learning-target-tags granularity target-id)
           event (into [] (es/read event-store {:types types :tags #{tag} :tenant-id tenant-id}))]
       event)))
@@ -424,7 +433,7 @@
                                        :before before
                                        :ledger ledger
                                        :carried carried
-                                       :mints (filterv #(contains? logic/learning-mint-events (:event/type %)) [event])
+                                       :mints (filterv #(contains? logic/learning-fact-events (:event/type %)) [event])
                                        :skip-writes #{}})]
                             {:carried (:carried step)
                              :operations (into operations (:operations step))}))
@@ -830,6 +839,34 @@
             operations (conj (mapv (comp delete :concept-id) (:claims stored))
                              (delete (get-in stored [:target :concept-id])))]
         (logic/lifecycle-result event (grain/prepare lctx operations))))))
+
+(cp/defcommand :living-description set-target-metadata
+  "ORC's decision about a target's place in the graph and its name, in one commit. `:metadata`
+   states any of the graph keys (`schemas/target-metadata-keys`): what makes the target a
+   behavior, its parent tree class or behavior, the shells it composes into, the behaviors an
+   observed tree is composed of, its domain label. `:name` is the label of its concept. Emits
+   :living-description/target-metadata-set, then the learning-ontology writes of the
+   decision, prepared together under one guard like every learning decision. The metadata
+   folds into the target's current description, so the kinds and links the learning ontology
+   derives from it are those it derives from a body that carries the same keys, and a claim
+   assembly carries it forward. The decision states no claim and leaves the claim-set version
+   as it is. A decision that states nothing is `incorrect`."
+  [{{:keys [granularity target-identifier metadata name]} :command :as ctx}]
+  (let [target-identifier (logic/canonical-target-identifier granularity target-identifier)]
+    (if (and (empty? metadata) (nil? name))
+      {:cognitect.anomalies/category :cognitect.anomalies/incorrect
+       :cognitect.anomalies/message "A metadata decision states a graph key or a name"
+       :granularity granularity :target-identifier target-identifier}
+      (learning-decision ctx
+       {:command-result/events
+        [(es/->event
+           {:type :living-description/target-metadata-set
+            :tags (set (logic/learning-target-tags granularity target-identifier))
+            :body (cond-> {:granularity granularity
+                           :target-identifier target-identifier
+                           :recorded-at (logic/now-str)}
+                    (seq metadata) (assoc :metadata metadata)
+                    (some? name) (assoc :name name))})]}))))
 
 (cp/defcommand :living-description record-consolidation-failure
   "CC-28, the spec's FailureIsVisible: record a reflection call that never

@@ -30,11 +30,11 @@
       []))
 
 (rmp/defreadmodel :living-description descriptions
-  {:events (set/union logic/description-events logic/claim-events logic/lifecycle-events), :version 1}
+  {:events (set/union logic/description-events logic/claim-events logic/metadata-events logic/lifecycle-events), :version 1}
   [state event] (logic/descriptions* state event))
 
 (rmp/defreadmodel :living-description learning-ledger
-  {:events (set/union logic/description-events logic/claim-events logic/lifecycle-events), :version 1}
+  {:events (set/union logic/description-events logic/claim-events logic/metadata-events logic/lifecycle-events), :version 1}
   [state event] (logic/learning-ledger-reduce state event))
 
 (defn get-description
@@ -576,6 +576,12 @@
    `{:current}` for a wholesale one. Nil when the ontology holds no such target."
   [ctx granularity target-id]
   (some-> (read-representation ctx granularity target-id) logic/representation->description))
+
+(defn learning-target-label
+  "A target's label in the learning ontology: its concept's own label, read through the
+   library's public point read. Nil when the target has no concept."
+  [ctx granularity target-id]
+  (:label (read-target-state ctx granularity target-id)))
 
 (defn learning-current-description
   "A target's current description body from the learning ontology, nil when it holds none.

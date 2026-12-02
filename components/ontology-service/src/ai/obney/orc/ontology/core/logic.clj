@@ -7349,6 +7349,14 @@ per input candidate."))
   (names/name-types :living-description/targets-merged
                     :living-description/target-deleted))
 
+(def metadata-events
+  "A learning decision that states a target's place in the graph and its name: its scope,
+   parents, compositions and domain label (see `schemas/target-metadata-keys`), and the label
+   of its concept. It states no claim, so it does not advance the claim-set version. The
+   description fold carries what it states in the target's current description, which is
+   where a claim assembly carries the same keys forward from."
+  (names/name-types :living-description/target-metadata-set))
+
 (def claim-set-events
   "The events that advance a target's claim-set version: its claim deltas and the lifecycle
    decisions that move or remove its claims."
@@ -8028,7 +8036,7 @@ per input candidate."))
    Dropping these would silently unparent a tree-class the first time a claim
    landed on it — the assembled body replaces the KNOWLEDGE, not the target's
    place in the graph."
-  [:parent-tree-id :scope :composes-into :parent-behavior :behavioral-subtree-ids])
+  schemas/target-metadata-keys)
 
 (defn assemble-body
   "The spec's `assemble_body(description.claims)` — a pure function of the
@@ -8075,6 +8083,12 @@ per input candidate."))
         (update-in (conj path :history) (fnil conj [])
                    {:body assembled :recorded-at recorded-at :event-id (:event/id event)})
         (update-in (conj path :claim-set-version) (fnil inc 0)))))
+
+(defmethod descriptions* :living-description/target-metadata-set
+  [state event]
+  (cond-> state
+    (seq (:metadata event))
+    (update-in [(:granularity event) (:target-identifier event) :current] merge (:metadata event))))
 
 (defmethod descriptions* :living-description/targets-merged
   [state event]
@@ -9430,17 +9444,23 @@ per input candidate."))
   (names/name-types :classification/domain-child-minted
                     :classification/behavioral-subtree-minted))
 
+(def learning-fact-events
+  "The decisions that state a fact about a target's kind, name or links that its description
+   value does not hold: the minting of a domain family or a behavior, and a metadata decision."
+  (set/union learning-mint-events metadata-events))
+
 (defn learning-decision-event?
   "Whether an event records a learning decision: a wholesale description body, a batch
-   of claim deltas, or the minting of a domain family or a behavior."
+   of claim deltas, a target's metadata, or the minting of a domain family or a behavior."
   [event]
-  (contains? (set/union description-events claim-events learning-mint-events) (:event/type event)))
+  (contains? (set/union description-events claim-events metadata-events learning-mint-events) (:event/type event)))
 
 (defn decision-target
   "The `[granularity target-id]` a learning decision event is about."
   [event]
   (let [type (:event/type event)]
-    (cond (contains? claim-events type) [(:granularity event) (:target-identifier event)]
+    (cond (or (contains? claim-events type) (contains? metadata-events type))
+          [(:granularity event) (:target-identifier event)]
           (= :classification/domain-child-minted (names/canonical-name type)) [:tree-class (:child-tree-id event)]
           (= :classification/behavioral-subtree-minted (names/canonical-name type)) [:tree-fingerprint (:target-id event)]
           :else [(:target-type event) (:target-id event)])))
@@ -9609,8 +9629,9 @@ per input candidate."))
   {:granularity granularity :id id :uri (learning-target-uri granularity id)})
 
 (defn- mint-facts
-  "The kinds and links the mint events state: a minted family is a domain family under its
-   parent, a minted behavior is a behavior."
+  "The kinds, links and names the fact events state: a minted family is a domain family under
+   its parent, a minted behavior is a behavior, and a metadata decision that names a target
+   gives its concept that label."
   [events]
   (reduce (fn [facts event]
             (case (names/canonical-name (:event/type event))
@@ -9628,8 +9649,13 @@ per input candidate."))
               :classification/behavioral-subtree-minted
               (assoc-in facts [:kinds (:uri (target-ref :tree-fingerprint (:target-id event)))] behavior-class)
 
+              :living-description/target-metadata-set
+              (let [target (target-ref (:granularity event) (:target-identifier event))]
+                (cond-> facts
+                  (some? (:name event)) (assoc-in [:labels (:uri target)] {:ref target :name (:name event)})))
+
               facts))
-          {:kinds {} :links [] :families {}}
+          {:kinds {} :links [] :families {} :labels {}}
           events))
 
 (defn- stored-representation
@@ -9704,7 +9730,7 @@ per input candidate."))
                        found)))
         stored-class (fn [ref] (:class (state-of ref)))
         touched (mapv (fn [[[granularity id] value]] [(target-ref granularity id) value]) values)
-        {mint-kinds :kinds mint-links :links mint-families :families} (mint-facts mints)
+        {mint-kinds :kinds mint-links :links mint-families :families labels :labels} (mint-facts mints)
         kinds (reduce (fn [kinds [{:keys [granularity uri]} value]]
                         (let [current (:current value)]
                           (cond-> kinds
@@ -9762,7 +9788,8 @@ per input candidate."))
                                                                       (get before [granularity id] {})
                                                                       (:concept-id state)))
                                              granularity id value
-                                             (assoc (get mint-families uri)
+                                             (assoc (merge (when-let [named (get labels uri)] {:label (:name named)})
+                                                           (get mint-families uri))
                                                     :class (resolved ref) :derive-ids? true
                                                     :retirements (get retirements uri 0)))))))
                           touched)
@@ -9779,6 +9806,13 @@ per input candidate."))
                                                                      (contains? (:attributes state) undescribed-attribute)
                                                                      (assoc :attributes (dissoc (:attributes state) undescribed-attribute)))}]]))))
                          touched)
+        label-ops (into []
+                        (mapcat (fn [[_ {:keys [ref name]}]]
+                                  (when-let [state (state-of ref)]
+                                    (when (not= name (:label state))
+                                      [[:update-concept {:ontology-id oid :concept-id (:concept-id state)
+                                                         :changes {:label name}}]]))))
+                        labels)
         touched-uris (into #{} (map (comp :uri first)) touched)
         endpoints (reduce (fn [seen ref] (if (or (contains? touched-uris (:uri ref)) (contains? seen (:uri ref)))
                                            seen
@@ -9817,6 +9851,7 @@ per input candidate."))
         operations (-> []
                        (into touched-ops)
                        (into family-ops)
+                       (into label-ops)
                        (into endpoint-ops)
                        (into link-ops))
         carried-states (into {}
@@ -9827,7 +9862,8 @@ per input candidate."))
                                       [uri {:class (resolved ref)
                                             :concept-id (or (:concept-id existing)
                                                             (target-concept-id uri (get retirements uri 0)))
-                                            :label (cond renamed? (:label family)
+                                            :label (cond (get labels uri) (:name (get labels uri))
+                                                         renamed? (:label family)
                                                          existing (:label existing)
                                                          :else (str id))
                                             :description (cond renamed? (:description family)
@@ -9863,7 +9899,7 @@ per input candidate."))
    `ledger` what ORC had written before it. Events the description read model and the
    kind-naming mints do not concern are skipped."
   [events]
-  (let [subscribed (set/union description-events claim-events learning-mint-events)]
+  (let [subscribed (set/union description-events claim-events metadata-events learning-mint-events)]
     (first
      (reduce (fn [[steps state ledger] [i event]]
                (let [after (descriptions* state event)
@@ -9875,7 +9911,7 @@ per input candidate."))
                                      [[granularity target-id] value]))
                      target (decision-target event)]
                  [(cond-> steps
-                    (or (seq changed) (contains? learning-mint-events (:event/type event)))
+                    (or (seq changed) (contains? learning-fact-events (:event/type event)))
                     (conj {:event-index i :event event :targets changed
                            :touched [[target (description-value (get-in after target))]]
                            :before {target (description-value (get-in state target))}

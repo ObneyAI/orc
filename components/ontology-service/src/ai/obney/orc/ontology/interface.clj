@@ -751,6 +751,12 @@
   [ctx granularity target-id]
   (read-models/learning-description ctx granularity target-id))
 
+(defn learning-target-label
+  "The label of a target's concept in the learning ontology: the name a metadata decision
+   gave it, else its identifier as text. Nil when the ontology holds no such target."
+  [ctx granularity target-id]
+  (read-models/learning-target-label ctx granularity target-id))
+
 (defn learning-replay!
   "Write the state an ordered learning event log implies into the tenant's learning
    ontology: each target's description and claims, live and retired, as today's fold
