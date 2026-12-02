@@ -3090,6 +3090,14 @@
                  (contains? result :outputs))
             (assoc :failure-kind :schema-validation-failed)))))))
 
+(def researcher-code-reply-request-options
+  "The request mode the researcher's code reply declares: marker mode. It beats
+   the strict default and yields to a mode named on the node (`:options
+   {:output-mode ...}` or `:use-function-calling?`) or on the provider
+   registration (`:output-mode`). Every other structured reply keeps the strict
+   default."
+  {:orc/preferred-request-mode :marker})
+
 (defn execute-repl-researcher-rlm
   "Execute a repl-researcher node in RLM mode.
 
@@ -3698,6 +3706,7 @@
                 llm-options (merge {:validate? false
                                        :with-metadata? true
                                        :orc/default-request-mode :marker}
+                                      researcher-code-reply-request-options
                                       options
                                       (when (:model node) {:model (:model node)}))
 

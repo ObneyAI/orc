@@ -131,3 +131,21 @@
       (is (= :transport-failure (:failure-kind (ex-data failure))))
       (is (str/includes? (.getMessage failure) ":output-mode :marker"))
       (is (= :json-schema (get-in (ex-data failure) [:provider-evidence :request-mode]))))))
+
+(deftest a-preferred-request-mode-beats-the-strict-default-and-yields-to-explicit-settings
+  (testing "a caller that prefers marker gets marker on a strict-capable provider, and the preference is not sent"
+    (register! :mode-preferred)
+    (let [request (sent-request :mode-preferred spec {:orc/preferred-request-mode :marker})]
+      (is (= :marker (wire-mode request)))
+      (is (not (contains? request :orc/preferred-request-mode)))))
+  (testing "a mode named on the request wins"
+    (is (= :strict (wire-mode (sent-request :mode-preferred spec {:orc/preferred-request-mode :marker
+                                                                  :output-mode :json-schema})))))
+  (testing "an explicit :use-function-calling? wins"
+    (is (= :function (wire-mode (sent-request :mode-preferred spec {:orc/preferred-request-mode :marker
+                                                                    :use-function-calling? true})))))
+  (testing "a mode named by the provider registration wins"
+    (register! :mode-preferred-strict {:output-mode :json-schema})
+    (is (= :strict (wire-mode (sent-request :mode-preferred-strict spec {:orc/preferred-request-mode :marker})))))
+  (testing "without the preference a strict-capable provider is still strict"
+    (is (= :strict (wire-mode (sent-request :mode-preferred spec {}))))))

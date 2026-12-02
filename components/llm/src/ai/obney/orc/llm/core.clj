@@ -54,6 +54,7 @@
                   :output-mode
                   :streaming?
                   :orc/default-request-mode
+                  :orc/preferred-request-mode
                   :on-chunk
                   :debounce-ms
                   :timeout-ms)
@@ -1444,7 +1445,9 @@
 (defn- resolve-request-mode
   "Choose the request mode once, before the request is sent. A mode named on the
    request or the provider wins, including :marker; so does an explicit
-   :use-function-calling?. With none named, every request, streamed or not,
+   :use-function-calling?. A caller may declare a preference for marker mode
+   through :orc/preferred-request-mode; it beats the strict default and yields
+   to anything named. With none named, every request, streamed or not,
    uses strict mode when the provider is OpenRouter and the contract compiles,
    marker mode otherwise.
    Returns {:mode :json-schema|:function-calling|:function|:marker
@@ -1456,6 +1459,7 @@
       named {:mode named :source :explicit}
       (contains? options :use-function-calling?)
       {:mode (if (:use-function-calling? options) :function :marker) :source :explicit}
+      (= :marker (:orc/preferred-request-mode options)) {:mode :marker :source :default}
       :else (if-let [compiled (when *strict-by-default?* (strict-contract provider spec options))]
               {:mode :json-schema :source :default :compiled compiled}
               {:mode (caller-default-mode provider options) :source :default}))))

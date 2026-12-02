@@ -1,7 +1,9 @@
 (ns ai.obney.orc.orc-service.request-mode-default-test
-  "RequestModeFollowsCapability at the step runner and the researcher: ORC injects
-   no request mode of its own, so a node that names none is strict on a
-   strict-capable provider, and a user's explicit false is still honoured."
+  "RequestModeFollowsCapability at the step runner: ORC injects no request mode
+   of its own, so a node that names none is strict on a strict-capable provider,
+   and a user's explicit false is still honoured. The researcher's code reply is
+   the one declared exception: it defaults to marker mode (see
+   researcher-code-reply-test), and a node's own `:output-mode` still wins."
   (:require [clojure.test :refer [deftest testing is]]
             [clojure.string :as str]
             [cheshire.core :as json]
@@ -107,7 +109,7 @@
 (deftest researcher-instructions-agree-with-the-chosen-mode
   (register!)
   (testing "strict: the request carries no marker framing"
-    (let [request (researcher-first-request {})
+    (let [request (researcher-first-request {:output-mode :json-schema})
           text (request-text request)]
       (is (= :strict (wire-mode request)))
       (is (not (str/includes? text "[[ ##")))))
