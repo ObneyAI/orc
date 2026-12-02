@@ -44,19 +44,19 @@ Use the public seam: `build-workflow!` and `execute` from `ai.obney.orc.orc-serv
     ...))
 ```
 
-Replace the provider seam, `litellm.router/completion` (require `[litellm.router :as router]`), with a function that records every request and returns a fixed tool-call answer. Set `router/supports-function-calling?` to true and give the LLM node `:options {:use-function-calling? true :max-retries 0 :retry-delay-ms 1}`, so a fake answer the node rejects fails at once instead of retrying. A recorded request is a map; assert on its text with `(pr-str request)`. `with-async-test-context` also works with no options when the code node needs only the event store and tenant. A code node in the test namespace is named by its fully qualified string, such as `my.test-ns/graph-context-node`:
+Register a scripted provider and point the context at it. Each scripted reply is a step's output values. ORC checks it against the step's reply contract in the step's own request mode, exactly as it checks a provider's reply, so leave the node's request mode as production sets it. The provider keeps every request it received; a request is a map, so assert on its text with `(pr-str request)`. A reply the contract refuses fails the step, as a refused provider reply does. `with-async-test-context` also works with no options when the code node needs only the event store and tenant. A code node in the test namespace is named by its fully qualified string, such as `my.test-ns/graph-context-node`:
 
 ```clojure
-(with-redefs [router/supports-function-calling? (constantly true)
-              router/completion
-              (fn [_provider request]
-                (swap! requests conj request)
-                {:id "response" :model "fake/model"
-                 :usage {:prompt_tokens 1 :completion_tokens 1 :total_tokens 2}
-                 :choices [{:finish-reason "tool_calls"
-                            :message {:tool-calls [{:function {:name "submit_response"
-                                                               :arguments "{\"answer\":\"...\"}"}}]}}]})]
-  ...)
+(require '[ai.obney.orc.orc-service.interface :as orc])
+
+(orc/register-provider! :scripted-workshop
+                        {:provider :scripted
+                         :replies [{:answer "..."}]})  ; or :reply-fn (fn [request] {:answer "..."})
+
+(let [ctx (assoc ctx :llm-provider :scripted-workshop)
+      sheet-id (orc/build-workflow! ctx definition)
+      result (orc/execute ctx sheet-id {:question question})]
+  (orc/scripted-provider-requests :scripted-workshop))  ; the requests, in order
 ```
 
 ## Assert on the prompt
