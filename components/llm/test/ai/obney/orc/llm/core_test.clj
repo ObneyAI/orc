@@ -27,7 +27,8 @@
 
 (deftest public-boundary-exposes-only-the-structured-prediction-contract
   (is (= '#{predict predict-stream-v2 decode-provider-value close-reply-maps close-unmarked-reply-maps
-            preflight-provider! transport-timeout? register-provider! quick-setup! list-providers}
+            preflight-provider! transport-timeout? register-provider! quick-setup! list-providers
+            scripted-provider-requests}
          (set (keys (ns-publics 'ai.obney.orc.llm.interface))))))
 
 (def ^:private nested-keyword-output
@@ -871,7 +872,9 @@
               "[[ ## answer ## ]]\n{answer}\n[[ ## completed ## ]]\n"
               "In adhering to this structure, your instructions are: Judge the claim.\n\n"
               "[[ ## claim ## ]]\nWater boils at 100C\n\n[[ ## evidence ## ]]\nTextbook chapter 3\n\n"
-              "[[ ## note ## ]]\nn/a")
+              "[[ ## note ## ]]\nn/a"
+              "\n\nRespond with the corresponding output fields, starting with the field "
+              "`[[ ## answer ## ]]`, and then ending with the marker for `[[ ## completed ## ]]`.")
          (captured-user-text false))))
 
 (deftest provider-decode-keeps-declared-string-keys

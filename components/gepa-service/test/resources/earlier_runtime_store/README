@@ -1,0 +1,22 @@
+events.db is a SQLite Grain event store (2.6 MB) written by the GEPA processor
+loop, the runtime that preceded GEPA running as ORC workflows. It holds two
+optimizations of one workflow ("continuation-level", one model step "answer" whose
+instruction starts as "Answer the question. LEVEL-0") for tenant
+11111111-1111-1111-1111-111111111111:
+
+  1. the first run (started with :inherit-from-previous false), completed;
+  2. the second run, which inherited the first run's candidates, completed.
+
+Both runs carry no `:runtime :tree` marker in their `:gepa/optimization-started`
+events, record `:gepa/candidate-created`, `:gepa/candidate-evaluated`,
+`:gepa/subsample-evaluated` and `:gepa/proposal-ready` events, and the second
+run holds evaluations recorded without an execution of their own.
+
+continuation_test.clj opens a COPY of this file, never the file itself, to
+prove that a run continues optimizations the earlier runtime recorded.
+
+Generated at commit 66097d583 by running the earlier-runtime scenario of
+continuation_test.clj (`a-run-continues-an-optimization-the-earlier-runtime-recorded`)
+through the production path (gepa/optimize! without :runtime :tree, a SQLite
+event store, the scripted provider, instruction proposals raised by one level)
+and copying the store once its contexts closed.

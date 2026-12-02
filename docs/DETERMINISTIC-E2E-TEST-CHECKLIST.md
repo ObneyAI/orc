@@ -245,14 +245,10 @@ that verifies the stated observable results.
   `AbandonedWorkStaysRecoverable`. Verified by `execution_lease_recovery_test.clj` (9 tests);
   in-process restart tests (DET-E2E-108, 152/153, 205, 274) now view recovery through an injected
   clock an hour later, assertions unchanged. Open: the fresh-JVM SQLite restart probe.
-- [x] **DET-E2E-305 — Generated children honour contracts; MCP executors use the node's caller.**
+- [x] **DET-E2E-305 — Generated children honour contracts.**
   A researcher's declared tool contracts govern its generated child's tool calls (invalid arguments
-  never reach the tool). Both the generic and the generated MCP executors resolve their tool through
-  the node's gated, contract-checked caller, else the execution's MCP session (a generated executor
-  now sees a live session inside a real workflow), else a marked stand-in only on an explicit
-  `:mcp/dry-run?`, else an explicit failure — never a fabricated success. orc-service
-  `DeclaredToolContractsAreEnforced` (generated subtree), mcp-sheet-builder
-  `ExecutorsUseTheNodesToolCaller`. Verified by `tool_seam_unification_test.clj` (7 tests).
+  never reach the tool). orc-service `DeclaredToolContractsAreEnforced` (generated subtree).
+  Verified by `tool_seam_unification_test.clj` (1 test).
 - [x] **DET-E2E-306 — Generated-child tool calls are checkpointed; tool leaves call only authored
   tools.** A checkpointed campaign's generated child calls a checkpoint-safe tool and its worker
   dies; after lease-expiry recovery the child re-runs and the tool's durable receipt is returned
@@ -376,11 +372,7 @@ that verifies the stated observable results.
 - [x] **DET-E2E-142 — MCP sibling failure isolation.** Failure of one independently connected server leaves a healthy sibling callable.
 - [x] **DET-E2E-143 — Sanitized MCP lifecycle tracing.** Every required phase is queryable with identity, correlation, timing and status while header and environment secrets are absent.
 - [x] **DET-E2E-144 — Unified MCP transport contract.** Public schemas, documentation, and runtime dispatch enumerate the identical portable transport set.
-- [x] **DET-E2E-145 — Existing MCP workflow compatibility.** Generated ORC tool nodes retain discovery and invocation behavior through the portable client boundary.
 
-- [x] **DET-E2E-093 — MCP schema → workflow → execution.** Generated nodes retain their tool binding and tick-scoped MCP session, invoking the typed tool with the expected arguments.
-- [x] **DET-E2E-094 — Required/optional schema propagation.** Nested required/optional shape reaches the generated blackboard and is enforced at runtime.
-- [x] **DET-E2E-095 — Invalid generated workflow rejection.** Incompatible undeclared reads/writes are rejected by validation, with both missing keys reported before build or execution.
 - [x] **DET-E2E-096 — Tool failure propagation.** A reconstructed in-process tool caller throws; the leaf and tick fail and both returned and durable completion errors retain the tool exception detail.
 - [x] **DET-E2E-097 — PDF pipeline.** Both PDFBox fixtures retain exact page alignment across page count, 72-DPI PNG rendering, text extraction, and per-page metadata aggregation.
 - [x] **DET-E2E-098 — Redaction pipeline.** Multi-page replacements, counts, order, categories, and applied targets are exact; a second pass changes nothing and reports zero applications.
@@ -471,14 +463,6 @@ Record unexpected outcomes even when the final returned status is successful.
 - [x] **DET-E2E-112 — REAL-LLM: Optimized instruction publication isolation.**
   - **Purpose:** Prove that applying a real GEPA winner creates a new publishable workflow version without rewriting the optimized source version.
   - **Falsifiable predictions:** The winning candidate exists, has real OpenRouter provenance, and is linked to workflow v1; v1's canonical definition and instruction fingerprint are unchanged after application; published v2's targeted instruction fingerprint equals the winner's and differs from v1's; pinned-v1 execution traces report/use the original fingerprint while pinned-v2 traces report/use the winner; concurrent execution cannot mix the two; optimization provenance continues to name v1 as its source.
-
-- [x] **DET-E2E-113 — MCP discovery to portable execution.**
-  - **Purpose:** Prove that a generated MCP workflow remains self-contained and routes tools by stable identity rather than discovery order.
-  - **Falsifiable predictions:** Both overlapping tool names coexist under distinct server-qualified identities; generated executor schemas exactly preserve required, optional, and nested fields from discovery; validation succeeds before build and publication; exported package contains every definition needed for import but no live session identity/secret; after reverse-order reconnection, each invocation reaches the originally bound server exactly once with schema-valid arguments; imported and source workflows produce equivalent normalized outputs and traces.
-
-- [x] **DET-E2E-114 — MCP schema drift after publication.**
-  - **Purpose:** Prove that server schema drift is visible and cannot silently reinterpret a published workflow contract.
-  - **Falsifiable predictions:** The published workflow retains its captured schema fingerprint after the server changes; execution either succeeds against that captured compatible contract or terminates with an explicit schema/transport mismatch naming the changed field/type; no coerced or undeclared value reaches the blackboard; regeneration captures the new fingerprint and produces a distinct workflow/version identity; the original published definition and prior traces remain unchanged.
 
 - [x] **DET-E2E-115 — REAL-LLM: Multi-source ontology build with duplicate and failure recovery.**
   - **Purpose:** Prove that a real LLM-backed batch ontology build handles heterogeneous overlap, duplicate registration, and extraction failure without publishing partial state.
@@ -771,7 +755,6 @@ prove isolation, lineage, terminal fencing, or durable recovery.
 - [x] DET-E2E-105 — Recursive RLM targeted recovery journey
 - [x] DET-E2E-108 — Restart and resume an in-flight execution
 - [x] DET-E2E-110 — Real-LLM GEPA lifecycle to Pareto completion
-- [x] DET-E2E-113 — MCP discovery to portable execution
 - [x] DET-E2E-117 — Atomic ColBERT rebuild under concurrent search
 - [x] DET-E2E-119 — Cross-component projection replay equivalence
 - [x] DET-E2E-120 — Tenant isolation across the adaptive stack
@@ -903,25 +886,23 @@ GEPA result verification: budget namespace3tests19assertions; actual resume/subs
 
 ## GEPA recovery integration
 
-- [x] GEPA-RECOVERY-1: Concurrent resume/subscriber share two intended task trees and metric calls, two task records, one aggregate, and correct projected spend.
-- [x] GEPA-RECOVERY-2: Durable task admission, last-slot competition, renewable ownership and stale-owner fencing through real Grain commands.
-- [x] GEPA-RECOVERY-3: Restart before dispatch, during execution, after tree completion, and after task completion preserves original work and charges.
-- [x] GEPA-RECOVERY-4: Same metric identity survives cold restart; missing custom registration requires visible recovery.
-- [x] GEPA-RECOVERY-5: Safe metric retry uses original outputs and new charged attempt; unsafe unknown outcomes require attention; errors are not invented scores.
-- [x] GEPA-RECOVERY-6: Legacy adoption and new accounting agree across all public budget views without double charge.
-- [x] GEPA-RECOVERY-7: Periodic recovery discovers abandoned GEPA tasks, including post-tree work, without manual resume or stealing healthy ownership.
-- [x] GEPA-RECOVERY-8: Public durable tree-result lookup is read-only, tenant-isolated, and reconstructs exact outputs after SQLite restart.
+Source: `components/gepa-service/test/ai/obney/orc/gepa/tree_recovery_test.clj` and `tree_cold_recovery_test.clj`. A GEPA run is a durable ORC execution; ORC's recovery resumes its abandoned steps.
 
-Implementation briefs: docs/issues/gepa-recovery/. Existing GEPA-RESULT checks cover terminal publication only, not execution exclusivity.
+- [x] GEPA-RECOVERY-1: A non-blocking start dispatches the root run durably before it returns, and a duplicate dispatch by the periodic scan and `resume!` is harmless: the run starts once, completes once and records each fact once.
+- [x] GEPA-RECOVERY-2: A crash at every recorded boundary resumes to the run an uninterrupted run produces, with no metric call charged twice and no completed model or grading call made again.
+- [x] GEPA-RECOVERY-3: Separate JVMs on one SQLite store (`prepare-seed|proposal|valset`, then `recover-...`) crash at the seed evaluation, the proposal and the validation evaluation; the recovering process resumes the original run exactly. The same crash points run with every processor on Grain's tenant poller (`prepare-poller-...`, `recover-poller-...`) and nothing on test pubsub.
+- [x] GEPA-RECOVERY-4: The same metric identity survives a cold restart; a missing custom registration is reported and never replaced by a default metric.
+- [x] GEPA-RECOVERY-5: A metric declared safe to repeat is attempted again within its attempts (default three), each attempt charged, and a timeout is retried; a metric not declared safe is never retried, and a crash inside it requires recovery attention. A metric error never becomes a score.
+- [x] GEPA-RECOVERY-6: Every attempt at grading is recorded before the metric runs, so an attempt a crash cut short stays counted with an unknown outcome, and `get-progress` reports the same spend after recovery.
+- [x] GEPA-RECOVERY-7: The registered periodic scan starts the root run of an optimization that was recorded and never started, once it is older than the grace period, and does not touch a run whose root is running.
+- [x] GEPA-RECOVERY-8: The original terminal result of a run is read back without executing anything (`sheet/get-execution-result`), tenant-isolated, and reconstructs exact outputs after a SQLite restart.
 
-- [x] GEPA-RECOVERY-9: Concurrent candidate-result and legacy task-result commands append one result for each durable identity; candidate spend increments once, with actual command/projection evidence.
-
-- [x] GEPA-RECOVERY-10: Managed aggregate commands reject unfinished, unrelated or mismatched task evidence; legitimate parent-perfect skips are explicit; terminal completion preserves admitted unfinished work.
+Implementation briefs: docs/issues/gepa-recovery/.
 
 ## GEPA reflection from the parent's training minibatch
 
-Source: `components/gepa-service/test/ai/obney/orc/gepa/parent_minibatch_reflection_test.clj`, plus the wired
-`feedback_path_test.clj` and `output_path_test.clj` (distinct training and validation sets). Contract
+Source: `components/gepa-service/test/ai/obney/orc/gepa/library_choices_test.clj` and `tree_skeleton_test.clj`
+(distinct training and validation sets). Contract
 `ReflectiveInstructionProposer` (`ReflectionFromTheParentsTrainingMinibatch`, `FailureFocusedReflection`),
 `ParetoPopulationSelection.StrictMutationAcceptance`, rules `ReflectOnTheParentsMinibatch` and
 `SkipAParentPerfectOnItsMinibatch`.
@@ -940,7 +921,7 @@ Source: `components/gepa-service/test/ai/obney/orc/gepa/parent_minibatch_reflect
 
 - [x] GEPA-RECOVERY-11: Built-in metrics select canonical keyword blackboard answer fields rather than echoed inputs; configured reflection generation limits reach the provider request.
 
-- [x] GEPA-RECOVERY-12: After SQLite close/reopen before task-manifest creation, the actual named GEPA evaluation processor catches up the durable evaluation-start event without manual resume; one task, workflow, metric invocation and aggregate result survive repeated named startup. Existing-behavior verification for DurableOptimizationLifecycle.ResumeFromRecordedBoundary; expected green, with no production changes.
+- [x] GEPA-RECOVERY-12: After a SQLite close and reopen, `gepa/resume!` on a run that was recorded and never started dispatches its root once, and the run completes exactly once; repeated resumes and the periodic scan start nothing twice (`resume-dispatches-a-root-that-was-never-started-and-the-run-completes-exactly`).
 
 Recovery obligation evidence: `docs/issues/gepa-recovery/09-final-verification.md`
 records the independent command, workflow, named-startup and separate-process
@@ -1279,13 +1260,14 @@ proves transport and recovery, not unscripted semantic quality.
 
 ## GEPA component rotation, reflection prompt template and reflection token budget
 
-Source: `components/gepa-service/test/ai/obney/orc/gepa/rotation_prompt_budget_test.clj`.
+Source: `components/gepa-service/test/ai/obney/orc/gepa/library_choices_test.clj` (rotation) and `proposal_step_test.clj` (reflection prompt template, reflection token budget).
 
 - [ ] GEPA-ROTATE-1: Successive rounds of one parent rotate through its components in a stable order; a round skipped for a perfect parent does not advance the rotation; a redelivered round keeps its recorded component; a child continues from its parent's pointer while an unrelated candidate starts at the first component.
 - [ ] GEPA-PROMPT-1: A template string reaches every component's proposer prompt; a map reaches its component while another component gets the default; a template missing a placeholder is refused at start, before any evaluation; the template is used after `resume!`.
 - [ ] GEPA-PROMPT-2: The optional `general-rules-prompt-template` is GEPA's default plus the three sentences, passes validation, is re-exported from the public interface, and reaches the proposer prompt when passed as `:reflection-prompt-template`.
 - [ ] GEPA-TOKENS-1: With `:max-reflection-tokens` set, no round opens and no proposer call starts once the recorded tokens reach it, and the run completes with the best fully evaluated candidate (or fails naming the budget when none exists); a completed proposer call reused on redelivery or resume is not counted again; progress and `resume!` report the tokens used.
 - [ ] GEPA-TOKENS-2: A provider-reported cost is kept in the proposer-call evidence.
+- [ ] GEPA-REPLAY-1: Each of the seven recorded gepa 0.1.4 runs (defaults with seeds 0 and 1, merge with seeds 0 and 16, perfect scores not skipped, minibatch of two, duplicate rows) replays end to end through `gepa/optimize!`: every round's kind, parent or merge pair, minibatch, component, reflective examples, proposal, outcome and scores, and the final programs, parents, scores, frontier, best candidate and metric calls equal the recording (`full_replay_test`).
 
 
 ## Checkpointed emission recovery and mixed delegate admission
@@ -1352,6 +1334,10 @@ is weakened.
 
 - [x] UNFINISHED-TRACE-1 — A trace whose execution still has a node with no completion publishes immediately. The unfinished node is recorded as `:running` with no `:completed-at` key, through the durable record, the read model and `:sheet/get-trace`. A delegate child that reads parent keys and is cut off by its timeout publishes exactly one `:timeout` trace, in which the cut-off node is `:timeout`, completed at the trace's terminal instant, with its error and attempt evidence. The same trace results whichever of the timeout publisher and the terminal-event assembler saves first, a later refresh removes none of it, a wedge error survives on the trace and the node, and a direct timeout with string-keyed inputs publishes a keyword-keyed trace. A default-policy parallel whose branch fails while a sibling still runs is retrievable within two seconds, and the refreshed trace shows the sibling `:success` after it finishes. Source: `ai.obney.orc.orc-service.unfinished-node-trace-test`.
 - [x] UNFINISHED-TRACE-CANCELLED — A run cancelled mid-step through `sheet/cancel!` publishes exactly one trace with `:status :cancelled`; its cut-off node is `:cancelled` at the cancellation instant with the cancellation reason and any in-flight attempt evidence, completed nodes keep their own statuses, each cancelled delegate child gets its own cancelled trace, and a timeout's own cancellation never publishes one. Verified by `cancelled_execution_trace_test.clj`.
+
+## Tree summaries
+
+- [x] LD-3-TREE-SUMMARIES — Tree tracking is a per-workflow, per-tenant, idempotent, replayable switch. Judging some nodes of an untracked workflow gives only node summaries. Each change of a node summary of a tracked workflow, while the learning setting is on, refreshes the workflow's tree summary once (a repeated delivery records nothing further, a run alone never refreshes it); with the setting off nothing counts but an on-demand request consolidates any workflow. Runs under an optimization origin never count and are not in the window. The reflection reads the node summaries, a line of facts for every node of every run (unjudged code and llm nodes included), chosen complete runs with verbatim recorded values, and the root judge's feedback; a run's score is the root judge's when there is one. Over budget, chosen runs are narrowed to the judged nodes, their producers and the failed nodes, then left out whole, each recorded; no value is cut. A tracked delegated workflow contributes its tree summary, an untracked one its nodes. Source: `ai.obney.orc.ontology.ld3-tree-summaries-test` and `ld3-tree-summaries-logic-test`, with measured prompt sizes for a small, a large, a delegated and an oversized tree.
 
 ## Researcher usage and request receipt boundary
 

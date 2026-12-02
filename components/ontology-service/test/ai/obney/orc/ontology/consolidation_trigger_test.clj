@@ -83,6 +83,30 @@
   `(let [~sym (create-context)]
      (try ~@body (finally (stop-context ~sym)))))
 
+(defn- eventually
+  "The value of `f` once it equals `expected`, or its last value when ten
+   seconds pass first. Processors run asynchronously, so a fixed wait fails
+   on a loaded machine."
+  [expected f]
+  (let [deadline (+ (System/currentTimeMillis) 10000)]
+    (loop []
+      (let [value (f)]
+        (if (or (= expected value) (> (System/currentTimeMillis) deadline))
+          value
+          (do (Thread/sleep 25) (recur)))))))
+
+(defn- enable-learning!
+  "Switch the tenant's learning setting on: nothing counts toward a
+   consolidation while it is off."
+  [ctx]
+  (cp/process-command
+    (assoc ctx :command
+           {:command/name :ontology/set-living-description-enabled
+            :command/id (random-uuid)
+            :command/timestamp (time/now)
+            :enabled? true}))
+  (Thread/sleep 100))
+
 
 (deftest consolidation-requested-event-schema-validates
   (testing "A well-formed :ontology/consolidation-requested event passes its schema"
@@ -172,39 +196,50 @@
             :status status
             :duration-ms 100})))
 
-(deftest delta-counter-ticks-on-node-execution-completed
-  (testing "After 3 node-execution-completed events for :llm, the counter for [:node-type :llm] is 3"
+(deftest delta-counter-ticks-on-researcher-node-execution-completed
+  (testing "After 3 repl-researcher completions with the learning setting on, the counter for [:node-type :repl-researcher] is 3"
     (with-test-ctx [ctx]
+      (enable-learning! ctx)
+      (let [sheet-id (random-uuid)
+            tick-id  (random-uuid)]
+        (complete-node! ctx sheet-id tick-id (random-uuid) :repl-researcher :success)
+        (complete-node! ctx sheet-id tick-id (random-uuid) :repl-researcher :success)
+        (complete-node! ctx sheet-id tick-id (random-uuid) :repl-researcher :failure)
+        (is (= 3 (eventually 3 #(ontology/get-consolidation-delta ctx :node-type :repl-researcher)))
+            "Counter ticks once per researcher completion")))))
+
+(deftest delta-counter-ignores-completions-of-other-node-types
+  (testing "Completions of an :llm node never advance a counter, even with the learning setting on"
+    (with-test-ctx [ctx]
+      (enable-learning! ctx)
       (let [sheet-id (random-uuid)
             tick-id  (random-uuid)]
         (complete-node! ctx sheet-id tick-id (random-uuid) :llm :success)
         (complete-node! ctx sheet-id tick-id (random-uuid) :llm :success)
-        (complete-node! ctx sheet-id tick-id (random-uuid) :llm :failure)
-        (Thread/sleep 100)
-        (is (= 3 (ontology/get-consolidation-delta ctx :node-type :llm))
-            "Counter ticks once per node-execution-completed with matching node-type")))))
+        (Thread/sleep 300)
+        (is (= 0 (ontology/get-consolidation-delta ctx :node-type :llm)))))))
 
 (deftest delta-counter-ticks-on-rlm-tree-execution-completed
-  (testing "After 2 rlm-tree-execution-completed events for fp 'abc', the counter for [:tree-fingerprint 'abc'] is 2"
+  (testing "After 2 rlm-tree-execution-completed events for fp 'abc' with the learning setting on, the counter for [:tree-fingerprint 'abc'] is 2"
     (with-test-ctx [ctx]
+      (enable-learning! ctx)
       (let [sheet-id (random-uuid)
             fp "fp-abc-shape"]
         (complete-tree! ctx sheet-id (random-uuid) fp :success)
         (complete-tree! ctx sheet-id (random-uuid) fp :success)
-        (Thread/sleep 100)
-        (is (= 2 (ontology/get-consolidation-delta ctx :tree-fingerprint fp))
+        (is (= 2 (eventually 2 #(ontology/get-consolidation-delta ctx :tree-fingerprint fp)))
             "Counter ticks once per rlm-tree-execution-completed with matching fingerprint")))))
 
 (deftest delta-counter-resets-on-consolidation-requested
   (testing "After a :ontology/consolidation-requested lands, the target's counter is reset to 0"
     (with-test-ctx [ctx]
+      (enable-learning! ctx)
       (let [sheet-id (random-uuid)
             tick-id  (random-uuid)]
-        (complete-node! ctx sheet-id tick-id (random-uuid) :code :success)
-        (complete-node! ctx sheet-id tick-id (random-uuid) :code :success)
-        (complete-node! ctx sheet-id tick-id (random-uuid) :code :success)
-        (Thread/sleep 100)
-        (is (= 3 (ontology/get-consolidation-delta ctx :node-type :code))
+        (complete-node! ctx sheet-id tick-id (random-uuid) :repl-researcher :success)
+        (complete-node! ctx sheet-id tick-id (random-uuid) :repl-researcher :success)
+        (complete-node! ctx sheet-id tick-id (random-uuid) :repl-researcher :success)
+        (is (= 3 (eventually 3 #(ontology/get-consolidation-delta ctx :node-type :repl-researcher)))
             "Pre-reset counter is 3")
         (cp/process-command
           (assoc ctx :command
@@ -212,10 +247,9 @@
                   :command/id (random-uuid)
                   :command/timestamp (time/now)
                   :target-type :node-type
-                  :target-id :code
+                  :target-id :repl-researcher
                   :on-demand? true}))
-        (Thread/sleep 100)
-        (is (= 0 (ontology/get-consolidation-delta ctx :node-type :code))
+        (is (= 0 (eventually 0 #(ontology/get-consolidation-delta ctx :node-type :repl-researcher)))
             "Counter resets to 0 after consolidation-requested for that target")))))
 
 
@@ -228,22 +262,23 @@
        count))
 
 (deftest threshold-processor-fires-at-default-10
-  (testing "After 10 node-execution-completed events for :llm, one :ontology/consolidation-requested fires"
+  (testing "After 10 repl-researcher completions with the learning setting on, one :ontology/consolidation-requested fires"
     (with-test-ctx [ctx]
+      (enable-learning! ctx)
       (let [sheet-id (random-uuid)
             tick-id  (random-uuid)]
         (dotimes [_ 10]
-          (complete-node! ctx sheet-id tick-id (random-uuid) :llm :success))
-        (Thread/sleep 300)
-        (is (= 1 (count-consolidation-requested-events ctx :node-type :llm))
+          (complete-node! ctx sheet-id tick-id (random-uuid) :repl-researcher :success))
+        (is (= 1 (eventually 1 #(count-consolidation-requested-events ctx :node-type :repl-researcher)))
             "Exactly one consolidation-requested fires after the 10th event")
-        (is (= 0 (ontology/get-consolidation-delta ctx :node-type :llm))
+        (is (= 0 (eventually 0 #(ontology/get-consolidation-delta ctx :node-type :repl-researcher)))
             "After the trigger fires, the counter is reset to 0")))))
 
 
 (deftest per-target-type-threshold-override
   (testing "After setting :tree-fingerprint threshold to 5, tree completions fire at 5 while node-type still fires at 10"
     (with-test-ctx [ctx]
+      (enable-learning! ctx)
       (cp/process-command
         (assoc ctx :command
                {:command/name :ontology/set-consolidation-threshold
@@ -257,31 +292,30 @@
             sheet-id (random-uuid)]
         (dotimes [_ 5]
           (complete-tree! ctx sheet-id (random-uuid) fp :success))
-        (Thread/sleep 300)
-        (is (= 1 (count-consolidation-requested-events ctx :tree-fingerprint fp))
+        (is (= 1 (eventually 1 #(count-consolidation-requested-events ctx :tree-fingerprint fp)))
             "Tree consolidation-requested fires after the 5th tree completion (override active)"))
 
       (let [sheet-id (random-uuid)
             tick-id  (random-uuid)]
         (dotimes [_ 9]
-          (complete-node! ctx sheet-id tick-id (random-uuid) :code :success))
+          (complete-node! ctx sheet-id tick-id (random-uuid) :repl-researcher :success))
         (Thread/sleep 300)
-        (is (= 0 (count-consolidation-requested-events ctx :node-type :code))
-            ":code node-type still uses default threshold 10 — no fire yet at 9")))))
+        (is (= 0 (count-consolidation-requested-events ctx :node-type :repl-researcher))
+            ":repl-researcher node-type still uses default threshold 10 — no fire yet at 9")))))
 
 
 (deftest on-demand-command-bypasses-threshold
   (testing "Request-consolidation with on-demand? true fires regardless of counter state"
     (with-test-ctx [ctx]
+      (enable-learning! ctx)
       (let [sheet-id (random-uuid)
             tick-id  (random-uuid)]
-        (complete-node! ctx sheet-id tick-id (random-uuid) :map-each :success)
-        (complete-node! ctx sheet-id tick-id (random-uuid) :map-each :success)
-        (complete-node! ctx sheet-id tick-id (random-uuid) :map-each :success)
-        (Thread/sleep 200)
-        (is (= 3 (ontology/get-consolidation-delta ctx :node-type :map-each))
+        (complete-node! ctx sheet-id tick-id (random-uuid) :repl-researcher :success)
+        (complete-node! ctx sheet-id tick-id (random-uuid) :repl-researcher :success)
+        (complete-node! ctx sheet-id tick-id (random-uuid) :repl-researcher :success)
+        (is (= 3 (eventually 3 #(ontology/get-consolidation-delta ctx :node-type :repl-researcher)))
             "Pre-request delta is 3, well below default 10")
-        (is (= 0 (count-consolidation-requested-events ctx :node-type :map-each))
+        (is (= 0 (count-consolidation-requested-events ctx :node-type :repl-researcher))
             "No threshold-driven fire yet at delta 3")
 
         (cp/process-command
@@ -290,12 +324,11 @@
                   :command/id (random-uuid)
                   :command/timestamp (time/now)
                   :target-type :node-type
-                  :target-id :map-each
+                  :target-id :repl-researcher
                   :on-demand? true}))
-        (Thread/sleep 200)
-        (is (= 1 (count-consolidation-requested-events ctx :node-type :map-each))
+        (is (= 1 (eventually 1 #(count-consolidation-requested-events ctx :node-type :repl-researcher)))
             "On-demand request emits consolidation-requested regardless of delta")
-        (is (= 0 (ontology/get-consolidation-delta ctx :node-type :map-each))
+        (is (= 0 (eventually 0 #(ontology/get-consolidation-delta ctx :node-type :repl-researcher)))
             "After the on-demand fire, the counter is reset to 0")))))
 
 
@@ -334,13 +367,13 @@
 (deftest delta-counter-ticks-on-verdict-occurrence-for-tree-class
   (testing "Three verdict-qualified occurrences advance the tree-class counter; classifications do not"
     (with-test-ctx [ctx]
+      (enable-learning! ctx)
       (let [tree-class-id (random-uuid)]
         (assign-task-class! ctx tree-class-id)
         (record-tree-class-occurrence! ctx tree-class-id :success)
         (record-tree-class-occurrence! ctx tree-class-id :failure)
         (record-tree-class-occurrence! ctx tree-class-id :timeout)
-        (Thread/sleep 100)
-        (is (= 3 (ontology/get-consolidation-delta ctx :tree-class tree-class-id))
+        (is (= 3 (eventually 3 #(ontology/get-consolidation-delta ctx :tree-class tree-class-id)))
             "Counter ticks once per verdict occurrence, not classification intent")))))
 
 
@@ -386,6 +419,7 @@
 (deftest threshold-processor-fires-on-verdict-occurrence-for-tree-class
   (testing "Classification does not fire the threshold; threshold-N verdict occurrences do"
     (with-test-ctx [ctx]
+      (enable-learning! ctx)
       (cp/process-command
         (assoc ctx :command
                {:command/name :ontology/set-consolidation-threshold
@@ -401,8 +435,7 @@
         (record-tree-class-occurrence! ctx tree-class-id :success)
         (record-tree-class-occurrence! ctx tree-class-id :failure)
         (record-tree-class-occurrence! ctx tree-class-id :timeout)
-        (Thread/sleep 400)
-        (is (= 1 (count-consolidation-requested-events ctx :tree-class tree-class-id))
+        (is (= 1 (eventually 1 #(count-consolidation-requested-events ctx :tree-class tree-class-id)))
             "Exactly one consolidation-requested fires after threshold is crossed")
-        (is (= 0 (ontology/get-consolidation-delta ctx :tree-class tree-class-id))
+        (is (= 0 (eventually 0 #(ontology/get-consolidation-delta ctx :tree-class tree-class-id)))
             "Counter resets to 0 after the trigger fires")))))

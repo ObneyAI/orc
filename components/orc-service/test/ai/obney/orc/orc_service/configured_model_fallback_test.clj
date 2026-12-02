@@ -202,7 +202,8 @@
                                          :requests @(:requests server)})))
       (finally (.stop (:server server) 0) (.shutdownNow ^java.util.concurrent.ExecutorService (:executor server))))))
 
-(require '[ai.obney.grain.todo-processor-v2.core :as todo])
+(require '[ai.obney.grain.todo-processor-v2.core :as todo]
+         '[ai.obney.orc.orc-service.core.logic :as logic])
 
 (deftest active-replay-and-expired-admission
   (let [server (chain-server!)]
@@ -225,13 +226,22 @@
                   before (count @(:requests server))
                   replay-context (assoc ctx :event event :processor-name :sheet/execute-leaf-node
                                         :handler-fn processors/execute-leaf-node)
-                  a (future (todo/process-event replay-context))
-                  b (future (todo/process-event replay-context))]
+                  register logic/register-work!
+                  work (atom [])]
               (is (some? event))
-              @a @b
+              (with-redefs [logic/register-work! (fn [t n w] (swap! work conj w) (register t n w))]
+                (let [a (future (todo/process-event replay-context))
+                      b (future (todo/process-event replay-context))]
+                  @a @b))
+              (is (= 2 (count @work)) "each replay hands its work to a background future")
+              (doseq [w @work]
+                (is (not= ::timed-out (deref w 20000 ::timed-out)) "each replay's work finishes while the candidate is in flight"))
               (is (= before (count @(:requests server))))
               (is (= 1 (count (filter #(= :sheet/model-candidate-recorded (:event/type %))
-                                      (orc/value-log-read-tick-events ctx (:tenant-id ctx) tick-id))))))
+                                      (orc/value-log-read-tick-events ctx (:tenant-id ctx) tick-id)))))
+              (is (empty? (filter #(= :sheet/node-execution-completed (:event/type %))
+                                  (orc/value-log-read-tick-events ctx (:tenant-id ctx) tick-id)))
+                  "neither replay decides the node's outcome"))
             (finally (.countDown ^java.util.concurrent.CountDownLatch (:release server))))
           (let [result @running]
             (swap! last-proof assoc :active-replay

@@ -46,8 +46,11 @@
                         :original-task (logic/host-value (or (:original-task evidence) {}))
                         :rubric (logic/rubric-value rubric)}
                  iterations? (assoc :host-iterations (logic/coerce-source-string iterations)))
-        sheet-id (logic/build-behaviour! ctx judge-type form {:model (:model judge-config)
-                                                        :iterations? iterations?})
+        sheet-id (logic/build-behaviour! ctx judge-type form
+                                         (cond-> {:model (:model judge-config)
+                                                  :iterations? iterations?}
+                                           (:output-mode judge-config)
+                                           (assoc :output-mode (:output-mode judge-config))))
         result (logic/execute-workflow ctx sheet-id inputs timeout-ms origin)]
     (finish ctx result {:judge-type judge-type :rubric rubric
                         :timeout-ms timeout-ms :provider provider})))
@@ -406,7 +409,8 @@
    while the completion has none. Returns nil when there is nothing to request."
   [{:keys [event] :as context}]
   (when-let [subject (:event/id event)]
-    (when-not (orc/assessment-origin context (:tick-id event))
+    (when-not (or (orc/assessment-origin context (:tick-id event))
+                  (orc/optimization-origin context (:tick-id event)))
     (when (empty? (requested-assessment-ids context subject))
     (let [node-id (logic/judged-node-id context event)
           effective (queries/get-effective-judges-for-node context (:sheet-id event) node-id
@@ -655,7 +659,8 @@
    handler, NO :result/events."
   [{:keys [event] :as context}]
   (when (and (queries/living-description-enabled? context)
-             (not (orc/assessment-origin context (:execution-id event))))
+             (not (orc/assessment-origin context (:execution-id event)))
+             (not (orc/optimization-origin context (:execution-id event))))
     (let [tick-id (:execution-id event)
           raw-dsl (:raw-dsl event)
           direct-sheet-id (:sheet-id event)

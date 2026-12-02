@@ -56,7 +56,7 @@ For candidate history use the normal authenticated Grain query envelope:
 
 `qp` is `ai.obney.grain.query-processor.interface`. `time` is `ai.obney.grain.time.interface`. For full trace use `:sheet/get-trace` with `:trace-id`; its node entries are at `[:query/result :trace :node-traces]`. Delegated child ticks have their own histories; obtain them from `orc/get-execution-family` rather than assuming the parent contains every request.
 
-Compare serialized HTTP bodies with exact canonical node inputs, effective options, output schemas and returned values. For researchers inspect prime, inline and emitted requests separately. Do not infer working propagation from DSL declarations or simulated `llm/predict` responses. Never persist raw exception data/causes that can contain credentials.
+Compare serialized HTTP bodies with exact canonical node inputs, effective options, output schemas and returned values. For researchers inspect prime, inline and emitted requests separately. Do not infer working propagation from DSL declarations or scripted-provider replies. Never persist raw exception data/causes that can contain credentials.
 
 ## Evidence
 

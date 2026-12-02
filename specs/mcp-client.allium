@@ -3,10 +3,12 @@
 --
 -- Scope: portable MCP client connections used by ORC consumers.
 -- Includes: exact transport selection, initialization, tool discovery and calls,
+-- schema preservation, tool registries across servers and their routing,
 -- lifecycle closure, per-server failure isolation, redirect confidentiality, and
 -- sanitized lifecycle tracing.
 -- Excludes: plugin discovery and variable resolution, executable/path containment,
--- authoritative capability catalogs, and MCP server implementation.
+-- authoritative capability catalogs, generating workflows from tool catalogs, and
+-- MCP server implementation.
 
 ------------------------------------------------------------
 -- External Entities
@@ -87,6 +89,35 @@ contract PortableMcpClient {
     @invariant TraceConfidentiality
         -- Trace activities never contain configured header values, authorization
         -- material, cookies, tokens, or configured environment values.
+
+    @invariant ClosedConnectionsRejectCalls
+        -- Discovery and calls require an active connection. A call on a closed
+        -- connection fails; it never reopens the connection.
+
+    @invariant ToolNamesUniqueWithinConnection
+        -- The tools one connection discovers have distinct names.
+
+    @invariant SchemaFaithfulness
+        -- Tool input and output schemas, required fields, defaults, nested
+        -- objects, arrays, and descriptions survive discovery and conversion to
+        -- the schema a workflow node declares for the tool.
+
+    @invariant ToolErrorsFailTheCall
+        -- A tool result the server marks as an error is a failed call, never a
+        -- value. The failure carries the server's error text as the message
+        -- the tool shares with its caller.
+}
+
+contract McpToolRouting {
+    create_registry: (name: String, connections: Set<McpConnection>) -> ToolRegistry
+    route_tool: (registry: ToolRegistry, routed_name: String, arguments: Any) -> ToolCallResult
+    tool_caller: (registry: ToolRegistry) -> Any
+
+    @invariant UnambiguousRouting
+        -- A server-qualified tool name routes to that server; an unqualified
+        -- name is accepted only when exactly one registered server exposes it.
+        -- The tool caller a registry gives a workflow node routes each call the
+        -- same way.
 }
 
 ------------------------------------------------------------
@@ -125,6 +156,12 @@ entity McpConnection {
         active -> closed
         terminal: closed
     }
+}
+
+entity ToolRegistry {
+    consumer: McpConsumer
+    name: String
+    connections: Set<McpConnection>
 }
 
 ------------------------------------------------------------
@@ -182,6 +219,18 @@ rule CloseConnection {
     ensures: connection.status = closed
 }
 
+rule CreateToolRegistry {
+    when: CreateToolRegistry(consumer, name, connections)
+    requires: connections.all(c => c.status = active)
+    ensures: ToolRegistry.created(consumer: consumer, name: name, connections: connections)
+}
+
+rule RouteToolCall {
+    when: RouteMcpTool(consumer, registry, routed_name, arguments)
+    requires: registry.connections.all(c => c.status = active)
+    ensures: ToolInvocationCompleted(registry, routed_name, route_tool(registry, routed_name, arguments))
+}
+
 ------------------------------------------------------------
 -- Invariants
 ------------------------------------------------------------
@@ -202,8 +251,11 @@ surface PortableMcpConnection {
         ListMcpTools(consumer, connection) when connection.status = active
         CallMcpTool(consumer, connection, tool_name, arguments) when connection.status = active
         CloseMcpConnection(consumer, connection) when connection.status = active
+        CreateToolRegistry(consumer, name, connections)
+        RouteMcpTool(consumer, registry, routed_name, arguments)
     contracts:
         fulfils PortableMcpClient
+        fulfils McpToolRouting
 
     @guarantee FailureIsolation
         -- Failure of one connection does not close, replace, or make another

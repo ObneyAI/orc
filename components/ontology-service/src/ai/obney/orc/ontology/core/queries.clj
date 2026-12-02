@@ -1884,9 +1884,9 @@
          vec)))
 
 (defn build-ontology-context
-  "Build comprehensive ontology context for MCP sheet builder integration.
+  "Build comprehensive ontology context for generating a behavior tree.
 
-   This provides all the information needed to guide tree generation:
+   The context holds the information a tree generator needs:
    - Few-shot examples (similar successful trees)
    - Success patterns to use
    - Failure patterns to avoid
@@ -2577,8 +2577,10 @@
 
 (defn get-consolidation-total*
   [ctx target-type target-id]
-  (#'read-models/get-consolidation-total
-   ctx target-type target-id))
+  (if (= :tree-class target-type)
+    (read-models/get-tree-class-occurrence-total ctx target-id)
+    (#'read-models/get-consolidation-total
+     ctx target-type target-id)))
 
 (defn- gate-candidates
   "EL-1b Part 2 — EVIDENCE GATE. Filter the candidate set so a RUNTIME-EMERGENT

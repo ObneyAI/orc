@@ -294,7 +294,7 @@
       (sheet/parallel "analyze" {:success-policy :all}
         (sheet/fallback "classify-category"
           (sheet/llm "llm-classify"
-            :model "google/gemini-2.5-flash"
+            :model "google/gemini-3.6-flash"
             :instruction "You are classifying a customer support ticket. Read the ticket message and output exactly one category. Valid categories: billing, technical, account, general. Output ONLY the category word, nothing else."
             :reads [:ticket-message]
             :writes [:category]
@@ -303,7 +303,7 @@
             :fn "ai.obney.orc.orc-service.end-to-end-integration-test/default-category"
             :writes [:category]))
         (sheet/llm "sentiment-analysis"
-          :model "google/gemini-2.5-flash"
+          :model "google/gemini-3.6-flash"
           :instruction "Analyze the sentiment of this customer support ticket. Output exactly one word: positive, negative, or neutral."
           :reads [:ticket-message]
           :writes [:sentiment]
@@ -323,7 +323,7 @@
         :into :sub-issue-results
         :parallel 2
         (sheet/llm "analyze-sub-issue"
-          :model "google/gemini-2.5-flash"
+          :model "google/gemini-3.6-flash"
           :instruction "Summarize this customer sub-issue in exactly one sentence. Be concise."
           :reads [:current-issue]
           :writes [:sub-issue-summary]))
@@ -633,7 +633,7 @@
                              :metric-fn category-metric
                              :config {:max-metric-calls 12
                                       :reflection-minibatch-size 2
-                                      :reflection-lm "google/gemini-2.5-flash"}
+                                      :reflection-lm "google/gemini-3.6-flash"}
                              :block? true
                              :timeout-ms 600000}))]
 
@@ -642,9 +642,9 @@
                         (str "Status should be terminal, got: " (:status opt-result)))
 
                     (let [opt-id (:optimization-id opt-result)
-                          pop-state (when opt-id (gepa/get-population-state ctx opt-id))
+                          pop-state (when opt-id (:query/result (gepa/get-population ctx opt-id)))
                           all-candidates (when pop-state
-                                           (vals (:candidates pop-state)))
+                                           (:candidates pop-state))
                           best (when opt-id (gepa/get-best-candidate ctx opt-id))
                           final-summary (when opt-id (gepa/get-optimization-summary ctx opt-id))]
 

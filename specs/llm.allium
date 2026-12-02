@@ -1,9 +1,12 @@
 -- allium: 3
 -- llm.allium
 
--- Scope: ORC's provider-facing structured prediction boundary.
+-- Scope: ORC's provider-facing structured prediction boundary, the backend the
+-- execution engine calls for every model step.
 -- Includes: blocking predictions, typed streaming, provider registration,
 -- structured result and provenance preservation, and terminal failures.
+-- Applications reach this boundary only through workflow model steps and the
+-- provider setup in orc-service.allium.
 -- Excludes: provider-specific transport mechanics, prompt-rendering algorithms,
 -- workflow retries/deadlines/budgets, and durable execution projections.
 
@@ -304,8 +307,8 @@ contract DecisionProtocolPrediction {
         -- field the request does not carry is listed. Function and strict JSON
         -- requests place the guide after the node instruction; native questions
         -- place it after the instruction and output description. Marker and
-        -- streaming requests preserve their established layout: input guide,
-        -- output contract, interaction markers, then node instruction.
+        -- streaming requests keep their layout: input guide, output contract,
+        -- interaction markers, node instruction, then the input values.
         -- The guide is always on; no option removes it.
         -- Applicable branch descriptions and declared enum-option meanings are
         -- input meanings too. They cannot disappear when branches are expanded
@@ -316,6 +319,15 @@ contract DecisionProtocolPrediction {
         -- description. Preserve both with their roles clear; identical meanings
         -- need only appear once. This supersedes the older presentation rule
         -- that chose the field description instead of its schema description.
+
+    @invariant MarkerRequestEndsWithItsOutputRequirements
+        -- A marker or streaming request ends, after its input values, with its
+        -- output requirements: every output field's marker in declared order,
+        -- each field whose value must be JSON, an integer, a number, a boolean
+        -- or one of an enum's values noting that format beside its marker,
+        -- then the completed marker. In the interaction format, a JSON-valued
+        -- field's note says the value produced must be valid JSON. The reply
+        -- stays marker sections; only a field's value is JSON.
 
     @invariant SuppliedInputsRetainTheirDeclaredShape
         -- Alongside the value-focused input guide, every supplied non-image
@@ -404,6 +416,11 @@ surface OrcLlmBoundary {
     @guarantee OrcOwnedEventVocabulary
         -- Streaming events use ORC's event discriminator and expose no
         -- dependency-specific event vocabulary.
+
+    @guarantee EngineOnlyBoundary
+        -- Only ORC's execution engine calls predictions through this boundary.
+        -- No other ORC component requires it, and an application reaches a
+        -- model through a model step in a workflow.
 
     @guarantee ProviderAgnosticContract
         -- Callers select a configured provider without depending on the

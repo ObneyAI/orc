@@ -16,7 +16,7 @@ need at run time (see [Add-on components](#add-on-components)).
 
 **(b) One bundle.** Depend on a single package that already includes the engine
 and what it adds (`projects/orc-evaluation`, `projects/orc-gepa`,
-`projects/orc-ontology`, `projects/orc-mcp-sheet-builder`, `projects/orc-colbert`),
+`projects/orc-ontology`, `projects/orc-colbert`),
 or on `projects/orc` for everything. A bundle may be combined with add-on
 components. Two bundles may not be combined, because both include the engine and
 tools.deps then resolves one brick under two library names (`No known ancestor
@@ -46,7 +46,6 @@ obneyai/orc-evaluation                  ;; lib name = the package name
 | **`projects/orc-gepa`** | Engine + evaluation + GEPA prompt optimization (Pareto + reflective mutation) | No |
 | **`projects/orc-ontology`** | Engine + general-purpose event-sourced concept graph, DJL embeddings, evolutionary builder, self-improving write-side | **Yes** (DJL, in-JVM) |
 | **`projects/orc-colbert`** | The pure-JVM ColBERT signal — the optional Layer-5 late-interaction upgrade. Add alongside `orc-ontology`. | **Yes** (DJL OnnxRuntime, in-JVM; ~133MB model download on first use) |
-| **`projects/orc-mcp-sheet-builder`** | Engine + dynamic tree generation from MCP tool schemas (Layer 8, standalone) | No |
 | **`projects/orc`** | The umbrella — everything above. The full self-improving loop. | Yes |
 
 > The bold name is both the **lib name** to use in your `deps.edn` (e.g.
@@ -146,20 +145,9 @@ obneyai/orc-colbert  {:git/url "https://github.com/ObneyAI/orc.git"
                       :git/sha "..." :deps/root "projects/orc-colbert"}
 ```
 
-## orc-mcp-sheet-builder
-
-The engine plus the MCP Sheet Builder (Layer 8): connect to an MCP tool server,
-analyze its schemas, and generate an ORC behavior tree. Standalone — no ontology,
-no ColBERT, no model loading.
-
-```clojure
-obneyai/orc-mcp-sheet-builder {:git/url "https://github.com/ObneyAI/orc.git"
-                               :git/sha "..." :deps/root "projects/orc-mcp-sheet-builder"}
-```
-
 ## orc (umbrella)
 
-Everything: engine + evaluation + gepa + ontology + colbert + mcp-sheet-builder,
+Everything: engine + evaluation + gepa + ontology + colbert + mcp-client,
 plus the local and S3 file-store backends.
 This is the package that gives you the **full self-improving loop** — there is no
 separate "self-improving-loop" package because the loop is a *capability* that
@@ -195,7 +183,7 @@ obneyai/orc-colbert-service
 | Ontology | `obneyai/orc-ontology-service` | `components/ontology-service` | the engine |
 | Evaluation | `obneyai/orc-evaluation-service` | `components/evaluation-service` | the engine |
 | GEPA | `obneyai/orc-gepa-service` | `components/gepa-service` | the engine **and the evaluation add-on** (it requires the evaluation interface) |
-| MCP sheet builder | `obneyai/orc-mcp-sheet-builder` | `components/mcp-sheet-builder` | the engine |
+| MCP client | `obneyai/orc-mcp-client` | `components/mcp-client` | the engine |
 | ColBERT | `obneyai/orc-colbert-service` | `components/colbert-service` | nothing (the ontology add-on calls it when present) |
 | Local file store | `obneyai/orc-file-store-local` | `components/file-store-local` | the engine |
 | S3 file store | `obneyai/orc-file-store-s3` | `components/file-store-s3` | the engine |
@@ -203,7 +191,7 @@ obneyai/orc-colbert-service
 ## How the packages compose
 
 The engine package supplies `orc-service` and its runtime dependencies. The
-evaluation, GEPA, ontology and MCP sheet-builder bundles include that same
+evaluation, GEPA and ontology bundles include that same
 engine, so they are not combined with each other or with `projects/orc-service`:
 choose the one that includes what you need, or `projects/orc`. ColBERT shares no
 ORC code with any other package, so `projects/orc-colbert` combines with the

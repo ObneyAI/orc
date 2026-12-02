@@ -4,8 +4,6 @@
    driven through ORC's MCP client, the tool seam and real models.
    Opt-in through ORC_OPENROUTER_E2E_TESTS; also needs npx on PATH.
 
-   - an executor generated from the server's own discovered tool schema reaches
-     the live session inside a workflow;
    - a native decision model routes to a contract-enforced tool leaf that calls
      the real server;
    - a real recursive, checkpointed researcher explores and reads files through
@@ -15,9 +13,7 @@
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [ai.obney.orc.llm.interface :as llm]
-            [ai.obney.orc.mcp-sheet-builder.core.executor-generator :as gen]
-            [ai.obney.orc.mcp-sheet-builder.core.executor-runtime :as runtime]
-            [ai.obney.orc.mcp-sheet-builder.interface :as mcp]
+            [ai.obney.orc.mcp-client.interface :as mcp]
             [ai.obney.orc.orc-service.complex-e2e-support :as live]
             [ai.obney.orc.orc-service.interface :as sheet]
             [ai.obney.orc.orc-service.test-helpers :as h]))
@@ -67,26 +63,6 @@
                                       :config {:api-key (System/getenv "OPENROUTER_API_KEY")}})
         (h/with-async-test-context [ctx {:context {:llm-provider :openrouter
                                                    :call-tool-fn (host-caller conn)}}]
-
-          (testing "an executor generated from the server's discovered schema reaches the live session"
-            (reset! server-calls [])
-            (let [tool (some #(when (= "list_directory" (:name %)) %) (mcp/list-tools conn))
-                  exec-def (gen/build-executor-definition tool)
-                  _ (runtime/load-executor! (:tool-id exec-def) (:tool-name exec-def)
-                                            (:source-code exec-def) (:namespace-requires exec-def))
-                  session-ctx (assoc (dissoc ctx :call-tool-fn) :mcp-session conn)
-                  result (sheet/execute session-ctx
-                                        (sheet/build-workflow!
-                                         ctx (sheet/workflow "real-mcp-generated"
-                                               (sheet/blackboard {:path :string
-                                                                  :list_directory-result mcp-result-schema})
-                                               (sheet/code "call-list_directory" :fn (:fn-reference exec-def)
-                                                 :reads [:path] :writes [:list_directory-result])))
-                                        {:path dir} :timeout-ms 60000)
-                  listing (text-of (get-in result [:outputs :list_directory-result]))]
-              (println :MCP-GENERATED (:status result) (pr-str listing))
-              (is (= :success (:status result)) (pr-str (select-keys result [:status :error])))
-              (is (str/includes? listing "q3-revenue.txt") "a real directory listing, not a stand-in")))
 
           (testing "a native decision model routes to a contract-enforced tool leaf on the real server"
             (reset! server-calls [])

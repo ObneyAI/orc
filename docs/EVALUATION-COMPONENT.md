@@ -25,11 +25,9 @@ Judges that grade what ORC nodes did, durable assessments of every judgment, and
 12. [Models and providers](#models-and-providers)
 13. [Performance and alerts](#performance-and-alerts)
 14. [Banded decisions](#banded-decisions)
-15. [Retained synchronous functions](#retained-synchronous-functions)
-16. [Trace extraction](#trace-extraction)
-17. [Feedback utilities](#feedback-utilities)
-18. [Evaluation workflows](#evaluation-workflows)
-19. [Source files](#source-files)
+15. [Trace extraction](#trace-extraction)
+16. [Feedback utilities](#feedback-utilities)
+17. [Source files](#source-files)
 
 ## Concepts
 
@@ -103,12 +101,13 @@ A judge is declared under a name. Fields of its config:
 | `:criteria` | on a built-in judge without a `:rubric`: replaces the default rubric's criterion |
 | `:purposes` | a non-empty subset of `#{:monitoring :learning}`. Default: both, or only `:monitoring` when the rubric's feedback is `:none` |
 | `:model` | a model id or a registered provider name |
+| `:output-mode` | a built-in judge's request mode: `:json-schema` (strict), `:function-calling` or `:marker`. Absent, the judge asks the way any model step does. Judges that differ only in request mode are different behaviours |
 | `:timeout-ms` | a positive integer; default 60000 |
 | `:weight` | the judge's relative weight in the composite of a node's learning judges |
 | `:alert` | `{:below :window :min-coverage}`, see [Performance and alerts](#performance-and-alerts) |
 | `:assess-failures?` | a boolean; default false. A completion that failed, timed out or blocked is recorded ungradable (`:subject-failed`) without running the judge; true judges it like any other |
 
-A declaration is rejected when a learning judge's rubric does not require feedback, when a rubric is malformed, or when an alert is malformed. A judge's `:provider` field has no effect and is logged when present: the runtime provider executes every node, so a model is chosen with `:model`.
+A declaration is rejected when a learning judge's rubric does not require feedback, when a rubric is malformed, when an alert is malformed, or when `:output-mode` is not one of `:json-schema`, `:function-calling` and `:marker`. A judge's `:provider` field has no effect and is logged when present: the runtime provider executes every node, so a model is chosen with `:model`.
 
 Judges can attach to any node: leaf, composite, delegate or the root of a tree. Runs of published versions are judged through the draft node's attachments.
 
@@ -293,7 +292,9 @@ A judge declares what its results serve.
 
 A composite score (`:judge/composite-score-computed`) is recorded once per subject after all of its learning judges have settled. It needs at least two learning judges and is the mean over those that scored, weighted by `:weight`. It always carries its coverage and is marked `:partial` when any learning judge failed or was ungradable. A monitoring judge's score is never mixed into it.
 
-GEPA's `:judges` metric is separate: it calls the built-in judge functions directly (see [Retained synchronous functions](#retained-synchronous-functions)) and does not read or write assessments.
+`get-judge-scores` returns the legacy score entries for a `(sheet-id, node-id, tick-id)`, which exist only for learning judges' scored outcomes with feedback. Use `get-assessments` and the performance queries for every outcome.
+
+GEPA's `:judges` metric is separate: it runs the four built-in judge workflows on each evaluated example (see the [GEPA guide](GEPA-GUIDE.md)) and does not read or write assessments.
 
 ## Judging composites and delegates
 
@@ -377,6 +378,8 @@ Rebuild the workflow under the same name with a changed definition. The judge is
 ## Models and providers
 
 A judge's model resolves like any node's: the declared `:model` (a model id or a registered provider name), otherwise the runtime's provider. The engine has no built-in judge model. If neither resolves, the assessment fails with `:judge-model-unresolved` and a message saying to declare a `:model` or configure the runtime provider.
+
+A built-in judge may also declare its request mode, `:output-mode`, beside its model: `:json-schema` (strict), `:function-calling` or `:marker`. A judge that declares none uses the request mode the provider chooses for any model step. On Anthropic models through OpenRouter, strict mode is sometimes refused with an empty reply, and the judge is graded again when that happens. Marker and function mode depend on the model following their format. A marker request ends by asking for each output section in order, and in live GEPA runs Claude Haiku 5.5, DeepSeek V4.1 Flash, GPT-6 Luna and Gemini 3.6 Flash answered all 244 built-in judge prompts in marker sections. In function mode, Claude Haiku 5.5 returns the reasoning judge's two lists as single strings, although the tool contract declares arrays. Test a mode on your model before you rely on it. Both the feedback form and the score-only form honour the declared mode.
 
 Because a judge is a workflow, its model calls are budgeted, retried and accounted like any other node, and each outcome carries `:model-provenance`.
 
@@ -462,27 +465,6 @@ Each is recorded once per episode, however fast outcomes arrive or how often the
 
 `:bands-from` must also be in `:reads`; the answer key must be an integer schema; `:options-from`, `:min-confidence` and `:abstain` cannot be combined with it. A chat model is offered the bands as described string choices and its answer is checked against them. A native decision model (a Jev Score) is asked for a score and the band is the uniquely most probable level; an exact tie selects no band, the node ends `:undecided`, and the assessment is `:ungradable`.
 
-## Retained synchronous functions
-
-The synchronous judge functions still exist and are what GEPA's judge metric calls: `evaluate-single`, `grounding-judge`, `instruction-following-judge`, `reasoning-judge`, `completeness-judge`. They run a judge on a trace map directly, record nothing, and are not assessments.
-
-```clojure
-;; docs-example: synchronous-functions
-(defn mock-grounding-check []
-  (judges/with-mock-llm
-    (evaluation/evaluate-single
-     :grounding
-     {:inputs {:context "FAQ: The gym is open Monday to Friday, 6am to 10pm."}
-      :response "The gym is open Monday to Friday."
-      :instruction "Answer from the FAQ only."})))
-```
-
-They are configured by `judges/*judge-provider*` (default `:openrouter`) and `judges/*judge-model*` (default `google/gemini-2.5-flash`), set with `judges/with-judge-config`. `judges/with-mock-llm` returns canned results from these functions only. It has no effect on the assessment path: to run assessments without a model, stub `llm/predict` or use a deterministic custom judge, as `docs_examples_test.clj` does.
-
-`evaluate-trace` and `evaluate-traces`, the synchronous all-judges calls, were removed. Aggregation across judges is the composite of a subject's learning judges. The handler-less queries `get-scores`, `get-low-scoring`, `get-trends` and `results-by-node` were also removed: use `get-assessments` and the performance queries.
-
-`get-judge-scores` still returns the legacy score entries for a `(sheet-id, node-id, tick-id)`, which exist only for learning judges' scored outcomes with feedback.
-
 ## Trace extraction
 
 Read the executions of LLM nodes back from the event store.
@@ -496,11 +478,11 @@ Read the executions of LLM nodes back from the event store.
   (evaluation/get-node-stats ctx {:sheet-id sheet-id}))
 ```
 
-`get-llm-traces` takes the context and returns one map per execution of an llm node: `:trace-id :sheet-id :node-id :node-name :inputs :outputs :instruction :model :duration-ms :status :executed-at`. `:node-name` is a substring match; `:node-id`, `:since` and `:limit` also narrow it. `get-node-stats` returns per node `:execution-count :success-count :failure-count :success-rate :avg-duration-ms`. `format-trace-for-evaluation` turns a trace into the `{:inputs :response :instruction}` map the retained synchronous functions read.
+`get-llm-traces` takes the context and returns one map per execution of an llm node: `:trace-id :sheet-id :node-id :node-name :inputs :outputs :instruction :model :duration-ms :status :executed-at`. `:node-name` is a substring match; `:node-id`, `:since` and `:limit` also narrow it. `get-node-stats` returns per node `:execution-count :success-count :failure-count :success-rate :avg-duration-ms`.
 
 ## Feedback utilities
 
-`ScoreWithFeedback` and `MetricDimension` are value types used by the retained synchronous functions and by GEPA.
+`ScoreWithFeedback` and `MetricDimension` are value types for a grading function that returns a score and feedback.
 
 ```clojure
 ;; docs-example: feedback-utilities
@@ -513,22 +495,6 @@ Read the executions of LLM nodes back from the event store.
 
 `render-feedback` and `aggregate-feedback-summary` build and summarise feedback text by hand. The `render-feedback` templates (`:missing-entity`, `:hallucination`, `:incomplete-coverage`, `:wrong-action`, `:instruction-not-followed`, `:reasoning-unclear`, `:sarcasm-missed`, `:score-miscalibrated`) are helpers for building feedback by hand. Built-in judges do not use them.
 
-## Evaluation workflows
-
-The component ships ORC workflows that run the retained judge functions over a trace map.
-
-```clojure
-;; docs-example: evaluation-workflows
-(defn build-evaluation-workflows [ctx]
-  {:grounding (sheet/build-workflow! ctx (evaluation/grounding-judge-sheet))
-   :suite (sheet/build-workflow! ctx (evaluation/evaluation-suite))
-   :batch (sheet/build-workflow! ctx (evaluation/batch-evaluation-suite))
-   :selective (sheet/build-workflow!
-               ctx (evaluation/selective-judge-suite [:grounding :reasoning]))})
-```
-
-`evaluation-suite` runs all four judges and aggregates; `batch-evaluation-suite` takes `{:traces [...]}`; `selective-judge-suite` runs only the judges you list. Executing one takes `{:trace-data {:inputs {...} :response "..." :instruction "..."}}`. Also: `instruction-judge-sheet`, `reasoning-judge-sheet`, `completeness-judge-sheet`. These are separate from assessments.
-
 ## Source files
 
 | File | Purpose |
@@ -539,4 +505,4 @@ The component ships ORC workflows that run the retained judge functions over a t
 | `core/todo_processors.clj` | request and run assessments, aggregate scores and emit performance alerts |
 | `core/read_models.clj` | assessment, performance and judge score projections |
 | `core/queries.clj` | assessment, performance and trace queries |
-| `core/judges.clj`, `core/feedback.clj` | synchronous judge configuration and feedback record types |
+| `core/feedback.clj` | feedback record types |

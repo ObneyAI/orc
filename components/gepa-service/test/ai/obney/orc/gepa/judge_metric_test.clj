@@ -1,13 +1,10 @@
 (ns ai.obney.orc.gepa.judge-metric-test
-  "TDD for the deterministic surface of the judge-backed GEPA metric and the
-   rich-feedback reflective-dataset path. These tests cover PURE logic only —
-   the weighted combine, the feedback formatting (weakest-first), and the
-   reflective-dataset's selection of rich judge feedback over the legacy
-   'scored 0.XX' string. NO LLM calls here (that is the wired end-to-end run)."
+  "The deterministic surface of the judge-backed metric: the weighted combine
+   and the feedback formatting (weakest first). These tests cover pure logic
+   only; the judges themselves run as workflow steps (tree-judges-test)."
   (:require [ai.obney.orc.gepa.core.logic :as logic]
             [clojure.test :refer [deftest testing is]]
-            [clojure.string :as string]
-            [ai.obney.orc.gepa.core.todo-processors :as tp]))
+            [clojure.string :as string]))
 
 
 (deftest weighted-combine-test
@@ -56,54 +53,3 @@
 
     (testing "includes the reasoning when present"
       (is (string/includes? out "r-c")))))
-
-
-(deftest extract-response-test
-  (testing "prefers the written answer over an echoed input (the regression)"
-    (is (= "A behavior tree is a model of plan execution."
-           (logic/extract-response
-             {"user-message" "What is a behavior tree?"}
-             {:user-message "What is a behavior tree?"
-              :assistant-response "A behavior tree is a model of plan execution."}))))
-
-  (testing "string-keyed answer key wins"
-    (is (= "42" (logic/extract-response {"q" "x"} {"answer" "42" "q" "x"}))))
-
-  (testing "falls back to a non-input string output when no canonical key"
-    (is (= "the-written-value"
-           (logic/extract-response
-             {"in" "echoed"}
-             {:in "echoed" :some-output "the-written-value"}))))
-
-  (testing "a bare string output passes through"
-    (is (= "hi" (logic/extract-response {"q" "x"} "hi")))))
-
-
-(deftest score+feedback-of-test
-  (testing "a bare number metric result yields that score and nil feedback"
-    (is (= {:score 0.42 :feedback nil} (logic/score+feedback-of 0.42))))
-
-  (testing "a {:score :feedback} metric result is passed through"
-    (is (= {:score 0.7 :feedback "do better"}
-           (logic/score+feedback-of {:score 0.7 :feedback "do better"}))))
-
-  (testing "a {:score ...} map with no feedback yields nil feedback"
-    (is (= {:score 0.3 :feedback nil}
-           (logic/score+feedback-of {:score 0.3})))))
-
-
-(deftest reflective-feedback-for-instance-test
-  (testing "uses the candidate's stored rich feedback for the instance when present"
-    (let [feedbacks {0 "RICH: completeness (0.10): missing aspects"
-                     1 "RICH: grounding (0.00): fabricated"}]
-      (is (= "RICH: grounding (0.00): fabricated"
-             (logic/reflective-feedback-for-instance feedbacks 1 0.0 "the-answer")))))
-
-  (testing "falls back to the legacy score string when no rich feedback exists (back-compat)"
-    (let [fb (logic/reflective-feedback-for-instance {} 2 0.0 "the-answer")]
-      (is (string/includes? fb "scored"))
-      (is (string/includes? fb "the-answer"))))
-
-  (testing "falls back when the per-instance entry is blank"
-    (let [fb (logic/reflective-feedback-for-instance {3 "   "} 3 0.5 "exp")]
-      (is (string/includes? fb "scored")))))

@@ -1,11 +1,11 @@
 {:paths ["src"]
  :deps {io.github.ObneyAI/sio
         {:git/url "https://github.com/ObneyAI/sio.git"
-         :git/sha "e61e11a9abc6fdad4e19f772d9e32e2edd2dcc3b"}
+         :git/sha "37817a0c91ca27412c6493222e6ffec6d3aed7b4"}
 
         tech.unravel/litellm-clj
         {:git/url "https://github.com/ObneyAI/litellm-clj.git"
-         :git/sha "4e0019f89b187a77928547c135d99bc4c3373edb"}
+         :git/sha "b2ecb4420d67b6e35c1d3006422f3c8bb1c5b17d"}
 
         hato/hato {:mvn/version "0.9.0"}
 

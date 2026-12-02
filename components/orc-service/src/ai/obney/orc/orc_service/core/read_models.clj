@@ -53,8 +53,17 @@
                     owner)]
         (recur (:parent-tick-id start) (conj seen tick-id) owner)))))
 
+(defn- inherit-optimization-origin
+  [context parent-tick-id options]
+  (if (and parent-tick-id (nil? (:optimization-origin options)))
+    (if-let [origin (get-in (first-start context parent-tick-id) [:options :optimization-origin])]
+      (assoc options :optimization-origin origin)
+      options)
+    options))
+
 (defn start-options [context sheet-id tick-id parent-tick-id options]
-  (let [parent-root (when parent-tick-id (root context parent-tick-id))
+  (let [options (inherit-optimization-origin context parent-tick-id options)
+        parent-root (when parent-tick-id (root context parent-tick-id))
         budget (:llm-call-budget options)]
     (cond
       parent-root
@@ -141,21 +150,30 @@
        (filter #(= (:name %) name))
        first))
 
+(defn- declared-nodes
+  "The nodes of a sheet, by id. Only entries with a type are nodes: a projection
+   cached before node execution events stopped creating entries holds entries
+   for node ids the sheet does not declare."
+  [ctx sheet-id]
+  (into {}
+        (filter (comp :type val))
+        (rmp/project ctx :sheet/nodes {:tags #{[:sheet sheet-id]}})))
+
 (defn get-node
   "Get a single node by ID"
   [ctx sheet-id node-id]
-  (get (rmp/project ctx :sheet/nodes {:tags #{[:sheet sheet-id]}})
-       node-id))
+  (let [node (get (rmp/project ctx :sheet/nodes {:tags #{[:sheet sheet-id]}}) node-id)]
+    (when (:type node) node)))
 
 (defn get-nodes-for-sheet
   "Get all nodes in a sheet"
   [ctx sheet-id]
-  (vals (rmp/project ctx :sheet/nodes {:tags #{[:sheet sheet-id]}})))
+  (vals (declared-nodes ctx sheet-id)))
 
 (defn get-nodes-by-id
   "Get all nodes in a sheet as a map keyed by node-id"
   [ctx sheet-id]
-  (rmp/project ctx :sheet/nodes {:tags #{[:sheet sheet-id]}}))
+  (declared-nodes ctx sheet-id))
 
 (defn get-blackboard-for-sheet
   "Get the blackboard for a sheet"
@@ -365,8 +383,15 @@
    the tick is not work done for an assessment. Read from the tick's start event
    (the origin is copied onto every child run), never from in-memory context."
   [ctx tick-id]
-  (when tick-id
-    (get-in (get-tick-execution-context ctx tick-id) [:options :assessment-origin])))
+  (get-in (first-start ctx tick-id) [:options :assessment-origin]))
+
+(defn optimization-origin
+  "The durable optimization origin (`{:optimization-id uuid}`) of a tick, or nil
+   when the tick is not work done for an optimization. Read from the tick's start
+   event (the origin is copied onto every child run), never from in-memory
+   context."
+  [ctx tick-id]
+  (get-in (first-start ctx tick-id) [:options :optimization-origin]))
 
 (defn get-tick-blackboard
   "Get the blackboard for a tick-scoped execution.

@@ -215,25 +215,27 @@
           classified (classified-event sheet-id tick-id node-id class-id)
           occurrence (occurrence-event sheet-id tick-id node-id class-id :success)
           counters-after-classification
-          (logic/consolidation-delta-counters {} [classified])
+          (reduce logic/tree-class-occurrence-totals* {} [classified])
           judge-state-after-classification
           (logic/tree-class-judge-averages* {} classified)
           counters-after-verdict
-          (logic/consolidation-delta-counters counters-after-classification [occurrence])
+          (logic/tree-class-occurrence-totals* counters-after-classification occurrence)
           judge-state-after-verdict
           (logic/tree-class-judge-averages* judge-state-after-classification occurrence)]
       (is (= class-id
              (get-in judge-state-after-classification
                      [:occurrence->class [sheet-id tick-id]]))
           "classification still owns immutable score attribution")
-      (is (nil? (get-in counters-after-classification [:tree-class class-id]))
+      (is (nil? (get counters-after-classification class-id))
           "classification intent does not advance recurrence")
       (is (empty? (get-in judge-state-after-classification
                           [:class->recent-occurrences class-id] []))
           "classification intent does not enter the ordered verdict window")
-      (is (= {:delta 1 :total 1}
-             (get-in counters-after-verdict [:tree-class class-id]))
+      (is (= 1 (get counters-after-verdict class-id))
           "one success verdict advances recurrence exactly once")
+      (is (nil? (get-in (logic/consolidation-delta-counters {} [classified occurrence])
+                        [:tree-class class-id]))
+          "the consolidation counter folds only recorded relevant learning events, never the raw verdict")
       (is (= [[sheet-id tick-id]]
              (get-in judge-state-after-verdict
                      [:class->recent-occurrences class-id]))
@@ -254,10 +256,10 @@
           (mapv (fn [{:keys [sheet-id tick-id node-id]}]
                   (occurrence-event sheet-id tick-id node-id class-id :success))
                 (take 2 campaigns))
-          counters (logic/consolidation-delta-counters
-                    {}
-                    (concat classifications verdicts))
-          occurrences (get-in counters [:tree-class class-id :total])
+          counters (reduce logic/tree-class-occurrence-totals*
+                           {}
+                           (concat classifications verdicts))
+          occurrences (get counters class-id)
           report (logic/harvest-gate-report
                   {:occurrences occurrences
                    :judge-trailing-averages {}
@@ -625,8 +627,7 @@
                                       {:tenant-id (:tenant-id ctx)
                                        :types #{:ontology/task-classified}}))
                     (occurrence-events ctx tick-id))]
-        (is (= 1 (get-in (logic/consolidation-delta-counters {} events)
-                         [:tree-class class-id :total]))
+        (is (= 1 (get (reduce logic/tree-class-occurrence-totals* {} events) class-id))
             "failure advances recurrence exactly once")))))
 
 (deftest infrastructure-ended-iteration-evidence-remains-in-later-reflection

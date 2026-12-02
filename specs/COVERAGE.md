@@ -139,7 +139,7 @@ are represented in a checked Allium specification.
 | `integrations` | Optional provider registration and persisted code-function lookup | `orc-service.allium` and provider specs | Shared implementation of existing package boundaries |
 | `langfuse` | Trace destination adapter | `observability.allium` | Distilled and checked with the managed exporter lifecycle exposed by `orc-service` |
 | `llm` | Structured provider prediction and streaming | `llm.allium` | Distilled and checked |
-| `mcp-sheet-builder` | Workflow generation and portable MCP transport lifecycle | `mcp-sheet-builder.allium`, `mcp-client.allium` | Distilled, specified, and verified through DET-E2E-145 |
+| `mcp-client` | Portable MCP connections, tool discovery and calls, registries and routing | `mcp-client.allium` | Specified and verified by the component's contract tests |
 | `ontology-service` | Ontology discovery, evolution, and retrieval | `ontology.allium` | Distilled and checked |
 | `orc-service` | Behavior-tree execution and RLM runtime | `orc-service.allium` | Distilled and checked |
 | `predict-rlm-image-tools` | Image benchmark deterministic transforms | `predict-rlm-tools.allium` | Distilled and checked |
@@ -284,7 +284,7 @@ explicitly excluded above.
 | `file-storage.allium` | 6 across contract, local, and S3 components |
 | `gepa.allium` | 13 |
 | `llm.allium` | 2 |
-| `mcp-sheet-builder.allium` | 18 |
+| `mcp-client.allium` | 4 |
 | `observability.allium` | 2 |
 | `ontology.allium` | 37 |
 | `orc-service.allium` | 39 |
@@ -1277,8 +1277,6 @@ transport or tool seam injected, plus gated REAL-model runs:
   resume command refuses a second resume), exactly as the scan resumed it before.
 - `DelegationBoundary` (4 + signature) — `delegation_boundary_test.clj`, `weed_followups_test.clj`
   (DET-E2E-307).
-- mcp-sheet-builder `ExecutorsUseTheNodesToolCaller` — `tool_seam_unification_test.clj`,
-  `weed_followups_test.clj` (DET-E2E-305).
 - gepa `EveryModelInstructionIsAComponent` — `components/gepa-service/.../decision_instructions_test.clj`
   (DET-E2E-308).
 - End to end on real models (Jev + Gemini): `real_llm_arc_e2e_test.clj` (DET-E2E-309).
@@ -1435,50 +1433,43 @@ skeletons, weakened assertions, or excluded production domains were introduced.
 Allium check and analyse retain 153 diagnostics (114 information, 39 warnings),
 zero errors and no analysis findings. Full CI remains the merge gate.
 
-## GEPA result publication concurrency
+## GEPA as workflows
 
-`DurableOptimizationLifecycle.ResumeFromRecordedBoundary` now has a deterministic overlapping-public-command witness: the result append uses Grain CAS, preserving one terminal fact and one charge for that fact. Existing sequential replay assertions remain. The budget namespace passed3tests19assertions; the real resume/subscriber boundary passed1test9assertions. No specification changes; Allium baseline remains114info39warning0errors0findings.
+GEPA runs as ORC workflows and matches gepa 0.1.4's choices. Each obligation below is
+proved through `gepa/optimize!`, `gepa/resume!` and the public queries, with a scripted
+provider; the library goldens under `components/gepa-service/test/resources/gepa_reference/`
+regenerate byte-identical from the reference library (`PYTHONHASHSEED=0`).
 
-Coverage is deliberately limited: the real integration additionally proved duplicate task executions and duplicate task-ledger IDs across resume/subscriber workers. Result CAS does not establish task-level ownership, exactly-once execution, or complete budget safety. Those remain an implementation gap under the same recovery contract, with full event evidence retained in `/private/tmp/gepa-result-race/resume-green-v4.edn` for the current investigation. No test assertions were weakened to hide that scope.
-
-
-## Durable GEPA task recovery
-
-GEPA-RECOVERY: **12 obligations, 12 covered, 0 uncovered** for the newly tracked
-recovery contracts. This count does not claim exhaustive coverage of every rule
-in the broader GEPA specification.
-
-| Obligations | Independent evidence |
+| Obligation | Evidence |
 |---|---|
-| 1: concurrent delivery | `gepa_resume_result_race_test.clj`; two original tasks, one aggregate |
-| 2: admission and ownership | `task_ledger_test.clj`; public command races, renewal and stale-owner fencing |
-| 3: original execution recovery | `gepa_cold_recovery_test.clj`; separate JVMs before dispatch, during execution, after tree completion, and after grading |
-| 4: metric identity | metric-runtime and metric-identity tests plus custom cold recovery; 10 preparation and 40 recovery assertions |
-| 5: safe metric retry | `gepa_metric_recovery_test.clj`; original outputs, charged retries, unsafe and exhausted outcomes |
-| 6: accounting and adoption | public-accounting and task-ledger tests plus cold recovery's five public views |
-| 7: scheduled recovery | `gepa_periodic_recovery_test.clj`; actual registered schedule, expired work and untouched healthy ownership |
-| 8: durable readback | `durable_execution_result_test.clj`; SQLite reopen, exact result, no writes, tenant isolation |
-| 9: publication races | `atomic_result_publication_test.clj`; concurrent public commands and projected totals |
-| 10: aggregate and terminal integrity | managed-result and partial-budget tests; final terminal set passed 18 tests and 187 assertions |
-| 11: canonical fields and options | metric-blackboard tests and captured live requests with the configured generation cap |
-| 12: named startup before manifest | `gepa_named_startup_recovery_test.clj`; SQLite reopen and repeated named startup |
+| `SeededChoicesMatchTheReference` | `library_choices_test`, `library_primitives_test`, `python_random_test` (CPython `random.Random` port), `merge_replay_test` and `merge_primitives_test` (900 recorded library merge cases) |
+| `ReflectiveExamplesFollowTheReference`, `ProposalIsAModelStep`, `FailedProposalSkipsTheRound`, `NoReflectiveExamplesSkipsTheRound` | `proposal_step_test` |
+| `BuiltInJudgesRunAsJudgeWorkflows` | `tree_judges_test` |
+| `CommonAncestorCrossover`, `MergeAcceptance` | `merge_runtime_test`, `merge_replay_test` |
+| `OneMutationRoundAtATime`, `BudgetIsAStoppingRule` | `tree_skeleton_test` |
+| `ExactContinuation`, `InheritedScoresOnlyForTheSameEvidence`, `ContinuesFromEarlierRuntimeRuns` | `continuation_test` (4×30 = 1×120 with and without merge; changed, reordered and edited evidence; crash and resume; an earlier-runtime store committed under `test/resources/earlier_runtime_store/`), `queries_test` (`get-continuation`) |
+| `ExclusiveEvaluationOwnership`, `RecoverOriginalExecution`, `AutomaticRecovery` | `tree_recovery_test` (seven crash points, duplicate dispatch by scans and `resume!`, the periodic scan for a root that never started), `tree_cold_recovery_test` (separate JVMs at the seed, proposal and validation points, on test processors and on the tenant poller) |
+| `PreserveMetricIdentity`, `BoundedSafeMetricRecovery`, `AttemptAccountingSurvivesRecovery` | `metric_identity_persistence_test`, `metric_runtime_test`, `tree_recovery_test` (retry-safe and unsafe metrics, per-attempt timeout, crash inside the metric) |
+| `OptimizationRunsCarryTheirOrigin` | `optimization_origin_test`, `optimization_origin_judging_test` (no assessment and no Living Description learning from an optimization's runs) |
+| `EveryModelCallIsAWorkflowStep` | `scripts/lint_llm_boundary.bb` with an empty allowlist, `code_step_registration_test` (every code step of every workflow shape resolves through the registry) |
+| Failure reasons name the real cause | `failure_reason_test` |
 
-The running-tree crash proof passed 12 preparation and 30 recovery assertions.
-It preserves the completed leaf verbatim and resumes only the interrupted pure
-leaf on the original tick. It does not establish exactly-once external effects.
-The targeted live GEPA proof passed 1 test and 37 assertions with 24 complete
-request/response captures. Exact logs and scope are in
-`docs/issues/gepa-recovery/09-final-verification.md`.
+## Living Descriptions
 
-The local aggregate was intentionally stopped after 78 completed namespaces,
-687 tests and 3,668 assertions without recorded failures. It is not a passing
-aggregate gate. Full deterministic and live CI on the pushed revision remain
-required before merge. No production domain or existing assertion was removed;
-scripted capabilities in deterministic tests are not claimed as live-model proof.
-No generated mock, TODO or skeleton remains in these twelve obligations.
-Allium retains 114 informational diagnostics, 39 warnings, zero errors and zero
-analysis findings.
+| Obligation | Evidence |
+|---|---|
+| `WhatCountsTowardConsolidation`, `ReadWriteOptInSeparation` | `learning_gates_test`, `consolidation_trigger_test`, `el4_harvest_test` (harvest counts task-family occurrences whether or not learning is on) |
+| `RunOrigin.OriginIsRecordedAndInherited` | orc-service `optimization_origin_test` |
+| `OptimizationWorkIsNotAutoAssessed` | evaluation `optimization_origin_test` |
+| `ReflectionEvidenceUsesRecordedValues`, `BoundedReflectionEvidence` | `ld2_learning_evidence_test`, `ld2_learning_evidence_logic_test`, `cc28_failure_visibility_test` (a context-length rejection names the model, predicted tokens and the budget in force), `pr1_bounded_evidence_window_test` |
+| `TreeSummariesAreSwitchedOnPerWorkflow` | `ld3_tree_summaries_test`, `ld3_tree_summaries_logic_test` (tracking switch, refresh on a node-summary change, narrowing, bounded newest-first window, tracked delegated children) |
+| Judges are told the producer's contract | evaluation `rr33_judges_told_the_contract_test` (through the judge workflows) |
 
+Measured predicted prompt tokens at the default evidence budget (327,681): a three-node
+tree, 17,820 automatic and 18,371 on demand; a 45-node tree with three judged nodes,
+124,477 and 174,189; at a 100,000-token budget the 45-node tree fits all eight runs on
+demand, narrowed. These are predictions from the measured density, checked against the
+rendered prompt within 1.6%, not provider measurements.
 
 ## Opt-in request layout
 
@@ -1503,10 +1494,6 @@ marker. Documentation now states this limitation and provider-dependent cache
 eligibility without promising a hit or savings. The Allium annotations capture
 opt-in layout and unchanged structured contracts; no new diagnostic is expected
 beyond the recorded baseline. Final full CI remains the merge gate.
-
-## Public accounting absence follow-up
-
-GEPA-ACCOUNTING-ABSENCE-1: 1 obligation, 1 covered, 0 uncovered. RED: 1 test/16 assertions, 6 expected failures; independent root GREEN: complete public-accounting namespace 5 tests/62 assertions, no failures/errors, exit 0. Evidence: /private/tmp/gepa-absent-accounting-{red,green,root}.log. Allium baseline remains 114 info/39 warnings/0 errors and no analysis findings. Public views must not invent an optimization by attaching zero accounting to an empty projection. Existing tenant-scoped accounting remains required.
 
 ## Deadline-cap verification
 
@@ -1924,3 +1911,27 @@ all restart windows and hosted reasoning quality remain unproven. The repair
 adds no excluded production domain. The existing specification baseline remains
 12 modules, 39 warnings, 116 informational diagnostics, zero errors and zero
 process findings; check exits 1 and analyse exits 0. This is not a clean check.
+
+## Model calls are tree steps
+
+ADR 0011. Obligations and the tests that hold them:
+
+- orc-service `ProviderSetup` `ProvidersAreConfiguredThroughTheWorkflowInterface` —
+  `provider_setup_test.clj` (the workflow interface forwards the provider functions themselves).
+- orc-service `ProviderSetup` `ScriptedProviderAnswersFromItsScript` — `scripted_provider_test.clj`,
+  `scripted_provider_strict_test.clj` (the scripted provider stands in for a provider kind, OpenRouter
+  by default, so strict and paired modes apply as in production), `scripted_researcher_test.clj`,
+  `evaluation-service/.../scripted_judge_test.clj`, `llm/.../scripted_provider_test.clj`.
+- orc-service `ModelProviderConfiguration` `ModelCallsAreWorkflowSteps` and llm `EngineOnlyBoundary` —
+  `scripts/lint_llm_boundary.bb` with `scripts/tests/lint_llm_boundary_test.bb`. The allowlist is
+  empty: no brick other than orc-service requires the llm backend.
+- orc-service `DeterministicCondition` `ConditionFailureResultIsDeclared`, `FailedCheckIsExplained` —
+  `condition_on_fail_test.clj` (both `:on-fail` placements loop; conflicting and unsupported results
+  are refused at build; a failed check records key, comparison, expected value and a value profile on
+  the durable and ephemeral paths).
+- mcp-client `ClosedConnectionsRejectCalls`, `SchemaFaithfulness`, `ToolNamesUniqueWithinConnection`
+  — `mcp_transport_test.clj` (closed stdio connection; keyword-keyed discovered schema; duplicate tool
+  names on static, stdio and Streamable HTTP connections and a registry over them).
+- mcp-client `ToolErrorsFailTheCall` — `real_server_contract_test.clj`.
+- mcp-client `UnambiguousRouting` — `mcp_registry_test.clj`.
+

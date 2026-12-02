@@ -693,7 +693,7 @@
         (let [avgs (ontology/get-tree-class-judge-averages ctx class-id)]
           (is (= {one-judge 0.8} avgs)
               (str "fixture must sit exactly on the old scalar boundary, got " avgs)))
-        (is (= 20 (read-models/get-consolidation-total ctx :tree-class class-id))
+        (is (= 20 (read-models/get-tree-class-occurrence-total ctx class-id))
             "fixture must really have 20 occurrences")
 
         (processors/maybe-harvest! ctx class-id)
@@ -847,7 +847,7 @@
                                  ctx (single-judge-occurrences (repeat 12 0.9))
                                  {:anchor? false})]
         (is (true? (logic/harvest-candidate?
-                     {:occurrences (read-models/get-consolidation-total ctx :tree-class class-id)
+                     {:occurrences (read-models/get-tree-class-occurrence-total ctx class-id)
                       :judge-trailing-averages (ontology/get-tree-class-judge-recent-averages
                                                  ctx class-id (:dimension-window logic/default-harvest-config))
                       :occurrence-scores (queries/occurrence-scores ctx class-id)}
@@ -875,7 +875,7 @@
         (Thread/sleep 600)
         (is (= 1 (count (minted-harvest-events ctx (:class-id healthy))))
             "the healthy class was auto-harvested end-to-end (control: processors are running)")
-        (is (= 20 (read-models/get-consolidation-total ctx :tree-class (:class-id failing)))
+        (is (= 20 (read-models/get-tree-class-occurrence-total ctx (:class-id failing)))
             "the failing class really accumulated 20 occurrences")
         (is (empty? (minted-harvest-events ctx (:class-id failing)))
             "no processor-driven mint for a class failing its recent window")))))
@@ -1250,7 +1250,7 @@
         (is (true? (logic/every-dimension-qualified? trailing floor))
             "the TRAILING window earns eligibility the lifetime mean cannot express")
 
-        (let [metrics {:occurrences (read-models/get-consolidation-total ctx :tree-class class-id)
+        (let [metrics {:occurrences (read-models/get-tree-class-occurrence-total ctx class-id)
                        :occurrence-scores (queries/occurrence-scores ctx class-id)}]
           (is (true? (logic/harvest-candidate?
                        (assoc metrics :judge-trailing-averages trailing)
@@ -1296,7 +1296,7 @@
                      {one-judge (mean* (take-last window (subvec scored 0 22)))} floor))
             "…and it DID qualify at its 22nd scored occurrence — enforcement is continuously earned")
         (is (false? (logic/harvest-candidate?
-                      {:occurrences (read-models/get-consolidation-total ctx :tree-class class-id)
+                      {:occurrences (read-models/get-tree-class-occurrence-total ctx class-id)
                        :judge-trailing-averages trailing
                        :occurrence-scores occ-scores}
                       logic/default-harvest-config))
@@ -1316,7 +1316,7 @@
             {:keys [class-id]} (seed-real-occurrences! ctx (vec (:occurrence-scores fx)))
             state (rmp/project ctx :ontology/tree-class-judge-averages)
             retained (get-in state [:class->recent-occurrences class-id])]
-        (is (= 156 (read-models/get-consolidation-total ctx :tree-class class-id))
+        (is (= 156 (read-models/get-tree-class-occurrence-total ctx class-id))
             "the whole real history was seeded")
         (is (= logic/recent-occurrence-bound (count retained))
             (str "the retained sequence is capped at the bound, got " (count retained)))

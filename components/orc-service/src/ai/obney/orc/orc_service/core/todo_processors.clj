@@ -1031,7 +1031,7 @@
 
    Accepts every runtime/execute option (:timeout-ms :result-grace-ms
    :use-version :force-draft :trace? :langfuse-client :store-trace?
-   :max-ticks :llm-call-budget :tick-id :correlation-id) plus subscription
+   :max-ticks :llm-call-budget :tick-id :correlation-id :instructions) plus subscription
    opts (:include-values? :buffer :ttl-ms). A run declared WEDGED (see
    runtime/expire-run!) closes the stream with reason :wedged and delivers
    the distinct non-retryable liveness failure to :result.
@@ -1044,7 +1044,7 @@
   [context sheet-id inputs & {:keys [timeout-ms result-grace-ms use-version force-draft
                                      trace? langfuse-client store-trace?
                                      max-ticks llm-call-budget tick-id
-                                     correlation-id
+                                     correlation-id instructions
                                      include-values? llm-deltas? raw-deltas? buffer ttl-ms]
                               :or {timeout-ms 300000
                                    result-grace-ms logic/default-result-grace-ms
@@ -1082,6 +1082,7 @@
                                  use-version (assoc :use-version use-version)
                                  force-draft (assoc :force-draft force-draft)
                                  correlation-id (assoc :correlation-id correlation-id)
+                                 (some? instructions) (assoc :instructions instructions)
                                  (:tool-context context)
                                  (assoc :tool-context (:tool-context context)))))]
         (if (:cognitect.anomalies/category cmd-result)
@@ -5105,11 +5106,6 @@
   [ctx sheet-id tick-id ks]
   (hydrate-values ctx tick-id (resolve-blackboard ctx sheet-id tick-id) ks))
 
-(defn- resolve-instruction-overrides
-  "Get GEPA instruction overrides for a tick, if any."
-  [ctx tick-id]
-  (:instruction-overrides (rm/get-tick-execution-context ctx tick-id)))
-
 (defn- researcher-classification-committed?
   [context tick-id node-id ownership-epoch]
   (some (fn [event]
@@ -6021,9 +6017,7 @@
         event-inputs (:inputs event)
         tick-ctx (tick-ctx-of context tick-id)
         nodes-by-id (:nodes-by-id tick-ctx)
-        overrides (:instruction-overrides tick-ctx)
-        base-node (-> (get nodes-by-id node-id)
-                      (logic/apply-instruction-override overrides))]
+        base-node (get nodes-by-id node-id)]
     (when (= :repl-researcher (:type base-node))
       (let [raw-blackboard (hydrate-values context tick-id (:blackboard tick-ctx) nil)
             blackboard (reduce (fn [bb [k v]]
@@ -6880,8 +6874,11 @@
         nodes-by-id (resolve-nodes-by-id context sheet-id tick-id)
         node (get nodes-by-id node-id)]
     (when (= :delegate (:type node))
-      (let [raw-blackboard (resolve-blackboard-values context sheet-id tick-id
-                                                      (or (:reads node) []))
+      (let [instructions-from (:instructions-from node)
+            raw-blackboard (resolve-blackboard-values
+                            context sheet-id tick-id
+                            (cond-> (vec (or (:reads node) []))
+                              instructions-from (conj instructions-from)))
             blackboard (reduce (fn [bb [k v]]
                                  (if (and (keyword? k)
                                           (not (= (namespace k) (namespace ::_))))
@@ -6889,6 +6886,14 @@
                                    bb))
                                raw-blackboard
                                event-inputs)
+            instruction-map (when instructions-from
+                              (get-in blackboard [instructions-from :value]))
+            instruction-map-failure
+            (when (and instructions-from (not (map? instruction-map)))
+              (str "Delegate instructions-from " (pr-str instructions-from)
+                   (if (nil? instruction-map)
+                     " holds no value; it must hold a map from model node name to instruction text"
+                     " must hold a map from model node name to instruction text")))
             exec-context (logic/extract-execution-context event-inputs)
             correlation-id (:correlation-id
                             (tick-ctx-of context tick-id))
@@ -6962,10 +6967,13 @@
                 (try
                 (future
           (try
+            (when instruction-map-failure
+              (throw (ex-info instruction-map-failure {:instructions-from instructions-from})))
             (let [start-time (System/currentTimeMillis)
                   _ (logic/link-child! tick-id child-tick-id)
                   child-result (commands/execute child-exec-context target-sheet-id
                                            target-inputs
+                                           :instructions instruction-map
                                            :timeout-ms timeout-ms
                                            :execution-deadline-ms parent-deadline-ms
                                            :max-ticks max-ticks
@@ -7041,13 +7049,8 @@
       (let [check (:check node)
             blackboard (resolve-blackboard-values context sheet-id tick-id
                                                   (if-let [k (:key check)] [k] []))
-            on-fail (get check :on-fail :failure)
-            passed? (if check
-                      (logic/evaluate-condition-check check blackboard)
-                      false)
-            status (if passed?
-                     :success
-                     on-fail)]
+            {:keys [status error check-failure]}
+            (logic/condition-outcome node blackboard)]
         {:result/events
          [(->event
            {:type :sheet/node-execution-completed
@@ -7058,6 +7061,8 @@
                            :tick-id tick-id
                            :node-id node-id
                            :status status}
+                    error (assoc :error error)
+                    check-failure (assoc :check-failure check-failure)
                     (seq exec-context) (assoc :inputs exec-context))})]})
 
       (= :llm-condition node-type)
@@ -7862,7 +7867,7 @@
                                      (= iteration (:iteration summary)))
                               (reduce (fn [m step]
                                         (if (= :condition (:node-type step))
-                                          (assoc m (:node-id step) (:status step))
+                                          (assoc m (:node-id step) step)
                                           m))
                                       result (:steps summary))
                               result))
@@ -8665,6 +8670,8 @@
                                                          (assoc :timeout-ms (:delegate-timeout-ms snapshot-node))
                                                          (:delegate-max-ticks snapshot-node)
                                                          (assoc :max-ticks (:delegate-max-ticks snapshot-node))
+                                                         (:instructions-from snapshot-node)
+                                                         (assoc :instructions-from (:instructions-from snapshot-node))
                                                          (some? (:inherit-ontology? snapshot-node))
                                                          (assoc :inherit-ontology? (:inherit-ontology? snapshot-node)))}))])
 

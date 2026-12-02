@@ -157,7 +157,6 @@ Choose a package for the capabilities you need; its dependencies are included.
 | …plus GEPA prompt optimization | `obneyai/orc-gepa` → `projects/orc-gepa` | — |
 | …plus concept graph + DJL embeddings | `obneyai/orc-ontology` → `projects/orc-ontology` | DJL (JVM) |
 | …plus ColBERT retrieval (added to ontology) | also `obneyai/orc-colbert` → `projects/orc-colbert` | DJL (JVM) |
-| …plus MCP-driven tree generation | `obneyai/orc-mcp-sheet-builder` → `projects/orc-mcp-sheet-builder` | — |
 | **Everything** / the full self-improving loop | `obneyai/orc` → `projects/orc` | DJL (JVM) |
 
 Pin to a specific `:git/sha` and review the diff before updating.
@@ -339,7 +338,7 @@ and [Tracing and Correlation](docs/ORC-SERVICE-GUIDE.md#tracing-correlation-and-
 | [Evaluation](docs/EVALUATION-COMPONENT.md) | LLM-as-judge evaluation framework |
 | [ColBERT Integration](docs/COLBERT-INTEGRATION.md) | The pure-JVM late-interaction retrieval signal |
 | [Ontology](docs/ONTOLOGY.md) | Custom graphs, source imports, and pattern discovery |
-| [MCP Sheet Builder](docs/MCP-SHEET-BUILDER-GUIDE.md) | Dynamic workflow generation |
+| [MCP Client](docs/MCP-CLIENT.md) | Connecting behavior trees to MCP tool servers |
 | [Self-Improving Loop](docs/SELF-IMPROVING-LOOP.md) | Alpha-stage: auto-classify, pattern evolution, behavior minting |
 | [Event Store Patterns](docs/EVENT-STORE-PATTERNS.md) | Grain event sourcing patterns |
 

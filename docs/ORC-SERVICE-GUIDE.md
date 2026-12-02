@@ -362,6 +362,7 @@ flowchart TB
 | `:writes` | Blackboard keys to receive as outputs |
 | `:timeout-ms` | Execution timeout (default: 300000ms) |
 | `:inherit-ontology?` | Share ontology context (default: true) |
+| `:instructions-from` | Parent blackboard key holding an instruction map (model node name to instruction text) handed to the child run as its `:instructions`; it applies to the target workflow only |
 
 > **Map-parsing across the seam (Principle 10).** `:delegate` passes values **verbatim** — values are not type-coerced. Whether a map contract arrives parsed (vs. as a JSON string) depends on the **producing node type**: an `:llm` node produces a JSON string unless you declare a structured `[:map …]` Malli schema on the blackboard key; a `:code` node returns native Clojure, so maps arrive parsed naturally; a `:repl-researcher` node finalizes with real EDN (parsed) when prompted to emit a Clojure map. Declare structural Malli schemas on keys that cross the seam. See [ORC-PRINCIPLES.md § Principle 10](ORC-PRINCIPLES.md).
 
@@ -560,6 +561,19 @@ Prevent runaway workflows in nested iteration scenarios by setting an LLM call l
 - Counter cleared automatically on completion
 - Only AI executor calls count (not code nodes)
 
+### Instruction map (per-run instructions)
+
+`sheet/execute` and `sheet/execute-stream` take an optional `:instructions` map from model node name (text, as authored) to instruction text:
+
+```clojure
+(sheet/execute ctx sheet-id inputs
+               :instructions {"answer" "Answer in one word."})
+```
+
+Each named `llm` step, `llm-decision` and `llm-condition` runs with the mapped instruction in place of its authored one, for that run only. Unnamed nodes keep their authored instruction, and the stored workflow and its versions are unchanged. An entry that names no model step, model decision or model-backed condition of the workflow (including a researcher's name or a name the workflow lacks), or whose instruction is not text or is blank, refuses the run before any node runs, with a message that names the bad entries.
+
+The run's `:sheet/tree-tick-started` event records the map. `:sheet/node-trace-detail` returns `:instruction {:text :source}` for a model node, where `:source` is `:run-map` or `:authored`. A run resumed after a crash applies its recorded map. A delegate hands its child an instruction map with `:instructions-from <blackboard-key>`; the child validates the map against its own workflow, and the map reaches a deeper child only when that child's delegate hands it on.
+
 ### Restart recovery
 
 If a process stops after a leaf start was persisted but before its completion,
@@ -698,6 +712,10 @@ rehydrate that instance's inputs and outputs from the canonical value log. This
 also works when canonical values use file-store references. The node's
 instruction is part of the workflow version/draft snapshot used by the trace;
 use its `:node-id` with that definition when explaining the prompt that ran.
+For a model step, model decision or model-backed condition, `node-trace-detail`
+also returns `:instruction {:text "..." :source :run-map | :authored}`: the
+instruction the node ran with, and whether it came from the run's
+`:instructions` map or from the authored node.
 For failed structured LLM nodes, `:failure-kind` distinguishes transport,
 missing forced-tool-call, tool-argument parsing, schema validation, and empty
 response failures. `:provider-evidence` is intentionally allowlisted: it does
@@ -870,7 +888,35 @@ Create deterministic executors for testing:
 
 ### Judges Without a Model in Tests
 
-Assessments run the judge as a workflow, so test them by stubbing the provider seam with `with-redefs` on `llm/predict`, or by using a deterministic custom judge workflow (see [Building a custom judge](#building-a-custom-judge)). `judges/*use-mock-llm*` and `judges/with-mock-llm` only affect the retained synchronous functions such as `evaluate-single`; they have no effect on assessments. `components/evaluation-service/test/ai/obney/orc/evaluation/docs_examples_test.clj` shows both approaches running.
+Assessments run the judge as a workflow, so test them by running the judge's workflow against a scripted provider (see [Scripted provider](#scripted-provider)), or by using a deterministic custom judge workflow (see [Building a custom judge](#building-a-custom-judge)). GEPA's `:judges` metric runs the same judge workflows, so a scripted provider answers them too. `components/evaluation-service/test/ai/obney/orc/evaluation/docs_examples_test.clj` shows both approaches running.
+
+### Scripted provider
+
+A model call is a step in a tree, so a test runs the tree against a scripted provider registered through the workflow interface. The provider answers each model step (`llm`, `llm-decision`, `llm-condition`) with its next reply, in order, without a network call. A reply is a map of output field to value:
+
+```clojure
+(sheet/register-provider! :scripted {:provider :scripted
+                                     :replies [{:answer "forty-two"}]})
+
+(h/with-async-test-context [ctx {:context {:llm-provider :scripted}}]
+  (let [sheet-id (sheet/build-workflow! ctx workflow)
+        result (sheet/execute ctx sheet-id {:question "What is 6 x 7?"})]
+    (get-in result [:outputs :answer])))
+;; => "forty-two"
+
+(sheet/scripted-provider-requests :scripted)
+;; => the requests the provider received, in order
+```
+
+An `llm-condition` reply is `{:result true}`; an `llm-decision` reply is keyed by the key the decision writes. Each reply passes through the step's reply contract exactly as a real provider reply does, so a reply outside the contract fails the step, or is repaired by the step's retry policy, the same way. A step that asks after the script is used up fails as a provider failure. A provider that needs a step's reply to depend on what the step was asked registers `:reply-fn` in place of `:replies`: `(sheet/register-provider! :scripted {:provider :scripted :reply-fn (fn [request] {:answer "..."})})`. The function receives the request the provider received, the same map `sheet/scripted-provider-requests` records, and returns the reply map. A registration carries `:replies` or `:reply-fn`, never both and never neither. The reply passes through the same rendering, parsing and contract checks as a scripted reply in every request mode, and `:stands-in-for` works the same. A function that throws, or returns a value that is not a map, fails the step as a provider failure whose message says the scripted reply function failed; the request is still recorded. A scripted provider stands in for a provider kind, `:openrouter` unless the registration says `:stands-in-for` another kind. Request-mode selection, strict compilation and paired function calling therefore behave as they do for that kind: a step that names no mode sends a strict JSON-schema request, and the provider answers with JSON matching the compiled schema. A node that names `:output-mode :marker` gets a marker request and marker-block replies.
+
+The scripted provider answers every model call a tree makes, in the order the calls happen:
+
+- `llm`, `llm-decision` and `llm-condition` steps.
+- A `repl-researcher` iteration. Its reply is `{:reasoning "..." :code "(final! {:answer \"42\"})"}`.
+- An attached built-in judge. The host node's reply comes first and the judge's reply follows. A score-only judge's reply is its band as a string, such as `{:band "2"}`, and the assessment records that band.
+
+A reply is keyed by the blackboard keys the step writes, and a written map holds its own keys. The provider renders it with the same plan that decodes the reply, so every contract shape strict mode compiles round-trips, including optional fields, unions, dictionaries with typed-literal keys and maps whose keys need aliases. A contract shape that strict mode cannot compile uses marker mode, as it does for OpenRouter.
 
 ---
 
@@ -944,7 +990,7 @@ A judge's `:purposes` is a subset of `#{:monitoring :learning}`. A **monitoring 
 
 ### When judges run
 
-When a node completes, the evaluation runtime requests one assessment per attached judge, durably, before any judging starts. The judge then runs as a workflow, with a 60 second default deadline (`:timeout-ms`). Delivering the same completion again never creates a second assessment. Repeated executions of one node (a `map-each`, for example) are separate subjects, so three iterations give three assessments. A judge's model is its declared `:model`, otherwise the runtime provider. If neither resolves, the assessment fails with `:judge-model-unresolved`.
+When a node completes, the evaluation runtime requests one assessment per attached judge, durably, before any judging starts. The judge then runs as a workflow, with a 60 second default deadline (`:timeout-ms`). Delivering the same completion again never creates a second assessment. Repeated executions of one node (a `map-each`, for example) are separate subjects, so three iterations give three assessments. A judge's model is its declared `:model`, otherwise the runtime provider. If neither resolves, the assessment fails with `:judge-model-unresolved`. A built-in judge may declare its request mode with `:output-mode` (`:json-schema`, `:function-calling` or `:marker`); whether a mode other than the default works better depends on the model, so test it on yours (see EVALUATION-COMPONENT.md).
 
 ### Building a custom judge
 
@@ -1085,44 +1131,48 @@ A judge on a sequence, fallback, parallel, map-each or delegate reads its forwar
 
 ## GEPA Integration
 
-> **Layer 3** — requires `gepa` + `evaluation`. See [COMPONENT-MAP.md](COMPONENT-MAP.md).
+> **Layer 3**: requires `gepa` + `evaluation`. See [COMPONENT-MAP.md](COMPONENT-MAP.md).
 
-Make workflows optimizable by GEPA (Genetic-Pareto Prompt Optimizer).
+GEPA (Genetic-Pareto Prompt Optimizer) improves the instructions of a workflow's model steps. A GEPA run is a set of ORC workflows.
 
 ### GEPA-Compatible Pattern
 
-**Critical:** Instructions must be in `:reads` for dynamic optimization.
+A model step is optimizable when it has a stable `:name` and an `:instruction`. GEPA reads the instruction of each model step keyed by its name, applies a candidate's instruction to the step of that name for one run, and never modifies the saved workflow. The instruction stays on the node; it is not a blackboard key.
 
 ```clojure
 (def optimizable-workflow
   (sheet/workflow "qa-optimizable"
     (sheet/blackboard
       {:question [:string {:description "User's question"}]
-       :instruction [:string {:description "How to answer"}]
        :answer [:string {:description "The answer"}]})
 
-    (sheet/llm "answer"
+    (sheet/llm "answer"                       ;; the name is the optimization key
       :model "google/gemini-2.0-flash-001"
-      :instruction "Follow the instruction in the 'instruction' field."
-      :reads [:question :instruction]  ;; <-- instruction in reads!
+      :instruction "Answer the question."     ;; the seed instruction
+      :reads [:question]
       :writes [:answer])))
 ```
 
 ### Running GEPA Optimization
 
 ```clojure
-(def trainset
-  [{:inputs {"question" "What is 2+2?"}}
-   {:inputs {"question" "Capital of France?"}}])
+(require '[ai.obney.orc.gepa.interface :as gepa])
 
-(sheet/optimize-instruction ctx sheet-id trainset
-  :judges [:grounding :instruction-following :reasoning]
-  :max-metric-calls 30
-  :seed-instruction "Answer the question.")
+(def trainset [{"question" "What is 2+2?" "answer" "4"}
+               {"question" "Capital of France?" "answer" "Paris"}])
 
-;; => {:initial-score 0.75
-;;     :final-score 0.82
-;;     :best-instruction "Answer directly and concisely..."}
+(gepa/optimize! ctx
+  {:sheet-id sheet-id
+   :trainset trainset
+   :valset trainset
+   :judges {:grounding 0.5 :instruction-following 0.5}
+   :config {:max-metric-calls 30}
+   :block? true})
+
+;; => {:status :completed
+;;     :best-candidate {:instructions {"answer" "Answer directly and concisely..."} :score 0.82 ...}
+;;     :best-score 0.82
+;;     :improvement 0.07 ...}
 ```
 
 See [GEPA-GUIDE.md](./GEPA-GUIDE.md) for comprehensive GEPA documentation.
@@ -1146,6 +1196,11 @@ See [GEPA-GUIDE.md](./GEPA-GUIDE.md) for comprehensive GEPA documentation.
 | `sheet/condition` | Boolean check |
 | `sheet/llm-condition` | LLM yes/no decision |
 | `sheet/build-workflow!` | Store workflow in event store |
+| `sheet/register-provider!` | Register a model provider under a keyword name |
+| `sheet/list-providers` | List the provider kinds that can be registered |
+| `sheet/quick-setup!` | Register providers from the API keys in the environment |
+| `sheet/preflight-provider!` | Check a step's reply contract against a provider without a network call |
+| `sheet/scripted-provider-requests` | The requests a scripted provider has received |
 
 ### Execution
 
@@ -1200,6 +1255,12 @@ fail workflow execution.
 
 | Function | Description |
 |----------|-------------|
+| `gepa/optimize!` | Run a GEPA optimization as workflows |
+| `gepa/resume!` | Resume a run from its recorded boundary |
+| `gepa/apply-winner!` | Publish a completed run's winner as a new workflow version |
+| `gepa/get-progress`, `gepa/get-best-candidate`, `gepa/get-population`, `gepa/get-pareto-frontier`, `gepa/get-continuation` | Read a run's state |
+
+----------|-------------|
 | `sheet/optimize-instruction` | Run GEPA optimization |
 | `sheet/evaluate-candidate` | Evaluate single instruction |
 | `sheet/manual-evaluation-loop` | Baseline evaluation |

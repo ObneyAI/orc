@@ -192,6 +192,11 @@ contract TraceJudge {
         -- configured provider, exactly as for any model-backed node. The engine
         -- carries no built-in judge model. A judge whose model cannot be
         -- resolved produces a failed assessment that says how to configure one.
+        -- A built-in judge may also declare its request mode (strict, function
+        -- or marker) beside its model; a judge that declares none uses the
+        -- request mode the provider would choose for any model step. Judges
+        -- that differ only in their declared request mode grade through
+        -- different behaviours, never one shared behaviour.
 
     @invariant EvidenceByScope
         -- By default a judge sees the assessed execution's own resolved reads and
@@ -282,6 +287,13 @@ contract EvaluationAttachmentResolver {
         -- node it is attached to, whether or not Living Descriptions are
         -- enabled. Any node may carry judges: leaves, researchers, composites,
         -- delegates and the root.
+
+    @invariant OptimizationWorkIsNotAutoAssessed
+        -- A completion under a run done for an optimization, including every
+        -- child run of it, is never assessed by attached or default judges,
+        -- as a completion under an assessment is not: the optimization grades
+        -- its candidates itself, and runs with candidate instructions do not
+        -- enter a node's performance.
 
     @invariant PublishedRunsAreJudgedAsTheirSourceNode
         -- A run of a published workflow version is judged by the attachments of

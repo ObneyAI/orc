@@ -37,8 +37,7 @@ The registration key may be a keyword, but the inspected authored DSL's per-node
 This function only registers configurations when called. Supply credentials from trusted application configuration; do not place them in blackboards or request captures.
 
 ```clojure
-(require '[ai.obney.orc.llm.interface :as llm]
-         '[ai.obney.orc.orc-service.interface :as bt])
+(require '[ai.obney.orc.orc-service.interface :as bt])
 
 (def native-models
   {:decision-jev14 "typesafe/jev-1.14"
@@ -48,7 +47,7 @@ This function only registers configurations when called. Supply credentials from
 
 (defn register-native-providers! [api-key]
   (doseq [[provider-name model-id] native-models]
-    (llm/register-provider! provider-name
+    (bt/register-provider! provider-name
       {:provider :openrouter
        :protocol :decision
        :model model-id

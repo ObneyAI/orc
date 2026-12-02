@@ -169,18 +169,46 @@ and what does *not*:**
 - `:recursive? true` is what turns on **iteration and mid-tree
   failure recovery** (Phase 1 ↔ Phase 2 looping). Without it the
   researcher emits one tree and returns the Phase-2 result directly.
-- The **write side** — judges firing, strength/weakness counts
-  incrementing, and the consolidator rewriting a pattern body — is gated
-  *separately* by a system-level boolean opt-in,
-  `get-living-description-enabled?` (set via the
+- The **write side** — the counts that trigger consolidation and the
+  consolidator rewriting a pattern body — is gated *separately* by the
+  tenant's learning setting, `get-living-description-enabled?` (set via the
   `:ontology/set-living-description-enabled` command; default `false`).
-  Reading (`:auto-classify?`) and writing (Living Descriptions) are
-  independent: you can prepend from the corpus without evolving it, or
-  evolve it without a researcher reading from it. The full loop needs
-  both turned on.
-- Nothing fires for nodes **other than** `:repl-researcher`. A static
-  `:llm` node in the same tree is untouched by `:auto-classify?` — that's
-  GEPA's territory (see
+  While it is off nothing counts toward a description, a threshold request
+  already queued ends in a `:learning-off` skip, and an on-demand request is
+  still honoured. Reading (`:auto-classify?`) and writing (Living
+  Descriptions) are independent: you can prepend from the corpus without
+  evolving it, or evolve it without a researcher reading from it. The full
+  loop needs both turned on.
+- What counts, while the setting is on: a `:repl-researcher`'s completions
+  count toward its node type, its node in its workflow, the tree it emitted
+  and its task family. Any other node counts only through its **learning
+  judges**: each scored result that carries feedback counts toward that node
+  in its workflow, so a node without such judges never consolidates (a
+  monitoring-only judge, or a result without feedback, never counts). Each
+  counted event is recorded as an `:ontology/relevant-learning-event-recorded`
+  event, so the count of any target is auditable from the store. Work done for
+  an assessment or an optimization, every child run of it, and a
+  consolidation's own reflection never count.
+- A workflow can also have a **tree summary**: the Living Description of the
+  whole workflow, rolled up from its node summaries rather than from raw data.
+  It exists only while **tree tracking** is switched on for the workflow
+  (`:ontology/set-tree-tracking`, per workflow and per tenant, default off;
+  read with `get-tree-tracking?`) and the learning setting is on; judging some
+  nodes of a workflow without tracking gives those nodes summaries and nothing
+  more. Each change of one of the workflow's node summaries counts toward the
+  tree summary (`(get-description ctx :workflow sheet-id)`; its consolidation
+  threshold defaults to one), never each run. Its reflection reads the node
+  summaries, a line of facts for every node of every run in the window (judged
+  or not), a few chosen complete runs with every node's recorded inputs and
+  outputs, and the feedback of a judge attached to the root. A run's score is
+  the root judge's when there is one, else the mean of its learning judges'
+  scores. A delegated workflow that is itself tracked contributes its tree
+  summary instead of its runs; an untracked one has its nodes in the parent's
+  runs. An on-demand request for a workflow consolidates it whatever the setting,
+  tracking or judges, from the facts and chosen runs alone when no node summary
+  exists yet.
+- A static `:llm` node in the same tree is untouched by `:auto-classify?` —
+  that's GEPA's territory (see
   [Two orthogonal improvement actuators](#two-orthogonal-improvement-actuators)).
 - Structural classification (`classify-task`) is **detect-and-defer**:
   it never creates a durable behavior at runtime. A *novel* task accrues
@@ -817,46 +845,34 @@ refine, and call `(final! ...)` when satisfied. Mid-tree failures are
 recoverable via focused single-node resume trees rather than a full
 rebuild.
 
-### Batch evaluation workflows
+### Reading judge results
 
-These workflows are useful for retrospective analysis — auditing judge
-scores, investigating low-scoring traces, and verifying that the corpus
+Reading judge results is useful for retrospective analysis: auditing judge
+scores, investigating low-scoring executions, and verifying that the corpus
 body is evolving as expected after a run.
 
 **In the normal loop, judge firing and body evolution are automatic** (Stage
-6 + Stage 7 above). You don't need to trigger them manually. The workflows
+6 + Stage 7 above). You don't need to trigger them manually. The queries
 below are for investigation and debugging.
 
-**Batch evaluation — analyze historical traces:**
+**Read assessments and performance for a node:**
 
 ```clojure
 (require '[ai.obney.orc.evaluation.interface :as eval])
-(require '[ai.obney.orc.orc-service.interface :as orc])
 
-;; Get last 50 traces for a specific node
-(def traces (eval/get-llm-traces ctx {:sheet-id sheet-id
+;; Every scored assessment of one node, oldest first
+(def scored (eval/get-assessments ctx {:sheet-id sheet-id
                                        :node-id "analyze-lead"
-                                       :since #inst "2024-01-01"
-                                       :limit 50}))
+                                       :status :scored}))
 
-;; Run batch evaluation
-(def batch-result (orc/execute ctx (eval/batch-evaluation-suite)
-                    {:traces traces}))
+;; The scores and feedback of the lowest-scoring assessments
+(->> scored
+     (sort-by :score)
+     (take 5)
+     (map #(select-keys % [:assessment-id :judge-name :band :score :feedback])))
 
-;; Analyze results
-(let [results (get-in batch-result [:outputs :results])
-      scores (map :aggregate-score results)]
-  {:count (count scores)
-   :avg (/ (reduce + scores) (count scores))
-   :min (apply min scores)
-   :max (apply max scores)
-   :below-threshold (count (filter #(< % 0.7) scores))})
-
-;; Find low-scoring traces for investigation
-(->> results
-     (filter #(< (:aggregate-score %) 0.7))
-     (map #(select-keys % [:trace-id :aggregate-score :feedback-summary]))
-     (take 5))
+;; Node versions whose trailing mean is below 0.7, worst first
+(eval/get-low-performing ctx {:below 0.7 :sheet-id sheet-id})
 ```
 
 **Consumer pattern — watch low-score evaluations for alerting:**
