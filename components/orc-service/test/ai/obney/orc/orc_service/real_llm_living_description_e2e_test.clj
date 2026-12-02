@@ -40,16 +40,19 @@
 
 (defn- record-baseline!
   [ctx target-id summary]
-  (command! ctx {:command/name :ontology/record-node-type-description
+  (command! ctx {:command/name :living-description/record-node-type-description
                  :target-id target-id
                  :body (description-body summary 1)}))
 
 (defn- configure-learning!
-  [ctx threshold]
-  (command! ctx {:command/name :ontology/set-consolidation-threshold
-                 :target-type :node-type :threshold threshold})
-  (command! ctx {:command/name :ontology/set-living-description-enabled
-                 :enabled? true}))
+  "Set the consolidation threshold for `target-type` and switch the tenant's
+   learning setting on (nothing counts toward consolidation while it is off)."
+  ([ctx threshold] (configure-learning! ctx :node-type threshold))
+  ([ctx target-type threshold]
+   (command! ctx {:command/name :living-description/set-consolidation-threshold
+                  :target-type target-type :threshold threshold})
+   (command! ctx {:command/name :evaluation/set-learning-judges-enabled
+                  :enabled? true})))
 
 (defn- observation!
   ([ctx target-id status]
@@ -78,11 +81,38 @@
                      :dimensions []}))
     tick-id)))
 
+(defn- judged-observation!
+  "One run of an ordinary (non-researcher) node followed by the result of its
+   learning judge. Only the judge result, which carries feedback, counts toward
+   the node in its workflow."
+  [ctx sheet-id node-id node-type status judge-feedback]
+  (let [tick-id (random-uuid)]
+    (command! ctx {:command/name :sheet/complete-node-execution
+                   :sheet-id sheet-id
+                   :tick-id tick-id
+                   :node-id node-id
+                   :node-type node-type
+                   :status status
+                   :writes {}
+                   :duration-ms 25})
+    (command! ctx {:command/name :evaluation/record-judge-score
+                   :sheet-id sheet-id
+                   :node-id node-id
+                   :tick-id tick-id
+                   :judge-name "learning-judge"
+                   :judge-config {:type :custom :purposes #{:learning}}
+                   :score 0.0
+                   :feedback judge-feedback
+                   :dimensions []})
+    tick-id))
+
 (defn- description-events
-  [ctx target-id]
-  (->> (live/events ctx :living-description/node-type-description-updated)
-       (filter #(= target-id (:target-id %)))
-       vec))
+  ([ctx target-id]
+   (description-events ctx :living-description/node-type-description-updated target-id))
+  ([ctx event-type target-id]
+   (->> (live/events ctx event-type)
+        (filter #(= target-id (:target-id %)))
+        vec)))
 
 (deftest det-e2e-103-real-llm-threshold-consolidation-changes-guidance
   (live/with-real-openrouter
@@ -93,7 +123,7 @@
                       :llm-provider :openrouter}}]
       (evidence/with-evidence ctx "det-e2e-103"
         (fn []
-          (let [target-id :code
+          (let [target-id :repl-researcher
                 threshold 3
                 prior-summary "Original guidance sentinel: retain-source-links."]
             (record-baseline! ctx target-id prior-summary)
@@ -122,6 +152,54 @@
               (is (= 2 (count events)) "Only one successor may be emitted")
               (is (= current (:body successor-event))))))))))
 
+(deftest det-e2e-103-real-llm-threshold-consolidation-of-a-judged-node-changes-guidance
+  (live/with-real-openrouter
+    (live/register-openrouter!)
+    (h/with-async-test-context
+      [ctx {:context {:ontology-consolidator-model live/openrouter-model
+                      :model live/openrouter-model
+                      :llm-provider :openrouter}}]
+      (evidence/with-evidence ctx "det-e2e-103-judged-node"
+        (fn []
+          (let [sheet-id (random-uuid)
+                node-id (random-uuid)
+                target [sheet-id node-id]
+                node-type :code
+                threshold 3]
+            (configure-learning! ctx :node-instance threshold)
+            (judged-observation! ctx sheet-id node-id node-type :success
+                                 "The node dropped the source links; keep them attached to every claim.")
+            (judged-observation! ctx sheet-id node-id node-type :failure
+                                 "The node answered without citing its evidence; cite it.")
+            (is (h/settle-until! #(= (dec threshold)
+                                     (ontology/get-consolidation-delta ctx :node-instance target))))
+            (is (empty? (ontology/get-description-history ctx :node-instance target))
+                "Threshold-minus-one judged results must not create a node summary")
+            (judged-observation! ctx sheet-id node-id node-type :success
+                                 "The node kept its sources but buried the answer; lead with it.")
+            (is (h/settle-until! #(= 1 (count (ontology/get-description-history
+                                               ctx :node-instance target)))
+                                 :timeout-ms 180000)
+                "The threshold judged result must create exactly one node summary")
+            (let [history (ontology/get-description-history ctx :node-instance target)
+                  current (ontology/get-description ctx :node-instance target)
+                  events (description-events
+                           ctx :living-description/node-instance-description-updated target)
+                  summary-event (last events)
+                  provenance (:model-provenance summary-event)]
+              (is (= [1] (mapv (comp :version :body) history)))
+              (is (= threshold (:consolidated-from-event-count current)))
+              (live/assert-pinned-model! provenance)
+              (is (= (:event/id summary-event) (:event-id (last history))))
+              (is (pos? (get-in provenance [:usage :total-tokens] 0)))
+              (is (string? (:summary current)))
+              (is (= 1 (count events)) "Only one node summary may be emitted")
+              (is (= current (:body summary-event)))
+              (is (nil? (ontology/get-description ctx :node-type node-type))
+                  "No description is kept for the node type of a node other than the researcher")
+              (is (empty? (description-events ctx node-type))
+                  "No node-type description event is emitted for the judged node's type"))))))))
+
 (deftest det-e2e-104-real-llm-legacy-body-consolidation-retains-history
   (live/with-real-openrouter
     (live/register-openrouter!)
@@ -144,7 +222,7 @@
                          :evidence-count 40
                          :first-observed-at "2026-01-01T00:00:00Z"
                          :last-reinforced-at "2026-08-01T00:00:00Z"}])
-                _ (command! ctx {:command/name :ontology/record-node-type-description
+                _ (command! ctx {:command/name :living-description/record-node-type-description
                                  :target-id target-id
                                  :body obsolete-body})
                 _ (configure-learning! ctx 1000)
@@ -155,7 +233,7 @@
                            "' caused this failure and is revoked. Remove it from "
                            "strengths; replace it with explicit input validation.")))
                 before (ontology/get-description ctx :node-type target-id)]
-            (command! ctx {:command/name :ontology/request-consolidation
+            (command! ctx {:command/name :living-description/request-consolidation
                            :target-type :node-type
                            :target-id target-id
                            :on-demand? true})

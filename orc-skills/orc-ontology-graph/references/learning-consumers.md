@@ -4,7 +4,7 @@ ORC uses the same library for its own learning system. That use is separate from
 
 ## What ORC's learning system is
 
-ORC keeps what it learns in one learning ontology per tenant. `learning-ontology!` in `ai.obney.orc.ontology.interface` returns `{:ontology-id uuid}` and creates the ontology and its schema the first time. Its concepts are description targets (node types, node instances, tree fingerprints, tree classes, behavioral subtrees, domain families) and description claims. See `docs/ONTOLOGY.md` and `docs/LIVING-DESCRIPTIONS.md`.
+ORC keeps what it learns in one learning ontology per tenant. `learning-ontology!` in `ai.obney.orc.ontology.interface` returns `{:ontology-id uuid}` and creates the ontology and its schema the first time. Its concepts are description targets (node types, node instances, workflows, tree fingerprints, tree classes, behavioral subtrees, domain families) and description claims. See `docs/ONTOLOGY.md` and `docs/LIVING-DESCRIPTIONS.md`.
 
 You do not write to it from a tree. Learning decisions write it in the same append as ORC's decision events.
 
@@ -22,6 +22,7 @@ ORC defines two late-interaction indexes through `description-index-definition` 
 ## What not to confuse
 
 - **The learning ontology is not your graph.** A code node that searches your own graph passes your graph's id. Searching the learning ontology's id returns learning concepts, not your domain.
+- **A tree summary is a learning target, not a description-search document.** A tracked workflow's summary has class `learning:Workflow`; read it with `get-description` on target type `:workflow`. `search-descriptions` and classification never return it.
 - **`search-descriptions` is not `search`.** It runs `search` over the learning ontology with ORC's description index, and returns `[]` when the context defines no description index. Your graph has its own indexes.
 - **A `:context` written on a node does nothing.** Pattern retrieval for researchers is automatic and runs from `:auto-classify?` in the node's `:rlm` config. Graph context for an ordinary node comes from a code node you write.
 - **The domain penalty is a classifier input.** It does not rank your search results.

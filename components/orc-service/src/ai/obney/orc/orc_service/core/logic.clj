@@ -5154,8 +5154,8 @@
      :output-mode - the judge's request mode, :json-schema (strict),
                    :function-calling or :marker; absent asks the way any model
                    step does. A built-in judge declaring one grades through its
-                   own behaviour. Anthropic models may refuse strict mode;
-                   :marker or :function-calling avoids that.
+                   own behaviour. Whether a mode other than the default works
+                   better depends on the model; test it on yours.
      :timeout-ms - positive integer
      :assess-failures? - boolean, default false. A completion that failed,
                    timed out or blocked is recorded ungradable (:subject-failed)
