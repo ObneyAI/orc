@@ -676,7 +676,9 @@ contract LearningOntology {
         -- A claim's text is searchable through the ontology library's index,
         -- and a search narrows at the source by kind (the relationship that
         -- links the claim to its target), by target or family, and by status,
-        -- before ranking.
+        -- before ranking. A family's targets are the family, its sub-families,
+        -- and the observed trees that are instances of any of them. Retired
+        -- claims are left out unless a search asks for them.
 
     @invariant DescriptionsAreSearchedInTheLearningOntology
         -- A description search reads the learning ontology's Living
