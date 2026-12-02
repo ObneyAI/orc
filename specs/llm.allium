@@ -24,6 +24,14 @@ contract StructuredPrediction {
     setup_environment_providers: () -> Any
     list_provider_types: () -> Any
 
+    @invariant ModelInputsRenderEveryDurableValue
+        -- A model step accepts as input every value ORC stores as a durable
+        -- value. A stored scalar that JSON cannot carry, such as a timestamp,
+        -- a URI, a character, a pattern or a non-finite number, reaches the
+        -- model as its canonical text, with the keys and collection shapes
+        -- around it unchanged. The check that tells a caller whether a value
+        -- can be sent as it is gives the same answer as the model step.
+
     @invariant ScriptedProviderAnswersFromItsScript
         -- A provider registered with a script answers each model step without a
         -- network call and keeps the request it received for inspection. The
