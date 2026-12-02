@@ -366,6 +366,14 @@
   [ctx]
   (read-models/get-evidence-token-budget ctx))
 
+(defn get-evidence-fact-share
+  "Return the evidence fact share: the most of a reflection's evidence budget the
+   run facts take when facts and chosen runs together exceed it. Falls back to
+   the default, half, when none has been set via
+   :living-description/set-evidence-fact-share."
+  [ctx]
+  (read-models/get-evidence-fact-share ctx))
+
 (defn get-learning-run-selection
   "LD-2: how many runs of each class a reflection for this target type receives
    in full — {:failed n :lowest-scored n :highest-scored n [:recent n] [:cap n]},
