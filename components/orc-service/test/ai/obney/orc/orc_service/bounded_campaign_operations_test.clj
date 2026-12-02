@@ -850,7 +850,7 @@
                 :rlm {:recursive? true
                       :checkpointed? true
                       :auto-classify? true
-                      :timeouts {:classification-ms 50
+                      :timeouts {:classification-ms 250
                                  :provider-ms 200
                                  :iteration-ms 500
                                  :campaign-ms 1000}}))
