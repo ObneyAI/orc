@@ -1938,10 +1938,13 @@ controls in node `:options`. Candidates cannot override instructions, read/write
 contracts, execution identities, budgets, deadlines or runtime callbacks.
 
 The default `:temporary-transport` policy admits reliable connection, timeout,
-rate-limit and server failures. Unknown or contradictory evidence is refused;
+rate-limit and server failures, and a reply the provider itself finished with
+an error (`:provider-finish-error`). Unknown or contradictory evidence is refused;
 HTTP 429 alone does not distinguish rate limiting from exhausted quota. Explicit
-`:all-transport` admits other recorded transport failures, including permanent
-ones. Neither policy switches on valid false/negative answers, abstention, ties,
+`:all-transport` admits everything the default admits plus other recorded
+transport failures, including permanent ones. A provider finish error keeps its
+own failure kind, and the model-alternative transition records the reason
+`:eligible-provider-finish-error`. Neither policy switches on valid false/negative answers, abstention, ties,
 invalid outputs, permission blocks, cancellation or exhausted execution limits.
 A false `llm-condition` still fails the condition semantically; it is not an
 outage and does not invoke backups.

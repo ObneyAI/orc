@@ -133,14 +133,15 @@
 (defn- run-researcher
   "Run a researcher whose prime model call always gets a provider finish error.
    `options` are the researcher's model options; `backup?` adds a backup model.
-   Returns the provider request count and the node completion."
+   Returns the provider request count, the requested models in order, the node
+   completion and the tick events."
   [options backup?]
   (llm/register-provider! provider-name
     {:provider :openrouter :model "fixture/primary"
      :config {:api-key "synthetic-api-key-not-sent"}})
-  (let [requests (atom 0)]
+  (let [models (atom [])]
     (try
-      (with-redefs [http/post (fn [_ _] (swap! requests inc) (future finish-error-reply))]
+      (with-redefs [http/post (fn [_ opts] (swap! models conj (request-model opts)) (future finish-error-reply))]
         (h/with-async-test-context
           [ctx {:context {:llm-provider provider-name :tenant-id (random-uuid)}}]
           (let [sheet (orc/build-workflow! ctx
@@ -158,7 +159,7 @@
                 tick-id (random-uuid)
                 _ (orc/execute ctx sheet {} :tick-id tick-id :timeout-ms 120000 :max-ticks 1)
                 events (orc/value-log-read-tick-events ctx (:tenant-id ctx) tick-id)]
-            {:requests @requests
+            {:requests (count @models) :models @models :events events
              :completion (last (of-type :sheet/node-execution-completed events))})))
       (finally (router/unregister! provider-name)))))
 
@@ -171,8 +172,14 @@
     (is (= :provider-finish-error (:failure-kind completion)))))
 
 (deftest a-researcher-model-call-advances-to-the-backup-after-a-provider-finish-error
-  (is (= 6 (:requests (run-researcher {:max-retries 2} true)))
-      "three attempts on the primary, then the finish error moves to the backup, which also gets three"))
+  (let [{:keys [models events completion]} (run-researcher {:max-retries 2} true)
+        entries (map :entry (of-type :sheet/model-candidate-recorded events))]
+    (is (= (concat (repeat 3 "fixture/primary") (repeat 3 "fixture/backup")) models)
+        "three attempts on the primary, then the finish error moves to the backup, which also gets three")
+    (is (= [:eligible-provider-finish-error :candidates-exhausted] (mapv :reason entries)))
+    (is (= [true false] (mapv :advanced? entries)))
+    (is (every? #(= :provider-finish-error (:failure-kind %)) entries))
+    (is (= :provider-finish-error (:failure-kind completion)))))
 
 (deftest a-permanent-refusal-does-not-admit-the-backup-model
   (let [refusal {:status 400 :body {:error {:message "bad request shape"}}}
