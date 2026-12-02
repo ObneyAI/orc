@@ -110,7 +110,11 @@
    :was-fresh-mint? true,
    :assigned-via :mint-domain-child},
   :calls
-  {:colbert [{:query "plan a chess opening study schedule for a club player", :k 60}],
+  {:colbert
+   [{:query "plan a chess opening study schedule for a club player",
+     :k 20,
+     :classes ["learning:TreeClass" "learning:TreeFingerprint"],
+     :exclude-classes ["learning:BehavioralSubtree" "learning:DomainFamily"]}],
    :reranker
    [{:query "plan a chess opening study schedule for a club player",
      :intent

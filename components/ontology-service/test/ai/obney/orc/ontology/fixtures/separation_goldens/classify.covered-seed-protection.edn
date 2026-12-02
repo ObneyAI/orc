@@ -145,7 +145,11 @@
    :was-fresh-mint? false,
    :assigned-via :match},
   :calls
-  {:colbert [{:query "build a 12-week half marathon plan", :k 60}],
+  {:colbert
+   [{:query "build a 12-week half marathon plan",
+     :k 20,
+     :classes ["learning:TreeClass" "learning:TreeFingerprint"],
+     :exclude-classes ["learning:BehavioralSubtree" "learning:DomainFamily"]}],
    :reranker
    [{:query "build a 12-week half marathon plan",
      :intent

@@ -4,6 +4,7 @@
    no description index."
   (:require [ai.obney.orc.ontology.core.queries :as queries]
             [ai.obney.orc.ontology.core.logic :as logic]
+            [ai.obney.orc.ontology.test-helpers :as th]
             [clojure.test :refer [deftest testing is]]
             [ai.obney.orc.ontology.interface :as ontology]
             [ai.obney.orc.ontology.interface.schemas]
@@ -91,7 +92,7 @@
                                                 :target-id "def"
                                                 :confidence 0.5
                                                 :last-update "2026-05-26T10:00:00Z"}}]]
-        (with-redefs [queries/recall-descriptions (fn [_ctx _opts] (mapv logic/normalize-search-result mixed-results))]
+        (with-redefs [queries/recall-descriptions (fn [_ctx opts] (mapv logic/normalize-search-result (th/narrow mixed-results opts)))]
           (let [tree-only (ontology/search-descriptions ctx
                             {:query "tree pattern"
                              :granularity :tree-fingerprint
@@ -147,7 +148,7 @@
                                                 :target-id ["sheet-1" "node-1"]
                                                 :confidence 0.5
                                                 :last-update "2026-06-01T10:00:00Z"}}]]
-        (with-redefs [queries/recall-descriptions (fn [_ctx _opts] (mapv logic/normalize-search-result mixed-results))]
+        (with-redefs [queries/recall-descriptions (fn [_ctx opts] (mapv logic/normalize-search-result (th/narrow mixed-results opts)))]
           (let [two-axis (ontology/search-descriptions ctx
                            {:query "wire a dependency"
                             :granularity #{:tree-fingerprint :tree-class}

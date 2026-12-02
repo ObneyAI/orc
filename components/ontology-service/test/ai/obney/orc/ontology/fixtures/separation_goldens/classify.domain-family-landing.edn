@@ -135,7 +135,7 @@
      :domain-label "Pipeline",
      :content "SequentialPipeline: chain :llm calls.",
      :domain-coverage :uncovered,
-     :rank 3,
+     :rank 2,
      :reasoning "A pipeline does not scale a formula.",
      :cos-good-with-content 0.0,
      :domain-reasoning "Unrelated.",
@@ -164,7 +164,11 @@
    :was-fresh-mint? false,
    :assigned-via :land-on-domain-child},
   :calls
-  {:colbert [{:query "double my sourdough bread recipe for a bakery order", :k 60}],
+  {:colbert
+   [{:query "double my sourdough bread recipe for a bakery order",
+     :k 20,
+     :classes ["learning:TreeClass" "learning:TreeFingerprint"],
+     :exclude-classes ["learning:BehavioralSubtree" "learning:DomainFamily"]}],
    :reranker
    [{:query "double my sourdough bread recipe for a bakery order",
      :intent

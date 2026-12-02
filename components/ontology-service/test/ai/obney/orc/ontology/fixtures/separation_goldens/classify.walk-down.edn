@@ -119,7 +119,11 @@
    :was-fresh-mint? false,
    :assigned-via :walk-down},
   :calls
-  {:colbert [{:query "extract per-section summaries from a report", :k 60}],
+  {:colbert
+   [{:query "extract per-section summaries from a report",
+     :k 20,
+     :classes ["learning:TreeClass" "learning:TreeFingerprint"],
+     :exclude-classes ["learning:BehavioralSubtree" "learning:DomainFamily"]}],
    :reranker
    [{:query "extract per-section summaries from a report",
      :intent

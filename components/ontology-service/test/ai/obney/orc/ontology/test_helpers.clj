@@ -10,6 +10,7 @@
             [ai.obney.orc.ontology.core.read-models :as read-models]
             [ai.obney.orc.ontology.core.queries]
             [ai.obney.orc.ontology.core.commands :as commands]
+            [ai.obney.orc.ontology.core.learning-ontology :as learning]
             [ai.obney.grain.event-store-v3.interface :as es]
             [ai.obney.grain.kv-store.interface :as kv]
             [ai.obney.grain.kv-store-lmdb.interface :as lmdb]
@@ -29,6 +30,35 @@
         (doseq [child (.listFiles f)]
           (delete-dir-recursively (.getPath child))))
       (.delete f))))
+
+(def ^:private super-classes
+  "The learning ontology's sub-class links that description search narrows by."
+  {(:behavioral-subtree learning/learning-target-classes) #{(:tree-fingerprint learning/learning-target-classes)}
+   learning/learning-domain-family-class #{(:tree-class learning/learning-target-classes)}})
+
+(defn narrow
+  "The rows a fixed table of `docs` gives a `recall-descriptions` request, as the library's search
+   answers it: a document is a candidate when its class, or a super-class of it, is one of the
+   request's `:classes` (any, when it names none) and neither it nor a super-class is one of its
+   `:exclude-classes`; the answer is the first `:k` candidates, ranked 1 to k. A document's class
+   is the one its granularity names, unless `class-of` (a function of the document) says
+   otherwise."
+  ([docs opts] (narrow docs opts (constantly nil)))
+  ([docs {:keys [classes exclude-classes k]} class-of]
+   (let [granularity-of (fn [d] (some-> (or (-> d :document-metadata :granularity)
+                                            (-> d :document_metadata :granularity))
+                                        name keyword))
+         classes-of (fn [d] (let [c (or (class-of d) (get learning/learning-target-classes (granularity-of d)))]
+                              (into #{c} (get super-classes c))))
+         wanted (set classes)
+         unwanted (set exclude-classes)]
+     (->> docs
+          (filter (fn [d] (let [cs (classes-of d)]
+                            (and (or (empty? wanted) (some wanted cs))
+                                 (not-any? unwanted cs)))))
+          (take k)
+          (map-indexed (fn [i d] (assoc d :rank (inc i))))
+          vec))))
 
 (defn create-test-context
   "Create a fresh test context with in-memory event store and LMDB cache."

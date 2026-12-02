@@ -9,6 +9,7 @@
             [ai.obney.orc.ontology.core.todo-processors :as processors]
             [ai.obney.orc.ontology.core.read-models :as read-models]
             [ai.obney.orc.ontology.core.logic :as logic]
+            [ai.obney.orc.ontology.test-helpers :as th]
             [ai.obney.orc.ontology.core.commands :as commands]
             [clojure.test :refer [deftest testing is]]
             [malli.core :as m]
@@ -295,14 +296,14 @@
                         :document-id (str "t" i)
                         :document_metadata {:granularity (if (even? i) "tree-class" "tree-fingerprint")
                                             :target-id (str "t" i) :confidence 0.5 :last-update "2026"}})))]
-      (with-redefs [queries/recall-descriptions (fn [_ctx opts] (mapv logic/normalize-search-result (do (reset! asked-k (:k opts)) (vec (take (:k opts) docs)))))
+      (with-redefs [queries/recall-descriptions (fn [_ctx opts] (mapv logic/normalize-search-result (do (reset! asked-k (:k opts)) (th/narrow docs opts))))
                     logic/reranker-rerank! (fn [_ctx opts]
                                        (reset! seen (mapv :document-id (:candidates opts)))
                                        (mapv (fn [c] {:document-id (:document-id c) :reasoning "ok" :fitness-score 0.5})
                                              (:candidates opts)))]
         (ontology/search-descriptions ctx {:query "q" :rerank-with-intent "i" :k 5
                                            :granularity #{:tree-class :tree-fingerprint}})
-        (is (= 30 @asked-k) "a filtered rerank over-fetches 3x the reranker's set, like the unfiltered-path policy")
+        (is (= 20 @asked-k) "a rerank across both tree axes asks for the reranker's set of ten classes, twice over: a class is indexed on both axes, and the two rows fold into one candidate")
         (is (= ["t0" "t1" "t2" "t3" "t4" "t5" "t6" "t7" "t8" "t9"] @seen)
             "the reranker sees its full set of ten ALLOWED candidates, in ColBERT order")))))
 
@@ -337,74 +338,75 @@
           (is (= 5 (count out)) "the caller's k still bounds the output"))))))
 
 
-(deftest search-with-rerank-excludes-candidates-via-predicate-before-the-take
-  (testing ":exclude? removes candidates BEFORE tree-class-representatives and
-            the take, and over-fetches enough that the reranker still gets its
-            full allowed count from the survivors"
+(deftest search-with-rerank-excludes-candidates-by-class-before-the-take
+  (testing ":exclude-classes removes candidates in the search, BEFORE
+            tree-class-representatives and the take, so the reranker still gets
+            its full allowed count from the survivors, with no over-fetch"
     (with-test-ctx [ctx]
       (let [seen (atom nil)
-            asked-k (atom nil)
+            asked (atom nil)
             docs (vec (for [i (range 20)]
                         {:content (str "tree " i) :score (- 1.0 (* 0.01 i)) :rank (inc i)
                          :document-id (str "t" i)
                          :document_metadata {:granularity "tree-class" :target-id (str "t" i)
                                              :confidence 0.5 :last-update "2026"}}))
-            odd-target? (fn [c] (odd? (Long/parseLong (subs (get-in c [:document-metadata :target-id]) 1))))]
-        (with-redefs [queries/recall-descriptions (fn [_ctx opts] (mapv logic/normalize-search-result (do (reset! asked-k (:k opts)) (vec (take (:k opts) docs)))))
+            odd-target? (fn [d] (odd? (Long/parseLong (subs (:document-id d) 1))))
+            family-class "learning:DomainFamily"]
+        (with-redefs [queries/recall-descriptions (fn [_ctx opts] (mapv logic/normalize-search-result (do (reset! asked opts) (th/narrow docs opts (fn [d] (when (odd-target? d) family-class))))))
                       logic/reranker-rerank! (fn [_ctx opts]
                                          (reset! seen (mapv :document-id (:candidates opts)))
                                          (mapv (fn [c] {:document-id (:document-id c) :reasoning "ok" :fitness-score 0.5})
                                                (:candidates opts)))]
           (ontology/search-descriptions ctx {:query "q" :rerank-with-intent "i" :k 5
                                              :granularity :tree-class
-                                             :exclude? (fn [_ctx c] (odd-target? c))})
-          (is (= 60 @asked-k)
-              "a filtered rerank over-fetches 3x, and an :exclude? predicate over-fetches an EXTRA 2x")
+                                             :exclude-classes [family-class]})
+          (is (= 10 (:k @asked))
+              "a rerank asks for the reranker's set of ten; the exclusion is made in the search, so nothing is over-fetched")
+          (is (= [family-class] (:exclude-classes @asked))
+              "the request names the excluded class")
           (is (every? #(even? (Long/parseLong (subs % 1))) @seen)
               "every excluded candidate is gone before the reranker ever sees it")
           (is (= 10 (count @seen))
-              "the reranker still gets its usual full count (10) — the over-fetch absorbed the 50% exclusion")))))
+              "the reranker still gets its usual full count (10), the exclusion being made before the take")))))
 
-  (testing "with no :exclude? at all, behaviour is byte-identical to before this opt existed"
+  (testing "with no :exclude-classes at all, nothing is excluded"
     (with-test-ctx [ctx]
-      (let [asked-k (atom nil)
+      (let [asked (atom nil)
             docs (vec (for [i (range 20)]
                         {:content (str "tree " i) :score (- 1.0 (* 0.01 i)) :rank (inc i)
                          :document-id (str "t" i)
                          :document_metadata {:granularity "tree-class" :target-id (str "t" i)
                                              :confidence 0.5 :last-update "2026"}}))]
-        (with-redefs [queries/recall-descriptions (fn [_ctx opts] (mapv logic/normalize-search-result (do (reset! asked-k (:k opts)) (vec (take (:k opts) docs)))))
+        (with-redefs [queries/recall-descriptions (fn [_ctx opts] (mapv logic/normalize-search-result (do (reset! asked opts) (th/narrow docs opts))))
                       logic/reranker-rerank! (fn [_ctx opts]
                                          (mapv (fn [c] {:document-id (:document-id c) :reasoning "ok" :fitness-score 0.5})
                                                (:candidates opts)))]
           (ontology/search-descriptions ctx {:query "q" :rerank-with-intent "i" :k 5
                                              :granularity :tree-class})
-          (is (= 30 @asked-k)
-              "no :exclude? -> only the pre-existing 3x filtered over-fetch, unchanged"))))))
+          (is (= 10 (:k @asked))
+              "no :exclude-classes -> the reranker's set of ten, with no over-fetch"))))))
 
-(deftest search-with-rerank-exclude-predicate-reads-each-candidate-at-most-once
-  (testing "the :exclude? predicate is invoked at most once per distinct candidate
-            id, even though a tree class appears on both tree axes — without
-            caching each id would be checked twice"
+(deftest search-with-rerank-exclusion-is-one-request-not-a-per-candidate-check
+  (testing "the exclusion is part of the one recall request, even though a tree class
+            appears on both tree axes: nothing is asked of any candidate"
     (with-test-ctx [ctx]
-      (let [calls (atom {})
+      (let [requests (atom [])
             row (fn [i gran] {:content (str "class " i) :score (- 1.0 (* 0.01 i)) :rank (inc i)
                               :document-id (str gran ":" i)
                               :document_metadata {:granularity gran :target-id (str "c" i)
                                                   :confidence 0.5 :last-update "2026"}})
             docs (vec (mapcat (fn [i] [(row i "tree-class") (row i "tree-fingerprint")]) (range 5)))]
-        (with-redefs [queries/recall-descriptions (fn [_ctx opts] (mapv logic/normalize-search-result (vec (take (:k opts) docs))))
+        (with-redefs [queries/recall-descriptions (fn [_ctx opts] (swap! requests conj opts) (mapv logic/normalize-search-result (th/narrow docs opts)))
                       logic/reranker-rerank! (fn [_ctx opts]
                                          (mapv (fn [c] {:document-id (:document-id c) :reasoning "ok" :fitness-score 0.5})
                                                (:candidates opts)))]
           (ontology/search-descriptions ctx {:query "q" :rerank-with-intent "i" :k 5
                                              :granularity #{:tree-class :tree-fingerprint}
-                                             :exclude? (fn [_ctx c]
-                                                         (swap! calls update (get-in c [:document-metadata :target-id]) (fnil inc 0))
-                                                         false)})
-          (is (seq @calls) "the predicate ran at least once")
-          (is (every? #(= 1 %) (vals @calls))
-              "each distinct candidate id was checked exactly once, not once per axis row"))))))
+                                             :exclude-classes ["learning:DomainFamily"]})
+          (is (= 1 (count @requests))
+              "one recall request, whatever the number of candidates and axis rows")
+          (is (= #{"learning:BehavioralSubtree" "learning:DomainFamily"} (set (:exclude-classes (first @requests))))
+              "the request excludes the named class, and the behaviours a fingerprint search never returns"))))))
 
 
 (deftest search-with-rerank-hard-caps-at-50

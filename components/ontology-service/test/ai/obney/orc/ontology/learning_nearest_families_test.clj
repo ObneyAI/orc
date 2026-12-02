@@ -129,6 +129,25 @@
       (is (= "recipe-scaling" (:label (first (logic/nearest-families ctx (query shape))))))
       (is (= "Scale a tested recipe to a new batch for a bake." (:description (first (logic/nearest-families ctx (query shape)))))))))
 
+(deftest the-nearest-families-are-narrowed-at-the-source
+  (with-ctx [ctx]
+    (let [{:keys [shape recipe marathon chess]} (families-fixture! ctx)
+          asked (atom nil)
+          real lib/search
+          found (with-redefs [lib/search (fn [c oid request]
+                                           (reset! asked request)
+                                           (let [result (real c oid request)]
+                                             (swap! asked assoc ::result-classes
+                                                    (into #{} (map :entity-type) result))
+                                             result))]
+                  (ids (logic/nearest-families ctx (query shape))))]
+      (is (= [recipe marathon chess] found))
+      (is (= [learning/learning-domain-family-class] (:classes @asked))
+          "the search is asked for families alone, in both signals")
+      (is (= 5 (:limit @asked)) "limited to the merge candidate count, with no over-fetch")
+      (is (= #{learning/learning-domain-family-class} (::result-classes @asked))
+          "no other class of target is a candidate"))))
+
 (deftest the-nearest-families-answer-from-the-learning-ontology-alone
   (let [[fixture live events] (with-ctx [ctx]
                                 (let [f (families-fixture! ctx)]
@@ -176,31 +195,37 @@
     (let [{:keys [shape recipe marathon]} (families-fixture! ctx)]
       (is (= #{recipe marathon} (set (ids (logic/nearest-families (dissoc ctx :ontology/indexes) (query shape)))))))))
 
-(deftest a-step-down-an-instance-link-weighs-as-a-step-down-a-hierarchy-link
-  (testing "as in the managed graph, a step down to an observed tree weighs 0.85, like a step
-            down to a family, so at equal depth an observed tree and a family tie and the
-            family keeps its graph rank; a family whose fused score then ties another breaks
-            the tie by URI"
+(deftest a-step-up-an-instance-link-weighs-as-a-step-up-a-hierarchy-link
+  (testing "the graph signal ranks the families alone. Four families are each reached in one
+            step and none by meaning: two by a step up an instance link (an observed tree to its
+            family) and two by a step up a hierarchy link (a family to its parent family). The
+            two links weigh alike, so the four tie, and the tie breaks by URI. The instance
+            family comes before the hierarchy family in one pair and after it in the other, so a
+            weight that differs either way reorders the answer. A family is the end of a step
+            up either link, and of no step down an instance link (that link ends at an observed
+            tree), so the up steps are the two that can be compared at a family"
     (with-ctx [base]
       (let [id #(java.util.UUID/fromString (format "00000000-0000-4000-8000-%012d" %))
-            vectors {"c-one" [1.0 0.0] "c-two" [0.9 0.4358898943540674] "c-three" [0.8 0.6]
-                     "y-family" [0.7 0.714142842854285] "b-family" [-1.0 0.0]}
-            ranked (rows-model "fixture-ranked"
-                               (fn [t] [(float-array (or (some (fn [[k v]] (when (str/includes? (str t) k) v)) vectors)
-                                                         [1.0 0.0]))]))
-            ctx (assoc-in base [:ontology/indexes logic/family-index-id :model] ranked)
-            shape (id 90) parent (id 80) b (id 101) y (id 201) c1 (id 301) c2 (id 302) c3 (id 303)]
-        (command! ctx :living-description/record-tree-class-description {:target-id shape :body (body "the shape")})
+            ctx (assoc-in base [:ontology/indexes logic/family-index-id :model]
+                          (rows-model "fixture-ranked"
+                                      (fn [t] [(float-array (if (str/includes? (str t) "opposite-family") [-1.0 0.0] [1.0 0.0]))])))
+            shape-a (id 91) shape-b (id 92)
+            instance-a (id 201) hierarchy-a (id 202) hierarchy-b (id 203) instance-b (id 204)
+            child-a (id 301) child-b (id 302)]
+        (doseq [[family label] [[instance-a "instance-a"] [hierarchy-a "hierarchy-a"]
+                                [hierarchy-b "hierarchy-b"] [instance-b "instance-b"]]]
+          (mint! ctx (random-uuid) family label "opposite-family"))
+        (mint! ctx hierarchy-a child-a "child-a" "opposite-family")
+        (mint! ctx hierarchy-b child-b "child-b" "opposite-family")
         (command! ctx :living-description/record-tree-description
-                  {:target-id shape :body (body "the shape as an observed tree" :parent-tree-id parent)})
+                  {:target-id shape-a :body (body "the first shape as an observed tree" :parent-tree-id instance-a)})
         (command! ctx :living-description/record-tree-description
-                  {:target-id (str (id 102)) :body (body "a sibling observed tree" :parent-tree-id parent)})
-        (mint! ctx parent b "b" "b-family")
-        (mint! ctx (random-uuid) y "y" "y-family")
-        (mint! ctx (random-uuid) c1 "c1" "c-one")
-        (mint! ctx (random-uuid) c2 "c2" "c-two")
-        (mint! ctx (random-uuid) c3 "c3" "c-three")
-        (is (= [c1 c2 c3 b y]
-               (ids (logic/nearest-families ctx {:signature "the query" :reasoning ""
-                                                 :ranking [{:document-metadata {:granularity :tree-class :target-id shape}}]}))))))))
-
+                  {:target-id shape-b :body (body "the second shape as an observed tree" :parent-tree-id instance-b)})
+        (is (= [instance-a hierarchy-a hierarchy-b instance-b]
+               (->> (logic/nearest-families (assoc ctx :merge-candidate-count 10)
+                                            {:signature "the query" :reasoning ""
+                                             :ranking (mapv (fn [target] {:document-metadata {:granularity :tree-class :target-id target}})
+                                                            [shape-a child-a shape-b child-b])})
+                    ids
+                    (remove #{child-a child-b})))
+            "the two seed families lead the graph signal, being their own first results, and are not compared")))))

@@ -124,7 +124,11 @@
    :was-fresh-mint? false,
    :assigned-via :match},
   :calls
-  {:colbert [{:query "extract key dates and entities from a long RFP document", :k 60}],
+  {:colbert
+   [{:query "extract key dates and entities from a long RFP document",
+     :k 20,
+     :classes ["learning:TreeClass" "learning:TreeFingerprint"],
+     :exclude-classes ["learning:BehavioralSubtree" "learning:DomainFamily"]}],
    :reranker
    [{:query "extract key dates and entities from a long RFP document",
      :intent

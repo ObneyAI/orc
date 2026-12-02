@@ -95,8 +95,12 @@
     :rerank-fallback? false}},
   :calls
   {:colbert
-   [{:query "extract structured fields from a long supplier contract", :k 36}
-    {:query "extract structured fields from a long supplier contract", :k 36}],
+   [{:query "extract structured fields from a long supplier contract",
+     :k 12,
+     :classes ["learning:BehavioralSubtree"]}
+    {:query "extract structured fields from a long supplier contract",
+     :k 12,
+     :classes ["learning:BehavioralSubtree"]}],
    :reranker
    [{:query "extract structured fields from a long supplier contract",
      :intent

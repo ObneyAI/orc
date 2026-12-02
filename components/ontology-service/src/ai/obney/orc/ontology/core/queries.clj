@@ -296,8 +296,7 @@
   "The row the retired ColBERT description index gave for one hit of the library's index:
    the best passage's text as `:content`, the raw MaxSim as `:score`, the 1-based `:rank`, and
    the document id and metadata `build-document-collection` makes of the description's record,
-   its target id as `search-target-id` gives it. The row carries the concept record of its hit
-   as metadata (`search-hit-key`), for `family-candidate?`."
+   its target id as `search-target-id` gives it."
   [ctx rank hit]
   (let [[granularity target-id] (logic/learning-target-ref (:uri hit))
         history (read-models/get-description-history ctx granularity target-id)
@@ -306,13 +305,11 @@
          [{:granularity granularity :target-id target-id
            :body (get-in hit [:attributes :living-description])
            :recorded-at (:recorded-at (last history))}])]
-    (with-meta
-      {:content (get-in hit [:best-passage :text])
-       :score (get-in hit [:signal-scores :late-interaction])
-       :rank rank
-       :document-id (first document-ids)
-       :document-metadata (update (first document-metadatas) :target-id logic/search-target-id)}
-      {logic/search-hit-key (select-keys hit [:uri :entity-type :label :attributes])})))
+    {:content (get-in hit [:best-passage :text])
+     :score (get-in hit [:signal-scores :late-interaction])
+     :rank rank
+     :document-id (first document-ids)
+     :document-metadata (update (first document-metadatas) :target-id logic/search-target-id)}))
 
 (defn recall-descriptions
   "The top-`k` Living Descriptions for `query`, recalled from the learning ontology through the
@@ -321,12 +318,18 @@
    :document-metadata`. Nil when the context defines no description index, and nil when the
    search yields no hit (the learning ontology's `:not-found`, a tenant that has recorded no
    description, or an empty result), so `search-descriptions` takes its cold path as it did
-   when no index had been built. Any other failed search throws."
-  [ctx {:keys [query k]}]
+   when no index had been built. Any other failed search throws.
+
+   `:classes` and `:exclude-classes` narrow at the source: only instances of the classes, or of
+   their sub-classes, and none of the excluded classes' instances, are candidates. The rows are
+   then the top `k` of what was asked for, and `:rank` runs 1 to `k`."
+  [ctx {:keys [query k classes exclude-classes]}]
   (when (contains? (:ontology/indexes ctx) logic/description-index-id)
     (let [result (ontology-lib/search ctx learning/learning-ontology-id
-                                      {:query-text query :signals #{:late-interaction}
-                                       :late-interaction-index logic/description-index-id :limit k})]
+                                      (cond-> {:query-text query :signals #{:late-interaction}
+                                               :late-interaction-index logic/description-index-id :limit k}
+                                        (seq classes) (assoc :classes (vec classes))
+                                        (seq exclude-classes) (assoc :exclude-classes (vec exclude-classes))))]
       (when-not (= :cognitect.anomalies/not-found (:cognitect.anomalies/category result))
         (not-empty (into [] (map-indexed (fn [i hit] (description-row ctx (inc i) hit)))
                          (logic/checked-graph-result result)))))))
@@ -341,11 +344,18 @@
      ctx  - context map with :event-store, :tenant-id, etc.
      opts - options map:
        :query              - natural-language query string (REQUIRED)
-       :granularity        - filter to one of :node-type, :node-instance,
+       :granularity        - narrow to one of :node-type, :node-instance,
                              :tree-fingerprint, :tree-class,
                              :behavioral-subtree; OR a SET of those
-                             (membership filter, retrieve across axes);
-                             or :all (no filter; default :all)
+                             (retrieve across axes); or :all (no
+                             narrowing; default :all). The narrowing is
+                             made at the source, as library classes
+                             (`logic/granularity-narrowing`): the result
+                             is the top k of the granularity, ranked 1 to
+                             k. :tree-fingerprint excludes behaviours.
+       :exclude-classes    - optional vector of library class names whose
+                             instances (and sub-classes' instances) are
+                             not candidates, e.g. the domain families.
        :k                  - top-K to return (default 10)
        :rerank-with-intent - optional string. When provided, the
                              ColBERT top-(2k or capped 50) is run
@@ -357,32 +367,15 @@
                              :rerank-with-intent is also provided; nil
                              is a no-op (the reranker resolves its own
                              evidence-tested default).
-       :exclude?           - CV-E (`DomainFamilyIsALeafOnTheDomainAxis`,
-                             revised C5'): optional (fn [ctx candidate] ->
-                             truthy) applied WITH the granularity filter —
-                             before `tree-class-representatives` and any
-                             take — so an excluded candidate never reaches
-                             the reranker or a plain take-k result. Absent
-                             (the default for every caller but
-                             `classify-task`) leaves this function's
-                             behaviour byte-identical to before this opt
-                             existed. Invoked at most ONCE per distinct
-                             candidate id (a class's :tree-class and
-                             :tree-fingerprint rows share one answer) —
-                             the caller is free to make it expensive (a
-                             store read) without paying for it twice.
-                             When present, the ColBERT fetch over-fetches
-                             an EXTRA 2x (on top of the existing 3x
-                             granularity-filter over-fetch) so exclusion
-                             still leaves the reranker its usual candidate
-                             count wherever the index holds enough
-                             survivors.
-
    Returns a vector of result maps:
      [{:content \"...\" :score 0.87 :rank 1 :document-id \"...\"
        :document-metadata {:granularity :target-id :confidence :last-update}
        ;; Present only when :rerank-with-intent was provided:
        :reasoning \"...\" :fitness-score 0.87}]
+
+   Fetch size: the caller's k (the reranker's `rerank-fetch-k` pool when reranking). A search
+   across both tree axes asks for twice that, because a class is indexed on both axes and the two
+   rows fold into one candidate (`tree-class-representatives`).
 
    Cold-search semantics: if the context defines no description index
    (`description-index-id` in `:ontology/indexes`), returns [] and logs
@@ -391,39 +384,22 @@
    Rerank-failure semantics: if the LLM call throws or returns nil,
    fall back to the pure-ColBERT top-K + log ::rerank-failed. The
    caller sees no exception."
-  [ctx {:keys [query granularity k rerank-with-intent model exclude?]
+  [ctx {:keys [query granularity k rerank-with-intent model exclude-classes]
         :or {granularity :all k 10}}]
-  (let [filtered? (not= granularity :all)
-        fetch-k (if rerank-with-intent
-                  (cond-> (logic/rerank-fetch-k k) filtered? (* 3) exclude? (* 2))
-                  (cond-> k filtered? (* 3) exclude? (* 2)))]
-   (if-let [raw-results (recall-descriptions ctx {:query query :k fetch-k})]
-    (let [allowed-names (cond
-                          (= granularity :all) nil
-                          (set? granularity)   granularity
-                          :else                #{granularity})
-          granularity-filtered (if (nil? allowed-names)
-                                  raw-results
-                                  (filterv #(contains? allowed-names
-                                                       (-> % :document-metadata :granularity))
-                                           raw-results))
-          filtered (if exclude?
-                     (let [seen (atom {})
-                           excluded? (fn [c]
-                                       (let [id (-> c :document-metadata :target-id)]
-                                         (if (contains? @seen id)
-                                           (get @seen id)
-                                           (let [v (boolean (exclude? ctx c))]
-                                             (swap! seen assoc id v)
-                                             v))))]
-                       (filterv (complement excluded?) granularity-filtered))
-                     granularity-filtered)]
-      (if rerank-with-intent
-        (let [{:keys [representatives siblings]} (logic/tree-class-representatives filtered)
-              reranked (apply-rerank ctx (vec (take (logic/rerank-fetch-k k) representatives))
-                                     rerank-with-intent query k model)]
-          (vec (take k (logic/restore-axis-siblings reranked siblings))))
-        (vec (take k filtered))))
+  (let [both-axes? (and (set? granularity)
+                        (contains? granularity :tree-class)
+                        (contains? granularity :tree-fingerprint))
+        wanted (if rerank-with-intent (logic/rerank-fetch-k k) k)
+        fetch-k (cond-> wanted both-axes? (* 2))
+        narrowing (cond-> (logic/granularity-narrowing granularity)
+                    (seq exclude-classes) (update :exclude-classes (comp vec distinct into) exclude-classes))]
+   (if-let [raw-results (recall-descriptions ctx (assoc narrowing :query query :k fetch-k))]
+    (if rerank-with-intent
+      (let [{:keys [representatives siblings]} (logic/tree-class-representatives raw-results)
+            reranked (apply-rerank ctx (vec (take (logic/rerank-fetch-k k) representatives))
+                                   rerank-with-intent query k model)]
+        (vec (take k (logic/restore-axis-siblings reranked siblings))))
+      (vec (take k raw-results)))
     (do
       (u/log :ai.obney.orc.ontology.interface/search-cold-no-index
              :query query
@@ -966,7 +942,7 @@
                     :rerank-with-intent logic/classifier-intent
                     :k logic/classify-retrieval-k
                     :model model
-                    :exclude? logic/family-candidate?})]
+                    :exclude-classes [learning/learning-domain-family-class]})]
     (if-let [failure (:retrieval-failure searched)]
       {:assigned-tree-id nil
        :confidence       0.0

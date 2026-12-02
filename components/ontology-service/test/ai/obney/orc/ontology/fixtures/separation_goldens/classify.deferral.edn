@@ -87,7 +87,11 @@
    :parent-tree-id nil,
    :rerank-fallback? true},
   :calls
-  {:colbert [{:query "summarise the quarterly board minutes", :k 60}],
+  {:colbert
+   [{:query "summarise the quarterly board minutes",
+     :k 20,
+     :classes ["learning:TreeClass" "learning:TreeFingerprint"],
+     :exclude-classes ["learning:BehavioralSubtree" "learning:DomainFamily"]}],
    :reranker
    [{:query "summarise the quarterly board minutes",
      :intent

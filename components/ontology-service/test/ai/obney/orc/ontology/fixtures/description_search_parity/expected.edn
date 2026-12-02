@@ -1,7 +1,11 @@
 {:old-index
  {:document-count 9,
   :passage-count 14,
-  :config {:split-documents? true, :max-document-length 256, :maximum-query-tokens 464, :use-faiss? false}},
+  :config
+  {:split-documents? true,
+   :max-document-length 256,
+   :maximum-query-tokens 464,
+   :use-faiss? false}},
  :results
  {[:contract :all]
   [{:content
@@ -14,10 +18,12 @@
      :target-id "sha-parity-fingerprint-1",
      :confidence 0.7,
      :last-update "2026-03-01T00:00:09Z"}}
-   {:content "Splits a long document into chunks and extracts the dates from each chunk.",
+   {:content
+    "Splits a long document into chunks and extracts the dates from each chunk.",
     :score 455.24471396828494,
     :rank 2,
-    :document-id ":behavioral-subtree:#uuid \"628d6762-7318-3b80-926d-034c8f3b3e63\"",
+    :document-id
+    ":behavioral-subtree:#uuid \"628d6762-7318-3b80-926d-034c8f3b3e63\"",
     :document-metadata
     {:granularity :behavioral-subtree,
      :target-id "628d6762-7318-3b80-926d-034c8f3b3e63",
@@ -30,29 +36,38 @@
     ":node-instance:[#uuid \"31a00000-0000-0000-0000-00000000000d\" #uuid \"31a00000-0000-0000-0000-00000000000e\"]",
     :document-metadata
     {:granularity :node-instance,
-     :target-id ["31a00000-0000-0000-0000-00000000000d" "31a00000-0000-0000-0000-00000000000e"],
+     :target-id
+     ["31a00000-0000-0000-0000-00000000000d"
+      "31a00000-0000-0000-0000-00000000000e"],
      :confidence 0.0,
      :last-update "2026-03-01T00:00:15Z"}}
    {:content
     "the large bowl. Step 21: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 22: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 23: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 24: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Finally, the tree converts every batch quantity between metric and imperial units and scales the yield for a larger party.",
     :score 454.57593872858683,
     :rank 4,
-    :document-id ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000b\"",
+    :document-id
+    ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000b\"",
     :document-metadata
     {:granularity :tree-class,
      :target-id "31a00000-0000-0000-0000-00000000000b",
      :confidence 0.75,
      :last-update "2026-03-01T00:00:07Z"}}
-   {:content "An llm node calls the model once with its prompt and parses the answer.",
+   {:content
+    "An llm node calls the model once with its prompt and parses the answer.",
     :score 454.19547551712657,
     :rank 5,
     :document-id ":node-type::llm",
     :document-metadata
-    {:granularity :node-type, :target-id "llm", :confidence 0.0, :last-update "2026-03-01T00:00:13Z"}}
-   {:content "Answers a short factual question with one lookup and no tools.",
+    {:granularity :node-type,
+     :target-id "llm",
+     :confidence 0.0,
+     :last-update "2026-03-01T00:00:13Z"}}
+   {:content
+    "Answers a short factual question with one lookup and no tools.",
     :score 454.10609728983803,
     :rank 6,
-    :document-id ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000c\"",
+    :document-id
+    ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000c\"",
     :document-metadata
     {:granularity :tree-class,
      :target-id "31a00000-0000-0000-0000-00000000000c",
@@ -62,19 +77,25 @@
     "Capabilities: edits clojure source files in place. Strengths: verifies the edit with a real command before claiming success. Known weaknesses: claims success on an empty diff.",
     :score 453.8860612869745,
     :rank 7,
-    :document-id ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000a\"",
+    :document-id
+    ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000a\"",
     :document-metadata
     {:granularity :tree-class,
      :target-id "31a00000-0000-0000-0000-00000000000a",
      :confidence 0.5,
      :last-update "2026-03-01T00:00:06Z"}}
-   {:content "A code node runs Clojure in a sandbox and returns its value.",
+   {:content
+    "A code node runs Clojure in a sandbox and returns its value.",
     :score 453.21986807819206,
     :rank 8,
     :document-id ":node-type::orc/code",
     :document-metadata
-    {:granularity :node-type, :target-id "code", :confidence 0.0, :last-update "2026-03-01T00:00:14Z"}}
-   {:content "Retries a failed tool call once with a shorter prompt, then reports the failure.",
+    {:granularity :node-type,
+     :target-id "code",
+     :confidence 0.0,
+     :last-update "2026-03-01T00:00:14Z"}}
+   {:content
+    "Retries a failed tool call once with a shorter prompt, then reports the failure.",
     :score 453.0197446892645,
     :rank 9,
     :document-id ":behavioral-subtree:\"sha-parity-behavior-seed\"",
@@ -84,22 +105,48 @@
      :confidence 0.0,
      :last-update "2026-03-01T00:00:10Z"}}],
   [:contract :behaviors]
-  [{:content "Splits a long document into chunks and extracts the dates from each chunk.",
+  [{:content
+    "Splits a long document into chunks and extracts the dates from each chunk.",
     :score 455.24471396828494,
-    :rank 2,
-    :document-id ":behavioral-subtree:#uuid \"628d6762-7318-3b80-926d-034c8f3b3e63\"",
+    :rank 1,
+    :document-id
+    ":behavioral-subtree:#uuid \"628d6762-7318-3b80-926d-034c8f3b3e63\"",
     :document-metadata
     {:granularity :behavioral-subtree,
      :target-id "628d6762-7318-3b80-926d-034c8f3b3e63",
      :confidence 0.0,
-     :last-update "2026-03-01T00:00:11Z"}}],
+     :last-update "2026-03-01T00:00:11Z"}}
+   {:content
+    "Retries a failed tool call once with a shorter prompt, then reports the failure.",
+    :score 453.0197446892645,
+    :rank 2,
+    :document-id ":behavioral-subtree:\"sha-parity-behavior-seed\"",
+    :document-metadata
+    {:granularity :behavioral-subtree,
+     :target-id "sha-parity-behavior-seed",
+     :confidence 0.0,
+     :last-update "2026-03-01T00:00:10Z"}}],
   [:contract :node-types]
-  [{:content "An llm node calls the model once with its prompt and parses the answer.",
+  [{:content
+    "An llm node calls the model once with its prompt and parses the answer.",
     :score 454.19547551712657,
-    :rank 5,
+    :rank 1,
     :document-id ":node-type::llm",
     :document-metadata
-    {:granularity :node-type, :target-id "llm", :confidence 0.0, :last-update "2026-03-01T00:00:13Z"}}],
+    {:granularity :node-type,
+     :target-id "llm",
+     :confidence 0.0,
+     :last-update "2026-03-01T00:00:13Z"}}
+   {:content
+    "A code node runs Clojure in a sandbox and returns its value.",
+    :score 453.21986807819206,
+    :rank 2,
+    :document-id ":node-type::orc/code",
+    :document-metadata
+    {:granularity :node-type,
+     :target-id "code",
+     :confidence 0.0,
+     :last-update "2026-03-01T00:00:14Z"}}],
   [:contract :reranked]
   [{:rerank-source :reranker,
     :domain-penalty-sans-content 0.0,
@@ -116,7 +163,8 @@
     ", asks the model for the parties, dates and obligations in each chunk, and merges the answers into one table. Stage 13 of the extraction pipeline chunks the long contract, asks the model for the parties, dates and obligations in each chunk, and merges the answers into one table. Stage 14 of the extraction pipeline chunks the long contract, asks the model for the parties, dates and obligations in each chunk, and merges the answers into one table. Stage 15 of the extraction pipeline chunks the long contract, asks the model for the parties, dates and obligations in each chunk, and merges the answers into one table. Stage 16 of the extraction pipeline chunks the long contract, asks the model for the parties, dates and obligations in each chunk, and merges the answers into one table. Stage 17 of the extraction pipeline chunks the long contract, asks the model for the parties, dates and obligations in each chunk, and merges the answers into one table.",
     :domain-coverage nil,
     :rank 1,
-    :reasoning "stub reasoning for :tree-fingerprint:\"sha-parity-fingerprint-1\"",
+    :reasoning
+    "stub reasoning for :tree-fingerprint:\"sha-parity-fingerprint-1\"",
     :cos-good-with-content 1.0,
     :domain-reasoning nil,
     :cos-good 0.0,
@@ -131,7 +179,9 @@
     :cos-avoid 1.0}
    {:rerank-source :reranker,
     :domain-penalty-sans-content 0.0,
-    :strengths [{:trait "verifies the edit with a real command before claiming success"}],
+    :strengths
+    [{:trait
+      "verifies the edit with a real command before claiming success"}],
     :positive-signal :good-when,
     :document-metadata
     {:granularity :tree-class,
@@ -142,8 +192,9 @@
     :content
     "Capabilities: edits clojure source files in place. Strengths: verifies the edit with a real command before claiming success. Known weaknesses: claims success on an empty diff.",
     :domain-coverage nil,
-    :rank 7,
-    :reasoning "stub reasoning for :tree-class:#uuid \"31a00000-0000-0000-0000-00000000000a\"",
+    :rank 4,
+    :reasoning
+    "stub reasoning for :tree-class:#uuid \"31a00000-0000-0000-0000-00000000000a\"",
     :cos-good-with-content 1.0,
     :weaknesses [{:trait "claims success on an empty diff"}],
     :domain-reasoning nil,
@@ -153,16 +204,19 @@
     :score 453.8860612869745,
     :cos-avoid-sans-content 0.0,
     :fitness-score 0.541,
-    :document-id ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000a\"",
+    :document-id
+    ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000a\"",
     :domain-penalty 0.0,
     :cos-good-sans-content 0.0,
     :cos-avoid 0.0}
    {:rerank-source :reranker,
     :domain-penalty-sans-content 0.0,
     :strengths
-    [{:trait "scales recipes by weight", :good-when "the recipe lists weights"}
+    [{:trait "scales recipes by weight",
+      :good-when "the recipe lists weights"}
      {:trait "keeps the oven temperature"}],
-    :avoid-when ["the task has no recipe" "the quantities are already scaled"],
+    :avoid-when
+    ["the task has no recipe" "the quantities are already scaled"],
     :positive-signal :good-when,
     :document-metadata
     {:granularity :tree-class,
@@ -173,8 +227,9 @@
     :content
     "the large bowl. Step 21: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 22: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 23: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 24: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Finally, the tree converts every batch quantity between metric and imperial units and scales the yield for a larger party.",
     :domain-coverage nil,
-    :rank 4,
-    :reasoning "stub reasoning for :tree-class:#uuid \"31a00000-0000-0000-0000-00000000000b\"",
+    :rank 2,
+    :reasoning
+    "stub reasoning for :tree-class:#uuid \"31a00000-0000-0000-0000-00000000000b\"",
     :cos-good-with-content 1.0,
     :domain-reasoning nil,
     :cos-good 0.9987533223784344,
@@ -183,45 +238,52 @@
     :score 454.57593872858683,
     :cos-avoid-sans-content 1.0,
     :fitness-score 0.51,
-    :document-id ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000b\"",
+    :document-id
+    ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000b\"",
     :domain-penalty 0.0,
     :cos-good-sans-content 0.9987533223784344,
     :cos-avoid 1.0}],
   [:contract :reranked-excluding]
   [{:rerank-source :reranker,
     :domain-penalty-sans-content 0.0,
-    :strengths [{:trait "merges chunk answers"}],
-    :avoid-when ["the task is unrelated"],
+    :strengths
+    [{:trait
+      "verifies the edit with a real command before claiming success"}],
     :positive-signal :good-when,
     :document-metadata
-    {:granularity :tree-fingerprint,
-     :target-id "sha-parity-fingerprint-1",
-     :confidence 0.7,
-     :last-update "2026-03-01T00:00:09Z"},
+    {:granularity :tree-class,
+     :target-id "31a00000-0000-0000-0000-00000000000a",
+     :confidence 0.5,
+     :last-update "2026-03-01T00:00:06Z"},
     :domain-label nil,
     :content
-    ", asks the model for the parties, dates and obligations in each chunk, and merges the answers into one table. Stage 13 of the extraction pipeline chunks the long contract, asks the model for the parties, dates and obligations in each chunk, and merges the answers into one table. Stage 14 of the extraction pipeline chunks the long contract, asks the model for the parties, dates and obligations in each chunk, and merges the answers into one table. Stage 15 of the extraction pipeline chunks the long contract, asks the model for the parties, dates and obligations in each chunk, and merges the answers into one table. Stage 16 of the extraction pipeline chunks the long contract, asks the model for the parties, dates and obligations in each chunk, and merges the answers into one table. Stage 17 of the extraction pipeline chunks the long contract, asks the model for the parties, dates and obligations in each chunk, and merges the answers into one table.",
+    "Capabilities: edits clojure source files in place. Strengths: verifies the edit with a real command before claiming success. Known weaknesses: claims success on an empty diff.",
     :domain-coverage nil,
-    :rank 1,
-    :reasoning "stub reasoning for :tree-fingerprint:\"sha-parity-fingerprint-1\"",
+    :rank 3,
+    :reasoning
+    "stub reasoning for :tree-class:#uuid \"31a00000-0000-0000-0000-00000000000a\"",
     :cos-good-with-content 1.0,
+    :weaknesses [{:trait "claims success on an empty diff"}],
     :domain-reasoning nil,
     :cos-good 0.0,
     :domain-penalty-with-content 0.0,
-    :cos-avoid-with-content 0.9932988315452228,
-    :score 456.35704709365444,
-    :cos-avoid-sans-content 1.0,
-    :fitness-score 0.762,
-    :document-id ":tree-fingerprint:\"sha-parity-fingerprint-1\"",
+    :cos-avoid-with-content 0.0,
+    :score 453.8860612869745,
+    :cos-avoid-sans-content 0.0,
+    :fitness-score 0.541,
+    :document-id
+    ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000a\"",
     :domain-penalty 0.0,
     :cos-good-sans-content 0.0,
-    :cos-avoid 1.0}
+    :cos-avoid 0.0}
    {:rerank-source :reranker,
     :domain-penalty-sans-content 0.0,
     :strengths
-    [{:trait "scales recipes by weight", :good-when "the recipe lists weights"}
+    [{:trait "scales recipes by weight",
+      :good-when "the recipe lists weights"}
      {:trait "keeps the oven temperature"}],
-    :avoid-when ["the task has no recipe" "the quantities are already scaled"],
+    :avoid-when
+    ["the task has no recipe" "the quantities are already scaled"],
     :positive-signal :good-when,
     :document-metadata
     {:granularity :tree-class,
@@ -232,8 +294,9 @@
     :content
     "the large bowl. Step 21: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 22: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 23: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 24: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Finally, the tree converts every batch quantity between metric and imperial units and scales the yield for a larger party.",
     :domain-coverage nil,
-    :rank 4,
-    :reasoning "stub reasoning for :tree-class:#uuid \"31a00000-0000-0000-0000-00000000000b\"",
+    :rank 1,
+    :reasoning
+    "stub reasoning for :tree-class:#uuid \"31a00000-0000-0000-0000-00000000000b\"",
     :cos-good-with-content 1.0,
     :domain-reasoning nil,
     :cos-good 0.9987533223784344,
@@ -242,7 +305,8 @@
     :score 454.57593872858683,
     :cos-avoid-sans-content 1.0,
     :fitness-score 0.51,
-    :document-id ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000b\"",
+    :document-id
+    ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000b\"",
     :domain-penalty 0.0,
     :cos-good-sans-content 0.9987533223784344,
     :cos-avoid 1.0}
@@ -256,10 +320,12 @@
      :confidence 0.0,
      :last-update "2026-03-01T00:00:08Z"},
     :domain-label nil,
-    :content "Answers a short factual question with one lookup and no tools.",
+    :content
+    "Answers a short factual question with one lookup and no tools.",
     :domain-coverage nil,
-    :rank 6,
-    :reasoning "stub reasoning for :tree-class:#uuid \"31a00000-0000-0000-0000-00000000000c\"",
+    :rank 2,
+    :reasoning
+    "stub reasoning for :tree-class:#uuid \"31a00000-0000-0000-0000-00000000000c\"",
     :cos-good-with-content 1.0,
     :domain-reasoning nil,
     :cos-good 0.0,
@@ -268,7 +334,8 @@
     :score 454.10609728983803,
     :cos-avoid-sans-content 1.0,
     :fitness-score 0.479,
-    :document-id ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000c\"",
+    :document-id
+    ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000c\"",
     :domain-penalty 0.0,
     :cos-good-sans-content 0.0,
     :cos-avoid 1.0}],
@@ -286,17 +353,20 @@
    {:content
     "the large bowl. Step 21: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 22: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 23: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 24: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Finally, the tree converts every batch quantity between metric and imperial units and scales the yield for a larger party.",
     :score 454.57593872858683,
-    :rank 4,
-    :document-id ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000b\"",
+    :rank 2,
+    :document-id
+    ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000b\"",
     :document-metadata
     {:granularity :tree-class,
      :target-id "31a00000-0000-0000-0000-00000000000b",
      :confidence 0.75,
      :last-update "2026-03-01T00:00:07Z"}}
-   {:content "Answers a short factual question with one lookup and no tools.",
+   {:content
+    "Answers a short factual question with one lookup and no tools.",
     :score 454.10609728983803,
-    :rank 6,
-    :document-id ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000c\"",
+    :rank 3,
+    :document-id
+    ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000c\"",
     :document-metadata
     {:granularity :tree-class,
      :target-id "31a00000-0000-0000-0000-00000000000c",
@@ -305,20 +375,25 @@
    {:content
     "Capabilities: edits clojure source files in place. Strengths: verifies the edit with a real command before claiming success. Known weaknesses: claims success on an empty diff.",
     :score 453.8860612869745,
-    :rank 7,
-    :document-id ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000a\"",
+    :rank 4,
+    :document-id
+    ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000a\"",
     :document-metadata
     {:granularity :tree-class,
      :target-id "31a00000-0000-0000-0000-00000000000a",
      :confidence 0.5,
      :last-update "2026-03-01T00:00:06Z"}}],
   [:llm :all]
-  [{:content "An llm node calls the model once with its prompt and parses the answer.",
+  [{:content
+    "An llm node calls the model once with its prompt and parses the answer.",
     :score 457.15330964280696,
     :rank 1,
     :document-id ":node-type::llm",
     :document-metadata
-    {:granularity :node-type, :target-id "llm", :confidence 0.0, :last-update "2026-03-01T00:00:13Z"}}
+    {:granularity :node-type,
+     :target-id "llm",
+     :confidence 0.0,
+     :last-update "2026-03-01T00:00:13Z"}}
    {:content "This llm node instance extracts the contract parties.",
     :score 456.418331890654,
     :rank 2,
@@ -326,7 +401,9 @@
     ":node-instance:[#uuid \"31a00000-0000-0000-0000-00000000000d\" #uuid \"31a00000-0000-0000-0000-00000000000e\"]",
     :document-metadata
     {:granularity :node-instance,
-     :target-id ["31a00000-0000-0000-0000-00000000000d" "31a00000-0000-0000-0000-00000000000e"],
+     :target-id
+     ["31a00000-0000-0000-0000-00000000000d"
+      "31a00000-0000-0000-0000-00000000000e"],
      :confidence 0.0,
      :last-update "2026-03-01T00:00:15Z"}}
    {:content
@@ -339,26 +416,33 @@
      :target-id "sha-parity-fingerprint-1",
      :confidence 0.7,
      :last-update "2026-03-01T00:00:09Z"}}
-   {:content "A code node runs Clojure in a sandbox and returns its value.",
+   {:content
+    "A code node runs Clojure in a sandbox and returns its value.",
     :score 455.08974724499484,
     :rank 4,
     :document-id ":node-type::orc/code",
     :document-metadata
-    {:granularity :node-type, :target-id "code", :confidence 0.0, :last-update "2026-03-01T00:00:14Z"}}
+    {:granularity :node-type,
+     :target-id "code",
+     :confidence 0.0,
+     :last-update "2026-03-01T00:00:14Z"}}
    {:content
     "Capabilities: edits clojure source files in place. Strengths: verifies the edit with a real command before claiming success. Known weaknesses: claims success on an empty diff.",
     :score 454.9431266387884,
     :rank 5,
-    :document-id ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000a\"",
+    :document-id
+    ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000a\"",
     :document-metadata
     {:granularity :tree-class,
      :target-id "31a00000-0000-0000-0000-00000000000a",
      :confidence 0.5,
      :last-update "2026-03-01T00:00:06Z"}}
-   {:content "Splits a long document into chunks and extracts the dates from each chunk.",
+   {:content
+    "Splits a long document into chunks and extracts the dates from each chunk.",
     :score 454.8173988098668,
     :rank 6,
-    :document-id ":behavioral-subtree:#uuid \"628d6762-7318-3b80-926d-034c8f3b3e63\"",
+    :document-id
+    ":behavioral-subtree:#uuid \"628d6762-7318-3b80-926d-034c8f3b3e63\"",
     :document-metadata
     {:granularity :behavioral-subtree,
      :target-id "628d6762-7318-3b80-926d-034c8f3b3e63",
@@ -368,13 +452,15 @@
     "the large bowl. Step 21: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 22: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 23: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 24: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Finally, the tree converts every batch quantity between metric and imperial units and scales the yield for a larger party.",
     :score 454.6099686207264,
     :rank 7,
-    :document-id ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000b\"",
+    :document-id
+    ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000b\"",
     :document-metadata
     {:granularity :tree-class,
      :target-id "31a00000-0000-0000-0000-00000000000b",
      :confidence 0.75,
      :last-update "2026-03-01T00:00:07Z"}}
-   {:content "Retries a failed tool call once with a shorter prompt, then reports the failure.",
+   {:content
+    "Retries a failed tool call once with a shorter prompt, then reports the failure.",
     :score 454.55375523268634,
     :rank 8,
     :document-id ":behavioral-subtree:\"sha-parity-behavior-seed\"",
@@ -383,38 +469,60 @@
      :target-id "sha-parity-behavior-seed",
      :confidence 0.0,
      :last-update "2026-03-01T00:00:10Z"}}
-   {:content "Answers a short factual question with one lookup and no tools.",
+   {:content
+    "Answers a short factual question with one lookup and no tools.",
     :score 454.4726307623811,
     :rank 9,
-    :document-id ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000c\"",
+    :document-id
+    ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000c\"",
     :document-metadata
     {:granularity :tree-class,
      :target-id "31a00000-0000-0000-0000-00000000000c",
      :confidence 0.0,
      :last-update "2026-03-01T00:00:08Z"}}],
   [:llm :behaviors]
-  [{:content "Splits a long document into chunks and extracts the dates from each chunk.",
+  [{:content
+    "Splits a long document into chunks and extracts the dates from each chunk.",
     :score 454.8173988098668,
-    :rank 6,
-    :document-id ":behavioral-subtree:#uuid \"628d6762-7318-3b80-926d-034c8f3b3e63\"",
+    :rank 1,
+    :document-id
+    ":behavioral-subtree:#uuid \"628d6762-7318-3b80-926d-034c8f3b3e63\"",
     :document-metadata
     {:granularity :behavioral-subtree,
      :target-id "628d6762-7318-3b80-926d-034c8f3b3e63",
      :confidence 0.0,
-     :last-update "2026-03-01T00:00:11Z"}}],
+     :last-update "2026-03-01T00:00:11Z"}}
+   {:content
+    "Retries a failed tool call once with a shorter prompt, then reports the failure.",
+    :score 454.55375523268634,
+    :rank 2,
+    :document-id ":behavioral-subtree:\"sha-parity-behavior-seed\"",
+    :document-metadata
+    {:granularity :behavioral-subtree,
+     :target-id "sha-parity-behavior-seed",
+     :confidence 0.0,
+     :last-update "2026-03-01T00:00:10Z"}}],
   [:llm :node-types]
-  [{:content "An llm node calls the model once with its prompt and parses the answer.",
+  [{:content
+    "An llm node calls the model once with its prompt and parses the answer.",
     :score 457.15330964280696,
     :rank 1,
     :document-id ":node-type::llm",
     :document-metadata
-    {:granularity :node-type, :target-id "llm", :confidence 0.0, :last-update "2026-03-01T00:00:13Z"}}
-   {:content "A code node runs Clojure in a sandbox and returns its value.",
+    {:granularity :node-type,
+     :target-id "llm",
+     :confidence 0.0,
+     :last-update "2026-03-01T00:00:13Z"}}
+   {:content
+    "A code node runs Clojure in a sandbox and returns its value.",
     :score 455.08974724499484,
-    :rank 4,
+    :rank 2,
     :document-id ":node-type::orc/code",
     :document-metadata
-    {:granularity :node-type, :target-id "code", :confidence 0.0, :last-update "2026-03-01T00:00:14Z"}}],
+    {:granularity :node-type,
+     :target-id "code",
+     :confidence 0.0,
+     :last-update "2026-03-01T00:00:14Z"}}],
   [:llm :reranked]
   [{:rerank-source :reranker,
     :domain-penalty-sans-content 0.0,
@@ -430,8 +538,9 @@
     :content
     ", asks the model for the parties, dates and obligations in each chunk, and merges the answers into one table. Stage 13 of the extraction pipeline chunks the long contract, asks the model for the parties, dates and obligations in each chunk, and merges the answers into one table. Stage 14 of the extraction pipeline chunks the long contract, asks the model for the parties, dates and obligations in each chunk, and merges the answers into one table. Stage 15 of the extraction pipeline chunks the long contract, asks the model for the parties, dates and obligations in each chunk, and merges the answers into one table. Stage 16 of the extraction pipeline chunks the long contract, asks the model for the parties, dates and obligations in each chunk, and merges the answers into one table. Stage 17 of the extraction pipeline chunks the long contract, asks the model for the parties, dates and obligations in each chunk, and merges the answers into one table.",
     :domain-coverage nil,
-    :rank 3,
-    :reasoning "stub reasoning for :tree-fingerprint:\"sha-parity-fingerprint-1\"",
+    :rank 1,
+    :reasoning
+    "stub reasoning for :tree-fingerprint:\"sha-parity-fingerprint-1\"",
     :cos-good-with-content 1.0,
     :domain-reasoning nil,
     :cos-good 0.0,
@@ -446,7 +555,9 @@
     :cos-avoid 1.0}
    {:rerank-source :reranker,
     :domain-penalty-sans-content 0.0,
-    :strengths [{:trait "verifies the edit with a real command before claiming success"}],
+    :strengths
+    [{:trait
+      "verifies the edit with a real command before claiming success"}],
     :positive-signal :good-when,
     :document-metadata
     {:granularity :tree-class,
@@ -457,8 +568,9 @@
     :content
     "Capabilities: edits clojure source files in place. Strengths: verifies the edit with a real command before claiming success. Known weaknesses: claims success on an empty diff.",
     :domain-coverage nil,
-    :rank 5,
-    :reasoning "stub reasoning for :tree-class:#uuid \"31a00000-0000-0000-0000-00000000000a\"",
+    :rank 2,
+    :reasoning
+    "stub reasoning for :tree-class:#uuid \"31a00000-0000-0000-0000-00000000000a\"",
     :cos-good-with-content 1.0,
     :weaknesses [{:trait "claims success on an empty diff"}],
     :domain-reasoning nil,
@@ -468,16 +580,19 @@
     :score 454.9431266387884,
     :cos-avoid-sans-content 0.0,
     :fitness-score 0.541,
-    :document-id ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000a\"",
+    :document-id
+    ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000a\"",
     :domain-penalty 0.0,
     :cos-good-sans-content 0.0,
     :cos-avoid 0.0}
    {:rerank-source :reranker,
     :domain-penalty-sans-content 0.0,
     :strengths
-    [{:trait "scales recipes by weight", :good-when "the recipe lists weights"}
+    [{:trait "scales recipes by weight",
+      :good-when "the recipe lists weights"}
      {:trait "keeps the oven temperature"}],
-    :avoid-when ["the task has no recipe" "the quantities are already scaled"],
+    :avoid-when
+    ["the task has no recipe" "the quantities are already scaled"],
     :positive-signal :good-when,
     :document-metadata
     {:granularity :tree-class,
@@ -488,8 +603,9 @@
     :content
     "the large bowl. Step 21: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 22: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 23: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 24: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Finally, the tree converts every batch quantity between metric and imperial units and scales the yield for a larger party.",
     :domain-coverage nil,
-    :rank 7,
-    :reasoning "stub reasoning for :tree-class:#uuid \"31a00000-0000-0000-0000-00000000000b\"",
+    :rank 3,
+    :reasoning
+    "stub reasoning for :tree-class:#uuid \"31a00000-0000-0000-0000-00000000000b\"",
     :cos-good-with-content 1.0,
     :domain-reasoning nil,
     :cos-good 0.99884717044531,
@@ -498,45 +614,52 @@
     :score 454.6099686207264,
     :cos-avoid-sans-content 1.0,
     :fitness-score 0.51,
-    :document-id ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000b\"",
+    :document-id
+    ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000b\"",
     :domain-penalty 0.0,
     :cos-good-sans-content 0.99884717044531,
     :cos-avoid 1.0}],
   [:llm :reranked-excluding]
   [{:rerank-source :reranker,
     :domain-penalty-sans-content 0.0,
-    :strengths [{:trait "merges chunk answers"}],
-    :avoid-when ["the task is unrelated"],
+    :strengths
+    [{:trait
+      "verifies the edit with a real command before claiming success"}],
     :positive-signal :good-when,
     :document-metadata
-    {:granularity :tree-fingerprint,
-     :target-id "sha-parity-fingerprint-1",
-     :confidence 0.7,
-     :last-update "2026-03-01T00:00:09Z"},
+    {:granularity :tree-class,
+     :target-id "31a00000-0000-0000-0000-00000000000a",
+     :confidence 0.5,
+     :last-update "2026-03-01T00:00:06Z"},
     :domain-label nil,
     :content
-    ", asks the model for the parties, dates and obligations in each chunk, and merges the answers into one table. Stage 13 of the extraction pipeline chunks the long contract, asks the model for the parties, dates and obligations in each chunk, and merges the answers into one table. Stage 14 of the extraction pipeline chunks the long contract, asks the model for the parties, dates and obligations in each chunk, and merges the answers into one table. Stage 15 of the extraction pipeline chunks the long contract, asks the model for the parties, dates and obligations in each chunk, and merges the answers into one table. Stage 16 of the extraction pipeline chunks the long contract, asks the model for the parties, dates and obligations in each chunk, and merges the answers into one table. Stage 17 of the extraction pipeline chunks the long contract, asks the model for the parties, dates and obligations in each chunk, and merges the answers into one table.",
+    "Capabilities: edits clojure source files in place. Strengths: verifies the edit with a real command before claiming success. Known weaknesses: claims success on an empty diff.",
     :domain-coverage nil,
-    :rank 3,
-    :reasoning "stub reasoning for :tree-fingerprint:\"sha-parity-fingerprint-1\"",
+    :rank 1,
+    :reasoning
+    "stub reasoning for :tree-class:#uuid \"31a00000-0000-0000-0000-00000000000a\"",
     :cos-good-with-content 1.0,
+    :weaknesses [{:trait "claims success on an empty diff"}],
     :domain-reasoning nil,
     :cos-good 0.0,
     :domain-penalty-with-content 0.0,
-    :cos-avoid-with-content 0.9965313377786831,
-    :score 455.4334099977428,
-    :cos-avoid-sans-content 1.0,
-    :fitness-score 0.762,
-    :document-id ":tree-fingerprint:\"sha-parity-fingerprint-1\"",
+    :cos-avoid-with-content 0.0,
+    :score 454.9431266387884,
+    :cos-avoid-sans-content 0.0,
+    :fitness-score 0.541,
+    :document-id
+    ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000a\"",
     :domain-penalty 0.0,
     :cos-good-sans-content 0.0,
-    :cos-avoid 1.0}
+    :cos-avoid 0.0}
    {:rerank-source :reranker,
     :domain-penalty-sans-content 0.0,
     :strengths
-    [{:trait "scales recipes by weight", :good-when "the recipe lists weights"}
+    [{:trait "scales recipes by weight",
+      :good-when "the recipe lists weights"}
      {:trait "keeps the oven temperature"}],
-    :avoid-when ["the task has no recipe" "the quantities are already scaled"],
+    :avoid-when
+    ["the task has no recipe" "the quantities are already scaled"],
     :positive-signal :good-when,
     :document-metadata
     {:granularity :tree-class,
@@ -547,8 +670,9 @@
     :content
     "the large bowl. Step 21: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 22: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 23: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 24: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Finally, the tree converts every batch quantity between metric and imperial units and scales the yield for a larger party.",
     :domain-coverage nil,
-    :rank 7,
-    :reasoning "stub reasoning for :tree-class:#uuid \"31a00000-0000-0000-0000-00000000000b\"",
+    :rank 2,
+    :reasoning
+    "stub reasoning for :tree-class:#uuid \"31a00000-0000-0000-0000-00000000000b\"",
     :cos-good-with-content 1.0,
     :domain-reasoning nil,
     :cos-good 0.99884717044531,
@@ -557,7 +681,8 @@
     :score 454.6099686207264,
     :cos-avoid-sans-content 1.0,
     :fitness-score 0.51,
-    :document-id ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000b\"",
+    :document-id
+    ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000b\"",
     :domain-penalty 0.0,
     :cos-good-sans-content 0.99884717044531,
     :cos-avoid 1.0}
@@ -571,10 +696,12 @@
      :confidence 0.0,
      :last-update "2026-03-01T00:00:08Z"},
     :domain-label nil,
-    :content "Answers a short factual question with one lookup and no tools.",
+    :content
+    "Answers a short factual question with one lookup and no tools.",
     :domain-coverage nil,
-    :rank 9,
-    :reasoning "stub reasoning for :tree-class:#uuid \"31a00000-0000-0000-0000-00000000000c\"",
+    :rank 3,
+    :reasoning
+    "stub reasoning for :tree-class:#uuid \"31a00000-0000-0000-0000-00000000000c\"",
     :cos-good-with-content 1.0,
     :domain-reasoning nil,
     :cos-good 0.0,
@@ -583,7 +710,8 @@
     :score 454.4726307623811,
     :cos-avoid-sans-content 1.0,
     :fitness-score 0.479,
-    :document-id ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000c\"",
+    :document-id
+    ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000c\"",
     :domain-penalty 0.0,
     :cos-good-sans-content 0.0,
     :cos-avoid 1.0}],
@@ -591,7 +719,7 @@
   [{:content
     ", asks the model for the parties, dates and obligations in each chunk, and merges the answers into one table. Stage 13 of the extraction pipeline chunks the long contract, asks the model for the parties, dates and obligations in each chunk, and merges the answers into one table. Stage 14 of the extraction pipeline chunks the long contract, asks the model for the parties, dates and obligations in each chunk, and merges the answers into one table. Stage 15 of the extraction pipeline chunks the long contract, asks the model for the parties, dates and obligations in each chunk, and merges the answers into one table. Stage 16 of the extraction pipeline chunks the long contract, asks the model for the parties, dates and obligations in each chunk, and merges the answers into one table. Stage 17 of the extraction pipeline chunks the long contract, asks the model for the parties, dates and obligations in each chunk, and merges the answers into one table.",
     :score 455.4334099977428,
-    :rank 3,
+    :rank 1,
     :document-id ":tree-fingerprint:\"sha-parity-fingerprint-1\"",
     :document-metadata
     {:granularity :tree-fingerprint,
@@ -601,8 +729,9 @@
    {:content
     "Capabilities: edits clojure source files in place. Strengths: verifies the edit with a real command before claiming success. Known weaknesses: claims success on an empty diff.",
     :score 454.9431266387884,
-    :rank 5,
-    :document-id ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000a\"",
+    :rank 2,
+    :document-id
+    ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000a\"",
     :document-metadata
     {:granularity :tree-class,
      :target-id "31a00000-0000-0000-0000-00000000000a",
@@ -611,17 +740,20 @@
    {:content
     "the large bowl. Step 21: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 22: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 23: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 24: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Finally, the tree converts every batch quantity between metric and imperial units and scales the yield for a larger party.",
     :score 454.6099686207264,
-    :rank 7,
-    :document-id ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000b\"",
+    :rank 3,
+    :document-id
+    ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000b\"",
     :document-metadata
     {:granularity :tree-class,
      :target-id "31a00000-0000-0000-0000-00000000000b",
      :confidence 0.75,
      :last-update "2026-03-01T00:00:07Z"}}
-   {:content "Answers a short factual question with one lookup and no tools.",
+   {:content
+    "Answers a short factual question with one lookup and no tools.",
     :score 454.4726307623811,
-    :rank 9,
-    :document-id ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000c\"",
+    :rank 4,
+    :document-id
+    ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000c\"",
     :document-metadata
     {:granularity :tree-class,
      :target-id "31a00000-0000-0000-0000-00000000000c",
@@ -638,10 +770,12 @@
      :target-id "sha-parity-fingerprint-1",
      :confidence 0.7,
      :last-update "2026-03-01T00:00:09Z"}}
-   {:content "Splits a long document into chunks and extracts the dates from each chunk.",
+   {:content
+    "Splits a long document into chunks and extracts the dates from each chunk.",
     :score 436.8016246121934,
     :rank 2,
-    :document-id ":behavioral-subtree:#uuid \"628d6762-7318-3b80-926d-034c8f3b3e63\"",
+    :document-id
+    ":behavioral-subtree:#uuid \"628d6762-7318-3b80-926d-034c8f3b3e63\"",
     :document-metadata
     {:granularity :behavioral-subtree,
      :target-id "628d6762-7318-3b80-926d-034c8f3b3e63",
@@ -651,7 +785,8 @@
     "Step 1: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 2: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 3: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 4: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 5: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 6: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 7: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 8: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 9: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough",
     :score 428.74481621926697,
     :rank 3,
-    :document-id ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000b\"",
+    :document-id
+    ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000b\"",
     :document-metadata
     {:granularity :tree-class,
      :target-id "31a00000-0000-0000-0000-00000000000b",
@@ -661,7 +796,8 @@
     "Capabilities: edits clojure source files in place. Strengths: verifies the edit with a real command before claiming success. Known weaknesses: claims success on an empty diff.",
     :score 425.3931401093822,
     :rank 4,
-    :document-id ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000a\"",
+    :document-id
+    ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000a\"",
     :document-metadata
     {:granularity :tree-class,
      :target-id "31a00000-0000-0000-0000-00000000000a",
@@ -674,25 +810,34 @@
     ":node-instance:[#uuid \"31a00000-0000-0000-0000-00000000000d\" #uuid \"31a00000-0000-0000-0000-00000000000e\"]",
     :document-metadata
     {:granularity :node-instance,
-     :target-id ["31a00000-0000-0000-0000-00000000000d" "31a00000-0000-0000-0000-00000000000e"],
+     :target-id
+     ["31a00000-0000-0000-0000-00000000000d"
+      "31a00000-0000-0000-0000-00000000000e"],
      :confidence 0.0,
      :last-update "2026-03-01T00:00:15Z"}}
-   {:content "An llm node calls the model once with its prompt and parses the answer.",
+   {:content
+    "An llm node calls the model once with its prompt and parses the answer.",
     :score 423.3078418780415,
     :rank 6,
     :document-id ":node-type::llm",
     :document-metadata
-    {:granularity :node-type, :target-id "llm", :confidence 0.0, :last-update "2026-03-01T00:00:13Z"}}
-   {:content "Answers a short factual question with one lookup and no tools.",
+    {:granularity :node-type,
+     :target-id "llm",
+     :confidence 0.0,
+     :last-update "2026-03-01T00:00:13Z"}}
+   {:content
+    "Answers a short factual question with one lookup and no tools.",
     :score 422.3700435152946,
     :rank 7,
-    :document-id ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000c\"",
+    :document-id
+    ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000c\"",
     :document-metadata
     {:granularity :tree-class,
      :target-id "31a00000-0000-0000-0000-00000000000c",
      :confidence 0.0,
      :last-update "2026-03-01T00:00:08Z"}}
-   {:content "Retries a failed tool call once with a shorter prompt, then reports the failure.",
+   {:content
+    "Retries a failed tool call once with a shorter prompt, then reports the failure.",
     :score 421.5239647156515,
     :rank 8,
     :document-id ":behavioral-subtree:\"sha-parity-behavior-seed\"",
@@ -701,29 +846,59 @@
      :target-id "sha-parity-behavior-seed",
      :confidence 0.0,
      :last-update "2026-03-01T00:00:10Z"}}
-   {:content "A code node runs Clojure in a sandbox and returns its value.",
+   {:content
+    "A code node runs Clojure in a sandbox and returns its value.",
     :score 421.40643881223104,
     :rank 9,
     :document-id ":node-type::orc/code",
     :document-metadata
-    {:granularity :node-type, :target-id "code", :confidence 0.0, :last-update "2026-03-01T00:00:14Z"}}],
+    {:granularity :node-type,
+     :target-id "code",
+     :confidence 0.0,
+     :last-update "2026-03-01T00:00:14Z"}}],
   [:long :behaviors]
-  [{:content "Splits a long document into chunks and extracts the dates from each chunk.",
+  [{:content
+    "Splits a long document into chunks and extracts the dates from each chunk.",
     :score 436.8016246121934,
-    :rank 2,
-    :document-id ":behavioral-subtree:#uuid \"628d6762-7318-3b80-926d-034c8f3b3e63\"",
+    :rank 1,
+    :document-id
+    ":behavioral-subtree:#uuid \"628d6762-7318-3b80-926d-034c8f3b3e63\"",
     :document-metadata
     {:granularity :behavioral-subtree,
      :target-id "628d6762-7318-3b80-926d-034c8f3b3e63",
      :confidence 0.0,
-     :last-update "2026-03-01T00:00:11Z"}}],
+     :last-update "2026-03-01T00:00:11Z"}}
+   {:content
+    "Retries a failed tool call once with a shorter prompt, then reports the failure.",
+    :score 421.5239647156515,
+    :rank 2,
+    :document-id ":behavioral-subtree:\"sha-parity-behavior-seed\"",
+    :document-metadata
+    {:granularity :behavioral-subtree,
+     :target-id "sha-parity-behavior-seed",
+     :confidence 0.0,
+     :last-update "2026-03-01T00:00:10Z"}}],
   [:long :node-types]
-  [{:content "An llm node calls the model once with its prompt and parses the answer.",
+  [{:content
+    "An llm node calls the model once with its prompt and parses the answer.",
     :score 423.3078418780415,
-    :rank 6,
+    :rank 1,
     :document-id ":node-type::llm",
     :document-metadata
-    {:granularity :node-type, :target-id "llm", :confidence 0.0, :last-update "2026-03-01T00:00:13Z"}}],
+    {:granularity :node-type,
+     :target-id "llm",
+     :confidence 0.0,
+     :last-update "2026-03-01T00:00:13Z"}}
+   {:content
+    "A code node runs Clojure in a sandbox and returns its value.",
+    :score 421.40643881223104,
+    :rank 2,
+    :document-id ":node-type::orc/code",
+    :document-metadata
+    {:granularity :node-type,
+     :target-id "code",
+     :confidence 0.0,
+     :last-update "2026-03-01T00:00:14Z"}}],
   [:long :reranked]
   [{:rerank-source :reranker,
     :domain-penalty-sans-content 0.0,
@@ -740,7 +915,8 @@
     "each chunk, and merges the answers into one table. Stage 7 of the extraction pipeline chunks the long contract, asks the model for the parties, dates and obligations in each chunk, and merges the answers into one table. Stage 8 of the extraction pipeline chunks the long contract, asks the model for the parties, dates and obligations in each chunk, and merges the answers into one table. Stage 9 of the extraction pipeline chunks the long contract, asks the model for the parties, dates and obligations in each chunk, and merges the answers into one table. Stage 10 of the extraction pipeline chunks the long contract, asks the model for the parties, dates and obligations in each chunk, and merges the answers into one table. Stage 11 of the extraction pipeline chunks the long contract, asks the model for the parties, dates and obligations in each chunk, and merges the answers into one table. Stage 12 of the extraction pipeline chunks the long contract, asks the model for the parties, dates and obligations in each chunk, and merges the answers into one table. Stage 13 of the extraction pipeline chunks the long contract, asks the model for the parties, dates and obligations in each chunk, and merges the answers into one table. Stage 14 of the extraction pipeline",
     :domain-coverage nil,
     :rank 1,
-    :reasoning "stub reasoning for :tree-fingerprint:\"sha-parity-fingerprint-1\"",
+    :reasoning
+    "stub reasoning for :tree-fingerprint:\"sha-parity-fingerprint-1\"",
     :cos-good-with-content 1.0,
     :domain-reasoning nil,
     :cos-good 0.0,
@@ -755,7 +931,9 @@
     :cos-avoid 1.0}
    {:rerank-source :reranker,
     :domain-penalty-sans-content 0.0,
-    :strengths [{:trait "verifies the edit with a real command before claiming success"}],
+    :strengths
+    [{:trait
+      "verifies the edit with a real command before claiming success"}],
     :positive-signal :good-when,
     :document-metadata
     {:granularity :tree-class,
@@ -766,8 +944,9 @@
     :content
     "Capabilities: edits clojure source files in place. Strengths: verifies the edit with a real command before claiming success. Known weaknesses: claims success on an empty diff.",
     :domain-coverage nil,
-    :rank 4,
-    :reasoning "stub reasoning for :tree-class:#uuid \"31a00000-0000-0000-0000-00000000000a\"",
+    :rank 3,
+    :reasoning
+    "stub reasoning for :tree-class:#uuid \"31a00000-0000-0000-0000-00000000000a\"",
     :cos-good-with-content 1.0,
     :weaknesses [{:trait "claims success on an empty diff"}],
     :domain-reasoning nil,
@@ -777,16 +956,19 @@
     :score 425.3931401093822,
     :cos-avoid-sans-content 0.0,
     :fitness-score 0.541,
-    :document-id ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000a\"",
+    :document-id
+    ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000a\"",
     :domain-penalty 0.0,
     :cos-good-sans-content 0.0,
     :cos-avoid 0.0}
    {:rerank-source :reranker,
     :domain-penalty-sans-content 0.0,
     :strengths
-    [{:trait "scales recipes by weight", :good-when "the recipe lists weights"}
+    [{:trait "scales recipes by weight",
+      :good-when "the recipe lists weights"}
      {:trait "keeps the oven temperature"}],
-    :avoid-when ["the task has no recipe" "the quantities are already scaled"],
+    :avoid-when
+    ["the task has no recipe" "the quantities are already scaled"],
     :positive-signal :good-when,
     :document-metadata
     {:granularity :tree-class,
@@ -797,8 +979,9 @@
     :content
     "Step 1: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 2: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 3: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 4: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 5: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 6: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 7: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 8: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 9: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough",
     :domain-coverage nil,
-    :rank 3,
-    :reasoning "stub reasoning for :tree-class:#uuid \"31a00000-0000-0000-0000-00000000000b\"",
+    :rank 2,
+    :reasoning
+    "stub reasoning for :tree-class:#uuid \"31a00000-0000-0000-0000-00000000000b\"",
     :cos-good-with-content 1.0,
     :domain-reasoning nil,
     :cos-good 0.9964183704632823,
@@ -807,45 +990,52 @@
     :score 428.74481621926697,
     :cos-avoid-sans-content 1.0,
     :fitness-score 0.51,
-    :document-id ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000b\"",
+    :document-id
+    ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000b\"",
     :domain-penalty 0.0,
     :cos-good-sans-content 0.9964183704632823,
     :cos-avoid 1.0}],
   [:long :reranked-excluding]
   [{:rerank-source :reranker,
     :domain-penalty-sans-content 0.0,
-    :strengths [{:trait "merges chunk answers"}],
-    :avoid-when ["the task is unrelated"],
+    :strengths
+    [{:trait
+      "verifies the edit with a real command before claiming success"}],
     :positive-signal :good-when,
     :document-metadata
-    {:granularity :tree-fingerprint,
-     :target-id "sha-parity-fingerprint-1",
-     :confidence 0.7,
-     :last-update "2026-03-01T00:00:09Z"},
+    {:granularity :tree-class,
+     :target-id "31a00000-0000-0000-0000-00000000000a",
+     :confidence 0.5,
+     :last-update "2026-03-01T00:00:06Z"},
     :domain-label nil,
     :content
-    "each chunk, and merges the answers into one table. Stage 7 of the extraction pipeline chunks the long contract, asks the model for the parties, dates and obligations in each chunk, and merges the answers into one table. Stage 8 of the extraction pipeline chunks the long contract, asks the model for the parties, dates and obligations in each chunk, and merges the answers into one table. Stage 9 of the extraction pipeline chunks the long contract, asks the model for the parties, dates and obligations in each chunk, and merges the answers into one table. Stage 10 of the extraction pipeline chunks the long contract, asks the model for the parties, dates and obligations in each chunk, and merges the answers into one table. Stage 11 of the extraction pipeline chunks the long contract, asks the model for the parties, dates and obligations in each chunk, and merges the answers into one table. Stage 12 of the extraction pipeline chunks the long contract, asks the model for the parties, dates and obligations in each chunk, and merges the answers into one table. Stage 13 of the extraction pipeline chunks the long contract, asks the model for the parties, dates and obligations in each chunk, and merges the answers into one table. Stage 14 of the extraction pipeline",
+    "Capabilities: edits clojure source files in place. Strengths: verifies the edit with a real command before claiming success. Known weaknesses: claims success on an empty diff.",
     :domain-coverage nil,
-    :rank 1,
-    :reasoning "stub reasoning for :tree-fingerprint:\"sha-parity-fingerprint-1\"",
+    :rank 2,
+    :reasoning
+    "stub reasoning for :tree-class:#uuid \"31a00000-0000-0000-0000-00000000000a\"",
     :cos-good-with-content 1.0,
+    :weaknesses [{:trait "claims success on an empty diff"}],
     :domain-reasoning nil,
     :cos-good 0.0,
     :domain-penalty-with-content 0.0,
-    :cos-avoid-with-content 0.9199807422289518,
-    :score 455.98459377073675,
-    :cos-avoid-sans-content 1.0,
-    :fitness-score 0.762,
-    :document-id ":tree-fingerprint:\"sha-parity-fingerprint-1\"",
+    :cos-avoid-with-content 0.0,
+    :score 425.3931401093822,
+    :cos-avoid-sans-content 0.0,
+    :fitness-score 0.541,
+    :document-id
+    ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000a\"",
     :domain-penalty 0.0,
     :cos-good-sans-content 0.0,
-    :cos-avoid 1.0}
+    :cos-avoid 0.0}
    {:rerank-source :reranker,
     :domain-penalty-sans-content 0.0,
     :strengths
-    [{:trait "scales recipes by weight", :good-when "the recipe lists weights"}
+    [{:trait "scales recipes by weight",
+      :good-when "the recipe lists weights"}
      {:trait "keeps the oven temperature"}],
-    :avoid-when ["the task has no recipe" "the quantities are already scaled"],
+    :avoid-when
+    ["the task has no recipe" "the quantities are already scaled"],
     :positive-signal :good-when,
     :document-metadata
     {:granularity :tree-class,
@@ -856,8 +1046,9 @@
     :content
     "Step 1: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 2: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 3: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 4: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 5: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 6: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 7: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 8: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 9: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough",
     :domain-coverage nil,
-    :rank 3,
-    :reasoning "stub reasoning for :tree-class:#uuid \"31a00000-0000-0000-0000-00000000000b\"",
+    :rank 1,
+    :reasoning
+    "stub reasoning for :tree-class:#uuid \"31a00000-0000-0000-0000-00000000000b\"",
     :cos-good-with-content 1.0,
     :domain-reasoning nil,
     :cos-good 0.9964183704632823,
@@ -866,7 +1057,8 @@
     :score 428.74481621926697,
     :cos-avoid-sans-content 1.0,
     :fitness-score 0.51,
-    :document-id ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000b\"",
+    :document-id
+    ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000b\"",
     :domain-penalty 0.0,
     :cos-good-sans-content 0.9964183704632823,
     :cos-avoid 1.0}
@@ -880,10 +1072,12 @@
      :confidence 0.0,
      :last-update "2026-03-01T00:00:08Z"},
     :domain-label nil,
-    :content "Answers a short factual question with one lookup and no tools.",
+    :content
+    "Answers a short factual question with one lookup and no tools.",
     :domain-coverage nil,
-    :rank 7,
-    :reasoning "stub reasoning for :tree-class:#uuid \"31a00000-0000-0000-0000-00000000000c\"",
+    :rank 3,
+    :reasoning
+    "stub reasoning for :tree-class:#uuid \"31a00000-0000-0000-0000-00000000000c\"",
     :cos-good-with-content 1.0,
     :domain-reasoning nil,
     :cos-good 0.0,
@@ -892,7 +1086,8 @@
     :score 422.3700435152946,
     :cos-avoid-sans-content 1.0,
     :fitness-score 0.479,
-    :document-id ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000c\"",
+    :document-id
+    ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000c\"",
     :domain-penalty 0.0,
     :cos-good-sans-content 0.0,
     :cos-avoid 1.0}],
@@ -910,8 +1105,9 @@
    {:content
     "Step 1: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 2: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 3: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 4: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 5: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 6: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 7: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 8: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 9: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough",
     :score 428.74481621926697,
-    :rank 3,
-    :document-id ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000b\"",
+    :rank 2,
+    :document-id
+    ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000b\"",
     :document-metadata
     {:granularity :tree-class,
      :target-id "31a00000-0000-0000-0000-00000000000b",
@@ -920,17 +1116,20 @@
    {:content
     "Capabilities: edits clojure source files in place. Strengths: verifies the edit with a real command before claiming success. Known weaknesses: claims success on an empty diff.",
     :score 425.3931401093822,
-    :rank 4,
-    :document-id ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000a\"",
+    :rank 3,
+    :document-id
+    ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000a\"",
     :document-metadata
     {:granularity :tree-class,
      :target-id "31a00000-0000-0000-0000-00000000000a",
      :confidence 0.5,
      :last-update "2026-03-01T00:00:06Z"}}
-   {:content "Answers a short factual question with one lookup and no tools.",
+   {:content
+    "Answers a short factual question with one lookup and no tools.",
     :score 422.3700435152946,
-    :rank 7,
-    :document-id ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000c\"",
+    :rank 4,
+    :document-id
+    ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000c\"",
     :document-metadata
     {:granularity :tree-class,
      :target-id "31a00000-0000-0000-0000-00000000000c",
@@ -941,7 +1140,8 @@
     "the large bowl. Step 21: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 22: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 23: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 24: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Finally, the tree converts every batch quantity between metric and imperial units and scales the yield for a larger party.",
     :score 455.8355703212655,
     :rank 1,
-    :document-id ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000b\"",
+    :document-id
+    ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000b\"",
     :document-metadata
     {:granularity :tree-class,
      :target-id "31a00000-0000-0000-0000-00000000000b",
@@ -957,10 +1157,12 @@
      :target-id "sha-parity-fingerprint-1",
      :confidence 0.7,
      :last-update "2026-03-01T00:00:09Z"}}
-   {:content "Splits a long document into chunks and extracts the dates from each chunk.",
+   {:content
+    "Splits a long document into chunks and extracts the dates from each chunk.",
     :score 453.94845085972116,
     :rank 3,
-    :document-id ":behavioral-subtree:#uuid \"628d6762-7318-3b80-926d-034c8f3b3e63\"",
+    :document-id
+    ":behavioral-subtree:#uuid \"628d6762-7318-3b80-926d-034c8f3b3e63\"",
     :document-metadata
     {:granularity :behavioral-subtree,
      :target-id "628d6762-7318-3b80-926d-034c8f3b3e63",
@@ -970,22 +1172,29 @@
     "Capabilities: edits clojure source files in place. Strengths: verifies the edit with a real command before claiming success. Known weaknesses: claims success on an empty diff.",
     :score 453.5452346207495,
     :rank 4,
-    :document-id ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000a\"",
+    :document-id
+    ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000a\"",
     :document-metadata
     {:granularity :tree-class,
      :target-id "31a00000-0000-0000-0000-00000000000a",
      :confidence 0.5,
      :last-update "2026-03-01T00:00:06Z"}}
-   {:content "An llm node calls the model once with its prompt and parses the answer.",
+   {:content
+    "An llm node calls the model once with its prompt and parses the answer.",
     :score 453.26467980536495,
     :rank 5,
     :document-id ":node-type::llm",
     :document-metadata
-    {:granularity :node-type, :target-id "llm", :confidence 0.0, :last-update "2026-03-01T00:00:13Z"}}
-   {:content "Answers a short factual question with one lookup and no tools.",
+    {:granularity :node-type,
+     :target-id "llm",
+     :confidence 0.0,
+     :last-update "2026-03-01T00:00:13Z"}}
+   {:content
+    "Answers a short factual question with one lookup and no tools.",
     :score 453.1553990087389,
     :rank 6,
-    :document-id ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000c\"",
+    :document-id
+    ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000c\"",
     :document-metadata
     {:granularity :tree-class,
      :target-id "31a00000-0000-0000-0000-00000000000c",
@@ -998,16 +1207,23 @@
     ":node-instance:[#uuid \"31a00000-0000-0000-0000-00000000000d\" #uuid \"31a00000-0000-0000-0000-00000000000e\"]",
     :document-metadata
     {:granularity :node-instance,
-     :target-id ["31a00000-0000-0000-0000-00000000000d" "31a00000-0000-0000-0000-00000000000e"],
+     :target-id
+     ["31a00000-0000-0000-0000-00000000000d"
+      "31a00000-0000-0000-0000-00000000000e"],
      :confidence 0.0,
      :last-update "2026-03-01T00:00:15Z"}}
-   {:content "A code node runs Clojure in a sandbox and returns its value.",
+   {:content
+    "A code node runs Clojure in a sandbox and returns its value.",
     :score 452.89072069026895,
     :rank 8,
     :document-id ":node-type::orc/code",
     :document-metadata
-    {:granularity :node-type, :target-id "code", :confidence 0.0, :last-update "2026-03-01T00:00:14Z"}}
-   {:content "Retries a failed tool call once with a shorter prompt, then reports the failure.",
+    {:granularity :node-type,
+     :target-id "code",
+     :confidence 0.0,
+     :last-update "2026-03-01T00:00:14Z"}}
+   {:content
+    "Retries a failed tool call once with a shorter prompt, then reports the failure.",
     :score 452.71217183064414,
     :rank 9,
     :document-id ":behavioral-subtree:\"sha-parity-behavior-seed\"",
@@ -1017,22 +1233,48 @@
      :confidence 0.0,
      :last-update "2026-03-01T00:00:10Z"}}],
   [:recipe :behaviors]
-  [{:content "Splits a long document into chunks and extracts the dates from each chunk.",
+  [{:content
+    "Splits a long document into chunks and extracts the dates from each chunk.",
     :score 453.94845085972116,
-    :rank 3,
-    :document-id ":behavioral-subtree:#uuid \"628d6762-7318-3b80-926d-034c8f3b3e63\"",
+    :rank 1,
+    :document-id
+    ":behavioral-subtree:#uuid \"628d6762-7318-3b80-926d-034c8f3b3e63\"",
     :document-metadata
     {:granularity :behavioral-subtree,
      :target-id "628d6762-7318-3b80-926d-034c8f3b3e63",
      :confidence 0.0,
-     :last-update "2026-03-01T00:00:11Z"}}],
+     :last-update "2026-03-01T00:00:11Z"}}
+   {:content
+    "Retries a failed tool call once with a shorter prompt, then reports the failure.",
+    :score 452.71217183064414,
+    :rank 2,
+    :document-id ":behavioral-subtree:\"sha-parity-behavior-seed\"",
+    :document-metadata
+    {:granularity :behavioral-subtree,
+     :target-id "sha-parity-behavior-seed",
+     :confidence 0.0,
+     :last-update "2026-03-01T00:00:10Z"}}],
   [:recipe :node-types]
-  [{:content "An llm node calls the model once with its prompt and parses the answer.",
+  [{:content
+    "An llm node calls the model once with its prompt and parses the answer.",
     :score 453.26467980536495,
-    :rank 5,
+    :rank 1,
     :document-id ":node-type::llm",
     :document-metadata
-    {:granularity :node-type, :target-id "llm", :confidence 0.0, :last-update "2026-03-01T00:00:13Z"}}],
+    {:granularity :node-type,
+     :target-id "llm",
+     :confidence 0.0,
+     :last-update "2026-03-01T00:00:13Z"}}
+   {:content
+    "A code node runs Clojure in a sandbox and returns its value.",
+    :score 452.89072069026895,
+    :rank 2,
+    :document-id ":node-type::orc/code",
+    :document-metadata
+    {:granularity :node-type,
+     :target-id "code",
+     :confidence 0.0,
+     :last-update "2026-03-01T00:00:14Z"}}],
   [:recipe :reranked]
   [{:rerank-source :reranker,
     :domain-penalty-sans-content 0.0,
@@ -1049,7 +1291,8 @@
     "Stage 1 of the extraction pipeline chunks the long contract, asks the model for the parties, dates and obligations in each chunk, and merges the answers into one table. Stage 2 of the extraction pipeline chunks the long contract, asks the model for the parties, dates and obligations in each chunk, and merges the answers into one table. Stage 3 of the extraction pipeline chunks the long contract, asks the model for the parties, dates and obligations in each chunk, and merges the answers into one table. Stage 4 of the extraction pipeline chunks the long contract, asks the model for the parties, dates and obligations in each chunk, and merges the answers into one table. Stage 5 of the extraction pipeline chunks the long contract, asks the model for the parties, dates and obligations in each chunk, and merges the answers into one table. Stage 6 of the extraction pipeline chunks the long contract, asks the model for the parties, dates and obligations in each chunk, and merges the answers into one table. Stage 7 of the extraction pipeline chunks the long contract, asks the model for the parties, dates and obligations in each chunk, and merges the answers into one table. Stage 8 of the extraction pipeline chunks the long contract, asks the model for the parties,",
     :domain-coverage nil,
     :rank 2,
-    :reasoning "stub reasoning for :tree-fingerprint:\"sha-parity-fingerprint-1\"",
+    :reasoning
+    "stub reasoning for :tree-fingerprint:\"sha-parity-fingerprint-1\"",
     :cos-good-with-content 1.0,
     :domain-reasoning nil,
     :cos-good 0.0,
@@ -1064,7 +1307,9 @@
     :cos-avoid 1.0}
    {:rerank-source :reranker,
     :domain-penalty-sans-content 0.0,
-    :strengths [{:trait "verifies the edit with a real command before claiming success"}],
+    :strengths
+    [{:trait
+      "verifies the edit with a real command before claiming success"}],
     :positive-signal :good-when,
     :document-metadata
     {:granularity :tree-class,
@@ -1075,8 +1320,9 @@
     :content
     "Capabilities: edits clojure source files in place. Strengths: verifies the edit with a real command before claiming success. Known weaknesses: claims success on an empty diff.",
     :domain-coverage nil,
-    :rank 4,
-    :reasoning "stub reasoning for :tree-class:#uuid \"31a00000-0000-0000-0000-00000000000a\"",
+    :rank 3,
+    :reasoning
+    "stub reasoning for :tree-class:#uuid \"31a00000-0000-0000-0000-00000000000a\"",
     :cos-good-with-content 1.0,
     :weaknesses [{:trait "claims success on an empty diff"}],
     :domain-reasoning nil,
@@ -1086,16 +1332,19 @@
     :score 453.5452346207495,
     :cos-avoid-sans-content 0.0,
     :fitness-score 0.541,
-    :document-id ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000a\"",
+    :document-id
+    ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000a\"",
     :domain-penalty 0.0,
     :cos-good-sans-content 0.0,
     :cos-avoid 0.0}
    {:rerank-source :reranker,
     :domain-penalty-sans-content 0.0,
     :strengths
-    [{:trait "scales recipes by weight", :good-when "the recipe lists weights"}
+    [{:trait "scales recipes by weight",
+      :good-when "the recipe lists weights"}
      {:trait "keeps the oven temperature"}],
-    :avoid-when ["the task has no recipe" "the quantities are already scaled"],
+    :avoid-when
+    ["the task has no recipe" "the quantities are already scaled"],
     :positive-signal :good-when,
     :document-metadata
     {:granularity :tree-class,
@@ -1107,7 +1356,8 @@
     "the large bowl. Step 21: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 22: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 23: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 24: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Finally, the tree converts every batch quantity between metric and imperial units and scales the yield for a larger party.",
     :domain-coverage nil,
     :rank 1,
-    :reasoning "stub reasoning for :tree-class:#uuid \"31a00000-0000-0000-0000-00000000000b\"",
+    :reasoning
+    "stub reasoning for :tree-class:#uuid \"31a00000-0000-0000-0000-00000000000b\"",
     :cos-good-with-content 1.0,
     :domain-reasoning nil,
     :cos-good 0.9985080552251755,
@@ -1116,45 +1366,52 @@
     :score 455.8355703212655,
     :cos-avoid-sans-content 1.0,
     :fitness-score 0.51,
-    :document-id ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000b\"",
+    :document-id
+    ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000b\"",
     :domain-penalty 0.0,
     :cos-good-sans-content 0.9985080552251755,
     :cos-avoid 1.0}],
   [:recipe :reranked-excluding]
   [{:rerank-source :reranker,
     :domain-penalty-sans-content 0.0,
-    :strengths [{:trait "merges chunk answers"}],
-    :avoid-when ["the task is unrelated"],
+    :strengths
+    [{:trait
+      "verifies the edit with a real command before claiming success"}],
     :positive-signal :good-when,
     :document-metadata
-    {:granularity :tree-fingerprint,
-     :target-id "sha-parity-fingerprint-1",
-     :confidence 0.7,
-     :last-update "2026-03-01T00:00:09Z"},
+    {:granularity :tree-class,
+     :target-id "31a00000-0000-0000-0000-00000000000a",
+     :confidence 0.5,
+     :last-update "2026-03-01T00:00:06Z"},
     :domain-label nil,
     :content
-    "Stage 1 of the extraction pipeline chunks the long contract, asks the model for the parties, dates and obligations in each chunk, and merges the answers into one table. Stage 2 of the extraction pipeline chunks the long contract, asks the model for the parties, dates and obligations in each chunk, and merges the answers into one table. Stage 3 of the extraction pipeline chunks the long contract, asks the model for the parties, dates and obligations in each chunk, and merges the answers into one table. Stage 4 of the extraction pipeline chunks the long contract, asks the model for the parties, dates and obligations in each chunk, and merges the answers into one table. Stage 5 of the extraction pipeline chunks the long contract, asks the model for the parties, dates and obligations in each chunk, and merges the answers into one table. Stage 6 of the extraction pipeline chunks the long contract, asks the model for the parties, dates and obligations in each chunk, and merges the answers into one table. Stage 7 of the extraction pipeline chunks the long contract, asks the model for the parties, dates and obligations in each chunk, and merges the answers into one table. Stage 8 of the extraction pipeline chunks the long contract, asks the model for the parties,",
+    "Capabilities: edits clojure source files in place. Strengths: verifies the edit with a real command before claiming success. Known weaknesses: claims success on an empty diff.",
     :domain-coverage nil,
     :rank 2,
-    :reasoning "stub reasoning for :tree-fingerprint:\"sha-parity-fingerprint-1\"",
+    :reasoning
+    "stub reasoning for :tree-class:#uuid \"31a00000-0000-0000-0000-00000000000a\"",
     :cos-good-with-content 1.0,
+    :weaknesses [{:trait "claims success on an empty diff"}],
     :domain-reasoning nil,
     :cos-good 0.0,
     :domain-penalty-with-content 0.0,
-    :cos-avoid-with-content 0.9953713680057308,
-    :score 454.4250516339769,
-    :cos-avoid-sans-content 1.0,
-    :fitness-score 0.762,
-    :document-id ":tree-fingerprint:\"sha-parity-fingerprint-1\"",
+    :cos-avoid-with-content 0.0,
+    :score 453.5452346207495,
+    :cos-avoid-sans-content 0.0,
+    :fitness-score 0.541,
+    :document-id
+    ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000a\"",
     :domain-penalty 0.0,
     :cos-good-sans-content 0.0,
-    :cos-avoid 1.0}
+    :cos-avoid 0.0}
    {:rerank-source :reranker,
     :domain-penalty-sans-content 0.0,
     :strengths
-    [{:trait "scales recipes by weight", :good-when "the recipe lists weights"}
+    [{:trait "scales recipes by weight",
+      :good-when "the recipe lists weights"}
      {:trait "keeps the oven temperature"}],
-    :avoid-when ["the task has no recipe" "the quantities are already scaled"],
+    :avoid-when
+    ["the task has no recipe" "the quantities are already scaled"],
     :positive-signal :good-when,
     :document-metadata
     {:granularity :tree-class,
@@ -1166,7 +1423,8 @@
     "the large bowl. Step 21: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 22: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 23: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 24: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Finally, the tree converts every batch quantity between metric and imperial units and scales the yield for a larger party.",
     :domain-coverage nil,
     :rank 1,
-    :reasoning "stub reasoning for :tree-class:#uuid \"31a00000-0000-0000-0000-00000000000b\"",
+    :reasoning
+    "stub reasoning for :tree-class:#uuid \"31a00000-0000-0000-0000-00000000000b\"",
     :cos-good-with-content 1.0,
     :domain-reasoning nil,
     :cos-good 0.9985080552251755,
@@ -1175,7 +1433,8 @@
     :score 455.8355703212655,
     :cos-avoid-sans-content 1.0,
     :fitness-score 0.51,
-    :document-id ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000b\"",
+    :document-id
+    ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000b\"",
     :domain-penalty 0.0,
     :cos-good-sans-content 0.9985080552251755,
     :cos-avoid 1.0}
@@ -1189,10 +1448,12 @@
      :confidence 0.0,
      :last-update "2026-03-01T00:00:08Z"},
     :domain-label nil,
-    :content "Answers a short factual question with one lookup and no tools.",
+    :content
+    "Answers a short factual question with one lookup and no tools.",
     :domain-coverage nil,
-    :rank 6,
-    :reasoning "stub reasoning for :tree-class:#uuid \"31a00000-0000-0000-0000-00000000000c\"",
+    :rank 3,
+    :reasoning
+    "stub reasoning for :tree-class:#uuid \"31a00000-0000-0000-0000-00000000000c\"",
     :cos-good-with-content 1.0,
     :domain-reasoning nil,
     :cos-good 0.0,
@@ -1201,7 +1462,8 @@
     :score 453.1553990087389,
     :cos-avoid-sans-content 1.0,
     :fitness-score 0.479,
-    :document-id ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000c\"",
+    :document-id
+    ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000c\"",
     :domain-penalty 0.0,
     :cos-good-sans-content 0.0,
     :cos-avoid 1.0}],
@@ -1210,7 +1472,8 @@
     "the large bowl. Step 21: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 22: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 23: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 24: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Finally, the tree converts every batch quantity between metric and imperial units and scales the yield for a larger party.",
     :score 455.8355703212655,
     :rank 1,
-    :document-id ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000b\"",
+    :document-id
+    ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000b\"",
     :document-metadata
     {:granularity :tree-class,
      :target-id "31a00000-0000-0000-0000-00000000000b",
@@ -1229,17 +1492,20 @@
    {:content
     "Capabilities: edits clojure source files in place. Strengths: verifies the edit with a real command before claiming success. Known weaknesses: claims success on an empty diff.",
     :score 453.5452346207495,
-    :rank 4,
-    :document-id ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000a\"",
+    :rank 3,
+    :document-id
+    ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000a\"",
     :document-metadata
     {:granularity :tree-class,
      :target-id "31a00000-0000-0000-0000-00000000000a",
      :confidence 0.5,
      :last-update "2026-03-01T00:00:06Z"}}
-   {:content "Answers a short factual question with one lookup and no tools.",
+   {:content
+    "Answers a short factual question with one lookup and no tools.",
     :score 453.1553990087389,
-    :rank 6,
-    :document-id ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000c\"",
+    :rank 4,
+    :document-id
+    ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000c\"",
     :document-metadata
     {:granularity :tree-class,
      :target-id "31a00000-0000-0000-0000-00000000000c",
@@ -1250,7 +1516,8 @@
     "Capabilities: edits clojure source files in place. Strengths: verifies the edit with a real command before claiming success. Known weaknesses: claims success on an empty diff.",
     :score 455.38579829624257,
     :rank 1,
-    :document-id ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000a\"",
+    :document-id
+    ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000a\"",
     :document-metadata
     {:granularity :tree-class,
      :target-id "31a00000-0000-0000-0000-00000000000a",
@@ -1270,28 +1537,36 @@
     ", weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 15: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 16: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 17: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 18: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 19: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 20: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 21: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 22: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 23",
     :score 454.3638382623474,
     :rank 3,
-    :document-id ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000b\"",
+    :document-id
+    ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000b\"",
     :document-metadata
     {:granularity :tree-class,
      :target-id "31a00000-0000-0000-0000-00000000000b",
      :confidence 0.75,
      :last-update "2026-03-01T00:00:07Z"}}
-   {:content "An llm node calls the model once with its prompt and parses the answer.",
+   {:content
+    "An llm node calls the model once with its prompt and parses the answer.",
     :score 453.6404402673722,
     :rank 4,
     :document-id ":node-type::llm",
     :document-metadata
-    {:granularity :node-type, :target-id "llm", :confidence 0.0, :last-update "2026-03-01T00:00:13Z"}}
-   {:content "Answers a short factual question with one lookup and no tools.",
+    {:granularity :node-type,
+     :target-id "llm",
+     :confidence 0.0,
+     :last-update "2026-03-01T00:00:13Z"}}
+   {:content
+    "Answers a short factual question with one lookup and no tools.",
     :score 453.29512015733525,
     :rank 5,
-    :document-id ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000c\"",
+    :document-id
+    ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000c\"",
     :document-metadata
     {:granularity :tree-class,
      :target-id "31a00000-0000-0000-0000-00000000000c",
      :confidence 0.0,
      :last-update "2026-03-01T00:00:08Z"}}
-   {:content "Retries a failed tool call once with a shorter prompt, then reports the failure.",
+   {:content
+    "Retries a failed tool call once with a shorter prompt, then reports the failure.",
     :score 453.2736406366435,
     :rank 6,
     :document-id ":behavioral-subtree:\"sha-parity-behavior-seed\"",
@@ -1300,16 +1575,22 @@
      :target-id "sha-parity-behavior-seed",
      :confidence 0.0,
      :last-update "2026-03-01T00:00:10Z"}}
-   {:content "A code node runs Clojure in a sandbox and returns its value.",
+   {:content
+    "A code node runs Clojure in a sandbox and returns its value.",
     :score 453.1926652871396,
     :rank 7,
     :document-id ":node-type::orc/code",
     :document-metadata
-    {:granularity :node-type, :target-id "code", :confidence 0.0, :last-update "2026-03-01T00:00:14Z"}}
-   {:content "Splits a long document into chunks and extracts the dates from each chunk.",
+    {:granularity :node-type,
+     :target-id "code",
+     :confidence 0.0,
+     :last-update "2026-03-01T00:00:14Z"}}
+   {:content
+    "Splits a long document into chunks and extracts the dates from each chunk.",
     :score 453.1570735119567,
     :rank 8,
-    :document-id ":behavioral-subtree:#uuid \"628d6762-7318-3b80-926d-034c8f3b3e63\"",
+    :document-id
+    ":behavioral-subtree:#uuid \"628d6762-7318-3b80-926d-034c8f3b3e63\"",
     :document-metadata
     {:granularity :behavioral-subtree,
      :target-id "628d6762-7318-3b80-926d-034c8f3b3e63",
@@ -1322,26 +1603,54 @@
     ":node-instance:[#uuid \"31a00000-0000-0000-0000-00000000000d\" #uuid \"31a00000-0000-0000-0000-00000000000e\"]",
     :document-metadata
     {:granularity :node-instance,
-     :target-id ["31a00000-0000-0000-0000-00000000000d" "31a00000-0000-0000-0000-00000000000e"],
+     :target-id
+     ["31a00000-0000-0000-0000-00000000000d"
+      "31a00000-0000-0000-0000-00000000000e"],
      :confidence 0.0,
      :last-update "2026-03-01T00:00:15Z"}}],
   [:verify :behaviors]
-  [{:content "Retries a failed tool call once with a shorter prompt, then reports the failure.",
+  [{:content
+    "Retries a failed tool call once with a shorter prompt, then reports the failure.",
     :score 453.2736406366435,
-    :rank 6,
+    :rank 1,
     :document-id ":behavioral-subtree:\"sha-parity-behavior-seed\"",
     :document-metadata
     {:granularity :behavioral-subtree,
      :target-id "sha-parity-behavior-seed",
      :confidence 0.0,
-     :last-update "2026-03-01T00:00:10Z"}}],
+     :last-update "2026-03-01T00:00:10Z"}}
+   {:content
+    "Splits a long document into chunks and extracts the dates from each chunk.",
+    :score 453.1570735119567,
+    :rank 2,
+    :document-id
+    ":behavioral-subtree:#uuid \"628d6762-7318-3b80-926d-034c8f3b3e63\"",
+    :document-metadata
+    {:granularity :behavioral-subtree,
+     :target-id "628d6762-7318-3b80-926d-034c8f3b3e63",
+     :confidence 0.0,
+     :last-update "2026-03-01T00:00:11Z"}}],
   [:verify :node-types]
-  [{:content "An llm node calls the model once with its prompt and parses the answer.",
+  [{:content
+    "An llm node calls the model once with its prompt and parses the answer.",
     :score 453.6404402673722,
-    :rank 4,
+    :rank 1,
     :document-id ":node-type::llm",
     :document-metadata
-    {:granularity :node-type, :target-id "llm", :confidence 0.0, :last-update "2026-03-01T00:00:13Z"}}],
+    {:granularity :node-type,
+     :target-id "llm",
+     :confidence 0.0,
+     :last-update "2026-03-01T00:00:13Z"}}
+   {:content
+    "A code node runs Clojure in a sandbox and returns its value.",
+    :score 453.1926652871396,
+    :rank 2,
+    :document-id ":node-type::orc/code",
+    :document-metadata
+    {:granularity :node-type,
+     :target-id "code",
+     :confidence 0.0,
+     :last-update "2026-03-01T00:00:14Z"}}],
   [:verify :reranked]
   [{:rerank-source :reranker,
     :domain-penalty-sans-content 0.0,
@@ -1358,7 +1667,8 @@
     "Stage 1 of the extraction pipeline chunks the long contract, asks the model for the parties, dates and obligations in each chunk, and merges the answers into one table. Stage 2 of the extraction pipeline chunks the long contract, asks the model for the parties, dates and obligations in each chunk, and merges the answers into one table. Stage 3 of the extraction pipeline chunks the long contract, asks the model for the parties, dates and obligations in each chunk, and merges the answers into one table. Stage 4 of the extraction pipeline chunks the long contract, asks the model for the parties, dates and obligations in each chunk, and merges the answers into one table. Stage 5 of the extraction pipeline chunks the long contract, asks the model for the parties, dates and obligations in each chunk, and merges the answers into one table. Stage 6 of the extraction pipeline chunks the long contract, asks the model for the parties, dates and obligations in each chunk, and merges the answers into one table. Stage 7 of the extraction pipeline chunks the long contract, asks the model for the parties, dates and obligations in each chunk, and merges the answers into one table. Stage 8 of the extraction pipeline chunks the long contract, asks the model for the parties,",
     :domain-coverage nil,
     :rank 2,
-    :reasoning "stub reasoning for :tree-fingerprint:\"sha-parity-fingerprint-1\"",
+    :reasoning
+    "stub reasoning for :tree-fingerprint:\"sha-parity-fingerprint-1\"",
     :cos-good-with-content 1.0,
     :domain-reasoning nil,
     :cos-good 0.0,
@@ -1373,7 +1683,9 @@
     :cos-avoid 1.0}
    {:rerank-source :reranker,
     :domain-penalty-sans-content 0.0,
-    :strengths [{:trait "verifies the edit with a real command before claiming success"}],
+    :strengths
+    [{:trait
+      "verifies the edit with a real command before claiming success"}],
     :positive-signal :good-when,
     :document-metadata
     {:granularity :tree-class,
@@ -1385,7 +1697,8 @@
     "Capabilities: edits clojure source files in place. Strengths: verifies the edit with a real command before claiming success. Known weaknesses: claims success on an empty diff.",
     :domain-coverage nil,
     :rank 1,
-    :reasoning "stub reasoning for :tree-class:#uuid \"31a00000-0000-0000-0000-00000000000a\"",
+    :reasoning
+    "stub reasoning for :tree-class:#uuid \"31a00000-0000-0000-0000-00000000000a\"",
     :cos-good-with-content 1.0,
     :weaknesses [{:trait "claims success on an empty diff"}],
     :domain-reasoning nil,
@@ -1395,16 +1708,19 @@
     :score 455.38579829624257,
     :cos-avoid-sans-content 0.0,
     :fitness-score 0.541,
-    :document-id ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000a\"",
+    :document-id
+    ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000a\"",
     :domain-penalty 0.0,
     :cos-good-sans-content 0.0,
     :cos-avoid 0.0}
    {:rerank-source :reranker,
     :domain-penalty-sans-content 0.0,
     :strengths
-    [{:trait "scales recipes by weight", :good-when "the recipe lists weights"}
+    [{:trait "scales recipes by weight",
+      :good-when "the recipe lists weights"}
      {:trait "keeps the oven temperature"}],
-    :avoid-when ["the task has no recipe" "the quantities are already scaled"],
+    :avoid-when
+    ["the task has no recipe" "the quantities are already scaled"],
     :positive-signal :good-when,
     :document-metadata
     {:granularity :tree-class,
@@ -1416,7 +1732,8 @@
     ", weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 15: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 16: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 17: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 18: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 19: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 20: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 21: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 22: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 23",
     :domain-coverage nil,
     :rank 3,
-    :reasoning "stub reasoning for :tree-class:#uuid \"31a00000-0000-0000-0000-00000000000b\"",
+    :reasoning
+    "stub reasoning for :tree-class:#uuid \"31a00000-0000-0000-0000-00000000000b\"",
     :cos-good-with-content 1.0,
     :domain-reasoning nil,
     :cos-good 0.9987410110859536,
@@ -1425,45 +1742,52 @@
     :score 454.3638382623474,
     :cos-avoid-sans-content 1.0,
     :fitness-score 0.51,
-    :document-id ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000b\"",
+    :document-id
+    ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000b\"",
     :domain-penalty 0.0,
     :cos-good-sans-content 0.9987410110859536,
     :cos-avoid 1.0}],
   [:verify :reranked-excluding]
   [{:rerank-source :reranker,
     :domain-penalty-sans-content 0.0,
-    :strengths [{:trait "merges chunk answers"}],
-    :avoid-when ["the task is unrelated"],
+    :strengths
+    [{:trait
+      "verifies the edit with a real command before claiming success"}],
     :positive-signal :good-when,
     :document-metadata
-    {:granularity :tree-fingerprint,
-     :target-id "sha-parity-fingerprint-1",
-     :confidence 0.7,
-     :last-update "2026-03-01T00:00:09Z"},
+    {:granularity :tree-class,
+     :target-id "31a00000-0000-0000-0000-00000000000a",
+     :confidence 0.5,
+     :last-update "2026-03-01T00:00:06Z"},
     :domain-label nil,
     :content
-    "Stage 1 of the extraction pipeline chunks the long contract, asks the model for the parties, dates and obligations in each chunk, and merges the answers into one table. Stage 2 of the extraction pipeline chunks the long contract, asks the model for the parties, dates and obligations in each chunk, and merges the answers into one table. Stage 3 of the extraction pipeline chunks the long contract, asks the model for the parties, dates and obligations in each chunk, and merges the answers into one table. Stage 4 of the extraction pipeline chunks the long contract, asks the model for the parties, dates and obligations in each chunk, and merges the answers into one table. Stage 5 of the extraction pipeline chunks the long contract, asks the model for the parties, dates and obligations in each chunk, and merges the answers into one table. Stage 6 of the extraction pipeline chunks the long contract, asks the model for the parties, dates and obligations in each chunk, and merges the answers into one table. Stage 7 of the extraction pipeline chunks the long contract, asks the model for the parties, dates and obligations in each chunk, and merges the answers into one table. Stage 8 of the extraction pipeline chunks the long contract, asks the model for the parties,",
+    "Capabilities: edits clojure source files in place. Strengths: verifies the edit with a real command before claiming success. Known weaknesses: claims success on an empty diff.",
     :domain-coverage nil,
-    :rank 2,
-    :reasoning "stub reasoning for :tree-fingerprint:\"sha-parity-fingerprint-1\"",
+    :rank 1,
+    :reasoning
+    "stub reasoning for :tree-class:#uuid \"31a00000-0000-0000-0000-00000000000a\"",
     :cos-good-with-content 1.0,
+    :weaknesses [{:trait "claims success on an empty diff"}],
     :domain-reasoning nil,
     :cos-good 0.0,
     :domain-penalty-with-content 0.0,
-    :cos-avoid-with-content 0.9958280452611523,
-    :score 454.40224730848286,
-    :cos-avoid-sans-content 1.0,
-    :fitness-score 0.762,
-    :document-id ":tree-fingerprint:\"sha-parity-fingerprint-1\"",
+    :cos-avoid-with-content 0.0,
+    :score 455.38579829624257,
+    :cos-avoid-sans-content 0.0,
+    :fitness-score 0.541,
+    :document-id
+    ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000a\"",
     :domain-penalty 0.0,
     :cos-good-sans-content 0.0,
-    :cos-avoid 1.0}
+    :cos-avoid 0.0}
    {:rerank-source :reranker,
     :domain-penalty-sans-content 0.0,
     :strengths
-    [{:trait "scales recipes by weight", :good-when "the recipe lists weights"}
+    [{:trait "scales recipes by weight",
+      :good-when "the recipe lists weights"}
      {:trait "keeps the oven temperature"}],
-    :avoid-when ["the task has no recipe" "the quantities are already scaled"],
+    :avoid-when
+    ["the task has no recipe" "the quantities are already scaled"],
     :positive-signal :good-when,
     :document-metadata
     {:granularity :tree-class,
@@ -1474,8 +1798,9 @@
     :content
     ", weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 15: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 16: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 17: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 18: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 19: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 20: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 21: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 22: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 23",
     :domain-coverage nil,
-    :rank 3,
-    :reasoning "stub reasoning for :tree-class:#uuid \"31a00000-0000-0000-0000-00000000000b\"",
+    :rank 2,
+    :reasoning
+    "stub reasoning for :tree-class:#uuid \"31a00000-0000-0000-0000-00000000000b\"",
     :cos-good-with-content 1.0,
     :domain-reasoning nil,
     :cos-good 0.9987410110859536,
@@ -1484,7 +1809,8 @@
     :score 454.3638382623474,
     :cos-avoid-sans-content 1.0,
     :fitness-score 0.51,
-    :document-id ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000b\"",
+    :document-id
+    ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000b\"",
     :domain-penalty 0.0,
     :cos-good-sans-content 0.9987410110859536,
     :cos-avoid 1.0}
@@ -1498,10 +1824,12 @@
      :confidence 0.0,
      :last-update "2026-03-01T00:00:08Z"},
     :domain-label nil,
-    :content "Answers a short factual question with one lookup and no tools.",
+    :content
+    "Answers a short factual question with one lookup and no tools.",
     :domain-coverage nil,
-    :rank 5,
-    :reasoning "stub reasoning for :tree-class:#uuid \"31a00000-0000-0000-0000-00000000000c\"",
+    :rank 3,
+    :reasoning
+    "stub reasoning for :tree-class:#uuid \"31a00000-0000-0000-0000-00000000000c\"",
     :cos-good-with-content 1.0,
     :domain-reasoning nil,
     :cos-good 0.0,
@@ -1510,7 +1838,8 @@
     :score 453.29512015733525,
     :cos-avoid-sans-content 1.0,
     :fitness-score 0.479,
-    :document-id ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000c\"",
+    :document-id
+    ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000c\"",
     :domain-penalty 0.0,
     :cos-good-sans-content 0.0,
     :cos-avoid 1.0}],
@@ -1519,7 +1848,8 @@
     "Capabilities: edits clojure source files in place. Strengths: verifies the edit with a real command before claiming success. Known weaknesses: claims success on an empty diff.",
     :score 455.38579829624257,
     :rank 1,
-    :document-id ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000a\"",
+    :document-id
+    ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000a\"",
     :document-metadata
     {:granularity :tree-class,
      :target-id "31a00000-0000-0000-0000-00000000000a",
@@ -1539,16 +1869,19 @@
     ", weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 15: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 16: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 17: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 18: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 19: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 20: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 21: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 22: read the recipe card, weigh the flour and the butter, and note the oven temperature before mixing the dough in the large bowl. Step 23",
     :score 454.3638382623474,
     :rank 3,
-    :document-id ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000b\"",
+    :document-id
+    ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000b\"",
     :document-metadata
     {:granularity :tree-class,
      :target-id "31a00000-0000-0000-0000-00000000000b",
      :confidence 0.75,
      :last-update "2026-03-01T00:00:07Z"}}
-   {:content "Answers a short factual question with one lookup and no tools.",
+   {:content
+    "Answers a short factual question with one lookup and no tools.",
     :score 453.29512015733525,
-    :rank 5,
-    :document-id ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000c\"",
+    :rank 4,
+    :document-id
+    ":tree-class:#uuid \"31a00000-0000-0000-0000-00000000000c\"",
     :document-metadata
     {:granularity :tree-class,
      :target-id "31a00000-0000-0000-0000-00000000000c",
