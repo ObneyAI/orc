@@ -392,10 +392,13 @@ contract TaskClassification {
 
     @invariant DomainFamilyDescribesItselfFromBirth
         -- A family is born with a rich, self-contained self-description through
-        -- the claim path: its purpose (subject matter, material, output kind —
-        -- drawn from the verdict's reasoning and the task), the shape it was born
-        -- under and that shape's role, and the signature that minted it. What
-        -- it learns later arrives as the claims consolidation records about it.
+        -- the claim path: its purpose (subject matter, material, output kind),
+        -- which is the reranker's description of the task's domain, the shape it
+        -- was born under and that shape's role, and the task that minted it, as
+        -- that task is instructed. The verdict's reasoning, which explains why a
+        -- candidate did or did not cover the task, is never taken for the
+        -- purpose. What it learns later arrives as the claims consolidation
+        -- records about it.
         -- Its full description, the birth description and what it has learned
         -- since, is indexed for meaning passage by passage, so the search
         -- over families (graph proximity in the learning ontology and
@@ -748,7 +751,9 @@ enum ClaimOperation { add | support | contradict | edit }
 -- What a delta's knowledge RESTS ON. Most claims rest on judged occurrences.
 -- The others are deterministic writers whose evidence is real but is not a
 -- judgement: a classification signature, an emitted artifact, or a body
--- converted from the pre-claim corpus. Declaring the basis is what lets those
+-- converted from the pre-claim corpus. A classification signature records a
+-- newly minted class's representative use: the task it was minted for, as that
+-- task is instructed, without the signature's other lines. Declaring the basis is what lets those
 -- writers through the evidence guard without pretending to be something they
 -- are not — and a declaration is honoured ONLY when the delta names no
 -- occurrence, so it can never excuse evidence that exists and failed.
