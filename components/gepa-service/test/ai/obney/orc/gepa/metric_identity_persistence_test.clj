@@ -1,18 +1,31 @@
 (ns ai.obney.orc.gepa.metric-identity-persistence-test
-  (:require [ai.obney.orc.gepa.core.logic :as logic]
-            [clojure.test :refer [deftest is]]
+  (:require [ai.obney.grain.event-store-v3.interface :as es]
+            [ai.obney.orc.gepa.core.logic :as logic]
             [ai.obney.orc.gepa.interface :as gepa]
-            [ai.obney.orc.grain-test-utils.interface :as tu]
-            [ai.obney.grain.event-store-v3.interface :as es]))
+            [ai.obney.orc.orc-service.interface :as sheet]
+            [ai.obney.orc.orc-service.test-helpers :as h]
+            [clojure.test :refer [deftest is]]))
+
+(defmacro ^:private with-workflow [[ctx sheet-id] & body]
+  `(let [provider# (keyword (str "gepa-metric-identity-" (random-uuid)))]
+     (sheet/register-provider! provider# {:provider :scripted :reply-fn (fn [_#] {:answer "a"})})
+     (h/with-async-test-context [~ctx {:context {:llm-provider provider#}}]
+       (let [~sheet-id (sheet/build-workflow! ~ctx
+                         (sheet/workflow (str "gepa-metric-identity-" (random-uuid))
+                           (sheet/blackboard {:question :string :answer :string})
+                           (sheet/llm "answer" :instruction "Answer."
+                                      :reads [:question] :writes [:answer])))]
+         ~@body))))
 
 (deftest optimization-persists-the-metric-before-evaluation-can-start
-  (tu/with-test-context [ctx]
+  (with-workflow [ctx sheet-id]
     (let [started (gepa/optimize! ctx
-                    {:sheet-id (random-uuid) :trainset [{"question" "q"}]
+                    {:sheet-id sheet-id :trainset [{"question" "q"}]
                      :valset [{"question" "q"}]
                      :metric-fn (fn [_ _] {:score 0.8 :feedback "Original metric"})
                      :metric-id "domain/evidence" :metric-revision "2"
-                     :metric-retry-safe? true :config {}})
+                     :metric-retry-safe? true :config {:max-metric-calls 1}
+                     :block? true})
           opt (:optimization-id started)
           event (first (into [] (es/read (:event-store ctx)
                                 {:tenant-id (:tenant-id ctx)
@@ -32,8 +45,8 @@
                (:reason (logic/resolve-metric ctx descriptor))))))))
 
 (deftest omitted-configuration-uses-the-public-defaults
-  (tu/with-test-context [ctx]
-    (let [started (gepa/optimize! ctx {:sheet-id (random-uuid)
+  (with-workflow [ctx sheet-id]
+    (let [started (gepa/optimize! ctx {:sheet-id sheet-id
                                       :trainset [{"question" "q"}]
                                       :valset [{"question" "q"}]})]
       (is (uuid? (:optimization-id started)) (pr-str started))

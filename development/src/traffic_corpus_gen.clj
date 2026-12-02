@@ -16,10 +16,9 @@
    ground truth the harness checks classification against.
 
    Two `llm/predict :openrouter` calls per (brief, variant): `generate!`
-   drafts, then polishes, each variant's instruction text. Both calls use the
-   `gepa/core/todo_processors.clj` `make-llm-fn` module shape (one :prompt
-   input, one :string output, `:with-metadata? true` so :usage is captured)
-   — see `development/src/diagnose_llm_hang.clj` for the minimal single-call
+   drafts, then polishes, each variant's instruction text. Both calls use
+   one :prompt input and one :string output, with `:with-metadata? true` so
+   :usage is captured — see `development/src/diagnose_llm_hang.clj` for the minimal single-call
    shape this mirrors.
 
    Review flags (`flag-near-dups!`) are HITL aids only, never a metric and

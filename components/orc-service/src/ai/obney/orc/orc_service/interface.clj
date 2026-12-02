@@ -100,6 +100,12 @@
    the tick is not work done for an assessment. Inherited by every child run."
   projections/assessment-origin)
 
+(def optimization-origin
+  "The durable optimization origin ({:optimization-id uuid}) of a tick, or nil
+   when the tick is not work done for an optimization. Inherited by every child
+   run."
+  projections/optimization-origin)
+
 (def get-tick-execution-context
   "The execution context a snapshot-based tick runs under ({:nodes-by-id
    :version-number :instruction-overrides ...}), or nil for a snapshot-less tick."
@@ -307,6 +313,10 @@
 (def blackboard logic/dsl-blackboard)
 
 (def judges logic/dsl-judges)
+
+(def request-modes logic/request-modes)
+
+(def request-mode-error logic/request-mode-error)
 
 (def workflow logic/workflow)
 

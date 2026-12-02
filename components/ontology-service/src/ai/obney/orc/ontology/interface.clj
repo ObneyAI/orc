@@ -394,6 +394,23 @@
   [ctx]
   (read-models/get-evidence-token-budget ctx))
 
+(defn get-evidence-fact-share
+  "Return the evidence fact share: the most of a reflection's evidence budget the
+   run facts take when facts and chosen runs together exceed it. Falls back to
+   the default, half, when none has been set via
+   :ontology/set-evidence-fact-share."
+  [ctx]
+  (read-models/get-evidence-fact-share ctx))
+
+(defn get-learning-run-selection
+  "LD-2: how many runs of each class a reflection for this target type receives
+   in full — {:failed n :lowest-scored n :highest-scored n [:recent n] [:cap n]},
+   nil meaning every run of the class. `on-demand?` selects explicit on-demand
+   consolidations (which fill the budget by default). Recorded with
+   :ontology/set-learning-run-selection; defaults apply when none is."
+  ([ctx target-type] (read-models/get-learning-run-selection ctx target-type))
+  ([ctx target-type on-demand?] (read-models/get-learning-run-selection ctx target-type on-demand?)))
+
 (defn get-consolidation-outcome
   "PR-2 (spec invariant EveryConsolidationRequestYieldsAnOutcome): the
    durable outcome that answered the given consolidation request (the
@@ -466,6 +483,19 @@
    is independent."
   [ctx]
   (read-models/get-living-description-enabled? ctx))
+
+(defn get-tree-tracking?
+  "LD-3: true while tree tracking is switched on for the workflow `sheet-id`
+   (`:ontology/set-tree-tracking`); false by default. A tracked workflow has a
+   tree summary, `(get-description ctx :workflow sheet-id)`, while the learning
+   setting is on."
+  [ctx sheet-id]
+  (read-models/get-tree-tracking? ctx sheet-id))
+
+(defn get-tracked-workflows
+  "LD-3: the set of workflow sheet ids tree tracking is switched on for."
+  [ctx]
+  (read-models/get-tracked-workflows ctx))
 
 (defn get-reindex-config
   "C-2b-1: return the current ColBERT re-index configuration —

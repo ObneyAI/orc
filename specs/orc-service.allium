@@ -452,6 +452,14 @@ contract LeafExecutor {
         -- and streaming alternatives may advance only before visible model output.
         -- Once output is exposed, a failed stream terminates without replacement.
 
+    @invariant DuplicateDeliveryStandsAsideForItsOwnStart
+        -- Two deliveries of one node start can run at the same time. A delivery
+        -- whose own node start already claimed or already finished the
+        -- candidate it is about to claim is behind that start's other delivery.
+        -- It sends no request, records no candidate outcome and leaves the
+        -- node's outcome to the delivery that is ahead; it never reports the
+        -- refused claim as the node's failure.
+
     @invariant ResearcherModelFallbackPreservesProgress
         -- Prime and specialist roles have separate defaults. Inline and emitted
         -- specialists inherit specialist options and backups unless overridden;
@@ -736,11 +744,54 @@ contract ProviderSetup {
         -- a model step would use, without invoking the provider.
 
     @invariant ScriptedProviderAnswersFromItsScript
-        -- A provider registered with scripted replies answers each model step
-        -- with its next reply, in order, without a network call, and keeps the
-        -- request it received for inspection. Each reply is checked against the
-        -- step's reply contract exactly as a provider reply is. A step that asks
-        -- after the script is used up fails as a provider failure.
+        -- A provider registered with a script answers each model step without a
+        -- network call and keeps the request it received for inspection. The
+        -- script is an ordered sequence of replies, answered in order, or a
+        -- function of the request that returns the reply. Each reply is checked
+        -- against the step's reply contract exactly as a provider reply is. A
+        -- step that asks after the sequence is used up, or whose reply function
+        -- fails or returns something other than a reply, fails as a provider
+        -- failure.
+}
+
+contract RunInstructionMap {
+    run_with_instructions: (workflow: Any, inputs: Any, instructions: Any) -> Any
+
+    @invariant InstructionMapReplacesAuthoredInstructionsForOneRun
+        -- A run may carry an instruction map from model node name to
+        -- instruction text. Each named model step, model decision and
+        -- model-backed condition runs with the mapped instruction in place of
+        -- its authored one, for that run only. The stored workflow and its
+        -- versions are unchanged. A researcher's instruction is not part of the
+        -- map. Authoring a model node is the same whether or not a run maps it.
+
+    @invariant InstructionMapIsRecorded
+        -- A run records its instruction map when it starts, and each node's
+        -- trace records the instruction it ran with and whether that came from
+        -- the map. A run resumed after a crash applies its recorded map.
+
+    @invariant UnknownInstructionTargetsAreRefused
+        -- A map entry that names no model step, model decision or model-backed
+        -- condition of the workflow, or whose instruction is not text, refuses
+        -- the run before any node executes.
+
+    @invariant DelegatedInstructionMap
+        -- A delegate may hand its child the instruction map held in a named
+        -- blackboard value of the parent; the child applies it as a run does.
+        -- A map applies only to the workflow of the run that receives it, and
+        -- reaches a deeper child only when that child's delegate hands it on.
+        -- A delegate whose named value is absent or is not a map fails, naming
+        -- the key, and its child does not run.
+}
+
+contract RunOrigin {
+    run_for: (workflow: Any, inputs: Any, origin: Any) -> Any
+
+    @invariant OriginIsRecordedAndInherited
+        -- A run started as work done for an assessment or for an optimization
+        -- records that origin when it starts, and every child run it starts
+        -- carries the same origin. The origin is read back from the run's
+        -- recorded start, never from process memory, so a resumed run keeps it.
 }
 
 contract ModelDecision {
@@ -2659,6 +2710,8 @@ surface WorkflowExecutionAccess {
         fulfils CheckpointedResearcherExecution
         fulfils ModelBackedCondition
         fulfils DeterministicCondition
+        fulfils RunInstructionMap
+        fulfils RunOrigin
         fulfils ModelDecision
         fulfils DelegationBoundary
         demands LeafExecutor

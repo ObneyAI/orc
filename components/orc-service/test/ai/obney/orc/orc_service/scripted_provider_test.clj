@@ -105,3 +105,28 @@
         result (run :scripted-decision workflow {:request "r"})]
     (is (= :success (:status result)) (pr-str (select-keys result [:status :error])))
     (is (= "lookup" (get-in result [:outputs :route])))))
+
+(deftest a-reply-function-answers-by-the-instruction-the-step-was-asked
+  (sheet/register-provider! :scripted-fn
+    {:provider :scripted
+     :reply-fn (fn [request]
+                 (if (str/includes? (request-text request) "Shout it.")
+                   {:answer "LOUD"}
+                   {:answer "quiet"}))})
+  (doseq [[instruction expected] [["Shout it." "LOUD"] ["Whisper it." "quiet"]]]
+    (let [result (run :scripted-fn
+                      (sheet/workflow (str "scripted-fn-" expected)
+                        (sheet/blackboard {:question :string :answer :string})
+                        (sheet/llm "answer" :instruction instruction :reads [:question] :writes [:answer]))
+                      {:question "q"})]
+      (is (= :success (:status result)) (pr-str (select-keys result [:status :error])))
+      (is (= expected (get-in result [:outputs :answer])))))
+  (is (= 2 (count (sheet/scripted-provider-requests :scripted-fn)))))
+
+(deftest a-failing-reply-function-fails-the-step-as-a-provider-failure
+  (sheet/register-provider! :scripted-fn-fails {:provider :scripted :reply-fn (fn [_] (throw (ex-info "boom" {})))})
+  (let [result (run :scripted-fn-fails (question-workflow "scripted-fn-fails" {:options {:max-retries 0}})
+                    {:question "q"})]
+    (is (= :failure (:status result)))
+    (is (str/includes? (:error result) "scripted reply function failed") (:error result))
+    (is (= 1 (count (sheet/scripted-provider-requests :scripted-fn-fails))))))

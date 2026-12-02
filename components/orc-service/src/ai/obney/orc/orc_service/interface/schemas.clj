@@ -121,6 +121,7 @@
    [:weight {:optional true} [:and number? [:>= 0.0]]]
    [:provider {:optional true} :keyword]
    [:model {:optional true} :string]
+   [:output-mode {:optional true} :keyword]
    [:timeout-ms {:optional true} :int]
    [:rubric {:optional true} judge-rubric-schema]
    [:purposes {:optional true} [:set [:enum :monitoring :learning]]]
@@ -572,6 +573,7 @@
     [:delegate-timeout-ms {:optional true} [:and :int [:> 0]]]
     [:delegate-max-ticks {:optional true} [:and :int [:> 0]]]
     [:inherit-ontology? {:optional true} :boolean]
+    [:instructions-from {:optional true} :keyword]
     [:last-error {:optional true} :string]]
 
    ::blackboard-entry
@@ -884,7 +886,8 @@
     [:writes [:vector :keyword]]
     [:timeout-ms {:optional true} [:and :int [:> 0]]]
     [:max-ticks {:optional true} [:and :int [:> 0]]]
-    [:inherit-ontology? {:optional true} :boolean]]
+    [:inherit-ontology? {:optional true} :boolean]
+    [:instructions-from {:optional true} :keyword]]
 
    ;; -------------------------------------------------------------------------
    ;; Blackboard Commands
@@ -956,6 +959,7 @@
     [:use-version {:optional true} :int]
     [:force-draft {:optional true} :boolean]
     [:options {:optional true} :map]
+    [:instructions {:optional true} :map]
     [:tool-context {:optional true} :map]]
 
    :sheet/tick-node
@@ -1525,12 +1529,14 @@
     [:timeout-ms {:optional true} :int]
     [:max-ticks {:optional true} [:and :int [:> 0]]]
     [:inherit-ontology? {:optional true} :boolean]
+    [:instructions-from {:optional true} :keyword]
     [:previous-target-sheet-id {:optional true} :uuid]
     [:previous-reads {:optional true} [:vector :keyword]]
     [:previous-writes {:optional true} [:vector :keyword]]
     [:previous-timeout-ms {:optional true} :int]
     [:previous-max-ticks {:optional true} [:and :int [:> 0]]]
-    [:previous-inherit-ontology? {:optional true} :boolean]]
+    [:previous-inherit-ontology? {:optional true} :boolean]
+    [:previous-instructions-from {:optional true} :keyword]]
 
    ;; -------------------------------------------------------------------------
    ;; Blackboard Events
@@ -1607,6 +1613,7 @@
                                      [:map [:tick-id :uuid] [:event-id :uuid]]]]
     [:execution-snapshot {:optional true} :map]
     [:version-number {:optional true} :int]
+    [:instructions {:optional true} [:map-of :string :string]]
     [:options {:optional true} :map]
     [:tool-context {:optional true} :map]]
 
@@ -2308,6 +2315,9 @@
     [:condition-answer {:optional true} [:maybe :boolean]]
     [:decision {:optional true} [:maybe decision-record]]
     [:provider-evidence {:optional true} [:maybe provider-failure-evidence]]
+    [:instruction {:optional true} [:map
+                                    [:text :string]
+                                    [:source [:enum :run-map :authored]]]]
     [:model {:optional true} [:maybe :string]]
     [:requested-model {:optional true} [:maybe :string]]
     [:resolved-model {:optional true} [:maybe :string]]]

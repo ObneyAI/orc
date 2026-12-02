@@ -226,31 +226,6 @@
             "the criterion override preserves the complete rubric, including stance and bands")))))
 
 
-(deftest rr31-grounding-judge-no-criteria-instruction-byte-identical
-  (testing "call-grounding-judge-llm with NO :criteria composes an instruction byte-identical to build-grounding-instruction of the unmodified rubric"
-    (let [expected (eval-logic/build-grounding-instruction (eval-logic/get-tier1-rubric :grounding))
-          captured (atom nil)
-          stub-predict (fn [_provider module _inputs _options]
-                        (reset! captured (:instructions module))
-                        {:outputs grounding-fake-outputs})]
-      (with-redefs [llm/predict stub-predict]
-        (eval-logic/call-grounding-judge-llm {:inputs "src" :outputs "resp" :instruction "task"}))
-      (is (= expected @captured)
-          (str "no-criteria instruction must be byte-identical to today's. Got: " (pr-str @captured))))))
-
-(deftest rr31-tier1-judge-no-criteria-instruction-byte-identical
-  (testing "call-tier1-judge-llm with NO :criteria composes an instruction byte-identical to build-tier1-instruction of the unmodified rubric, for every tier-1 judge type"
-    (doseq [rubric-key [:instruction-following :reasoning :completeness]]
-      (let [expected (eval-logic/build-tier1-instruction (eval-logic/get-tier1-rubric rubric-key))
-            captured (atom nil)
-            stub-predict (fn [_provider module _inputs _options]
-                          (reset! captured (:instructions module))
-                          {:outputs {}})]
-        (with-redefs [llm/predict stub-predict]
-          (eval-logic/call-tier1-judge-llm rubric-key [] {:inputs "src" :outputs "resp" :instruction "task"}))
-        (is (= expected @captured)
-            (str rubric-key " no-criteria instruction must be byte-identical to today's. Got: "
-                 (pr-str @captured)))))))
 
 
 (def ^:private completeness-fake-outputs

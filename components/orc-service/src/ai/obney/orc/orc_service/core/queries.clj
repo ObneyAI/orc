@@ -306,6 +306,10 @@
    The trace-id IS the tick-id (see assemble-execution-trace), so the tick's
    events are reachable by tag.
 
+   A model step, model decision or model-backed condition also reports
+   :instruction {:text :source}: the instruction it ran with, and whether it
+   came from the run's instruction map (:run-map) or was authored (:authored).
+
    Query params:
      :trace-id - The execution trace ID.
      :trace-instance-id - The unique node-start event ID within the trace."
@@ -332,7 +336,16 @@
                                      (some #(when (= trace-instance-id (:trace-instance-id %)) %)
                                            (:steps summary))))
                                  tick-events)
-            failure-record (or completed ephemeral-step)]
+            failure-record (or completed ephemeral-step)
+            tick-ctx (rm/get-tick-execution-context ctx trace-id)
+            node (get (:nodes-by-id tick-ctx) node-id)
+            mapped-instruction (get (:instruction-overrides tick-ctx) (:name node))
+            authored-instruction (:instruction node)
+            instruction (when (and (logic/model-instruction-target? node)
+                                   (or mapped-instruction authored-instruction))
+                          (if mapped-instruction
+                            {:text mapped-instruction :source :run-map}
+                            {:text authored-instruction :source :authored}))]
         {:query/result
          (merge
          {:node-id node-id
@@ -356,6 +369,7 @@
           :condition-answer (:condition-answer completed)
           :decision (:decision completed)
           :provider-evidence (:provider-evidence completed)}
+         (when instruction {:instruction instruction})
          (select-keys completed [:model :requested-model :resolved-model]))})
       {:cognitect.anomalies/category :cognitect.anomalies/not-found
        :cognitect.anomalies/message (str "Node trace not found: " trace-instance-id)})))

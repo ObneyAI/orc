@@ -33,7 +33,7 @@ Monitoring judges tell you how a node version is performing. Learning judges als
 
 ### Every judge is a behaviour
 
-A judge is an ordinary ORC workflow, whether it ships with ORC or you wrote it. Its model call is therefore budgeted, retried, accounted and model-selectable like any other node, and a judge may delegate, run parallel checks and call tools. The earlier design called the model from plain code outside node accounting, which left two execution paths for judges and doubled every assessment feature. There is now one run path.
+A judge is an ordinary ORC workflow, whether it ships with ORC or you wrote it. Its model call is therefore budgeted, retried, accounted and model-selectable like any other node, and a judge may delegate, run parallel checks and call tools. A built-in judge may declare its request mode (`:output-mode`: strict `:json-schema`, `:function-calling` or `:marker`) beside its model, and judges that differ only in request mode are different behaviours. The earlier design called the model from plain code outside node accounting, which left two execution paths for judges and doubled every assessment feature. There is now one run path.
 
 ### Every judgment is a durable assessment
 
@@ -274,7 +274,7 @@ A first-class gate construct is planned, to remove the unrolling and to make a v
 
 **Living Descriptions** and **harvest** read `:judge/score-emitted`, which only learning judges emit. See [`LIVING-DESCRIPTIONS.md`](LIVING-DESCRIPTIONS.md).
 
-**GEPA** scores candidates with `make-judge-metric`, which calls the built-in judge functions directly on a stable grading task and returns `{:score :feedback}` with the weakest dimension's feedback first. It does not read or write assessments, so purposes do not apply to it. The judges grade against a stable task, not the candidate instruction. If they graded against the candidate instruction, instruction-following would reward a deliberately bad instruction the producer faithfully obeys. See [`GEPA-GUIDE.md`](GEPA-GUIDE.md).
+**GEPA** scores candidates with the `:judges` option (or `make-judge-metric`), which runs the built-in judge workflows on a stable grading task as steps of GEPA's evaluation workflow and returns `{:score :feedback}` with the weakest dimension's feedback first. It does not read or write assessments, so purposes do not apply to it. The judges grade against a stable task, not the candidate instruction. If they graded against the candidate instruction, instruction-following would reward a deliberately bad instruction the producer faithfully obeys. See [`GEPA-GUIDE.md`](GEPA-GUIDE.md).
 
 ---
 

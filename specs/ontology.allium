@@ -157,9 +157,10 @@ contract ClaimConsolidation {
 
     @invariant FailureIsVisible
         -- A reflection call that fails — provider rejection, timeout,
-        -- exhausted retries, unparseable output, caller interruption —
-        -- leaves a durable failure record carrying the target, the reason
-        -- class, and the attempt count. "Produced no trustworthy knowledge"
+        -- exhausted retries, unparseable output, caller interruption, or an
+        -- invalid consolidator setting refused before any call — leaves a
+        -- durable failure record carrying the target, the reason class, and
+        -- the attempt count. "Produced no trustworthy knowledge"
         -- (ClaimSetUnchanged), "never answered", and "was interrupted before
         -- it could answer" are three different facts and must be recorded as
         -- such.
@@ -177,6 +178,9 @@ contract ClaimConsolidation {
         -- class must carry the distinction rather than leaving it implied by
         -- an attempt count of 1. A permanent provider refusal is not retried,
         -- so it is recorded as provider-rejected with the one attempt made.
+        -- An invalid consolidator setting, such as a request mode ORC does not
+        -- know, is refused before any provider attempt, so it is recorded as an
+        -- invalid setting with no attempts and a message naming the setting.
 
     @invariant FailuresConsumeBudget
         -- The hourly consolidation budget counts failed attempts alongside
@@ -194,12 +198,90 @@ contract ClaimConsolidation {
         -- incident (W39): the claim path went 0-of-5 timeout-dominated once
         -- the dominant class reached 274 occurrences; CC-15 had measured
         -- 688,018 prompt tokens at a 154-occurrence window. ADR 0030.
+        -- The budget defaults to the lower of half an assumed 1,048,576-token
+        -- provider context and the measured time ceiling, and the tenant can
+        -- set another. ORC does not know a model's context limit, so a
+        -- reflection over it fails with a message that names the model, the
+        -- predicted prompt and the budget in force. A run the window never
+        -- read counts among the excluded whatever its origin, since it was not
+        -- examined. When the facts and the chosen runs together exceed the
+        -- budget, the facts take at most the evidence fact share of what the
+        -- budget leaves after the reflection's fixed instructions and
+        -- summaries, half unless the tenant sets another share from 0 to 1,
+        -- and the chosen runs are guaranteed the rest; space one side leaves
+        -- unused goes to the other. The chosen runs are chosen from the window
+        -- the whole budget would hold, and a chosen run's facts are sent with
+        -- it even when the capped facts no longer reach that run. When the
+        -- chosen runs do not fit, each is first narrowed
+        -- to full values for the nodes that produce what a judged node reads
+        -- and for every node that failed, the rest of the run kept as facts;
+        -- then whole chosen runs are left out, lowest priority first. A value
+        -- is never cut short, and every narrowing and exclusion is recorded.
+
+    @invariant WhatCountsTowardConsolidation
+        -- Nothing counts toward consolidation unless the tenant's learning
+        -- setting is on. A REPL researcher's completions count toward its own
+        -- targets: its node type, the node in its workflow, the tree it
+        -- emitted and its task family. For any other node only results of its
+        -- learning judges that carry feedback count, toward that node in its
+        -- workflow; a node without such judges never consolidates, and no
+        -- description is kept for a node type other than the researcher's.
+        -- Work done for an assessment or an optimization, every child run of
+        -- it, and a consolidation's own reflection never count. An on-demand
+        -- request is an explicit ask: it consolidates any node, with or
+        -- without judges, whether or not the learning setting is on, and is
+        -- not held back by the threshold.
+
+    @invariant TreeSummariesAreSwitchedOnPerWorkflow
+        -- A workflow is consolidated into a tree summary automatically only
+        -- while tree tracking is switched on for it and the learning setting
+        -- is on; judging some of its nodes alone gives only those nodes
+        -- summaries. An on-demand request consolidates any workflow into a
+        -- tree summary, tracked or not. A tree summary reads the
+        -- workflow's node summaries, a line of facts for every node that
+        -- completed in each run in its window, its chosen runs in full, and the
+        -- feedback of a judge attached to its root when there is one. Its window
+        -- holds the workflow's finished runs, successful, failed or timed out,
+        -- never runs under an assessment or optimization origin, read newest
+        -- first only as far as the window can hold. A run's score is the mean
+        -- of the scores of judges attached to its root when there are any,
+        -- else the mean of its learning-judge scores. Tree tracking is a
+        -- per-workflow switch, off until switched on, recorded per tenant. The
+        -- tree summary is consolidated again each time one of its node
+        -- summaries changes, not on every run. A tracked workflow it delegates
+        -- to contributes its own tree summary, not its runs; an untracked one
+        -- contributes its completed nodes to the run where they completed. A
+        -- narrowed chosen run carries only the values it keeps; its facts are
+        -- always among the facts sent. For a judged composite, the nodes that produce
+        -- its outputs count as the producers of what it reads.
+
+    @invariant ReflectionEvidenceUsesRecordedValues
+        -- Every run in a reflection's window contributes facts: which nodes
+        -- ran, succeeded or failed, how long each took, which fallback branch
+        -- ran, failure messages and the shapes of values. A few chosen runs,
+        -- the lowest scored, the highest scored and the failed, contribute
+        -- every node's recorded inputs and outputs in order, read verbatim from
+        -- the store. An automatic reflection takes a configured small number
+        -- of runs from each of those classes; an on-demand reflection fills
+        -- its budget with complete runs in priority order, failed, lowest
+        -- scored, highest scored, then most recent. A reflection describes
+        -- patterns and causes; it never copies recorded data into a
+        -- description.
+
+    @invariant ConsolidatorModelAndRequestModeAreConfigured
+        -- A consolidation's reflection runs on the configured consolidator
+        -- model, else the runtime's model, and in the configured consolidator
+        -- request mode (strict, function or marker), else the request mode the
+        -- provider would choose for any model step, so a model whose provider
+        -- refuses one request mode can still consolidate in another.
 
     @invariant EveryConsolidationRequestYieldsAnOutcome
         -- A consolidation request terminates in exactly one durable outcome
         -- event -- deltas recorded, ClaimSetUnchanged's exclusion shape, a
         -- failure record, or a SKIP answer carrying its reason
-        -- (budget_exhausted | no_operations_proposed). A request with NO
+        -- (budget_exhausted | no_operations_proposed | learning_off, the last
+        -- for an automatic request handled while the learning setting is
+        -- off). A request with NO
         -- outcome is a defect, not an ambiguity: the 2026-08-18 request that
         -- vanished under a mid-flight JVM death was indistinguishable from
         -- health, which is the exact blindness FailureIsVisible forbids.
@@ -590,6 +672,14 @@ config {
     -- code never had. Aligned to the code's truth.
     description_recurrence_threshold: Integer = 10
 
+    -- A tracked workflow's tree summary is requested again after each change
+    -- of one of its node summaries (TreeSummariesAreSwitchedOnPerWorkflow).
+    tree_summary_threshold: Integer = 1
+
+    -- The evidence fact share when the tenant sets none: facts and chosen runs
+    -- split an over-full evidence budget evenly (BoundedReflectionEvidence).
+    default_evidence_fact_share: Decimal = 0.5
+
     -- CC-20: the EL-5 domain-penalty gate is population-relative (z within the
     -- rerank pass's own contrast population), not an absolute margin. Derived
     -- on the banked cc16 cells (559 real cells x 2 variants x 2 query limits):
@@ -827,12 +917,19 @@ entity ConsolidationPolicy {
     target_type: String
     event_threshold: Integer
     hourly_budget: Integer
+    -- enabled, evidence_token_budget and evidence_fact_share are tenant-wide:
+    -- the same value holds for every target type. enabled is the learning
+    -- setting. event_threshold and hourly_budget are set per target type.
     enabled: Boolean
     -- W39/ADR 0030: the evidence TOKEN budget bounding the reflection window
     -- (BoundedReflectionEvidence). Optional: absent means the DERIVED default
     -- (min(half the provider context limit, largest clean measured anchor)) --
     -- the derivation is the value; a bare number here would be a spec smell.
     evidence_token_budget: Integer?
+    -- The most of the evidence budget the facts take when facts and chosen runs
+    -- together exceed it (BoundedReflectionEvidence). Optional: absent means
+    -- config.default_evidence_fact_share. A share from 0 to 1.
+    evidence_fact_share: Decimal?
 }
 
 entity RegisteredSource {
@@ -1130,12 +1227,9 @@ rule RequestThresholdConsolidation {
     -- a budget-exceeded log). The event stream is wider than this rule;
     -- the effect is the same.
     requires: recent_consolidations(target_type) < policy.hourly_budget
-    -- CC-15 weed (OPEN QUESTION, HITL): policy.enabled is consumed today by
-    -- the JUDGE-ATTACHMENT gate (judge_runtime), not by this trigger or the
-    -- consolidator — the writing side fires regardless of the flag. Either
-    -- the trigger should check it, or this rule's precondition should be
-    -- re-scoped to the read/judge side that actually implements
-    -- ReadWriteOptInSeparation. Not silently resolved; parked for decision.
+    -- policy.enabled is the tenant's learning setting. Which events are
+    -- relevant is WhatCountsTowardConsolidation; tree summaries follow
+    -- TreeSummariesAreSwitchedOnPerWorkflow.
 
     ensures: DescriptionConsolidationRequested(
         target_type: target_type,
@@ -1805,7 +1899,9 @@ surface SemanticMemory {
 
     @guarantee ReadWriteOptInSeparation
         -- Description retrieval and description-writing consolidation are
-        -- independently enabled.
+        -- independently enabled: a researcher retrieves descriptions when it
+        -- classifies its task, and consolidation writes them only while the
+        -- tenant's learning setting is on.
 
     @guarantee ExactIdentitySurvivesRerankerFailure
         -- A failed semantic reranker normally leaves classification uncertain.

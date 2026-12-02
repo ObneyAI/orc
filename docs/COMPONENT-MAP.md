@@ -10,7 +10,7 @@ Use `projects/orc-service` for workflow execution. The other packages add judges
 | 0a | Store canonical execution values outside events | `file-store` plus `file-store-local` or `file-store-s3` | None. The umbrella includes both backends. |
 | 1 | LLM judges for grounding, reasoning, completeness and instruction-following | `evaluation-service` | Judges run with the engine and a configured model provider. Explicitly attached judges also work when ontology is absent. |
 | 2 | Forward traces to Langfuse | `langfuse` | None. The engine owns bounded queuing, retries, acknowledgements and shutdown. The adapter uses clj-http and data.json. |
-| 3 | GEPA Pareto-frontier instruction optimization | `gepa-service`, `evaluation-service` | Uses the LLM adapter and judges. No DJL. |
+| 3 | GEPA Pareto-frontier instruction optimization | `gepa-service`, `evaluation-service` | Runs as workflows and uses the judges. No DJL. |
 | 4 | Dense embeddings and semantic concept search | `ontology-service` | DJL PyTorch and Hugging Face tokenizers. |
 | 5 | ColBERT late-interaction retrieval and reranking | `colbert-service` | DJL OnnxRuntime and Hugging Face tokenizers run the `answerai-colbert-small-v1` checkpoint on the JVM. |
 | 6 | Event-sourced concept graph, manual graph lifecycle and evolutionary ingestion from CSV, JSON, SQL, text or N-Triples | `ontology-service` | The ontology package includes DJL. Manual graph operations and deterministic N-Triples ingestion can run without loading an embedding model. |
@@ -46,7 +46,7 @@ The table lists the direct, runtime ORC dependencies of the package bricks. The 
 | `file-store-local`, `file-store-s3` | `file-store`. The S3 adapter also declares the Cognitect AWS API, endpoints and S3 libraries. |
 | `orc-service` | `file-store`, `integrations`, `langfuse`, `llm` |
 | `evaluation-service` | `integrations`, `llm`, `orc-service` |
-| `gepa-service` | `evaluation-service`, `integrations`, `llm`, `orc-service` |
+| `gepa-service` | `evaluation-service`, `integrations`, `orc-service` |
 | `ontology-service` | `integrations`, `orc-service` |
 | `colbert-service` | `integrations` |
 | `mcp-client` | None. The engine supplies logging at run time. |

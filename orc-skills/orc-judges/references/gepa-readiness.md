@@ -72,41 +72,59 @@ Trace one deliberately distinct example through input → produced output → ju
 evidence → grade/feedback → persisted record → reflection input. Repeat with
 reordered examples and different training/selection lengths. Index equality across
 two datasets does not establish example identity. Verify the optimized instruction
-actually reaches its target provider. For native decisions, verify instruction
+actually reaches its target provider: a candidate runs through the `:instructions`
+option of `orc/execute`, and each model node's trace records the instruction it
+ran with. For native decisions, verify instruction
 overrides and native question context through
 [decision models](../../orc-decision-models/SKILL.md) and
 [model/SIO setup](../../orc-model-sio/SKILL.md).
 
-## Merged managed evaluation and recovery
+## Evaluation as workflows, and recovery
 
-At `250de6e6de2ad95647ef6da4c69220c2bd631279`, managed GEPA evaluation uses a durable task ledger, task leases, persisted metric descriptors and processor-owned recovery. Source inspection of `execute-task!` in `gepa/core/todo_processors.clj` shows original tick/result reuse; `invoke-once!` and `run-bounded` in `gepa/core/logic.clj` return failed status for metric exceptions and unknown status for timeout, not zero fitness. Pending/recovery results carry no grade.
+A GEPA run is a set of ORC workflows. Each example is graded inside an evaluation
+workflow: a code step unpacks the example, the target workflow runs as a delegated
+child with the candidate's instructions, and a grading step invokes the metric (or
+the built-in judge workflows as child runs). Every attempt at grading is recorded
+before the metric runs; `invoke-once!` and `run-bounded` in `gepa/core/logic.clj`
+return failed status for a metric exception and unknown status for a timeout, and
+neither becomes a zero. The run is an ordinary durable execution, so ORC's recovery
+resumes abandoned steps and a completed model or grading call is not made again.
 
-Restore custom metrics before workers consume persisted work:
+Restore custom metrics before a restarted process resumes a run:
 
 ```clojure
 (gepa/register-metric! context persisted-descriptor metric-fn)
-(gepa/recover-in-progress! context)
+(gepa/resume! context optimization-id)
 ```
 
-The first public API restores the trusted two-argument metric under tenant, metric ID and revision. Missing registration yields `:recovery-required`; it does not silently select a default. Load GEPA's public interface to register processors and its periodic trigger, then start and own the Grain schedules explicitly. The second API requests recovery through those processors, leaving healthy ownership and completed boundaries alone. Restore providers and other trusted capabilities too. Metric retries require the persisted retry-safe policy, remaining attempts and budget; they reuse original workflow output. A timeout does not prove remote work stopped.
+`register-metric!` restores the trusted two-argument metric under tenant, metric ID
+and revision. A missing registration yields `:recovery-required`; no default metric
+is substituted. A registered periodic scan starts the root run of an optimization
+that was recorded and never started; `resume!` does the same for one run. Restore
+providers and other trusted capabilities too. A metric retry requires the persisted
+retry-safe policy and remaining attempts, and each attempt is charged. A timeout does
+not prove remote work stopped.
 
-This managed path is distinct from attached judge assessments: those have durable requests/outcomes but still launch process-local background futures. GEPA recovery does not establish recovery or bounded admission for attached judges. The API/source inspection is not a fresh-process runtime proof or a demonstrated quality improvement.
+This path is distinct from attached judge assessments, which have durable requests
+and outcomes but launch process-local background futures. GEPA recovery does not
+establish recovery or bounded admission for attached judges. Workflow runs under an
+optimization carry its origin, so an attached judge never assesses them.
 
 ## Configuring reflection
 
-Reflection records, per round, the parent, component,
-iteration and distinct minibatch indices (`:gepa/parent-minibatch-evaluation-requested`,
-a durable boundary that `resume!` re-runs). It evaluates the parent on that
-training minibatch and builds every reflective example from those results, so
-each example's inputs, generated output and feedback belong to one training
-example. A parent perfect on its minibatch is skipped before any proposer call;
-the acceptance gate reuses the parent's evaluation, as the Python GEPA library does.
+Each round records, before any reflection, its parent, component and distinct
+training minibatch indices (`:gepa/round-started`). It evaluates the parent on that
+minibatch and builds every reflective example from those results, so each example's
+inputs, generated output and feedback belong to one training example. A parent
+perfect on its minibatch is skipped before any proposal; the acceptance gate
+compares the child with the parent's evaluation on the same minibatch, as the
+Python GEPA library does.
 
 Components rotate per candidate, always: round-robin over sorted component
-names. A round that records a proposal advances the pointer; a skipped perfect
+names. A round that reaches reflection advances the pointer; a skipped perfect
 parent does not. A child starts at the furthest pointer among its parents.
 
-Options available from ORC `4025888bf`; each defaults to GEPA's behavior:
+Options, each defaulting to GEPA's behavior:
 
 - `:reflection-prompt-template`: one template, or a map from component name
   (string keys) to template. Both `<curr_param>` and `<side_info>` are required;
@@ -122,11 +140,11 @@ Options available from ORC `4025888bf`; each defaults to GEPA's behavior:
   still quoted one short line in some rewrites. The best held-out aggregate was
   equal (0.767), so the gain is in copying, not in score. Use it when task inputs carry their own facts. The default asks the
   rewrite to include domain facts, which suits tasks whose inputs do not.
-- `:max-reflection-tokens`: summed from the proposer-call evidence, checked when a
-  round opens and before each proposer call (one call may overshoot by its own
-  usage). It finishes like the metric budget; progress and `resume!` report the tokens
+- `:max-reflection-tokens`: summed from the recorded proposal calls, checked when a
+  round opens and before each proposal (one call may overshoot by its own
+  usage). It finishes like the metric budget; `get-progress` and `resume!` report the tokens
   used.
-- A provider-reported cost is kept in the proposer-call evidence. OpenRouter
+- A provider-reported cost is kept in the recorded proposal call. OpenRouter
   returns it when asked, for example
   `:reflection-options {:extra-body {:usage {:include true}}}`.
 
@@ -147,32 +165,27 @@ noise:
 ## Adapter limits
 
 Checked against the GEPA source in ORC (`core/logic.clj`, which holds the metric and
-metric-runtime functions, and `core/todo_processors.clj`, which holds task execution):
+metric-runtime functions and the workflow builders, and `core/todo_processors.clj`,
+which holds the workflows' code steps):
 
 - **Evaluator failure.** A thrown or timed-out metric, or a failed workflow, is not
-  scored. Managed evaluation returns a failed or unknown status from
-  `invoke-once!` (`core/logic.clj`), and the task ledger and
-  `execute-task!`/`grade!` (`core/todo_processors.clj`) record it with no grade. A metric result outside 0 to 1, non-numeric, or with non-string
-  feedback is also failed (`:invalid-metric-result`). When the parent's minibatch
-  evaluation ends with such a status, the round stays pending for ledger recovery
-  and `resume!` (`core/todo_processors.clj`). The unmanaged arities throw with
-  `:gepa/evaluation-status :failed`. A built-in judge dimension that throws
-  raises instead of returning a score (`run-judge-dimension`, `core/logic.clj`).
-- **Default artifact selection.** The convenience judge metric's `extract-response`
-  (`core/logic.clj`) uses a string output as is, and otherwise takes the first present of the keys `answer`,
-  `assistant-response`, `response`, `output` and `result` (a non-string value under one of these keys is taken as is); otherwise the first
-  string value whose key is not an input key; otherwise any string value; a map
-  with no string value is printed whole. A string rationale under a noninput key
-  is therefore chosen over a structured output under another key. Unsuitable for
-  ambiguous multi-output evidence; an explicit metric owns artifact selection and
-  evidence assembly.
+  scored. `invoke-once!` (`core/logic.clj`) returns a failed or unknown status and
+  the grading step (`tree-grade`, `core/todo_processors.clj`) fails the example's
+  evaluation with no grade. A metric result outside 0 to 1, non-numeric, or with
+  non-string feedback is also failed (`:invalid-metric-result`). A failed example
+  evaluation fails its round and the run records the cause. A built-in judge
+  workflow that fails, or writes no valid band or no feedback, fails the evaluation
+  instead of returning a score.
+- **Artifact selection.** The built-in judges receive the target's declared output
+  fields, laid out as one evidence value. A custom metric owns artifact selection
+  and evidence assembly when the outputs are ambiguous or structured.
 - **Not established.** Model grading quality and optimization improvement are task
   specific; these checks cover adapter mechanics only.
 
-Inspect `gepa/core/todo_processors.clj` (validation evaluation, reflective dataset
-construction) and `gepa/core/logic.clj` (response extraction, judge dimensions)
-in the consuming revision, and rerun the boundary you depend on. Background judge
-behavior does not establish GEPA behavior.
+Inspect `gepa/core/todo_processors.clj` (grading and round steps) and
+`gepa/core/logic.clj` (judge dimensions, workflow builders) in the consuming
+revision, and rerun the boundary you depend on. Background judge behavior does not
+establish GEPA behavior.
 
 After the boundaries pass, optimize one measured weakness with unrelated topology
 and instructions fixed. Evaluate untouched cases and the assembled tree; retain

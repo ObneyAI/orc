@@ -642,9 +642,9 @@
                         (str "Status should be terminal, got: " (:status opt-result)))
 
                     (let [opt-id (:optimization-id opt-result)
-                          pop-state (when opt-id (gepa/get-population-state ctx opt-id))
+                          pop-state (when opt-id (:query/result (gepa/get-population ctx opt-id)))
                           all-candidates (when pop-state
-                                           (vals (:candidates pop-state)))
+                                           (:candidates pop-state))
                           best (when opt-id (gepa/get-best-candidate ctx opt-id))
                           final-summary (when opt-id (gepa/get-optimization-summary ctx opt-id))]
 

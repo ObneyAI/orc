@@ -6,14 +6,15 @@
    Model calls are tree steps and provider setup goes through the orc-service
    interface (ADR 0011). Only `components/llm` and `components/orc-service`
    may require `ai.obney.orc.llm.interface` or `ai.obney.orc.llm.core`. The
-   allowlist names the components that still call the backend directly; an
-   entry that matches no component directory is stale and fails the lint.
+   allowlist names the components that still call the backend directly; it is
+   empty, and an entry that matches no component directory is stale and fails
+   the lint.
    Usage: bb scripts/lint_llm_boundary.bb [workspace-root]"
   (:require [babashka.fs :as fs]
             [clojure.string :as str]))
 
 (def allowlist
-  #{"evaluation-service" "gepa-service"})
+  #{})
 
 (def owners
   #{"llm" "orc-service"})
@@ -88,7 +89,7 @@
             (println (format "scripts/lint_llm_boundary.bb: error: allowlist entry %s matches no component; remove it" entry)))
           (println (format "FAIL: %d llm boundary violation(s)." total))
           1)
-        (do (println "OK: only llm, orc-service and the allowlisted components require the llm backend.") 0)))
+        (do (println "OK: only llm and orc-service require the llm backend.") 0)))
     (catch Exception error
       (println "FAIL:" (ex-message error) (ex-data error))
       1)))

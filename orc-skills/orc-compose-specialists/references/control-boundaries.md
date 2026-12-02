@@ -18,6 +18,10 @@ Where independently retained progress matters, use disjoint typed branch outputs
 
 Keep healthy completed work outside a repeat boundary or guard its reuse within that boundary. Re-run only missing or invalidated work. Retained intake observations do not waive fresh validation before a consequential effect. Verify the executing revision's map-each and partial-result rules before relying on collected indices.
 
+## Hand a child its own instructions
+
+A delegate with `:instructions-from <blackboard-key>` reads that parent value when it runs and hands it to the child run as the child's instruction map (model node name to instruction text). The child validates the map against its own workflow: an entry that names no model step, model decision or model-backed condition of the child fails the delegate and names the entry. A map applies only to the workflow of the run that receives it; it reaches a grandchild only when the child's own delegate names a key that holds it. Declare the key in the parent blackboard and write the map before the delegate runs.
+
 ## Compose each mapped method as one child subtree
 
 An authored map-each executes one child subtree. Supplying preparation and

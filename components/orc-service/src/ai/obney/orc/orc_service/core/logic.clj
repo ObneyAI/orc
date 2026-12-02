@@ -793,10 +793,27 @@
     (= :none (:feedback rubric)) #{:monitoring}
     :else all-purposes))
 
+(def request-modes
+  "The request modes a model step may declare as its :output-mode: strict
+   (:json-schema), function (:function-calling) and marker (:marker)."
+  #{:marker :json-schema :function-calling})
+
+(defn request-mode-error
+  "nil when `value` is a request mode, else a message naming `setting`, the
+   offending value and the allowed modes."
+  [setting value]
+  (when-not (contains? request-modes value)
+    (str setting " must be one of " (pr-str (vec (sort request-modes)))
+         ", got " (pr-str value))))
+
 (defn config-error
   "nil when the judge config is a valid definition, else a message."
   [{:keys [purposes rubric timeout-ms alert] :as config}]
   (cond
+    (and (contains? config :output-mode)
+         (request-mode-error "judge :output-mode" (:output-mode config)))
+    (request-mode-error "judge :output-mode" (:output-mode config))
+
     (and (contains? config :assess-failures?) (not (boolean? (:assess-failures? config))))
     (str "judge :assess-failures? must be a boolean, got " (pr-str (:assess-failures? config)))
 
@@ -2358,7 +2375,7 @@
 (defn make-set-delegate-config-command
   "Create a set-delegate-config command.
    Delegate nodes execute another sheet with isolated blackboard."
-  [sheet-id node-id target-sheet-id & {:keys [reads writes timeout-ms max-ticks inherit-ontology?]}]
+  [sheet-id node-id target-sheet-id & {:keys [reads writes timeout-ms max-ticks inherit-ontology? instructions-from]}]
   (cond-> {:command/name :sheet/set-delegate-config
            :command/id (random-uuid)
            :command/timestamp (time/now)
@@ -2369,6 +2386,7 @@
            :writes (vec (or writes []))}
     timeout-ms (assoc :timeout-ms timeout-ms)
     max-ticks (assoc :max-ticks max-ticks)
+    instructions-from (assoc :instructions-from instructions-from)
     (some? inherit-ontology?) (assoc :inherit-ontology? inherit-ontology?)))
 
 (defn make-declare-judge-command
@@ -4246,6 +4264,7 @@
                           :writes (vec (or (:writes node) []))}
                    (:delegate-timeout-ms node) (assoc :delegate-timeout-ms (:delegate-timeout-ms node))
                    (:delegate-max-ticks node) (assoc :delegate-max-ticks (:delegate-max-ticks node))
+                   (:instructions-from node) (assoc :instructions-from (:instructions-from node))
                    (some? (:inherit-ontology? node)) (assoc :inherit-ontology? (:inherit-ontology? node))))
           (seq (:children-ids node))
           (assoc :children
@@ -4989,6 +5008,11 @@
      :timeout-ms - Max execution time for the delegation (default: 300000ms)
      :max-ticks - Positive child retick limit (default: runtime default)
      :inherit-ontology? - Share ontology context with target (default: true)
+     :instructions-from - Blackboard key holding an instruction map (model
+                          node name to instruction text). When the delegate
+                          runs, the value of that key is handed to the child
+                          run as its instruction map and applies to the
+                          target workflow only
      :judges - Vector of judge names (defined in sheet/judges); a judge on a
                delegate grades the whole delegated behaviour
 
@@ -5000,7 +5024,7 @@
      :writes [:analysis-result :metrics]
      :timeout-ms 60000)
    ```"
-  [name & {:keys [target-sheet-id reads writes timeout-ms max-ticks inherit-ontology? judges]
+  [name & {:keys [target-sheet-id reads writes timeout-ms max-ticks inherit-ontology? instructions-from judges]
            :or {inherit-ontology? true}}]
   (when (and (some? timeout-ms) (not (pos-int? timeout-ms)))
     (throw (ex-info "Delegate :timeout-ms must be a positive integer"
@@ -5015,6 +5039,7 @@
            :writes (vec (or writes []))}
     timeout-ms (assoc :timeout-ms timeout-ms)
     max-ticks (assoc :max-ticks max-ticks)
+    instructions-from (assoc :instructions-from instructions-from)
     judges (assoc :judges (vec judges))
     (some? inherit-ontology?) (assoc :inherit-ontology? inherit-ontology?)))
 
@@ -5173,6 +5198,11 @@
                    :learning judge must require feedback.
      :model      - model id or registered provider name; absent resolves like
                    any ORC model node (declared model, else runtime provider)
+     :output-mode - the judge's request mode, :json-schema (strict),
+                   :function-calling or :marker; absent asks the way any model
+                   step does. A built-in judge declaring one grades through its
+                   own behaviour. Whether a mode other than the default works
+                   better depends on the model; test it on yours.
      :timeout-ms - positive integer
      :assess-failures? - boolean, default false. A completion that failed,
                    timed out or blocked is recorded ungradable (:subject-failed)
@@ -5380,6 +5410,7 @@
                    (seq (:writes node)) (assoc :writes (:writes node))
                    (:delegate-timeout-ms node) (assoc :timeout-ms (:delegate-timeout-ms node))
                    (:delegate-max-ticks node) (assoc :max-ticks (:delegate-max-ticks node))
+                   (:instructions-from node) (assoc :instructions-from (:instructions-from node))
                    (some? (:inherit-ontology? node)) (assoc :inherit-ontology? (:inherit-ontology? node))))
           (seq (:children-ids node))
           (assoc :children
@@ -5552,6 +5583,7 @@
                 :timeout-ms (or (:timeout-ms node) (:delegate-timeout-ms node))
                 :max-ticks (or (:max-ticks node) (:delegate-max-ticks node))
                 :inherit-ontology? (:inherit-ontology? node)
+                :instructions-from (:instructions-from node)
                 :judges (:judges node)})]
     (if (empty? opts)
       (list (dsl-sym 'delegate) (:name node))
@@ -7052,7 +7084,8 @@
       (assoc-in [(:node-id event) :writes] (:writes event))
       (assoc-in [(:node-id event) :delegate-timeout-ms] (:timeout-ms event))
       (assoc-in [(:node-id event) :delegate-max-ticks] (:max-ticks event))
-      (assoc-in [(:node-id event) :inherit-ontology?] (:inherit-ontology? event))))
+      (assoc-in [(:node-id event) :inherit-ontology?] (:inherit-ontology? event))
+      (assoc-in [(:node-id event) :instructions-from] (:instructions-from event))))
 
 (defmethod nodes* :sheet/node-judges-set
   [state event]
@@ -7060,13 +7093,16 @@
 
 (defmethod nodes* :sheet/node-execution-started
   [state event]
-  (assoc-in state [(:node-id event) :status] :running))
+  (cond-> state
+    (contains? state (:node-id event))
+    (assoc-in [(:node-id event) :status] :running)))
 
 (defmethod nodes* :sheet/node-execution-completed
   [state event]
-  (-> state
-      (assoc-in [(:node-id event) :status] (:status event))
-      (assoc-in [(:node-id event) :last-error] (:error event))))
+  (cond-> state
+    (contains? state (:node-id event))
+    (-> (assoc-in [(:node-id event) :status] (:status event))
+        (assoc-in [(:node-id event) :last-error] (:error event)))))
 
 (defmethod nodes* :default [state _] state)
 
@@ -7411,8 +7447,8 @@
                       :blackboard blackboard
                       :version-number (:version-number snapshot)
                       :options (:options event)}
-               (:instruction-overrides snapshot)
-               (assoc :instruction-overrides (:instruction-overrides snapshot))
+               (seq (:instructions event))
+               (assoc :instruction-overrides (:instructions event))
                (:correlation-id event)
                (assoc :correlation-id (:correlation-id event))
                (:tool-context event)
@@ -9059,6 +9095,7 @@
                                                 (:timeout-ms snapshot-node))
                        :delegate-max-ticks (or (:delegate-max-ticks snapshot-node)
                                                (:max-ticks snapshot-node))
+                       :instructions-from (:instructions-from snapshot-node)
                        :inherit-ontology? (if (contains? snapshot-node :inherit-ontology?)
                                             (:inherit-ontology? snapshot-node)
                                             true)
@@ -9770,11 +9807,51 @@
                  (vals nodes-by-id))))
 
 (defn apply-instruction-override
-  "If instruction overrides exist for this node's name, apply them."
+  "If the run's instruction map names this node, the mapped instruction replaces
+   the authored one."
   [node overrides]
   (if-let [override (and overrides (:name node) (get overrides (:name node)))]
     (assoc node :instruction override)
     node))
+
+(defn model-instruction-target?
+  "True for a node whose instruction a run's instruction map may replace: a
+   model step, a model decision or a model-backed condition."
+  [node]
+  (or (= :llm-condition (:type node))
+      (and (= :leaf (:type node))
+           (contains? #{:ai :decision} (:executor node)))))
+
+(defn instruction-map-refusal
+  "The reason a run's instruction map is refused, or nil when every entry names
+   a model step, model decision or model-backed condition of the workflow and
+   carries text (empty text included). The message names every bad entry."
+  [instructions nodes-by-id]
+  (if-not (map? instructions)
+    "Instruction map must be a map from model node name to instruction text"
+    (let [nodes (vals nodes-by-id)
+          targets (into #{} (comp (filter model-instruction-target?) (map :name)) nodes)
+          researchers (into #{} (comp (filter #(= :repl-researcher (:type %))) (map :name)) nodes)
+          problems (into []
+                         (keep (fn [[node-name instruction]]
+                                 (cond
+                                   (not (string? node-name))
+                                   (str "entry " (pr-str node-name)
+                                        " is not a node name (a node name is text)")
+
+                                   (not (contains? targets node-name))
+                                   (if (contains? researchers node-name)
+                                     (str "entry " (pr-str node-name)
+                                          " names a researcher; a researcher's instruction is not part of an instruction map")
+                                     (str "entry " (pr-str node-name)
+                                          " names no model step, model decision or model-backed condition of this workflow"))
+
+                                   (not (string? instruction))
+                                   (str "entry " (pr-str node-name)
+                                        " has no instruction text (it must be a string)"))))
+                         (sort-by (comp pr-str key) instructions))]
+      (when (seq problems)
+        (str "Instruction map refused: " (str/join "; " problems))))))
 
 (defn maybe-lookup-parent-summary
   "Best-effort lookup of the parent sheet's consolidated :summary from

@@ -1912,6 +1912,26 @@
                      :model-provenance model-provenance}
               (some? request-id) (assoc :request-id request-id))})]})
 
+(cp/defcommand :ontology record-workflow-description
+  "LD-3: record (or update) the TREE SUMMARY of a tracked workflow — keyed by
+   the workflow's sheet id. Emits :ontology/tree-description-updated with
+   :target-type :workflow, like a tree class's description, so the descriptions
+   read model, the re-index state and the consolidation ledger fold it as they do
+   every description."
+  [{{:keys [target-id body model-provenance request-id]} :command}]
+  {:command-result/events
+   [(es/->event
+     {:type :ontology/tree-description-updated
+      :tags #{[:sheet target-id]
+              [:description-target (logic/stable-uuid-from
+                                     (str "workflow:" target-id))]}
+      :body (cond-> {:target-type :workflow
+                     :target-id target-id
+                     :body body
+                     :recorded-at (logic/now-str)
+                     :model-provenance model-provenance}
+              (some? request-id) (assoc :request-id request-id))})]})
+
 (cp/defcommand :ontology record-claim-deltas
   "CC-1: record a consolidation's proposed claim deltas against a target's
    claim set. Emits :ontology/claim-deltas-recorded.
@@ -2045,10 +2065,36 @@
               (some? error) (assoc :error error)
               (some? request-id) (assoc :request-id request-id))})]})
 
+(cp/defcommand :ontology record-relevant-learning-event
+  "Record that a source event counts toward a description target, once per
+   source event and target: the append is fenced by a CAS on the source event's
+   own recorded events, so a source event delivered again (or to concurrent
+   handlers) records nothing further. The counters fold these events, so the
+   count of any target is auditable from the store."
+  [{{:keys [target-type target-id source-event-id]} :command}]
+  (let [event (es/->event
+                {:type :ontology/relevant-learning-event-recorded
+                 :tags #{[:description-target (logic/relevant-learning-target-uuid target-type target-id)]
+                         [:learning-source source-event-id]}
+                 :body {:target-type target-type
+                        :target-id target-id
+                        :source-event-id source-event-id
+                        :recorded-at (logic/now-str)}})]
+    {:command-result/events [event]
+     :command-result/cas
+     {:types #{:ontology/relevant-learning-event-recorded}
+      :tags #{[:learning-source source-event-id]}
+      :predicate-fn (fn [existing]
+                      (not-any? #(and (= target-type (:target-type %))
+                                      (= target-id (:target-id %)))
+                                (into [] existing)))}}))
+
 (cp/defcommand :ontology record-consolidation-skip
   "PR-2 (EveryConsolidationRequestYieldsAnOutcome): record a deliberate
    non-write as a durable ANSWER — the budget gate's skip
-   (:budget-exhausted, carrying the gate's two numbers) and the
+   (:budget-exhausted, carrying the gate's two numbers), the
+   :learning-off skip of a threshold request handled while the learning
+   setting is off, and the
    zero-proposal success (:no-operations-proposed, inspection ruling / spec
    tend e8c15571). Emits :ontology/consolidation-skipped — its own event
    type, deliberately NOT a failure record: FailuresConsumeBudget folds
@@ -2136,12 +2182,14 @@
              :set-at (logic/now-str)}})]})
 
 (cp/defcommand :ontology set-living-description-enabled
-  "Gap-1: flip the system-level opt-in for the Living Description loop.
-   When set to true, the writing side of the loop activates — consolidator
-   handles requests, threshold processor's consolidation-requested emissions
-   are honored, the per-event evaluator runtime auto-executes attached
-   judges, and (future C-3) judge feedback feeds into consolidator inputs.
-   Default false (consumer must opt in)."
+  "Set the tenant's learning setting (default off). While it is on, the
+   relevant events of a REPL researcher and the feedback of a learning judge
+   are recorded as relevant learning events, threshold crossings request
+   consolidations, and a REPL researcher carries the default judges. While it is
+   off nothing is recorded, a threshold request already queued ends in a
+   :learning-off skip, and an on-demand request is still honoured. Attached
+   judges run in either state, and description retrieval is enabled
+   independently of this setting."
   [{{:keys [enabled?]} :command}]
   {:command-result/events
    [(es/->event
@@ -2149,6 +2197,25 @@
       :tags #{[:description-target (logic/stable-uuid-from "living-description-enabled-config")]}
       :body {:enabled? enabled?
              :set-at (logic/now-str)}})]})
+
+(cp/defcommand :ontology set-tree-tracking
+  "LD-3: switch tree tracking on or off for one workflow (default off). While
+   it is on, and the learning setting is on, each change of one of the
+   workflow's node summaries counts toward its tree summary. Switching to the
+   state it is already in records nothing, so the switch is idempotent; the
+   state is per tenant and replayed from :ontology/tree-tracking-set events."
+  [{{:keys [sheet-id enabled?]} :command :as ctx}]
+  (if (= (boolean enabled?) (read-models/get-tree-tracking? ctx sheet-id))
+    {:command-result/events []}
+    {:command-result/events
+     [(es/->event
+       {:type :ontology/tree-tracking-set
+        :tags #{[:sheet sheet-id]
+                [:description-target (logic/stable-uuid-from
+                                       (str "tree-tracking:" sheet-id))]}
+        :body {:sheet-id sheet-id
+               :enabled? (boolean enabled?)
+               :set-at (logic/now-str)}})]}))
 
 (cp/defcommand :ontology set-consolidation-budget
   "C-2a-3c: set the hourly consolidation budget for a target-type.
@@ -2181,16 +2248,60 @@
       :body {:budget-tokens budget-tokens
              :set-at (logic/now-str)}})]})
 
+(cp/defcommand :ontology set-evidence-fact-share
+  "Set the evidence fact share: the most of a reflection's evidence budget that
+   the run facts take when facts and chosen runs together exceed it (spec
+   invariant BoundedReflectionEvidence); the chosen runs are guaranteed the rest,
+   and space either side leaves unused goes to the other. A number from 0 to 1,
+   GLOBAL. Emits :ontology/evidence-fact-share-set; the evidence-fact-share
+   read-model projects it. `logic/default-evidence-fact-share` applies when none
+   is set."
+  [{{:keys [share]} :command}]
+  {:command-result/events
+   [(es/->event
+     {:type :ontology/evidence-fact-share-set
+      :tags #{[:description-target (logic/stable-uuid-from "evidence-fact-share-config")]}
+      :body {:share share
+             :set-at (logic/now-str)}})]})
+
+(cp/defcommand :ontology set-learning-run-selection
+  "LD-2: set how many runs of each class (failed, lowest scored, highest
+   scored, and optionally the most recent) a reflection receives in full, and
+   optionally an overall cap. With :target-type the counts apply to that target
+   type; without it, tenant-wide. With :on-demand? true they apply to explicit
+   on-demand consolidations (which otherwise fill the budget); without, to
+   automatic threshold consolidations. Emits
+   :ontology/learning-run-selection-set."
+  [{{:keys [target-type failed lowest-scored highest-scored recent cap on-demand?]} :command}]
+  {:command-result/events
+   [(es/->event
+     {:type :ontology/learning-run-selection-set
+      :tags #{[:description-target (logic/stable-uuid-from
+                                     (str "learning-run-selection:"
+                                          (if target-type (name target-type) "tenant")
+                                          (when on-demand? ":on-demand")))]}
+      :body (cond-> {:failed failed
+                     :lowest-scored lowest-scored
+                     :highest-scored highest-scored
+                     :set-at (logic/now-str)}
+              target-type (assoc :target-type target-type)
+              (some? recent) (assoc :recent recent)
+              (some? cap) (assoc :cap cap)
+              on-demand? (assoc :on-demand? true))})]})
+
 (cp/defcommand :ontology record-reflection-evidence-exclusion
   "PR-2 (ADR 0030, spec invariant BoundedReflectionEvidence): record that a
    consolidation's evidence window was CUT by the token budget. ONE compact
    summary event per consolidation-with-exclusions (see the event schema for
    the volume argument); the consolidator dispatches it only when the
    excluded half is non-empty, so a zero-exclusion consolidation emits
-   nothing. Emits :ontology/reflection-evidence-excluded."
+   nothing. LD-2: the record also carries the chosen-run counts and the
+   identity and size of every chosen run narrowed or left out. Emits
+   :ontology/reflection-evidence-excluded."
   [{{:keys [target-type target-id budget-tokens selected-count excluded-count
             predicted-prompt-tokens oldest-excluded-at newest-excluded-at
-            request-id]} :command}]
+            request-id chosen-run-count chosen-runs-included chosen-runs-excluded
+            chosen-runs-narrowed excluded-runs narrowed-runs]} :command}]
   {:command-result/events
    [(es/->event
      {:type :ontology/reflection-evidence-excluded
@@ -2205,7 +2316,13 @@
                      :oldest-excluded-at oldest-excluded-at
                      :newest-excluded-at newest-excluded-at
                      :excluded-at (logic/now-str)}
-              (some? request-id) (assoc :request-id request-id))})]})
+              (some? request-id) (assoc :request-id request-id)
+              (some? chosen-run-count) (assoc :chosen-run-count chosen-run-count)
+              (some? chosen-runs-included) (assoc :chosen-runs-included chosen-runs-included)
+              (some? chosen-runs-excluded) (assoc :chosen-runs-excluded chosen-runs-excluded)
+              (some? chosen-runs-narrowed) (assoc :chosen-runs-narrowed chosen-runs-narrowed)
+              (some? excluded-runs) (assoc :excluded-runs excluded-runs)
+              (some? narrowed-runs) (assoc :narrowed-runs narrowed-runs))})]})
 
 (cp/defcommand :ontology set-reindex-config
   "C-2b-1: set the global ColBERT re-index config (event-count threshold

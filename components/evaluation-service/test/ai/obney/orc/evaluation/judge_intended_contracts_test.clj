@@ -48,17 +48,3 @@
                (eval-logic/discrete-scale {:min 1 :max 2 :bands {1 "" 2 nil}}))
       "a blank or missing band description is rejected"))
 
-(deftest the-shipped-evaluation-suite-builds
-  (h/with-async-test-context [ctx]
-    (let [r (try {:sheet-id (sheet/build-workflow! ctx (evaluation/evaluation-suite))}
-                 (catch clojure.lang.ExceptionInfo e {:failure (ex-message e) :data (ex-data e)}))]
-      (is (uuid? (:sheet-id r)) (str "the shipped evaluation suite builds: " (pr-str r))))))
-
-(deftest aggregation-counts-only-selected-judges
-  (testing "a grounding-only selection of 1.0 aggregates to 1.0 over one dimension"
-    (let [r (evaluation/aggregate-dimensions
-             {:inputs {:grounding-result {:score 1.0 :feedback "Every claim is supported."}}})]
-      (is (= 1 (count (get-in r [:aggregate-result :dimensions] (:dimensions r))))
-          (pr-str r))
-      (is (= 1.0 (get-in r [:aggregate-result :aggregate-score] (:aggregate-score r)))
-          (pr-str r)))))

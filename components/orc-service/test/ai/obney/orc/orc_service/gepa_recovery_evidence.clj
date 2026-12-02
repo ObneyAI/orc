@@ -1,9 +1,8 @@
 (ns ai.obney.orc.orc-service.gepa-recovery-evidence
-  "Opt-in full GEPA test evidence; observers preserve actual calls and results."
+  "Opt-in full GEPA test evidence; observers preserve actual workflow-node model calls and metric calls and their results."
   (:require [ai.obney.orc.gepa.core.logic :as logic]
             [clojure.java.io :as io]
             [ai.obney.grain.event-store-v3.interface :as es]
-            [ai.obney.orc.gepa.core.todo-processors :as todo]
             [ai.obney.orc.orc-service.living-description-evidence :as evidence]
             [ai.obney.orc.orc-service.test-helpers :as h]
             [ai.obney.orc.orc-service.core.todo-processors :as service-processors]))
@@ -15,7 +14,6 @@
           create-context h/create-async-test-context
           stop-store es/stop
           execute-ai service-processors/execute-ai
-          propose todo/generate-mutated-instruction
           invoke-metric logic/invoke-once!]
       (evidence/capture-http (str directory "/http")
         #(with-redefs
@@ -32,19 +30,11 @@
                                   :node-name (:name node)}
                                  (select-keys options [:tick-id :node-attempt :exec-context]))]
                   (apply execute-ai node blackboard provider args))))
-            todo/generate-mutated-instruction
-            (fn [& args]
-              (binding [evidence/*execution*
-                        {:kind :gepa-proposer :optimization-id (nth args 5 nil)
-                         :parent-id (nth args 6 nil) :iteration (nth args 7 nil)
-                         :component (nth args 2 nil)}]
-                (apply propose args)))
             logic/invoke-once!
             (fn [ctx descriptor input output]
               (binding [evidence/*execution*
-                        (merge {:kind :gepa-metric :metric-id (:metric-id descriptor)
-                                :metric-revision (:revision descriptor)}
-                               (:gepa/task-attempt ctx))]
+                        {:kind :gepa-metric :metric-id (:metric-id descriptor)
+                         :metric-revision (:revision descriptor)}]
                 (invoke-metric ctx descriptor input output)))
             es/stop
             (fn [store]
