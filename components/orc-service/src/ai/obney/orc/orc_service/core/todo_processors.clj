@@ -1612,10 +1612,8 @@
                                 (throw (ex-info "Historical model request receipts have an ambiguous attempt gap"
                                                 {:failure-kind :model-plan-incompatible
                                                  :reason :historical-operation-ambiguous})))]
-                        (if (and (or (and (< attempt max-retries)
-                                          (not (logic/permanent-transport-failure? outcome)))
-                                     replay-next?)
-                                 (= :transport-failure (:failure-kind outcome)))
+                        (if (or (and (< attempt max-retries) (logic/temporary-failure? outcome))
+                                (and replay-next? (= :transport-failure (:failure-kind outcome))))
                           (do
                             (when (pos? (long (or (get-in candidate [:options :retry-delay-ms]) 0)))
                               (Thread/sleep (long (min (max 0 (or remaining Long/MAX_VALUE))

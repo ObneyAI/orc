@@ -867,18 +867,30 @@
   (and (= :transport-failure failure-kind)
        (not (temporary-transport? (:transport provider-evidence)))))
 
+(defn temporary-failure?
+  "True when another attempt at the same request can succeed: a transport failure
+   whose evidence is temporary, or a reply the provider itself finished with an error."
+  [{:keys [failure-kind provider-evidence]}]
+  (case failure-kind
+    :transport-failure (temporary-transport? (:transport provider-evidence))
+    :provider-finish-error true
+    false))
+
 (defn admission
   "Classify the actual final candidate completion, never error prose."
   [policy completion]
-  (let [transport? (and (= :failure (:status completion))
-                        (= :transport-failure (:failure-kind completion)))
-        allowed? (and transport?
+  (let [failed? (= :failure (:status completion))
+        finish-error? (= :provider-finish-error (:failure-kind completion))
+        transport? (= :transport-failure (:failure-kind completion))
+        allowed? (and failed?
                       (case policy
-                        :all-transport true
-                        :temporary-transport (temporary-transport? (get-in completion [:provider-evidence :transport]))
+                        :all-transport (or transport? (temporary-failure? completion))
+                        :temporary-transport (temporary-failure? completion)
                         false))]
     {:allowed? (boolean allowed?)
-     :reason (if allowed? :eligible-transport :policy-refused)}))
+     :reason (cond (not allowed?) :policy-refused
+                   finish-error? :eligible-provider-finish-error
+                   :else :eligible-transport)}))
 
 (def candidate-option-keys
   #{:temperature :max-tokens :top-p :top-k :frequency-penalty :presence-penalty
@@ -971,12 +983,13 @@
           (let [outcome (invoke! index candidate)
                 usage (when (or usage (:usage outcome))
                         (merge-with + (or usage {}) (or (:usage outcome) {})))
-                eligible? (:allowed? (admission policy outcome))
+                admitted (admission policy outcome)
+                eligible? (:allowed? admitted)
                 advance? (and eligible? (< (inc index) (count candidates))
                               (not (:output-exposed? outcome)))
                 reason (cond (= :success (:status outcome)) :selected
                              (:output-exposed? outcome) :output-exposed
-                             advance? :eligible-transport
+                             advance? (:reason admitted)
                              eligible? :candidates-exhausted
                              :else :policy-refused)
                 entry {:candidate-index index :provider (:provider candidate)
