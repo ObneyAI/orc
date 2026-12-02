@@ -62,15 +62,17 @@
    {:content "Behavior B." :score 0.6 :document-id "b"
     :document-metadata {:granularity :node-type :target-id "b" :confidence 0.6 :last-update "2026"}}])
 
-(defn- entry [id fitness coverage]
-  {:document_id id :reasoning (str "why " id) :fitness_score fitness
+(defn- entry [position fitness coverage]
+  {:position position
+   :reasoning (str "why " (:document-id (nth candidates (dec position))))
+   :fitness_score fitness
    :domain_reasoning "the gap" :domain_coverage coverage})
 
 (def ^:private good-reply
   {:domain_description "Planning a multi-week running programme from a goal race and a current mileage."
    :domain_label "marathon-training-plan"
-   :ranked [(entry (:document-id (first candidates)) 0.95 :partial)
-            (entry "b" 0.4 :uncovered)]})
+   :ranked [(entry 1 0.95 :partial)
+            (entry 2 0.4 :uncovered)]})
 
 (defn- rerank [ctx]
   (logic/reranker-rerank! ctx {:query "q" :intent "i" :candidates candidates}))
@@ -89,7 +91,7 @@
         (is (= (set ["domain_description" "domain_label" "ranked"]) (set (keys (:properties schema)))))
         (let [item (get-in schema [:properties "ranked" :items])]
           (is (false? (:additionalProperties item)))
-          (is (= #{"document_id" "reasoning" "fitness_score" "domain_reasoning" "domain_coverage"}
+          (is (= #{"position" "reasoning" "fitness_score" "domain_reasoning" "domain_coverage"}
                  (set (:required item))))
           (is (= {:type "number" :minimum 0.0 :maximum 1.0} (get-in item [:properties "fitness_score"])))
           (is (= ["covered" "partial" "uncovered" "unknown"]

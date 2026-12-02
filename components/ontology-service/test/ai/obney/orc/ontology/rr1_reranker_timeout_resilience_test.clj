@@ -100,11 +100,11 @@
   "A well-formed reranker reply echoing the three candidate document-ids."
   {:domain_description "A fake domain description."
    :domain_label "fake-domain"
-   :ranked [{:document_id "a" :reasoning "chunking fits the long-document read" :fitness_score 0.91
+   :ranked [{:position 1 :reasoning "chunking fits the long-document read" :fitness_score 0.91
              :domain_reasoning "" :domain_coverage :unknown}
-            {:document_id "b" :reasoning "risk framing is adjacent but not the task" :fitness_score 0.44
+            {:position 2 :reasoning "risk framing is adjacent but not the task" :fitness_score 0.44
              :domain_reasoning "" :domain_coverage :unknown}
-            {:document_id "c" :reasoning "comparison needs two inputs; task has one" :fitness_score 0.20
+            {:position 3 :reasoning "comparison needs two inputs; task has one" :fitness_score 0.20
              :domain_reasoning "" :domain_coverage :unknown}]})
 
 (defn- timeout-result [] {:status :timeout :error "Execution timed out" :duration-ms 900001})

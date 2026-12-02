@@ -29,12 +29,12 @@
             :domain-coverage / :domain-label / :domain-reasoning beside the
             three canonical keys, and the entry validates"
     (let [result {:outputs {:domain_label "marathon-training-plan"
-                            :ranked [{:document_id "a"
+                            :ranked [{:position 1
                                       :reasoning "Fits the caller's structured-output need."
                                       :fitness_score 0.87
                                       :domain_reasoning "Shares subject matter (training plans) but not the output kind (a schedule, not a narrative)."
                                       :domain_coverage :partial}]}}
-          parsed (#'logic/parse-reranked-json result)
+          parsed (#'logic/parse-reranked-json result [{:document-id "a"}])
           entry (first parsed)]
       (is (= 1 (count parsed)))
       (is (= :partial (:domain-coverage entry)))
@@ -132,10 +132,10 @@
   (testing "A pre-RS-1 payload (the three shipped keys only, domain keys ABSENT)
             parses to an entry with :domain-coverage :unknown and nil label/
             reasoning, and the entry still validates"
-    (let [result {:outputs {:ranked [{:document_id "a"
+    (let [result {:outputs {:ranked [{:position 1
                                       :reasoning "Fits the intent."
                                       :fitness_score 0.6}]}}
-          parsed (#'logic/parse-reranked-json result)
+          parsed (#'logic/parse-reranked-json result [{:document-id "a"}])
           entry (first parsed)]
       (is (= 1 (count parsed)))
       (is (= :unknown (:domain-coverage entry)))
@@ -148,12 +148,12 @@
   (testing "A MALFORMED domain_coverage (not one of the four values) is read
             as :unknown rather than coerced to the given string"
     (let [result {:outputs {:domain_label "some-label"
-                            :ranked [{:document_id "a"
+                            :ranked [{:position 1
                                       :reasoning "Fits the intent."
                                       :fitness_score 0.6
                                       :domain_reasoning "Some reasoning."
                                       :domain_coverage :maybe}]}}
-          parsed (#'logic/parse-reranked-json result)
+          parsed (#'logic/parse-reranked-json result [{:document-id "a"}])
           entry (first parsed)]
       (is (= 1 (count parsed)))
       (is (= :unknown (:domain-coverage entry))

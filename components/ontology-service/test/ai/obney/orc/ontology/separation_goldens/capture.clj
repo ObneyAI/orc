@@ -283,8 +283,10 @@
   "The reranker stub: rows from the answer table whose document-id is among
    the candidates it was handed, in the table's (the model's) order."
   [table candidates]
-  (let [wanted (set (map :document-id candidates))]
-    (into [] (filter #(contains? wanted (:document-id %))) table)))
+  (let [position-of (into {} (map-indexed (fn [i c] [(:document-id c) (inc i)])) candidates)]
+    (into [] (comp (filter #(contains? position-of (:document-id %)))
+                   (map #(assoc % :position (position-of (:document-id %)))))
+          table)))
 
 (defn- run-world
   "Build a fresh in-memory world for one golden, apply its seed ops, run
