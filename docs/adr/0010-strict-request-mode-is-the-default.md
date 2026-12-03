@@ -58,11 +58,10 @@ values. Function-call replies do not stream yet.
 ## Amendment: the researcher's code reply prefers marker mode
 
 **Context.** The researcher replies with two text fields, its reasoning and its code, an `(emit-tree! ...)` form.
-Strict mode adds no structure to them. Live replies from `google/gemini-3-flash-preview` started corrupting the end of
-the code at a measurable moment (none of 23 tree replies before it, 69 of 145 after), with the same requests and
-code path. Re-sending 20 recorded requests three times each corrupted 17 of 60 strict replies, 13 of 60 function-call
-replies, 6 of 60 strict replies pinned to another endpoint, and 2 of 60 marker replies. A researcher that sees the
-reader error usually says it fixed the bracket and repeats it, so a streak ends the task at its iteration limit.
+Strict mode adds no structure to them. Strict replies can corrupt the end of the code: an extra closing delimiter, or a
+stray word after the last bracket. Re-sending 20 recorded requests three times each corrupted 17 of 60 strict replies,
+13 of 60 function-call replies and 2 of 60 marker replies. A researcher that sees the reader error usually says it
+fixed the bracket and repeats it, so a streak ends the task at its iteration limit.
 
 **Decision.** The researcher's code reply prefers marker mode. The preference beats only the strict default: a mode
 named on the node or on its provider still applies, and every other model call keeps this ADR's rule. When the
