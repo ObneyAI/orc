@@ -226,8 +226,9 @@ and what does *not*:**
   *uncertain* task (reranker fallback) is skipped entirely — no class is
   assigned (see
   [How novelty is handled](#2-how-novelty-is-handled--detect-and-defer--the-emergence-loop)).
-  The behavioral `mint-behavior!` primitive remains **model-initiated**,
-  not flag-initiated — enabling the flags makes it *possible*, and the
+  The behavioral `mint-behavior!` primitive is **model-initiated**,
+  not flag-initiated. It is offered only while the tenant's learning
+  setting is on; enabling the flags makes it *possible*, and the
   references the prepend surfaces *inform* (not gate) when the model uses
   it. References inform new and adjacent behaviors regardless of whether a
   match cleared threshold.
@@ -606,8 +607,8 @@ truncated, with its declared key bindings — see
 [`RLM-GUIDE.md`](RLM-GUIDE.md#pattern-injection-via-r-inject-auto-classify).
 
 The references the prepend surfaces **inform** the design — they do not
-gate it. The behavioral `(mint-behavior! ...)` primitive remains
-available for the model to contribute an adjacent or specialized behavior
+gate it. While the tenant's learning setting is on, the behavioral
+`(mint-behavior! ...)` primitive is available for the model to contribute an adjacent or specialized behavior
 informed by those references (see
 [`RLM-GUIDE.md`](RLM-GUIDE.md#behavioral-mints--contributing-new-patterns-to-the-corpus)),
 but the corpus grows primarily by capturing emitted trees and accruing

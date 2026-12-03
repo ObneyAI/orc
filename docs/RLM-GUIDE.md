@@ -594,8 +594,9 @@ end-to-end consumer walkthrough.
 > the corpus prepend surfaces **inform** the design — they do not gate it,
 > and a match clearing threshold is not a reason to suppress them.
 
-Within that frame the behavioral sandbox primitive `(mint-behavior! ...)`
-remains available: when the surfaced references show the task is novel or
+Within that frame, and while the tenant's learning setting is on, the
+behavioral sandbox primitive `(mint-behavior! ...)` is available: when the
+surfaced references show the task is novel or
 adjacent, the model can contribute a new behavioral subtree informed by
 them. The mint is the model's choice — it is *informed by* the references
 rather than *triggered by* a not-found result:
@@ -846,7 +847,7 @@ When the model's Phase 1 code executes in the SCI sandbox, the following primiti
 | `(get-input :key)` | Read a declared input |
 | `(final! {...})` | **Terminate** with validated output |
 | `(emit-tree! [...])` | Emit a behavior tree for Phase 2 execution |
-| `(mint-behavior! "name" body)` / `(mint-behavior! "name" body :parent parent-id)` | Contribute a new behavioral subtree to the corpus. Returns the minted behavior's UUID-string. The minted body must validate against the description-body Malli schema (capabilities + principle-shaped strengths/weaknesses + representative-uses + summary). Persists for future `classify-behaviors` calls across all consumers — see [`SELF-IMPROVING-LOOP.md`](SELF-IMPROVING-LOOP.md#2-how-novelty-is-handled--detect-and-defer--the-emergence-loop). |
+| `(mint-behavior! "name" body)` / `(mint-behavior! "name" body :parent parent-id)` | Contribute a new behavioral subtree to the corpus. Bound only while the tenant's learning setting is on. Returns the minted behavior's UUID-string. The minted body must validate against the description-body Malli schema (capabilities + principle-shaped strengths/weaknesses + representative-uses + summary). Persists for future `classify-behaviors` calls across all consumers — see [`SELF-IMPROVING-LOOP.md`](SELF-IMPROVING-LOOP.md#2-how-novelty-is-handled--detect-and-defer--the-emergence-loop). |
 
 The drill-down primitives `(tree-detail)`, `(tree-trajectory)`, `(tree-failures)`, `(node-output node-id)`, `(node-input-profile node-id)` are also bound in the sandbox when `:recursive? true` — see [Drill-down primitives](#drill-down-primitives-when-the-summary-isnt-enough).
 

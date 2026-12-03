@@ -1293,7 +1293,7 @@ durable behavior on the spot — durable creation is the evidence-grounded
 harvest path. If your workflow aligns with the shipped seed corpus, the
 loop is useful from day one. If your tasks fall far outside the corpus,
 you can still author your own seeds with `ontology/record-seed!`
-(structural tree classes, or behaviors with `:scope :behavioral-subtree`), and the behavioral `mint-behavior!` primitive remains
+(structural tree classes, or behaviors with `:scope :behavioral-subtree`), and while the tenant's learning setting is on the behavioral `mint-behavior!` primitive is
 available for a model to contribute an adjacent behavior informed by the
 surfaced references (it *informs*, it does not gate).
 

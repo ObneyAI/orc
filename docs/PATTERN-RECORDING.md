@@ -12,7 +12,7 @@ ORC records what worked and what failed as **description claims** on the learnin
 | Classification | A task is matched to a tree class, or mints a **domain child**. The assignment is recorded. | `:classification/task-classified` |
 | Harvest | A tree class with enough verdict occurrences becomes a named behavior. | `:harvest/tree-class-occurrence-recorded`, `:classification/behavioral-subtree-minted` |
 
-A model can also contribute a behavior with the `(mint-behavior! ...)` sandbox primitive. See [RLM-GUIDE.md](RLM-GUIDE.md#behavioral-mints--contributing-new-patterns-to-the-corpus).
+A model can also contribute a behavior with the `(mint-behavior! ...)` sandbox primitive while the tenant's learning setting is on. See [RLM-GUIDE.md](RLM-GUIDE.md#behavioral-mints--contributing-new-patterns-to-the-corpus).
 
 A claim leaves a target only when its support is exhausted. The retirement is recorded and readable.
 
