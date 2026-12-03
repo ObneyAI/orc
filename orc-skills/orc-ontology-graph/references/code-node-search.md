@@ -78,6 +78,54 @@ Four steps: search, walk, fuse, render.
 
 Use `neighbours` instead of `subgraph` when one hop is enough. Use `expand` when you want activation scores that decay with distance. Use `paths` to show why a concept was included.
 
+## Narrow a search with filters
+
+`search` takes three filters that decide which concepts are candidates at all. They apply to every signal, before floors (`:min-scores`), windows (`:windows`), fusion, reranking and `:limit`. Ranks run 1 to k among the concepts that pass, so a filtered search returns the top `:limit` of what was asked for, never a larger search cut down afterwards.
+
+| Filter | Shape | Keeps a concept when |
+| --- | --- | --- |
+| `:classes` | `["Tool"]` | It is an instance of a named class or of a sub-class of one. |
+| `:exclude-classes` | `["PowerTool"]` | It is not an instance of a named class or of a sub-class of one. Composes with `:classes`: include first, then exclude. |
+| `:related` | `[{:property "shop:partOf" :direction :incoming :concepts ["urn:shop:bandsaw"]}]` | It has a relationship through the property, in the direction, to one of the `:concepts`. Every requirement must hold. |
+| `:attributes` | `[{:path [:spec :blade] :values ["steel"]}]` | Its value at the path in `:attributes` is one of `:values`. |
+
+Details:
+
+- **`:related`.** Name one `:property`, or `:properties` for several, any of which counts. A requirement counts the property's sub-properties, so naming `shop:partOf` keeps a concept linked through `shop:fastenedTo`. `:direction :outgoing` means the candidate is the subject; `:incoming` means it is the object. `:concepts` is optional: omit it to require only that some such relationship exists. Inverse and symmetric properties count in the direction a read reports.
+- **`:attributes`.** A path key is a keyword or a string, either names the same key. Values compare with `=`. An absent value, including one under a missing step, is nil and matches only when `nil` is among `:values`.
+- **`:classes` and `:exclude-classes` need no model.** A seed of another class still seeds the `:graph` signal's walk. It is not itself a result.
+- **Undeclared names.** An included class the graph does not declare matches nothing, so the result is empty. An excluded class, or a `:related` property, that the graph does not declare is refused with an anomaly that names it, so a misspelling cannot silently leave a filter off. A malformed or empty filter value is refused too.
+
+A complete graph and three filtered searches. `ctx` is the host context; each call returns concept records:
+
+```clojure
+(def graph-id (:ontology-id (ontology/create-ontology! ctx {:name "Workshop"})))
+(doseq [c [{:class "Tool"} {:class "PowerTool" :super-classes ["Tool"]} {:class "Part"}]]
+  (ontology/declare-class! ctx graph-id c))
+(ontology/register-predicate! ctx graph-id {:predicate "shop:partOf" :policy {}})
+(ontology/register-predicate! ctx graph-id {:predicate "shop:fastenedTo" :policy {:refines ["shop:partOf"]}})
+(doseq [[uri label type attrs] [["urn:shop:bandsaw" "Bandsaw" "PowerTool" {:voltage 240 :spec {:blade "steel"}}]
+                                ["urn:shop:handsaw" "Handsaw" "Tool" {:voltage nil}]
+                                ["urn:shop:blade" "Saw blade" "Part" {:spec {:blade "steel"}}]
+                                ["urn:shop:fence" "Saw fence" "Part" nil]]]
+  (ontology/create-concept! ctx graph-id (cond-> {:uri uri :label label :description "a saw for timber"
+                                                  :entity-type type}
+                                           attrs (assoc :attributes attrs))))
+(ontology/create-relationship! ctx {:source-ontology-id graph-id :source-uri "urn:shop:blade"
+                                    :target-ontology-id graph-id :target-uri "urn:shop:bandsaw"
+                                    :predicate "shop:fastenedTo"})
+
+(defn uris [filters]
+  (mapv :uri (ontology/search ctx graph-id (merge {:query-text "saw" :signals #{:lexical} :limit 10} filters))))
+
+(uris {:classes ["Tool"] :exclude-classes ["PowerTool"]})
+;; => ["urn:shop:handsaw"]   the bandsaw is a PowerTool; the blade and the fence are Parts
+(uris {:related [{:property "shop:partOf" :direction :incoming}]})
+;; => ["urn:shop:bandsaw"]   the object of a shop:fastenedTo relationship, a sub-property of shop:partOf
+(uris {:attributes [{:path [:voltage] :values [nil]}]})
+;; => ["urn:shop:blade" "urn:shop:fence" "urn:shop:handsaw"]   each has no :voltage
+```
+
 ## The sheet
 
 ```clojure

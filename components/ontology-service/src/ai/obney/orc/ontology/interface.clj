@@ -506,9 +506,11 @@
        :query              - natural-language query string (REQUIRED)
        :granularity        - narrow to one of :node-type, :node-instance,
                              :tree-fingerprint, :tree-class,
-                             :behavioral-subtree; OR a SET of those
+                             :behavioral-subtree, :workflow (a tree
+                             summary); OR a SET of those
                              (retrieve across axes); or :all (no
-                             narrowing; default :all). The narrowing is
+                             narrowing, tree summaries included; default
+                             :all). The narrowing is
                              made at the source, as library classes: the
                              result is the top k of the granularity,
                              ranked 1 to k. :tree-fingerprint excludes

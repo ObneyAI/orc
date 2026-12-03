@@ -90,6 +90,8 @@ All functions are in `ai.obney.ontology.interface`. Each takes the context, then
 | How two concepts connect | `paths` with `:from`, `:to`, `:max-depth` |
 | The concepts near seeds and the relationships among them | `subgraph` with `:seeds`, `:properties`, `:max-depth`, `:max-concepts` |
 | Rank concepts by text or meaning | `search` with `:signals` from `:lexical`, `:embedding`, `:late-interaction`, `:graph` |
+| Limit a search to a class, a relationship or an attribute value | `search` with `:classes`, `:exclude-classes`, `:related`, `:attributes`; see [code-node search](references/code-node-search.md) |
+| Search ORC's learned claims or descriptions | `search-claims` and `search-descriptions` in `ai.obney.orc.ontology.interface`; see [learning consumers](references/learning-consumers.md) |
 | Combine ranked lists, including your own | `fuse`, a pure function |
 | Read concepts for rendering | `get-concept-map`, `get-concept-by-uri`, `get-relationships` |
 | The schema a model needs to traverse: classes and predicate rules | `get-ontology`; see [schema context](references/schema-context.md) |
@@ -109,9 +111,9 @@ All functions are in `ai.obney.ontology.interface`. Each takes the context, then
 
 ## References
 
-- [Code-node search](references/code-node-search.md): the pattern end to end, with the E4 code node.
+- [Code-node search](references/code-node-search.md): the pattern end to end, with the E4 code node, and the class, relationship and attribute filters of `search`.
 - [Tree rerankers](references/tree-rerankers.md): turn any ORC tree into a reranker for a library search.
 - [Schema context](references/schema-context.md): show a model the graph's classes and predicate rules, and when to give it the whole graph.
 - [Indexes and embedders](references/indexes-and-embedders.md): vector and late-interaction indexes, the host context keys, catch-up, the companions, loud failure and partial search.
-- [Learning consumers](references/learning-consumers.md): how ORC's own learning system uses the same library.
+- [Learning consumers](references/learning-consumers.md): how ORC's own learning system uses the same library, how targets keep knowledge as claims, and how to search claims and descriptions.
 - [Testing](references/testing.md): fake embedders, running a sheet with a fake provider, asserting on the prompt.
