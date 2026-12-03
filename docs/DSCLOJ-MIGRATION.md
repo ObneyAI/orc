@@ -1,9 +1,11 @@
-# Migrating from DSCloj to ORC's LLM component
+# Migrating from DSCloj to ORC's model providers and tree steps
 
-ORC no longer depends on DSCloj. Structured input and output handling now lives
-in SIO, while provider registration and prediction are exposed through ORC's
-`llm` component. Consumers normally receive `orc/llm`, SIO, and `litellm-clj`
-transitively from the packaged ORC project.
+ORC does not depend on DSCloj. Structured input and output handling lives
+in SIO. An application sets up model providers through the orc-service
+interface and reaches a model by running a tree, which may have one step. The
+`llm` component is the backend the execution engine calls for those steps; an
+application does not call it. Consumers normally receive `orc/llm`, SIO, and
+`litellm-clj` transitively from the packaged ORC project.
 
 This is a migration, not a compatibility alias. Remove the old configuration
 and namespaces rather than keeping both versions in an application.
@@ -16,7 +18,9 @@ and namespaces rather than keeping both versions in an application.
 - Update both the context passed to ORC and the context supplied to each Grain
   tenant poller.
 - Register named providers through
-  `ai.obney.orc.llm.interface/register-provider!`.
+  `ai.obney.orc.orc-service.interface/register-provider!`.
+- Replace each `dscloj/predict` call with a one-step tree that has an `llm`
+  leaf.
 - If the application consumes LLM streaming directly, switch from
   `:dscloj/event` to `:orc/event`.
 - Replace numeric enum values in provider-facing schemas with strings or
@@ -44,27 +48,28 @@ either implementation library directly:
 (:require [dscloj.core :as dscloj])
 
 ;; After
-(:require [ai.obney.orc.llm.interface :as llm])
+(:require [ai.obney.orc.orc-service.interface :as orc])
 ```
 
 The replacement operations are:
 
-| DSCloj | ORC LLM component |
+| DSCloj | ORC orc-service interface |
 |---|---|
-| `dscloj/predict` | `llm/predict` |
-| `dscloj/predict-stream-v2` | `llm/predict-stream-v2` |
-| `dscloj/quick-setup!` | `llm/quick-setup!` |
-| `dscloj/list-providers` | `llm/list-providers` |
-| Direct provider registration | `llm/register-provider!` |
+| `dscloj/predict` | a one-step tree with an `orc/llm` leaf, run with `orc/execute` |
+| `dscloj/predict-stream-v2` | `orc/execute-stream` on a tree |
+| `dscloj/quick-setup!` | `orc/quick-setup!` |
+| `dscloj/list-providers` | `orc/list-providers` |
+| Direct provider registration | `orc/register-provider!` |
+| Zero-network contract check | `orc/preflight-provider!` |
 
 ## Provider registration
 
 Register a provider alias once during application startup:
 
 ```clojure
-(require '[ai.obney.orc.llm.interface :as llm])
+(require '[ai.obney.orc.orc-service.interface :as orc])
 
-(llm/register-provider!
+(orc/register-provider!
  :openrouter
  {:provider :openrouter
   :model "anthropic/claude-sonnet-5"
@@ -76,7 +81,7 @@ The alias passed to `register-provider!` is the value used by
 `:llm-provider`. Existing provider credential environment variables, including
 `OPENROUTER_API_KEY`, do not need to change.
 
-`llm/quick-setup!` remains available when environment-based automatic setup is
+`orc/quick-setup!` is available when environment-based automatic setup is
 preferred, but explicit registration makes the selected provider, model, and
 configuration easiest to audit.
 
@@ -117,29 +122,33 @@ legacy key. Depending on the execution path, a missed key may result in a
 default provider being selected or in a later "no provider configured" failure;
 it must not be treated as a compatibility fallback.
 
-## Blocking predictions
+## Model calls
 
-The basic structured prediction contract remains familiar:
-
-```clojure
-(llm/predict :openrouter specification inputs options)
-```
-
-With `:with-metadata? true`, the result has this shape:
+A model call is a step in a tree. A tree with one `llm` leaf declares the reply
+contract as the blackboard schema of the keys it writes:
 
 ```clojure
-{:outputs {...}
- :usage {:prompt-tokens 10
-         :completion-tokens 4
-         :total-tokens 14}
- :model "resolved/provider-model"
- :raw-response "..."}
+(def answer-workflow
+  (orc/workflow "answer"
+    (orc/blackboard {:question :string :answer :string})
+    (orc/llm "answer"
+             :instruction "Answer the question briefly."
+             :reads [:question]
+             :writes [:answer])))
+
+(let [sheet-id (orc/build-workflow! context answer-workflow)]
+  (orc/execute (assoc context :llm-provider :openrouter)
+               sheet-id {:question "What is 6 x 7?"}))
+;; => {:status :success :outputs {:question "..." :answer "..."} :trace-id ...}
 ```
 
-Without `:with-metadata?`, `predict` returns the parsed output map directly.
-Provider errors and requested validation failures propagate to the caller.
+The step carries the reply contract with repair, retries of temporary provider
+failures, configured backup models, the shared call budget and deadline, and a
+trace with the request mode, usage, resolved model and provider evidence.
+A provider failure or a reply outside the contract ends the step as a failure
+and `:error` on the result says why.
 
-Structured failures are `ExceptionInfo` values whose `ex-data` may contain:
+Structured failures recorded in the trace carry evidence like this:
 
 ```clojure
 {:failure-kind :missing-forced-tool-call
@@ -155,23 +164,42 @@ Structured failures are `ExceptionInfo` values whose `ex-data` may contain:
 ```
 
 The evidence is sanitized and provider-neutral. Do not expect tool arguments or
-the complete provider response envelope. Successful metadata-bearing results
-retain the shape shown above; diagnostic evidence is attached to failures.
+the complete provider response envelope.
+
+### Testing without a network call
+
+Register a scripted provider and run the tree against it. Each reply is a map
+of output field to value, and the provider answers each model step with its next
+reply, in order:
+
+```clojure
+(orc/register-provider! :scripted {:provider :scripted
+                                   :replies [{:answer "forty-two"}]})
+
+(orc/execute (assoc context :llm-provider :scripted) sheet-id {:question "q"})
+
+(orc/scripted-provider-requests :scripted)
+;; => the requests the provider received, in order
+```
+
+Each reply passes through the step's reply contract exactly as a real provider
+reply does, so a reply outside the contract fails or is repaired the same way.
+A step that asks after the script is used up fails as a provider failure.
 
 ### No hidden function-calling fallback
 
 DSCloj could catch a function-calling exception and silently make a second,
-marker-based provider request. ORC's LLM component does not do this. One call to
-`predict` performs at most one provider invocation; ORC's workflow layer owns
-retry and call-budget accounting.
+marker-based provider request. ORC does not do this. One provider attempt of a
+step performs at most one provider invocation; the step's retry policy and call
+budget own further attempts.
 
 This means a provider failure that DSCloj previously concealed may now be
 visible. Do not add an application-level function-calling-to-marker fallback
 without considering duplicate cost, latency, and side effects.
 
-## Streaming predictions
+## Streaming events
 
-Applications that directly consume `predict-stream-v2` must use ORC's event
+The engine's backend emits a typed event channel. The events carry ORC's event
 discriminator:
 
 ```clojure
@@ -200,8 +228,8 @@ The channel emits ordered events with these shapes:
 ```
 
 Exactly one `:final` or `:error` terminal event is emitted before the channel
-closes. Applications that only call ORC workflows and do not consume this
-channel directly require no streaming migration.
+closes. Applications that only run ORC trees do not consume this channel
+directly.
 
 ## Provider-facing enum schemas
 
@@ -242,7 +270,7 @@ dependency references. Archived documentation can be reviewed separately.
 Then verify provider registration and runtime context in a fresh process:
 
 ```clojure
-(llm/register-provider! :openrouter provider-configuration)
+(orc/register-provider! :openrouter provider-configuration)
 
 (:llm-provider context)
 ;; => :openrouter
@@ -265,7 +293,7 @@ is ignored and therefore cannot select the requested provider.
 
 ### A DSCloj namespace cannot be found
 
-Remove the `dscloj.*` require and use `ai.obney.orc.llm.interface`. Do not add
+Remove the `dscloj.*` require and use `ai.obney.orc.orc-service.interface`. Do not add
 DSCloj back merely to satisfy the old require.
 
 ### Function calling now surfaces an exception

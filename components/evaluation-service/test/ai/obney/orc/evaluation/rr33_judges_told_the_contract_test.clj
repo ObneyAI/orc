@@ -1,23 +1,21 @@
 (ns ai.obney.orc.evaluation.rr33-judges-told-the-contract-test
   "RR-33 — judges are told the producer's contract.
 
-   Two things the judge is told are misleading (grill D7):
+   Judges run as ORC judge workflows (behaviour trees). Two things the judge
+   workflow is told must stay honest:
 
-     1. the response is described as free-form producer output when it is
-        the node's typed write map — the field set is fixed by the
-        workflow's typed blackboard, not chosen by the producer;
-     2. a code node's task is an empty string (the DSL's `code` takes no
-        instruction), so the judges' 'No instruction provided' fallback
-        never fires and the judge is told nothing useful about the task.
+     1. the assessed node's outputs are described as its declared output
+        fields, one value per field (not free-form producer output);
+     2. the task (`:host-instruction`) is composed in priority order: the
+        node's instruction, else the judge's declared :criteria, else the
+        declared write keys, else the 'No instruction provided' sentinel.
 
-   Cycle 1-2 assert the module + instruction-builder text describe
-   `:response` as declared output fields, not free-form producer output.
-   Cycles 3-6 drive the live processor path (RR-31's pattern) and assert
-   the composed task in priority order: instruction, else criteria, else
-   the declared write keys, else the sentinel — and that a node WITH an
-   instruction still sends exactly that instruction (RR-31's guard)."
-  (:require [ai.obney.orc.evaluation.core.logic :as eval-logic]
-            [clojure.test :refer [deftest testing is]]
+   Every test drives the live processor path (RR-31's pattern: attach a
+   judge, complete the node, let the evaluation processors run the judge
+   workflow) with `llm/predict` as the scripted provider seam, and reads
+   what the judge workflow's grading call was handed (its inputs and the
+   module's input descriptions)."
+  (:require             [clojure.test :refer [deftest testing is]]
             [clojure.string :as str]
             [ai.obney.orc.orc-service.test-helpers :as h]
             [ai.obney.orc.orc-service.interface :as sheet]
@@ -28,22 +26,6 @@
             [ai.obney.orc.llm.interface :as llm]
             [ai.obney.grain.event-store-v3.interface :as es]
             [ai.obney.grain.time.interface :as time]))
-
-
-(deftest rr33-tier1-module-response-description-names-declared-fields
-  (testing "build-tier1-module's :response input describes the producer's declared output fields (one value per field, fixed by the workflow), not free-form producer output"
-    (let [build-tier1-module @#'eval-logic/build-tier1-module
-          module (build-tier1-module "instr" [] false)
-          response-input (first (filter #(= :response (:name %)) (:inputs module)))]
-      (is (some? response-input) "the module must declare a :response input")
-      (is (str/includes? (:description response-input)
-                         "declared output fields, one value per field")
-          (str "description must name the declared-output-fields framing. Got: "
-               (pr-str (:description response-input))))
-      (is (str/includes? (:description response-input)
-                         "Judge the values, not the object shape")
-          (str "description must tell the judge to grade values, not object shape. Got: "
-               (pr-str (:description response-input)))))))
 
 
 (defn- set-learning-judges-enabled!
@@ -112,8 +94,8 @@
                  :judges ["the-judge"]})
         tick-id (random-uuid)
         captured-inputs (atom nil)
-        stub-predict (fn [_provider _module inputs _options]
-                      (reset! captured-inputs inputs)
+        stub-predict (fn [_provider module inputs _options]
+                      (reset! captured-inputs (assoc inputs ::module module))
                       {:outputs fake-llm-outputs :usage {:total-tokens 1}})]
     (Thread/sleep 150)
     (with-redefs [llm/predict stub-predict]
@@ -153,7 +135,7 @@
                      ctx {:judge-config {:type :grounding :criteria criteria}
                           :fake-llm-outputs grounding-fake-outputs
                           :host-writes {:answer "The ticket says billing."}})]
-        (is (some? inputs) "the judge must call llm/predict")
+        (is (some? inputs) "the judge workflow must call the provider (llm/predict seam)")
         (is (= criteria (:host-instruction inputs))
             (str "with no instruction and a declared :criteria, :host-instruction must equal the criteria. Got: "
                  (pr-str (:host-instruction inputs))))))))
@@ -166,7 +148,7 @@
                      ctx {:judge-config {:type :instruction-following :criteria criteria}
                           :fake-llm-outputs instruction-following-fake-outputs
                           :host-writes {:answer "Part 1... Part 2..."}})]
-        (is (some? inputs) "the judge must call llm/predict")
+        (is (some? inputs) "the judge workflow must call the provider (llm/predict seam)")
         (is (= criteria (:host-instruction inputs))
             (str "with no instruction and a declared :criteria, :host-instruction must equal the criteria. Got: "
                  (pr-str (:host-instruction inputs))))))))
@@ -180,7 +162,7 @@
                           :fake-llm-outputs grounding-fake-outputs
                           :host-writes {:answer "The ticket says billing." :category "billing"}})
             task (:host-instruction inputs)]
-        (is (some? inputs) "the judge must call llm/predict")
+        (is (some? inputs) "the judge workflow must call the provider (llm/predict seam)")
         (is (not (str/blank? task)) "the task must never be blank")
         (is (str/includes? task "answer") (str "task must name write key :answer. Got: " (pr-str task)))
         (is (str/includes? task "category") (str "task must name write key :category. Got: " (pr-str task)))
@@ -195,7 +177,7 @@
                           :fake-llm-outputs instruction-following-fake-outputs
                           :host-writes {:summary "done" :status "ok"}})
             task (:host-instruction inputs)]
-        (is (some? inputs) "the judge must call llm/predict")
+        (is (some? inputs) "the judge workflow must call the provider (llm/predict seam)")
         (is (not (str/blank? task)) "the task must never be blank")
         (is (str/includes? task "summary") (str "task must name write key :summary. Got: " (pr-str task)))
         (is (str/includes? task "status") (str "task must name write key :status. Got: " (pr-str task)))
@@ -212,7 +194,7 @@
                           :fake-llm-outputs grounding-fake-outputs
                           :host-writes {:answer "The ticket says billing."}
                           :node-instruction instruction})]
-        (is (some? inputs) "the judge must call llm/predict")
+        (is (some? inputs) "the judge workflow must call the provider (llm/predict seam)")
         (is (= instruction (:host-instruction inputs))
             (str "with an instruction present, :host-instruction must be exactly that instruction. Got: "
                  (pr-str (:host-instruction inputs))))))))
@@ -226,23 +208,55 @@
                           :fake-llm-outputs instruction-following-fake-outputs
                           :host-writes {:answer "Part 1... Part 2..."}
                           :node-instruction instruction})]
-        (is (some? inputs) "the judge must call llm/predict")
+        (is (some? inputs) "the judge workflow must call the provider (llm/predict seam)")
         (is (= instruction (:host-instruction inputs))
             (str "with an instruction present, :host-instruction must be exactly that instruction. Got: "
                  (pr-str (:host-instruction inputs))))))))
 
+(defn- host-outputs-input-description [inputs]
+  (->> (:inputs (::module inputs))
+       (filter #(= :host-outputs (:name %)))
+       first
+       :description))
 
-(deftest rr33-grounding-module-response-description-names-declared-fields
-  (testing "build-grounding-module's :response input describes the producer's declared output fields (one value per field, fixed by the workflow), not free-form producer output"
-    (let [build-grounding-module @#'eval-logic/build-grounding-module
-          module (build-grounding-module "instr")
-          response-input (first (filter #(= :response (:name %)) (:inputs module)))]
-      (is (some? response-input) "the module must declare a :response input")
-      (is (str/includes? (:description response-input)
-                         "declared output fields, one value per field")
-          (str "description must name the declared-output-fields framing. Got: "
-               (pr-str (:description response-input))))
-      (is (str/includes? (:description response-input)
-                         "Judge the values, not the object shape")
-          (str "description must tell the judge to grade values, not object shape. Got: "
-               (pr-str (:description response-input)))))))
+(deftest rr33-grounding-judge-workflow-describes-outputs-as-declared-fields
+  (testing "the grounding judge workflow's :host-outputs input describes the assessed outputs as declared output fields, one value per field (not free-form producer output)"
+    (h/with-async-test-context [ctx]
+      (let [inputs (run-judge-capturing-inputs!
+                     ctx {:judge-config {:type :grounding}
+                          :fake-llm-outputs grounding-fake-outputs
+                          :host-writes {:answer "The ticket says billing."}})
+            desc (host-outputs-input-description inputs)]
+        (is (some? inputs) "the judge workflow must call the provider")
+        (is (some? desc) "the judge workflow must declare a :host-outputs input")
+        (is (str/includes? (str desc) "declared output fields, one value per field")
+            (str "description must name the declared-output-fields framing. Got: " (pr-str desc)))
+        (is (str/includes? (str desc) "Judge the values, not the object shape")
+            (str "description must tell the judge to grade values, not object shape. Got: " (pr-str desc)))))))
+
+(deftest rr33-instruction-following-judge-workflow-describes-outputs-as-declared-fields
+  (testing "the instruction-following judge workflow's :host-outputs input describes the assessed outputs as declared output fields, one value per field (not free-form producer output)"
+    (h/with-async-test-context [ctx]
+      (let [inputs (run-judge-capturing-inputs!
+                     ctx {:judge-config {:type :instruction-following}
+                          :fake-llm-outputs instruction-following-fake-outputs
+                          :host-writes {:answer "Part 1... Part 2..."}})
+            desc (host-outputs-input-description inputs)]
+        (is (some? inputs) "the judge workflow must call the provider")
+        (is (some? desc) "the judge workflow must declare a :host-outputs input")
+        (is (str/includes? (str desc) "declared output fields, one value per field")
+            (str "description must name the declared-output-fields framing. Got: " (pr-str desc)))
+        (is (str/includes? (str desc) "Judge the values, not the object shape")
+            (str "description must tell the judge to grade values, not object shape. Got: " (pr-str desc)))))))
+
+(deftest rr33-task-is-the-sentinel-when-nothing-is-known
+  (testing "no instruction, no criteria, and no declared writes -> :host-instruction is the 'No instruction provided' sentinel"
+    (h/with-async-test-context [ctx]
+      (let [inputs (run-judge-capturing-inputs!
+                     ctx {:judge-config {:type :grounding}
+                          :fake-llm-outputs grounding-fake-outputs
+                          :host-writes {}})]
+        (is (some? inputs) "the judge workflow must call the provider (llm/predict seam)")
+        (is (= "No instruction provided" (:host-instruction inputs))
+            (str "with nothing known about the task, the sentinel must be sent. Got: "
+                 (pr-str (:host-instruction inputs))))))))

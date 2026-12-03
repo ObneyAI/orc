@@ -363,6 +363,27 @@
       (stop-checkpointed-processor processor)
       (tp/stop processor))))
 
+(defn forget-process-work!
+  "A thread cannot be killed in-process, so the work a stopped process left
+   running is forgotten the way a dead process's would be: it is no longer live
+   or leased by this process, it holds no claim on a delegate's child, and its
+   leases are no longer renewed."
+  []
+  (doseq [var-name ["live-work" "queued" "delegate-claims"]]
+    (when-let [registry (find-var (symbol "ai.obney.orc.orc-service.core.logic" var-name))]
+      (reset! @registry (if (set? @@registry) #{} {}))))
+  (doseq [^Thread thread (keys (Thread/getAllStackTraces))
+          :when (= "orc-lease-renewer" (.getName thread))]
+    (.interrupt thread)))
+
+(defn crash-test-processors!
+  "Simulate the death of the process that runs ctx: stop its processors and
+   forget its in-flight work. Returns ctx without processors."
+  [ctx]
+  (stop-test-processors! ctx)
+  (forget-process-work!)
+  (dissoc ctx :processors))
+
 (def ^:private background-drain-timeout-ms 30000)
 
 (defn- acquire-background-work!

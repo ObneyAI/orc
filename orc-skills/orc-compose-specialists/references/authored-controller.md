@@ -102,8 +102,8 @@ Place these functions in `src/example/goal_controller.clj`, or change the namesp
                 :fn "example.goal-controller/account-pass"
                 :reads [:solver] :writes [:solver :settled?])
               (bt/condition "settled"
-                :check {:key :settled? :op :equals :value true
-                        :on-fail :running}))))]
+                :check {:key :settled? :op :equals :value true}
+                :on-fail :running))))]
     (bt/build-workflow! ctx
       (bt/workflow "example-goal-parent-v1"
         (bt/blackboard board)
@@ -131,7 +131,7 @@ Place these functions in `src/example/goal_controller.clj`, or change the namesp
 
 ### Why the placement matters
 
-The failed terminal **condition** returns `:running` because `:on-fail` is inside `:check`. That status propagates to this child root, and ORC starts its next iteration. A code function returning `{:status :running}` merely returns data; it does not control re-ticking. Do not invent a repeat decorator.
+The failed terminal **condition** returns `:running` because it declares `:on-fail :running`. A condition's `:on-fail` is `:failure` (default) or `:running`, and it may be written as the `condition` option or inside `:check`; both are the same declaration, two different values are refused when the workflow is built, and any other value is refused too. That status propagates to this child root, and ORC starts its next iteration. A code function returning `{:status :running}` merely returns data; it does not control re-ticking. Do not invent a repeat decorator.
 
 The business limit closes still-open work at pass six, before the child's engine cap of seven. The outer root is capped at eight because a delegate's effective cap is the smaller of its requested cap and its parent's remaining iterations. A root cap of two would cap this child at two even though the delegate requests seven. Nested parents must leave enough remaining iterations too. Family call budget and remaining deadline are additional limits; child options cannot grant new family budget.
 
@@ -149,7 +149,7 @@ This independent summary is outside the solver's acceptance dependencies. When a
 
 ## Source and proof boundary
 
-Inspected at ORC `9f7c27357b9f9bcf765fbd86baaedf5911261cd8` (containing main `1851212396cced2fc4533fda30b824bd4b691390`). Source anchors under `components/orc-service/src/ai/obney/orc/orc_service/core/`: `dsl.clj` (`code`, `condition`, `delegate`, `parallel`; on the current layout in `core/logic.clj`); `todo_processors.clj` (`execute-delegate-node`, parent remaining tick cap; `execute-condition-node`, nested `:on-fail`; `complete-tree-tick`, repeated iterations and terminal exhaustion); `executor.clj` (`execute-code`, context and complete write validation; on the current layout `executor-execute-code` in `core/logic.clj`); `tool_invocation.clj` (`guarded-call-tool-fn`; on the current layout in `core/logic.clj`).
+Inspected at ORC `9f7c27357b9f9bcf765fbd86baaedf5911261cd8` (containing main `1851212396cced2fc4533fda30b824bd4b691390`). Source anchors under `components/orc-service/src/ai/obney/orc/orc_service/core/`: `dsl.clj` (`code`, `condition`, `delegate`, `parallel`; on the current layout in `core/logic.clj`); `todo_processors.clj` (`execute-delegate-node`, parent remaining tick cap; `execute-condition-node`, declared failure result; `complete-tree-tick`, repeated iterations and terminal exhaustion); `executor.clj` (`execute-code`, context and complete write validation; on the current layout `executor-execute-code` in `core/logic.clj`); `tool_invocation.clj` (`guarded-call-tool-fn`; on the current layout in `core/logic.clj`).
 
 A controlled-provider integration demonstrated repeated A → B → A, fresh evidence transfer, retained independent work and projected receipts at this pin. That is mechanics evidence, not live semantic quality. This wrapper is an illustrative adaptation; run the consuming application's own registered sheets, inspect exact fresh requests and query projections, then report live and restart-recovery evidence separately. Historical composition guidance also inspected main `490816267b76b0428c53437052980a25f5905209`; do not transfer an old defect claim to a newer checkout without reproducing it. Current adverse-family evidence belongs in [tool proof limits](../../orc-tools/references/current-proofs-and-limits.md).
 

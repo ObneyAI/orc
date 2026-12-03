@@ -3,7 +3,7 @@
    opt-in. Every test drives the real flow (completion -> request -> outcome ->
    queries/events) through public boundaries."
   (:require [ai.obney.orc.evaluation.core.logic :as eval-logic]
-            [clojure.test :refer [deftest testing is]]
+            [clojure.test :refer [deftest testing is use-fixtures]]
             [malli.core :as m]
             [ai.obney.orc.evaluation.interface.schemas]
             [ai.obney.orc.evaluation.core.judge-runtime]
@@ -33,11 +33,24 @@
             [ai.obney.grain.time.interface :as time]
             [litellm.router :as litellm-router]))
 
-(litellm-router/register! :openrouter
-                          {:provider :openrouter
-                           :model "test-noop"
-                           :config {:api-base "http://localhost:0"
-                                    :api-key "test"}})
+(defn- with-unreachable-openrouter
+  "Registers an unreachable :openrouter for this namespace's tests, so a model
+   call fails at once instead of reaching the network, and restores the
+   previous registration after them, so no other namespace inherits it."
+  [f]
+  (let [previous (litellm-router/get-config :openrouter)]
+    (litellm-router/register! :openrouter
+                              {:provider :openrouter
+                               :model "test-noop"
+                               :config {:api-base "http://localhost:0"
+                                        :api-key "test"}})
+    (try (f)
+         (finally
+           (if previous
+             (litellm-router/register! :openrouter previous)
+             (litellm-router/unregister! :openrouter))))))
+
+(use-fixtures :once with-unreachable-openrouter)
 
 
 (defn- create-context
@@ -541,24 +554,25 @@
   (orc/workflow (str "s11-judged-" (random-uuid))
     (orc/blackboard {:item :int :out :int})
     (orc/judges {:quality {:type :custom :sheet-id judge-sheet-id}})
-    (orc/code "times-ten" :fn "ai.obney.orc.evaluation.node-performance-test/times-ten"
+    (orc/llm "times-ten" :instruction "Multiply the item by ten." :provider :np-times-ten
       :reads [:item] :writes [:out] :judges ["quality"])))
 
 (deftest live-runs-build-performance-per-version
   (h/with-async-test-context [ctx]
     (reset! queued-scores [0.9 0.8 0.3])
+    (orc/register-provider! :np-times-ten {:provider :scripted :replies [{:out 10} {:out 10} {:out 10}]})
     (let [judge-sheet (orc/build-workflow! ctx (queued-judge-workflow))
           sheet-id (orc/build-workflow! ctx (judged-workflow judge-sheet))
           node-id (:id (first (filter #(= "times-ten" (:name %)) (orc/get-nodes-for-sheet ctx sheet-id))))
-          run! (fn [c]
-                 (let [r (orc/execute c sheet-id {:item 1} :timeout-ms 60000)]
+          run! (fn [c & options]
+                 (let [r (apply orc/execute c sheet-id {:item 1} :timeout-ms 60000 options)]
                    (is (= :success (:status r)) (pr-str r))))
           outcomes (fn [n] (wait-until 30000 #(= n (count (events-of ctx #{:evaluation/assessment-scored})))))]
       (run! ctx)
       (is (outcomes 1))
       (run! ctx)
       (is (outcomes 2))
-      (run! (assoc ctx :gepa/patched-instructions {"times-ten" "Be exact."}))
+      (run! ctx :instructions {"times-ten" "Be exact."})
       (is (outcomes 3))
       (let [perf (evaluation/get-node-performance ctx {:sheet-id sheet-id :node-id node-id})
             by-count (group-by #(:scored (first (:judges %))) (:versions perf))]

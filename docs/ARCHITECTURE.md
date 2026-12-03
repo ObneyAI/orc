@@ -472,12 +472,12 @@ Judges are defined at the workflow level (paralleling `sheet/blackboard`) and st
                 ▼                         ▼
 ┌──────────────────────┐  ┌──────────────────────────────────┐
 │  Retrospective       │  │  Inline (per-event runtime)      │
-│  Batch evaluation    │  │  When the learning-judges        │
-│  via                 │  │  switch is on, the               │
-│  evaluation-suite    │  │  `:evaluation/on-node-           │
-│  on historical       │  │  execution-completed`            │
-│  traces.             │  │  processor fires attached        │
-│                      │  │  judges (default + custom        │
+│  Queries over        │  │  When the learning-judges        │
+│  assessments         │  │  switch is on, the               │
+│  (get-assessments,   │  │  `:evaluation/on-node-           │
+│  performance         │  │  execution-completed`            │
+│  queries) on         │  │  processor fires attached        │
+│  historical runs.    │  │  judges (default + custom        │
 │                      │  │  `:type`) in parallel.           │
 └──────────────────────┘  └──────────────────────────────────┘
 ```
@@ -559,9 +559,9 @@ Judges are defined at the workflow level (paralleling `sheet/blackboard`) and st
 |-----------|-----------------|---------------------|--------------|
 | `orc-service` | `ai.obney.orc.orc-service.interface` | LLM layer, mulog, sci | `:sheet/*`, `:rlm/*` |
 | `evaluation` | `ai.obney.orc.evaluation.interface` | orc-service, LLM layer, cheshire | `:judge/score-emitted`, `:judge/composite-score-computed` |
-| `gepa` | `ai.obney.orc.gepa.interface` | evaluation, mulog | `:gepa/optimization-*` |
+| `gepa` | `ai.obney.orc.gepa.interface` | evaluation, orc-service, mulog | `:gepa/optimization-*`, `:gepa/round-*`, `:gepa/candidate-*` |
 | `ontology` | `ai.obney.orc.ontology.interface` | the `ai.obney/ontology` library and its `embed-djl` companion, data.json, sqlite-jdbc | The learning ontology: `:living-description/*`, `:classification/*`, `:harvest/*`. The library owns `:ontology/*`. |
-| `mcp-sheet-builder` | `ai.obney.orc.mcp-sheet-builder.interface` | clj-http, cheshire, sci | none |
+| `mcp-client` | `ai.obney.orc.mcp-client.interface` | clj-http, cheshire | none |
 | `langfuse` | `ai.obney.orc.langfuse.interface` | (none) | none |
 
 For the full opt-in hierarchy and heavy-dependency flags, see [COMPONENT-MAP.md](COMPONENT-MAP.md).

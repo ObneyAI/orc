@@ -10,10 +10,9 @@
     (doseq [value [nil 42 "2026-02-31" "not a timestamp"]]
       (is (false? (m/validate :gepa/timestamp value))))))
 
-(deftest reflective-examples-validate-nested-input-and-output-values
-  (let [example {"Inputs" {"evidence" [{:score 0.75 :tags #{:observed :verified}}]}
-                 "Generated Outputs" {"rows" [nil {"answer" true}]}
-                 "Feedback" "Both observations agree."}]
-    (is (m/validate :gepa/reflective-example example))
-    (is (false? (m/validate :gepa/reflective-example
-                           (assoc-in example ["Inputs" "evidence" 0 :score] (Object.)))))))
+(deftest example-values-validate-nested-input-and-output-values
+  (let [value {"evidence" [{:score 0.75 :tags #{:observed :verified}}]
+               "rows" [nil {"answer" true}]}]
+    (is (m/validate :gepa/example-value value))
+    (is (false? (m/validate :gepa/example-value
+                            (assoc-in value ["evidence" 0 :score] (Object.)))))))

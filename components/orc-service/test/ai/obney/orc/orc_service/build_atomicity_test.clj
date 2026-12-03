@@ -91,14 +91,19 @@
    Taps `cp/process-command` because the production build path routes every
    command through it. A swallowed anomaly therefore still shows up here even
    if the build doesn't throw — which is exactly the silent half-build the fix
-   must eliminate."
-  [f]
+   must eliminate.
+
+   Only commands for `test-ctx`'s tenant are captured. The redefinition is seen
+   by every thread, so a command that another test's leftover work sends to its
+   own store in the same JVM is not this build's anomaly."
+  [test-ctx f]
   (let [captured (atom [])
         orig cp/process-command]
     (with-redefs [cp/process-command
                   (fn [ctx]
                     (let [res (orig ctx)]
-                      (when (and (map? res) (contains? res ::anom/category))
+                      (when (and (= (:tenant-id test-ctx) (:tenant-id ctx))
+                                 (map? res) (contains? res ::anom/category))
                         (swap! captured conj
                                {:command (get-in ctx [:command :command/name])
                                 :key (get-in ctx [:command :key])
@@ -131,7 +136,7 @@
         latch (promise)
         exceptions (atom [])
         {:keys [anomalies]}
-        (with-anomaly-tap
+        (with-anomaly-tap ctx
           (fn []
             (let [futs (mapv
                         (fn [i]

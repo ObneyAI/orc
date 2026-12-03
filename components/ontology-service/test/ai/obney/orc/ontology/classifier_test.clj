@@ -584,8 +584,8 @@
           "Includes all writes keywords")
       (is (re-find #"fetch_url" sig)
           "Includes mcp-tools names")
-      (is (re-find #"BROWSER-TOOLS: \(none\)" sig)
-          "Keeps the stable BROWSER-TOOLS line, empty for every node")))
+      (is (nil? (re-find #"BROWSER-TOOLS" sig))
+          "The signature carries no BROWSER-TOOLS line")))
 
   (testing "Builds a signature with minimal nodes (no tools)"
     (let [node {:instruction "Simple task."

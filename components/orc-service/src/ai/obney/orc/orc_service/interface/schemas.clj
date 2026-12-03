@@ -203,6 +203,7 @@
    :empty-provider-response :provider-finish-error :reply-truncated
    :provider-not-configured
    :budget-history-unavailable
+   :observation-persistence-failed
    :model-plan-incompatible
    :undecided])
 
@@ -385,10 +386,6 @@
    :image :string
    :table [:vector [:map-of :string ::durable-value]]})
 
-(def decorator-type
-  "Decorator types that modify node behavior"
-  [:enum :retry :timeout :repeat])
-
 (def condition-op
   "Operators for condition node checks"
   [:enum :equals :not-equals :gt :lt :gte :lte :contains :exists :truthy])
@@ -397,6 +394,15 @@
   "What to return when a condition check fails"
   [:enum :failure :running])
 
+(def condition-check-failure
+  "Evidence recorded when a condition's check does not hold: the key read, the
+   comparison, the expected value and a profile of the value found."
+  [:map
+   [:key :keyword]
+   [:op condition-op]
+   [:expected {:optional true} logic/durable-value]
+   [:found-profile [:map-of :keyword :map]]])
+
 (def execution-mode
   "Which version to use for execution"
   [:enum :draft :published])
@@ -404,12 +410,6 @@
 ;; =============================================================================
 ;; Domain Value Objects
 ;; =============================================================================
-
-(def decorator
-  "Decorator that modifies node execution behavior"
-  [:map
-   [:type decorator-type]
-   [:config :map]])
 
 (def field-value
   "A typed field value for blackboard entries.
@@ -543,7 +543,6 @@
     [:instruction {:optional true} :string]
     [:reads [:vector :keyword]]
     [:writes [:vector :keyword]]
-    [:decorators [:vector decorator]]
     [:executor {:optional true} executor-type]
     [:model {:optional true} :string]
     [:options-from {:optional true} :keyword]
@@ -575,6 +574,7 @@
     [:delegate-timeout-ms {:optional true} [:and :int [:> 0]]]
     [:delegate-max-ticks {:optional true} [:and :int [:> 0]]]
     [:inherit-ontology? {:optional true} :boolean]
+    [:instructions-from {:optional true} :keyword]
     [:last-error {:optional true} :string]]
 
    ::blackboard-entry
@@ -779,12 +779,6 @@
     [:reads [:vector :keyword]]
     [:writes [:vector :keyword]]]
 
-   :sheet/set-node-decorators
-   [:map
-    [:sheet-id :uuid]
-    [:node-id :uuid]
-    [:decorators [:vector decorator]]]
-
    :sheet/set-node-check
    [:map
     [:sheet-id :uuid]
@@ -887,7 +881,8 @@
     [:writes [:vector :keyword]]
     [:timeout-ms {:optional true} [:and :int [:> 0]]]
     [:max-ticks {:optional true} [:and :int [:> 0]]]
-    [:inherit-ontology? {:optional true} :boolean]]
+    [:inherit-ontology? {:optional true} :boolean]
+    [:instructions-from {:optional true} :keyword]]
 
    ;; -------------------------------------------------------------------------
    ;; Blackboard Commands
@@ -959,6 +954,7 @@
     [:use-version {:optional true} :int]
     [:force-draft {:optional true} :boolean]
     [:options {:optional true} :map]
+    [:instructions {:optional true} :map]
     [:tool-context {:optional true} :map]]
 
    :sheet/tick-node
@@ -1401,13 +1397,6 @@
     [:previous-reads {:optional true} [:vector :keyword]]
     [:previous-writes {:optional true} [:vector :keyword]]]
 
-   :sheet/node-decorators-set
-   [:map
-    [:sheet-id :uuid]
-    [:node-id :uuid]
-    [:decorators [:vector decorator]]
-    [:previous-decorators {:optional true} [:vector decorator]]]
-
    :sheet/node-check-set
    [:map
     [:sheet-id :uuid]
@@ -1535,12 +1524,14 @@
     [:timeout-ms {:optional true} :int]
     [:max-ticks {:optional true} [:and :int [:> 0]]]
     [:inherit-ontology? {:optional true} :boolean]
+    [:instructions-from {:optional true} :keyword]
     [:previous-target-sheet-id {:optional true} :uuid]
     [:previous-reads {:optional true} [:vector :keyword]]
     [:previous-writes {:optional true} [:vector :keyword]]
     [:previous-timeout-ms {:optional true} :int]
     [:previous-max-ticks {:optional true} [:and :int [:> 0]]]
-    [:previous-inherit-ontology? {:optional true} :boolean]]
+    [:previous-inherit-ontology? {:optional true} :boolean]
+    [:previous-instructions-from {:optional true} :keyword]]
 
    ;; -------------------------------------------------------------------------
    ;; Blackboard Events
@@ -1617,6 +1608,7 @@
                                      [:map [:tick-id :uuid] [:event-id :uuid]]]]
     [:execution-snapshot {:optional true} :map]
     [:version-number {:optional true} :int]
+    [:instructions {:optional true} [:map-of :string :string]]
     [:options {:optional true} :map]
     [:tool-context {:optional true} :map]]
 
@@ -1651,14 +1643,16 @@
               [:node-id :uuid]
               [:trace-instance-id :uuid]
               [:status [:enum :success :failure :running :partial :timeout :blocked :cancelled]]
-              [:node-type [:enum :condition :sequence :fallback]]]]]]
+              [:node-type [:enum :condition :sequence :fallback]]
+              [:error {:optional true} :string]
+              [:check-failure {:optional true} condition-check-failure]]]]]
 
    :sheet/model-fallback-transition-recorded
    [:map [:sheet-id :uuid] [:tick-id :uuid] [:node-id :uuid]
     [:candidate-node-id :uuid] [:candidate-index :int] [:predecessor-event-id :uuid]
     [:next-node-id {:optional true} :uuid]
     [:policy [:enum :temporary-transport :all-transport]]
-    [:reason [:enum :selected :blocked :timeout :candidates-exhausted :policy-refused :eligible-transport]]
+    [:reason [:enum :selected :blocked :timeout :candidates-exhausted :policy-refused :eligible-transport :eligible-provider-finish-error]]
     [:advanced? :boolean] [:inputs {:optional true} :map]]
 
    :sheet/node-execution-completed
@@ -1702,6 +1696,7 @@
     [:inputs {:optional true} logic/workflow-values]
     [:raw-response {:optional true} :string]
     [:condition-answer {:optional true} :boolean]
+    [:check-failure {:optional true} condition-check-failure]
     [:decision {:optional true} decision-record]
     [:failure-kind {:optional true} structured-failure-kind]
     [:provider-evidence {:optional true} provider-failure-evidence]
@@ -2310,9 +2305,14 @@
     [:outputs {:optional true} [:maybe :map]]
     [:rejected-outputs {:optional true} [:maybe :map]]
     [:failure-kind {:optional true} [:maybe structured-failure-kind]]
+    [:error {:optional true} [:maybe :string]]
+    [:check-failure {:optional true} [:maybe condition-check-failure]]
     [:condition-answer {:optional true} [:maybe :boolean]]
     [:decision {:optional true} [:maybe decision-record]]
     [:provider-evidence {:optional true} [:maybe provider-failure-evidence]]
+    [:instruction {:optional true} [:map
+                                    [:text :string]
+                                    [:source [:enum :run-map :authored]]]]
     [:model {:optional true} [:maybe :string]]
     [:requested-model {:optional true} [:maybe :string]]
     [:resolved-model {:optional true} [:maybe :string]]]

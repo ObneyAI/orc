@@ -81,16 +81,23 @@ jobs:
 
       - uses: ./.github/actions/setup-clojure
 
-      # Each invocation is a new JVM. A shared persistent store must preserve
-      # original work and metric identity without process-local registrations.
-      - name: Verify recovery across process boundaries
+      # Each prepare halts its JVM at the crash point; each
+      # recover is a new JVM on the same store that must resume the run exactly.
+      - name: Verify tree runtime recovery across process boundaries
         run: |
-          clojure -J-Xmx2g -M:dev:test -m ai.obney.orc.orc-service.gepa-cold-recovery-test prepare "$RUNNER_TEMP/gepa-cold.edn"
-          clojure -J-Xmx2g -M:dev:test -m ai.obney.orc.orc-service.gepa-cold-recovery-test recover "$RUNNER_TEMP/gepa-cold.edn"
-          clojure -J-Xmx2g -M:dev:test -m ai.obney.orc.orc-service.gepa-cold-recovery-test prepare-custom "$RUNNER_TEMP/gepa-custom-cold.edn"
-          clojure -J-Xmx2g -M:dev:test -m ai.obney.orc.orc-service.gepa-cold-recovery-test recover-custom "$RUNNER_TEMP/gepa-custom-cold.edn"
-          clojure -J-Xmx2g -M:dev:test -m ai.obney.orc.orc-service.gepa-cold-recovery-test prepare-running "$RUNNER_TEMP/gepa-running-cold.edn"
-          clojure -J-Xmx2g -M:dev:test -m ai.obney.orc.orc-service.gepa-cold-recovery-test recover-running "$RUNNER_TEMP/gepa-running-cold.edn"
+          for point in seed proposal valset; do
+            clojure -J-Xmx2g -M:dev:test -m ai.obney.orc.gepa.tree-cold-recovery-test "prepare-$point" "$RUNNER_TEMP/gepa-tree-$point.edn"
+            clojure -J-Xmx2g -M:dev:test -m ai.obney.orc.gepa.tree-cold-recovery-test "recover-$point" "$RUNNER_TEMP/gepa-tree-$point.edn"
+          done
+
+      # The same crash points with every processor on Grain's tenant poller
+      # over SQLite, as in production, and nothing on test pubsub.
+      - name: Verify tree runtime recovery on the tenant poller
+        run: |
+          for point in seed proposal valset; do
+            clojure -J-Xmx2g -M:dev:test -m ai.obney.orc.gepa.tree-cold-recovery-test "prepare-poller-$point" "$RUNNER_TEMP/gepa-tree-poller-$point.edn"
+            clojure -J-Xmx2g -M:dev:test -m ai.obney.orc.gepa.tree-cold-recovery-test "recover-poller-$point" "$RUNNER_TEMP/gepa-tree-poller-$point.edn"
+          done
 
   live-llm-tests:
     name: Live LLM integration tests

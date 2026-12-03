@@ -374,9 +374,13 @@
    Provider intent cannot depend on the code that the request has not produced
    yet.  Its content is the canonical module, inputs, stable transport options,
    and provider/model target.  Deadline and local idempotency metadata are not
-   request content and are excluded so replay time cannot change the identity."
+   request content and are excluded so replay time cannot change the identity.
+   A caller's request-mode preference (`:orc/preferred-request-mode`) sends
+   nothing itself, so it is excluded too; a mode that is sent (`:output-mode`,
+   `:use-function-calling?`) stays. The model-configuration identity
+   (`configuration-id`) follows the same rule."
   [{:keys [tick-id node-id iteration-index provider model module inputs options]}]
-  (let [stable-options (dissoc (or options {}) :timeout-ms :orc/idempotency-key)]
+  (let [stable-options (dissoc (or options {}) :timeout-ms :orc/idempotency-key :orc/preferred-request-mode)]
     (sha-256
      (researcher-effects-canonical-value [tick-id node-id iteration-index :provider provider model
                        module inputs stable-options]))))
@@ -916,18 +920,30 @@
   (and (= :transport-failure failure-kind)
        (not (temporary-transport? (:transport provider-evidence)))))
 
+(defn temporary-failure?
+  "True when another attempt at the same request can succeed: a transport failure
+   whose evidence is temporary, or a reply the provider itself finished with an error."
+  [{:keys [failure-kind provider-evidence]}]
+  (case failure-kind
+    :transport-failure (temporary-transport? (:transport provider-evidence))
+    :provider-finish-error true
+    false))
+
 (defn admission
   "Classify the actual final candidate completion, never error prose."
   [policy completion]
-  (let [transport? (and (= :failure (:status completion))
-                        (= :transport-failure (:failure-kind completion)))
-        allowed? (and transport?
+  (let [failed? (= :failure (:status completion))
+        finish-error? (= :provider-finish-error (:failure-kind completion))
+        transport? (= :transport-failure (:failure-kind completion))
+        allowed? (and failed?
                       (case policy
-                        :all-transport true
-                        :temporary-transport (temporary-transport? (get-in completion [:provider-evidence :transport]))
+                        :all-transport (or transport? (temporary-failure? completion))
+                        :temporary-transport (temporary-failure? completion)
                         false))]
     {:allowed? (boolean allowed?)
-     :reason (if allowed? :eligible-transport :policy-refused)}))
+     :reason (cond (not allowed?) :policy-refused
+                   finish-error? :eligible-provider-finish-error
+                   :else :eligible-transport)}))
 
 (def candidate-option-keys
   #{:temperature :max-tokens :top-p :top-k :frequency-penalty :presence-penalty
@@ -983,10 +999,23 @@
                   :options (merge options (:options candidate))}))
           (:fallback-models node))))
 
+(defn accounting-usage
+  "Project reported numeric request metrics without changing provider observations.
+   Missing coordinates stay missing; canonical spellings take precedence."
+  [usage]
+  (when (map? usage)
+    (reduce (fn [metrics [canonical legacy]]
+              (let [value (if (contains? usage canonical)
+                            (get usage canonical) (get usage legacy))]
+                (cond-> metrics (number? value) (assoc canonical value))))
+            {} [[:prompt-tokens :prompt_tokens]
+                [:completion-tokens :completion_tokens]
+                [:total-tokens :total_tokens] [:cost :cost]])))
+
 (defn durable-outcome [outcome]
   (cond-> (select-keys outcome [:status :outputs :usage :model :resolved-model :error
                                 :failure-kind :provider-evidence :decisions :retryable?
-                                :model-fallback :timeout-kind :output-exposed?])
+                                :model-fallback :timeout-kind :output-exposed? :provider-observations])
     (:result outcome) (assoc :result (select-keys (:result outcome)
                                   [:outputs :code :usage :model :decisions :provider-evidence
                                    :provider-observations]))))
@@ -1020,12 +1049,13 @@
           (let [outcome (invoke! index candidate)
                 usage (when (or usage (:usage outcome))
                         (merge-with + (or usage {}) (or (:usage outcome) {})))
-                eligible? (:allowed? (admission policy outcome))
+                admitted (admission policy outcome)
+                eligible? (:allowed? admitted)
                 advance? (and eligible? (< (inc index) (count candidates))
                               (not (:output-exposed? outcome)))
                 reason (cond (= :success (:status outcome)) :selected
                              (:output-exposed? outcome) :output-exposed
-                             advance? :eligible-transport
+                             advance? (:reason admitted)
                              eligible? :candidates-exhausted
                              :else :policy-refused)
                 entry {:candidate-index index :provider (:provider candidate)
@@ -2424,7 +2454,7 @@
 (defn make-set-delegate-config-command
   "Create a set-delegate-config command.
    Delegate nodes execute another sheet with isolated blackboard."
-  [sheet-id node-id target-sheet-id & {:keys [reads writes timeout-ms max-ticks inherit-ontology?]}]
+  [sheet-id node-id target-sheet-id & {:keys [reads writes timeout-ms max-ticks inherit-ontology? instructions-from]}]
   (cond-> {:command/name :sheet/set-delegate-config
            :command/id (random-uuid)
            :command/timestamp (time/now)
@@ -2435,6 +2465,7 @@
            :writes (vec (or writes []))}
     timeout-ms (assoc :timeout-ms timeout-ms)
     max-ticks (assoc :max-ticks max-ticks)
+    instructions-from (assoc :instructions-from instructions-from)
     (some? inherit-ontology?) (assoc :inherit-ontology? inherit-ontology?)))
 
 (defn make-declare-judge-command
@@ -4312,6 +4343,7 @@
                           :writes (vec (or (:writes node) []))}
                    (:delegate-timeout-ms node) (assoc :delegate-timeout-ms (:delegate-timeout-ms node))
                    (:delegate-max-ticks node) (assoc :delegate-max-ticks (:delegate-max-ticks node))
+                   (:instructions-from node) (assoc :instructions-from (:instructions-from node))
                    (some? (:inherit-ontology? node)) (assoc :inherit-ontology? (:inherit-ontology? node))))
           (seq (:children-ids node))
           (assoc :children
@@ -4677,14 +4709,51 @@
                       {:schema schema}
                       e)))))
 
+(def condition-failure-results
+  "The results a condition returns when its check does not hold."
+  #{:failure :running})
+
+(defn resolve-condition-failure-result
+  "Return the condition node with its declared failure result in one place:
+   :on-fail inside :check, present only when it is :running. The DSL's :on-fail
+   option and an :on-fail inside :check are the same declaration; two different
+   values, or a value other than :failure or :running, are refused."
+  [{:keys [name check on-fail] :as node}]
+  (let [inside (:on-fail check)
+        refuse (fn [message]
+                 (throw (ex-info (str "Condition " (pr-str name) " " message
+                                      ". The :on-fail values are :failure (default) and :running.")
+                                 {:node name :on-fail-option on-fail :on-fail-in-check inside
+                                  :allowed (sort condition-failure-results)})))]
+    (doseq [declared (remove nil? [on-fail inside])]
+      (when-not (contains? condition-failure-results declared)
+        (refuse (str "declares :on-fail " (pr-str declared)))))
+    (when (and (some? on-fail) (some? inside) (not= on-fail inside))
+      (refuse (str "declares :on-fail " (pr-str on-fail) " as an option and "
+                   (pr-str inside) " inside :check")))
+    (let [resolved (or inside on-fail :failure)]
+      (when (and (nil? check) (not= :failure resolved))
+        (refuse (str "declares :on-fail " (pr-str resolved) " without a :check")))
+      (cond-> (dissoc node :on-fail)
+        check (assoc :check (if (= :running resolved)
+                              (assoc check :on-fail :running)
+                              (dissoc check :on-fail)))))))
+
+(defn- resolve-condition-failure-results [node]
+  (cond-> node
+    (= :condition (:node-type node)) resolve-condition-failure-result
+    (seq (:children node)) (update :children #(mapv resolve-condition-failure-results %))))
+
 (defn effective-workflow-definition
   [workflow-def]
-  (update workflow-def :blackboard-schema
-          (fn [schema-map]
-            (into (empty schema-map)
-                  (map (fn [[key schema]]
-                         [key (effective-schema-form schema)]))
-                  schema-map))))
+  (cond-> (update workflow-def :blackboard-schema
+                  (fn [schema-map]
+                    (into (empty schema-map)
+                          (map (fn [[key schema]]
+                                 [key (effective-schema-form schema)]))
+                          schema-map)))
+    (:root-node workflow-def)
+    (update :root-node resolve-condition-failure-results)))
 
 (defn workflow-content-hash
   "Compute a deterministic SHA-256 hash of a workflow definition."
@@ -4846,14 +4915,18 @@
 
    Options:
      :check - {:key :bb-key :op :equals/:gt/:lt/etc :value expected}
-     :on-fail - :failure (default) or :success
+     :on-fail - The result when the check does not hold: :failure (default)
+                or :running, which re-ticks the root for a bounded revisit.
+                Any other value is refused when the workflow is built. The
+                same value may instead be written as :on-fail inside :check;
+                two different values are refused.
      :judges - Vector of judge names (defined in sheet/judges). A condition
                completes like any node, so a judge may monitor it."
   [name & {:keys [check on-fail judges]}]
   (cond-> {:node-type :condition
            :name name
-           :check check
-           :on-fail (or on-fail :failure)}
+           :check check}
+    (some? on-fail) (assoc :on-fail on-fail)
     judges (assoc :judges (vec judges))))
 
 (defn llm-condition
@@ -4967,6 +5040,11 @@
      :timeout-ms - Max execution time for the delegation (default: 300000ms)
      :max-ticks - Positive child retick limit (default: runtime default)
      :inherit-ontology? - Share ontology context with target (default: true)
+     :instructions-from - Blackboard key holding an instruction map (model
+                          node name to instruction text). When the delegate
+                          runs, the value of that key is handed to the child
+                          run as its instruction map and applies to the
+                          target workflow only
      :judges - Vector of judge names (defined in sheet/judges); a judge on a
                delegate grades the whole delegated behaviour
 
@@ -4978,7 +5056,7 @@
      :writes [:analysis-result :metrics]
      :timeout-ms 60000)
    ```"
-  [name & {:keys [target-sheet-id reads writes timeout-ms max-ticks inherit-ontology? judges]
+  [name & {:keys [target-sheet-id reads writes timeout-ms max-ticks inherit-ontology? instructions-from judges]
            :or {inherit-ontology? true}}]
   (when (and (some? timeout-ms) (not (pos-int? timeout-ms)))
     (throw (ex-info "Delegate :timeout-ms must be a positive integer"
@@ -4993,6 +5071,7 @@
            :writes (vec (or writes []))}
     timeout-ms (assoc :timeout-ms timeout-ms)
     max-ticks (assoc :max-ticks max-ticks)
+    instructions-from (assoc :instructions-from instructions-from)
     judges (assoc :judges (vec judges))
     (some? inherit-ontology?) (assoc :inherit-ontology? inherit-ontology?)))
 
@@ -5323,8 +5402,7 @@
                             (:options node) (assoc :options (:options node))))))
           (= :condition (:type node))
           (merge (cond-> {}
-                   (:check node) (assoc :check (:check node))
-                   (:on-fail node) (assoc :on-fail (:on-fail node))))
+                   (:check node) (assoc :check (:check node))))
           (= :llm-condition (:type node))
           (merge (cond-> {}
                    (:instruction node) (assoc :instruction (:instruction node))
@@ -5362,6 +5440,7 @@
                    (seq (:writes node)) (assoc :writes (:writes node))
                    (:delegate-timeout-ms node) (assoc :timeout-ms (:delegate-timeout-ms node))
                    (:delegate-max-ticks node) (assoc :max-ticks (:delegate-max-ticks node))
+                   (:instructions-from node) (assoc :instructions-from (:instructions-from node))
                    (some? (:inherit-ontology? node)) (assoc :inherit-ontology? (:inherit-ontology? node))))
           (seq (:children-ids node))
           (assoc :children
@@ -5474,12 +5553,11 @@
   "Convert a condition node to DSL form."
   [node]
   (let [check (:check node)
-        on-fail (:on-fail node)
+        on-fail (:on-fail check)
         opts (build-keyword-args
-               (cond-> {:check (when check (into (sorted-map) check))
+               (cond-> {:check (when check (into (sorted-map) (dissoc check :on-fail)))
                         :judges (:judges node)}
-                 (and on-fail (not= on-fail :failure))
-                 (assoc :on-fail on-fail)))]
+                 on-fail (assoc :on-fail on-fail)))]
     (if (empty? opts)
       (list (dsl-sym 'condition) (:name node))
       (apply list (dsl-sym 'condition) (:name node) opts))))
@@ -5534,6 +5612,7 @@
                 :timeout-ms (or (:timeout-ms node) (:delegate-timeout-ms node))
                 :max-ticks (or (:max-ticks node) (:delegate-max-ticks node))
                 :inherit-ontology? (:inherit-ontology? node)
+                :instructions-from (:instructions-from node)
                 :judges (:judges node)})]
     (if (empty? opts)
       (list (dsl-sym 'delegate) (:name node))
@@ -5860,7 +5939,6 @@
                            (some? (:abstain tree-node)) (assoc :abstain (:abstain tree-node))
                            (:options tree-node) (assoc :options (:options tree-node))))
                   (:check tree-node) (assoc :check (:check tree-node))
-                  (:on-fail tree-node) (assoc :on-fail (:on-fail tree-node))
                   (:success-policy tree-node) (assoc :success-policy (:success-policy tree-node))
                   (:failure-policy tree-node) (assoc :failure-policy (:failure-policy tree-node))
                   (:source-key tree-node) (assoc :source-key (:source-key tree-node))
@@ -5924,8 +6002,7 @@
                             (:options node) (assoc :options (:options node))))))
           (= :condition (:type node))
           (merge (cond-> {}
-                   (:check node) (assoc :check (:check node))
-                   (:on-fail node) (assoc :on-fail (:on-fail node))))
+                   (:check node) (assoc :check (:check node))))
           (= :llm-condition (:type node))
           (merge (cond-> {}
                    (:instruction node) (assoc :instruction (:instruction node))
@@ -6018,7 +6095,7 @@
   [from-node to-node]
   (let [fields-to-compare [:type :name :executor :model :instruction :fn
                            :options-from :bands-from :min-confidence :abstain
-                           :reads :writes :check :on-fail
+                           :reads :writes :check
                            :success-policy :failure-policy
                            :source-key :item-key :output-key :max-concurrency
                            :preserve-failures?]]
@@ -6680,7 +6757,6 @@
     :sheet/node-instruction-set
     :sheet/node-context-set
     :sheet/node-io-set
-    :sheet/node-decorators-set
     :sheet/node-check-set
     :sheet/node-executor-set
     :sheet/node-model-policy-set
@@ -6734,7 +6810,6 @@
     :sheet/node-instruction-set
     :sheet/node-context-set
     :sheet/node-io-set
-    :sheet/node-decorators-set
     :sheet/node-check-set
     :sheet/node-executor-set
     :sheet/node-model-policy-set
@@ -6876,7 +6951,6 @@
                 :instruction nil
                 :reads []
                 :writes []
-                :decorators []
                 :executor nil
                 :model nil
                 :fn nil
@@ -6961,10 +7035,6 @@
       (assoc-in [(:node-id event) :reads] (:reads event))
       (assoc-in [(:node-id event) :writes] (:writes event))))
 
-(defmethod nodes* :sheet/node-decorators-set
-  [state event]
-  (assoc-in state [(:node-id event) :decorators] (:decorators event)))
-
 (defmethod nodes* :sheet/node-check-set
   [state event]
   (assoc-in state [(:node-id event) :check] (:check event)))
@@ -7043,7 +7113,8 @@
       (assoc-in [(:node-id event) :writes] (:writes event))
       (assoc-in [(:node-id event) :delegate-timeout-ms] (:timeout-ms event))
       (assoc-in [(:node-id event) :delegate-max-ticks] (:max-ticks event))
-      (assoc-in [(:node-id event) :inherit-ontology?] (:inherit-ontology? event))))
+      (assoc-in [(:node-id event) :inherit-ontology?] (:inherit-ontology? event))
+      (assoc-in [(:node-id event) :instructions-from] (:instructions-from event))))
 
 (defmethod nodes* :sheet/node-judges-set
   [state event]
@@ -7051,13 +7122,16 @@
 
 (defmethod nodes* :sheet/node-execution-started
   [state event]
-  (assoc-in state [(:node-id event) :status] :running))
+  (cond-> state
+    (contains? state (:node-id event))
+    (assoc-in [(:node-id event) :status] :running)))
 
 (defmethod nodes* :sheet/node-execution-completed
   [state event]
-  (-> state
-      (assoc-in [(:node-id event) :status] (:status event))
-      (assoc-in [(:node-id event) :last-error] (:error event))))
+  (cond-> state
+    (contains? state (:node-id event))
+    (-> (assoc-in [(:node-id event) :status] (:status event))
+        (assoc-in [(:node-id event) :last-error] (:error event)))))
 
 (defmethod nodes* :default [state _] state)
 
@@ -7402,8 +7476,8 @@
                       :blackboard blackboard
                       :version-number (:version-number snapshot)
                       :options (:options event)}
-               (:instruction-overrides snapshot)
-               (assoc :instruction-overrides (:instruction-overrides snapshot))
+               (seq (:instructions event))
+               (assoc :instruction-overrides (:instructions event))
                (:correlation-id event)
                (assoc :correlation-id (:correlation-id event))
                (:tool-context event)
@@ -9025,7 +9099,6 @@
                        :instruction (:instruction snapshot-node)
                        :reads (or (:reads snapshot-node) [])
                        :writes (or (:writes snapshot-node) [])
-                       :decorators []
                        :executor (:executor snapshot-node)
                        :model (:model snapshot-node)
                        :fn (:fn snapshot-node)
@@ -9051,6 +9124,7 @@
                                                 (:timeout-ms snapshot-node))
                        :delegate-max-ticks (or (:delegate-max-ticks snapshot-node)
                                                (:max-ticks snapshot-node))
+                       :instructions-from (:instructions-from snapshot-node)
                        :inherit-ontology? (if (contains? snapshot-node :inherit-ontology?)
                                             (:inherit-ontology? snapshot-node)
                                             true)})
@@ -9772,11 +9846,51 @@
                  (vals nodes-by-id))))
 
 (defn apply-instruction-override
-  "If instruction overrides exist for this node's name, apply them."
+  "If the run's instruction map names this node, the mapped instruction replaces
+   the authored one."
   [node overrides]
   (if-let [override (and overrides (:name node) (get overrides (:name node)))]
     (assoc node :instruction override)
     node))
+
+(defn model-instruction-target?
+  "True for a node whose instruction a run's instruction map may replace: a
+   model step, a model decision or a model-backed condition."
+  [node]
+  (or (= :llm-condition (:type node))
+      (and (= :leaf (:type node))
+           (contains? #{:ai :decision} (:executor node)))))
+
+(defn instruction-map-refusal
+  "The reason a run's instruction map is refused, or nil when every entry names
+   a model step, model decision or model-backed condition of the workflow and
+   carries text (empty text included). The message names every bad entry."
+  [instructions nodes-by-id]
+  (if-not (map? instructions)
+    "Instruction map must be a map from model node name to instruction text"
+    (let [nodes (vals nodes-by-id)
+          targets (into #{} (comp (filter model-instruction-target?) (map :name)) nodes)
+          researchers (into #{} (comp (filter #(= :repl-researcher (:type %))) (map :name)) nodes)
+          problems (into []
+                         (keep (fn [[node-name instruction]]
+                                 (cond
+                                   (not (string? node-name))
+                                   (str "entry " (pr-str node-name)
+                                        " is not a node name (a node name is text)")
+
+                                   (not (contains? targets node-name))
+                                   (if (contains? researchers node-name)
+                                     (str "entry " (pr-str node-name)
+                                          " names a researcher; a researcher's instruction is not part of an instruction map")
+                                     (str "entry " (pr-str node-name)
+                                          " names no model step, model decision or model-backed condition of this workflow"))
+
+                                   (not (string? instruction))
+                                   (str "entry " (pr-str node-name)
+                                        " has no instruction text (it must be a string)"))))
+                         (sort-by (comp pr-str key) instructions))]
+      (when (seq problems)
+        (str "Instruction map refused: " (str/join "; " problems))))))
 
 (defn maybe-lookup-parent-summary
   "Best-effort lookup of the parent sheet's consolidated :summary from
@@ -11092,6 +11206,38 @@
       :truthy (boolean norm-bb)
       false)))
 
+(defn condition-outcome
+  "Evaluate a condition node's check against a blackboard. Returns {:status s},
+   where s is :success, or the declared failure result. A failure also carries
+   :error and :check-failure: the key read, the comparison, the expected value
+   and a profile of the value found, never the value itself. A :running result
+   is not a failure and carries nothing more."
+  [{:keys [name check]} blackboard]
+  (cond
+    (nil? check)
+    {:status :failure
+     :error (str "Condition " (pr-str name) " has no check to evaluate")}
+
+    (evaluate-condition-check check blackboard)
+    {:status :success}
+
+    (= :running (:on-fail check))
+    {:status :running}
+
+    :else
+    (let [{:keys [key op]} check
+          found-profile (profile-values {key (get-in blackboard [key :value])})
+          check-failure (cond-> {:key key :op op :found-profile found-profile}
+                          (contains? check :value) (assoc :expected (:value check)))]
+      {:status :failure
+       :check-failure check-failure
+       :error (str "Condition " (pr-str name) " failed: " (pr-str key) " "
+                   (pr-str op)
+                   (when (contains? check :value) (str " " (pr-str (:value check))))
+                   "; found " (if (seq found-profile)
+                                (str "a value with profile " (pr-str (get found-profile key)))
+                                "no value"))})))
+
 (defn ephemeral-summary-event [sheet-id tick-id iteration steps]
   (when (seq steps)
     (->event {:type :sheet/ephemeral-evaluations-recorded
@@ -11118,15 +11264,15 @@
         {:boundary node-id :steps []})
 
       :condition
-      (let [check (:check node)
-            passed? (and check (evaluate-condition-check check blackboard))
-            recorded? (contains? decisions node-id)
-            status (or (get decisions node-id)
-                       (if passed? :success (get check :on-fail :failure)))]
-        {:status status
-         :steps (if recorded?
-                  []
-                  [{:node-id node-id :status status :node-type :condition}])})
+      (let [decision (get decisions node-id)
+            outcome (or decision (condition-outcome node blackboard))]
+        (cond-> {:status (:status outcome)
+                 :steps (if decision
+                          []
+                          [(assoc (select-keys outcome [:status :error :check-failure])
+                                  :node-id node-id
+                                  :node-type :condition)])}
+          (:error outcome) (assoc :error (:error outcome))))
 
       :sequence
       (loop [children (:children-ids node) steps []]
@@ -11399,7 +11545,8 @@
   [node provider module options]
   (let [raw (candidate-plan node provider options)
         transient-keys #{:model :orc/explicit-provider? :validate? :with-metadata?
-                         :with-provider-evidence? :streaming? :orc/default-request-mode}
+                         :with-provider-evidence? :streaming? :orc/default-request-mode
+                         :orc/preferred-request-mode}
         _ (doseq [candidate raw]
             (when-not (model-call-journal-valid-retained-options?
                        (apply dissoc (:options candidate) transient-keys))
@@ -13277,6 +13424,119 @@
 
     :else nil)))
 
+(def ^:private reader-ctx
+  "The sandbox's reader, configured with defaults; it only reads, never evaluates."
+  (delay (sci/init {})))
+
+(def ^:private reader-opts
+  "Ask the reader to record line and column on every form that can carry
+   metadata (lists, vectors, maps, sets and symbols)."
+  {:location? (constantly true)})
+
+(defn- read-forms
+  "Read every form in `code` with the sandbox's reader. Returns {:forms [...]}
+   when the code reads, or {:error {:message _ :data _}} with the reader's own
+   ex-data when it does not. Nothing is evaluated."
+  [code]
+  (try
+    (let [reader (sci/reader (str code))]
+      (loop [forms []]
+        (let [form (sci/parse-next @reader-ctx reader reader-opts)]
+          (if (= :sci.core/eof form)
+            {:forms forms}
+            (recur (conj forms form))))))
+    (catch Exception e
+      {:error {:message (ex-message e)
+               :data (or (ex-data (ex-cause e)) (ex-data e))}})))
+
+(defn- line-column->offset
+  "Zero-based character offset of a one-based line and column in `code`."
+  [code line column]
+  (let [lines (str/split (str code) #"\n" -1)]
+    (+ (reduce + (map #(inc (count %)) (take (dec line) lines)))
+       (dec column))))
+
+(defn- offset->line-column
+  "One-based [line column] of a zero-based character offset in `code`."
+  [code offset]
+  (let [before (subs code 0 offset)
+        lines (str/split before #"\n" -1)]
+    [(count lines) (inc (count (peek lines)))]))
+
+(defn- closing-plan
+  "Ask the reader what `prefix` needs to read: append the closer it expects and
+   read again, until it reads. Returns {:open [{:delimiter :line :column}]
+   outermost first, :closing \"...\", :completes? bool}. Each unclosed form is
+   reported by the reader itself, innermost first; nothing is counted by hand.
+   A closer goes on its own line so a trailing line comment cannot swallow it."
+  [prefix]
+  (loop [closers [] opened [] attempts 0]
+    (let [text (if (seq closers) (str prefix "\n" (apply str closers)) prefix)
+          {:keys [error]} (read-forms text)
+          {:edamame/keys [expected-delimiter opened-delimiter opened-delimiter-loc]} (:data error)
+          at-end? (when-let [{:keys [line column]} (:data error)]
+                    (and line column
+                         (>= (line-column->offset text line column) (count text))))]
+      (cond
+        (nil? error)
+        {:open (vec (reverse opened)) :closing (apply str closers) :completes? true}
+
+        (and at-end? expected-delimiter opened-delimiter-loc (< attempts 256))
+        (recur (conj closers expected-delimiter)
+               (conj opened {:delimiter opened-delimiter
+                             :line (:row opened-delimiter-loc)
+                             :column (:col opened-delimiter-loc)})
+               (inc attempts))
+
+        :else
+        {:open (vec (reverse opened)) :closing (apply str closers) :completes? false}))))
+
+(defn reader-feedback
+  "Precise feedback for code the sandbox's reader refuses, built by reading the
+   code again. Returns nil when the code reads. Reports only; it never repairs
+   or rewrites the code.
+
+   Names the character the reader stopped at (line, column and zero-based
+   character offset; at the end of the code for a truncation), the delimiter it
+   expected and the form that delimiter closes, the open delimiters outermost
+   first with their positions, and the closing sequence the code before that
+   point needs. All of it comes from the reader's own answers."
+  [code]
+  (let [code (str code)
+        {:keys [error]} (read-forms code)
+        {:keys [line column] :edamame/keys [expected-delimiter opened-delimiter opened-delimiter-loc]} (:data error)]
+    (when (and error line column)
+      (let [offset (min (count code) (line-column->offset code line column))
+            at-end? (>= offset (count code))
+            [line column] (offset->line-column code offset)
+            {:keys [open closing completes?]} (closing-plan (subs code 0 offset))]
+        (str "Reader feedback (the code was read again; nothing was repaired):\n"
+             (if at-end?
+               (str "- The code ends at line " line ", column " column " (character offset " offset
+                    ") with delimiters still open.\n")
+               (let [character (subs code offset (inc offset))
+                     where (str "at line " line ", column " column " (character offset " offset ")")]
+                 (cond
+                   (and (not (str/blank? expected-delimiter)) (not (str/blank? opened-delimiter)))
+                   (str "- Unexpected `" character "` " where ". The reader expected `" expected-delimiter
+                        "` to close the `" opened-delimiter "` opened at line " (:row opened-delimiter-loc)
+                        ", column " (:col opened-delimiter-loc) ".\n")
+
+                   (some? expected-delimiter)
+                   (str "- Unexpected `" character "` " where ". No delimiter is open there, so the character is extra.\n")
+
+                   :else
+                   (str "- The reader stopped at `" character "` " where ".\n"))))
+             (if (seq open)
+               (str "- Open delimiters before that point, outermost first: "
+                    (str/join ", " (map #(str "`" (:delimiter %) "` at " (:line %) ":" (:column %)) open))
+                    " (line:column).\n")
+               "- No delimiter is open before that point.\n")
+             (when (and completes? (seq closing))
+               (str "- The code before that point needs this closing sequence: `" closing "`.\n"))
+             (when-not completes?
+               "- The code before that point cannot be completed by closing delimiters alone.\n"))))))
+
 (defn- format-error-with-context
   "R-6: For SCI parse errors with [line col] markers, append the offending
    line of code + a caret pointer pinning the column. This surfaces the
@@ -13309,6 +13569,74 @@
           (str "Error: " error hint-line)))
       (str "Error: " error hint-line)))))
 
+(def ^:private offending-value-max-chars
+  "A larger offending value is cut here; the code above it stays whole."
+  300)
+
+(defn- quoted-emit-tree-sources
+  "The quoted trees in every `(emit-tree! (quote tree))` call among `forms`
+   (`'tree` reads as `(quote tree)`), in reading order."
+  [forms]
+  (for [form (mapcat #(tree-seq coll? seq %) forms)
+        :when (and (seq? form)
+                   (= 'emit-tree! (first form))
+                   (seq? (second form))
+                   (= 'quote (first (second form))))]
+    (second (second form))))
+
+(defn- location-of
+  "The deepest line and column the reader recorded along `path` into `tree`,
+   with whether it belongs to the value at the end of the path itself."
+  [tree path]
+  (let [nodes (map #(get-in tree (take % path)) (range (inc (count path))))
+        located (keep-indexed (fn [i node]
+                                (when-let [{:keys [line column]} (meta node)]
+                                  (when line {:line line :column column :own? (= i (count path))})))
+                              nodes)]
+    (last located)))
+
+(defn tree-feedback
+  "Precise feedback about an emitted tree in `code` that the tree grammar
+   rejects, built by validating the quoted tree again with the grammar's own
+   validator. Returns nil when the code does not read or every quoted tree is
+   valid. Reports only; it never repairs or rewrites the code.
+
+   Names the validator's own message and path, the offending value and its type,
+   and the line and column the reader recorded for it (or, for a value that
+   carries no location, for the nearest enclosing form)."
+  [code]
+  (let [{:keys [forms]} (read-forms code)]
+    (some
+     (fn [tree]
+       (try (validate-emitted-tree! tree) nil
+         (catch clojure.lang.ExceptionInfo e
+           (when-let [path (:node-path (ex-data e))]
+             (let [value (get-in tree path)
+                   whole (pr-str value)
+                   shown (if (> (count whole) offending-value-max-chars)
+                           (str (subs whole 0 offending-value-max-chars)
+                                " ... (" (count whole) " characters in all; the whole of it is in the code above)")
+                           whole)
+                   {:keys [line column own?]} (location-of tree path)]
+               (str "Tree feedback (the quoted tree was validated again; nothing was repaired):\n"
+                    "- " (ex-message e) ". The offending value is `" shown
+                    "` (type " (if (nil? value) "nil" (.getName (class value))) ")"
+                    (cond
+                      (and line own?) (str ", at line " line ", column " column ".")
+                      line (str ". The reader recorded no location for it; the nearest enclosing form starts at line "
+                                line ", column " column ".")
+                      :else ".")
+                    "\n"))))))
+     (quoted-emit-tree-sources forms))))
+
+(defn- code-feedback
+  "Precise feedback about the stored `code` of a failed iteration, or nil when
+   re-reading it finds nothing to report. The reader's refusal comes first; code
+   that reads is checked for a rejected emitted tree."
+  [code]
+  (or (reader-feedback code)
+      (tree-feedback code)))
+
 (defn build-iteration-history
   "Format iteration history for LLM context.
 
@@ -13340,7 +13668,8 @@
                                       error-excerpt "\n"
                                       (when-let [hint (diagnose-parse-error
                                                         error-excerpt (:error-data entry))]
-                                        (str hint "\n"))))
+                                        (str hint "\n"))
+                                      (code-feedback code)))
                                (when-let [result-profile (:result-profile entry)]
                                  (str "Result profile: " (pr-str result-profile) "\n"))
                                (when-let [stdout-profile (:stdout-profile entry)]
@@ -13363,7 +13692,9 @@
                              "Code:\n```clojure\n" code "\n```\n"
                              (when (seq stdout) (str "Output:\n" stdout "\n"))
                              (cond
-                               error (format-error-with-context code error (:error-data entry))
+                               error (str (format-error-with-context code error (:error-data entry))
+                                          (when-let [feedback (code-feedback code)]
+                                            (str "\n" feedback)))
                                tree-outcome (str "Result: " tree-outcome)
                                :else (str "Result: " result))
                              (when (seq vars-created)

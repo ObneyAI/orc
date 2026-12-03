@@ -89,6 +89,20 @@ The ORC DSL offers several advantages over imperative code:
                            :llm-call-budget 50))
 ```
 
+#### Running with an instruction map
+
+`sheet/execute` takes an optional `:instructions` map from model node name (text, as authored in the DSL) to instruction text. Each named `llm` step, `llm-decision` and `llm-condition` runs with the mapped instruction in place of its authored one, for that run only. Nodes the map does not name keep their authored instruction. The stored workflow and its published versions do not change, so a later run without a map uses the authored text.
+
+```clojure
+(sheet/execute ctx sheet-id {:question "What is 6 x 7?"}
+               :instructions {"answer" "Answer in one word."
+                              "check"  "Is the answer a number?"})
+```
+
+An entry that names no model step, model decision or model-backed condition of the workflow (a `code` step, a `repl-researcher`, or a name the workflow does not have), or whose instruction is not text or is blank, refuses the run before any node executes. The error message names every bad entry. A researcher's instruction is not part of the map.
+
+The run's `:sheet/tree-tick-started` event records the map. `:sheet/node-trace-detail` reports `:instruction {:text "..." :source :run-map}` for a node that ran with a mapped instruction and `:source :authored` for one that ran with its authored instruction. A run resumed after a crash (`sheet/resume-in-progress!`) applies the map recorded on its start event. `sheet/execute-stream` takes the same option.
+
 ---
 
 ## Core Concepts
@@ -448,7 +462,7 @@ Static boolean check on blackboard values.
   :check {:key :score :op :gt :value 80})
 
 (sheet/condition "check-has-data"
-  :check {:key :items :op :not-empty})
+  :check {:key :items :op :exists})
 ```
 
 **Supported operators:**
@@ -458,16 +472,34 @@ Static boolean check on blackboard values.
 - `:gte` - Greater than or equal
 - `:lt` - Less than
 - `:lte` - Less than or equal
-- `:contains` - Collection/string contains value
-- `:not-empty` - Collection is not empty
-- `:empty` - Collection is empty
-- `:in` - Value is in the given set
-- `:matches` - Regex match (value is regex pattern)
+- `:contains` - String contains the string value
+- `:exists` - The key holds a value
+- `:truthy` - The value is truthy
 
 **Behavior:**
-- Returns SUCCESS if condition is true
-- Returns FAILURE if condition is false
+- Returns SUCCESS if the check holds
+- When the check does not hold, returns the declared failure result: FAILURE by default, or RUNNING with `:on-fail :running`
 - Use with `fallback` for conditional branching
+
+**`:on-fail`** declares the failure result. The values are `:failure` (default) and `:running`. The option and an `:on-fail` inside `:check` are the same declaration, so both placements store the same node. Two different values, or any other value (including `:success`), are refused when the workflow is built with a message naming the node and the allowed values.
+
+**Failed-check evidence.** A failed check records the key it read, the comparison (`:op`), the expected value and a profile of the value it found, never the value itself. The run's error message names them, and `:sheet/node-trace-detail` returns them as `:check-failure` (`{:key :op :expected :found-profile}`) with the node's `:error`. A check that returns RUNNING is not a failure and records nothing extra.
+
+**Bounded revisit loop.** `:on-fail :running` re-ticks the root, and the blackboard carries state from one tick to the next. A sequence that does one pass of work, accounts for it, and ends with the condition repeats until the accounting step writes the value the condition expects. `:max-ticks` bounds the loop: when it is exhausted the run fails with "Maximum tick budget exhausted (n)".
+
+```clojure
+(sheet/workflow "revisit"
+  (sheet/blackboard {:round :int :done? :boolean})
+  (sheet/sequence "loop"
+    (sheet/delegate "one-pass" :target-sheet-id pass-sheet-id
+      :reads [:round] :writes [:round])
+    (sheet/code "account" :fn "my.app/account" :reads [:round] :writes [:done?])
+    (sheet/condition "done"
+      :check {:key :done? :op :equals :value true}
+      :on-fail :running)))
+
+(sheet/execute ctx sheet-id {:round 0 :done? false} :max-ticks 20)
+```
 
 ### llm-condition
 
@@ -585,7 +617,7 @@ that score-only judges run, and it works in any workflow:
 on it — no other change:
 
 ```clojure
-(llm/register-provider! :jev
+(sheet/register-provider! :jev
   {:provider :openrouter
    :protocol :decision                 ; OpenRouter POST /api/alpha/decisions
    :model "typesafe/jev-1.13"
@@ -612,12 +644,23 @@ Execute another workflow (sheet) with isolated blackboard. Useful for composing 
   :inherit-ontology? true)                ;; Share learned patterns
 ```
 
+To run the child with its own instructions, a delegate can hand it an instruction map held in a parent blackboard value:
+
+```clojure
+(sheet/delegate "enrich-with-tuned-prompts"
+  :target-sheet-id enrichment-sheet-id
+  :reads [:lead-data]
+  :writes [:enriched-data]
+  :instructions-from :child-instructions)  ;; key holding {"node name" "instruction text"}
+```
+
 **Parameters:**
 - `:target-sheet-id` - UUID of the workflow to execute (required)
 - `:reads` - Blackboard keys to pass as inputs to target workflow
 - `:writes` - Blackboard keys to receive back from target workflow outputs
 - `:timeout-ms` - Execution timeout in milliseconds (default: 300000)
 - `:inherit-ontology?` - Whether child inherits ontology context (default: true)
+- `:instructions-from` - A declared parent blackboard key holding an instruction map (model node name to instruction text). When the delegate runs, it reads that value and hands it to the child run as the child's `:instructions`; the child run validates it against the child workflow, and an entry that names no model node of the child fails the delegate with a message naming the entry. A map applies only to the workflow of the run that receives it: it reaches a deeper child only when that child's own delegate hands it on with `:instructions-from`. A key that holds no value, or a value that is not a map, fails the delegate. `:instructions-from` is exported, rendered and imported like the other delegate options.
 
 **Behavior:**
 - Creates isolated blackboard for target workflow (no shared state)
@@ -1895,10 +1938,13 @@ controls in node `:options`. Candidates cannot override instructions, read/write
 contracts, execution identities, budgets, deadlines or runtime callbacks.
 
 The default `:temporary-transport` policy admits reliable connection, timeout,
-rate-limit and server failures. Unknown or contradictory evidence is refused;
+rate-limit and server failures, and a reply the provider itself finished with
+an error (`:provider-finish-error`). Unknown or contradictory evidence is refused;
 HTTP 429 alone does not distinguish rate limiting from exhausted quota. Explicit
-`:all-transport` admits other recorded transport failures, including permanent
-ones. Neither policy switches on valid false/negative answers, abstention, ties,
+`:all-transport` admits everything the default admits plus other recorded
+transport failures, including permanent ones. A provider finish error keeps its
+own failure kind, and the model-alternative transition records the reason
+`:eligible-provider-finish-error`. Neither policy switches on valid false/negative answers, abstention, ties,
 invalid outputs, permission blocks, cancellation or exhausted execution limits.
 A false `llm-condition` still fails the condition semantically; it is not an
 outage and does not invoke backups.

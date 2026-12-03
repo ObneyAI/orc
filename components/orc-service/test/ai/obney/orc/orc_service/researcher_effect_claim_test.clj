@@ -1147,9 +1147,9 @@
                :encode str
                :decode #(java.time.Duration/parse %)}
         inline-result {:outputs {:detail duration}
-                       :usage {:prompt_tokens 1
-                               :completion_tokens 1
-                               :total_tokens 2}}
+                       :usage {:prompt-tokens 1
+                               :completion-tokens 1
+                               :total-tokens 2}}
         source (str "(let [a (llm \"sub\" :instruction \"summarize\" "
                     ":writes [:detail] :model \"inline-model\") "
                     "b (llm \"sub\" :instruction \"summarize\" "

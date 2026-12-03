@@ -8,8 +8,7 @@
             [clojure.test :refer [deftest is testing]]
             [ai.obney.orc.llm.interface :as llm]
             [ai.obney.orc.orc-service.interface :as sheet]
-            [ai.obney.orc.orc-service.test-helpers :as h]
-            [ai.obney.orc.gepa.core.todo-processors :as gepa-tp]))
+            [ai.obney.orc.orc-service.test-helpers :as h]))
 
 (def ^:private route-schema
   [:enum {:descriptions {"lookup" "Retrieve" "clarify" "Ask"}} "lookup" "clarify"])
@@ -41,15 +40,17 @@
   (h/with-async-test-context [ctx]
     (let [sheet-id (sheet/build-workflow! ctx (decision-workflow "gepa-decision-extract"))]
       (is (= {"route" "ORIGINAL decision instruction"}
-             (logic/extract-workflow-instructions ctx sheet-id))))))
+             (into {} (map (juxt (comp str :name) :instruction))
+                   (logic/model-components (sheet/get-nodes-for-sheet ctx sheet-id)
+                                           (:root-node-id (sheet/get-sheet ctx sheet-id)))))))))
 
 (deftest patched-decision-instruction-reaches-the-provider
   (h/with-async-test-context [ctx]
     (let [instructions (atom [])
           sheet-id (sheet/build-workflow! ctx (decision-workflow "gepa-decision-patch"))]
       (with-redefs [llm/predict (capturing-predict instructions "lookup")]
-        (sheet/execute (assoc ctx :gepa/patched-instructions {"route" "PATCHED decision instruction"})
-                       sheet-id {:request "q"} :timeout-ms 10000))
+        (sheet/execute ctx sheet-id {:request "q"} :timeout-ms 10000
+                       :instructions {"route" "PATCHED decision instruction"}))
       (is (some #(str/includes? (str %) "PATCHED decision instruction") @instructions)
           (pr-str @instructions))
       (is (not-any? #(str/includes? (str %) "ORIGINAL decision instruction") @instructions)))))
@@ -59,7 +60,7 @@
     (let [instructions (atom [])
           sheet-id (sheet/build-workflow! ctx (condition-workflow "gepa-condition-patch"))]
       (with-redefs [llm/predict (capturing-predict instructions true)]
-        (sheet/execute (assoc ctx :gepa/patched-instructions {"holds" "PATCHED condition instruction"})
-                       sheet-id {:request "q"} :timeout-ms 10000))
+        (sheet/execute ctx sheet-id {:request "q"} :timeout-ms 10000
+                       :instructions {"holds" "PATCHED condition instruction"}))
       (is (some #(str/includes? (str %) "PATCHED condition instruction") @instructions)
           (pr-str @instructions)))))

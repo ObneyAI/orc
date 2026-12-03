@@ -37,8 +37,8 @@
             [ai.obney.orc.evaluation.interface.schemas]
             [ai.obney.orc.ontology.interface :as ontology]
             [ai.obney.orc.ontology.interface.schemas]
-            [ai.obney.orc.mcp-sheet-builder.interface]
-            [ai.obney.orc.mcp-sheet-builder.interface.schemas]
+            [ai.obney.orc.mcp-client.interface]
+            [ai.obney.orc.mcp-client.interface.schemas]
             [ai.obney.orc.langfuse.interface]
 
             [ai.obney.ontology.colbert :as colbert]

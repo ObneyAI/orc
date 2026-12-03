@@ -329,6 +329,7 @@
             attempt (first (vals (logic/attempts-for-tick tick-id)))
             deadline (:execution-deadline-ms attempt)
             _ (is (pos-int? deadline))
+            _ (Thread/sleep 5)
             _ (commands/expire-run! ctx (:sheet-id started) tick-id {} 800
                                     {:grace-ms 0 :seam :test})]
         (is (h/settle-until! #(some? (trace-of ctx tick-id)) :timeout-ms 5000))

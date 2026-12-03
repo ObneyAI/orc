@@ -217,6 +217,9 @@ and what does *not*:**
   to 1) and the chosen runs are guaranteed the rest; space either side leaves
   unused goes to the other. A chosen run the model call cannot represent is
   left out whole and recorded, and no recorded value is ever cut short.
+- A static `:llm` node in the same tree is untouched by `:auto-classify?` —
+  that's GEPA's territory (see
+  [Two orthogonal improvement actuators](#two-orthogonal-improvement-actuators)).
 - Structural classification (`classify-task`) is **detect-and-defer**:
   it never creates a durable behavior at runtime. A *novel* task accrues
   evidence on a tree-class identity (or bundles onto a near one); an
@@ -854,46 +857,34 @@ refine, and call `(final! ...)` when satisfied. Mid-tree failures are
 recoverable via focused single-node resume trees rather than a full
 rebuild.
 
-### Batch evaluation workflows
+### Reading judge results
 
-These workflows are useful for retrospective analysis — auditing judge
-scores, investigating low-scoring traces, and verifying that the corpus
+Reading judge results is useful for retrospective analysis: auditing judge
+scores, investigating low-scoring executions, and verifying that the corpus
 body is evolving as expected after a run.
 
 **In the normal loop, judge firing and body evolution are automatic** (Stage
-6 + Stage 7 above). You don't need to trigger them manually. The workflows
+6 + Stage 7 above). You don't need to trigger them manually. The queries
 below are for investigation and debugging.
 
-**Batch evaluation — analyze historical traces:**
+**Read assessments and performance for a node:**
 
 ```clojure
 (require '[ai.obney.orc.evaluation.interface :as eval])
-(require '[ai.obney.orc.orc-service.interface :as orc])
 
-;; Get last 50 traces for a specific node
-(def traces (eval/get-llm-traces ctx {:sheet-id sheet-id
+;; Every scored assessment of one node, oldest first
+(def scored (eval/get-assessments ctx {:sheet-id sheet-id
                                        :node-id "analyze-lead"
-                                       :since #inst "2024-01-01"
-                                       :limit 50}))
+                                       :status :scored}))
 
-;; Run batch evaluation
-(def batch-result (orc/execute ctx (eval/batch-evaluation-suite)
-                    {:traces traces}))
+;; The scores and feedback of the lowest-scoring assessments
+(->> scored
+     (sort-by :score)
+     (take 5)
+     (map #(select-keys % [:assessment-id :judge-name :band :score :feedback])))
 
-;; Analyze results
-(let [results (get-in batch-result [:outputs :results])
-      scores (map :aggregate-score results)]
-  {:count (count scores)
-   :avg (/ (reduce + scores) (count scores))
-   :min (apply min scores)
-   :max (apply max scores)
-   :below-threshold (count (filter #(< % 0.7) scores))})
-
-;; Find low-scoring traces for investigation
-(->> results
-     (filter #(< (:aggregate-score %) 0.7))
-     (map #(select-keys % [:trace-id :aggregate-score :feedback-summary]))
-     (take 5))
+;; Node versions whose trailing mean is below 0.7, worst first
+(eval/get-low-performing ctx {:below 0.7 :sheet-id sheet-id})
 ```
 
 **Consumer pattern — watch low-score evaluations for alerting:**

@@ -754,9 +754,10 @@
                     :provider primary :requested-model "fixture/original" :phase :started}
            _ (is (nil? (:cognitect.anomalies/category ((:claim! bound) 0 (first candidates)))))
            _ (is (nil? (:cognitect.anomalies/category ((:record-request! bound) request))))
-           read-real es/read gate (atom false) advanced (atom nil)
+           read-real es/read gate (atom false) advanced (atom nil) caller (Thread/currentThread)
            result (with-redefs [es/read (fn [store options]
-                                         (when (and (contains? (:types options) :sheet/node-execution-started)
+                                         (when (and (identical? caller (Thread/currentThread))
+                                                    (contains? (:types options) :sheet/node-execution-started)
                                                     (contains? (:types options) :sheet/model-request-recorded)
                                                     (compare-and-set! gate false true))
                                            (reset! advanced (frontier! ctx owner 2)))
@@ -781,9 +782,10 @@
            bound (processors/callbacks ctx legacy-owner legacy-candidates :temporary-transport)
            plan (profile-plan primary "fixture/current")
            authored {:fallback-models []}
-           read-real es/read gate (atom false) retained (atom nil)
+           read-real es/read gate (atom false) retained (atom nil) caller (Thread/currentThread)
            result (with-redefs [es/read (fn [store options]
-                                         (when (and (= #{:sheet/tree-tick-started} (:types options))
+                                         (when (and (identical? caller (Thread/currentThread))
+                                                    (= #{:sheet/tree-tick-started} (:types options))
                                                     (compare-and-set! gate false true))
                                            (reset! retained
                                              (h/run-and-apply! ctx (command :sheet/retain-model-plan
