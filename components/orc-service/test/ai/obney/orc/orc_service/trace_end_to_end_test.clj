@@ -6,6 +6,7 @@
             [ai.obney.grain.event-store-v3.interface :as es]
             [ai.obney.orc.file-store.interface.protocol :as file-store]
             [ai.obney.orc.orc-service.interface.schemas :as schemas]
+            [ai.obney.orc.orc-service.interface :as orc]
             [ai.obney.orc.orc-service.test-helpers :as h]
             [ai.obney.orc.orc-service.core.commands :as service-commands]))
 
@@ -249,3 +250,135 @@
                 (is (= 3 (count (get by-type :sheet/execution-traced))))
                 (is (every? #(= correlation-id (:correlation-id %)) events))))
             (is (empty? (set/intersection ids-a ids-b)))))))))
+
+(defn produce-audit [{:keys [inputs]}]
+  {:audit/current {:count (:seed inputs) :marker "consumed-audit"}})
+
+(defn consume-audit [{:keys [inputs]}]
+  {:observed (str (get-in inputs [:audit/current :marker]) ":"
+                  (get-in inputs [:audit/current :count]))})
+
+(deftest namespaced-producer-consumer-inputs-are-inspectable
+  ;; Allium: WorkflowExecution.ExactNodeExecutionInspection; DET-E2E-327.
+  (h/with-async-test-context [ctx]
+    (let [sheet-id (sheet! ctx "namespaced-read-inspection"
+                           [[:seed :int]
+                            [:audit/current [:map [:count :int] [:marker :string]]]
+                            [:observed :string]])
+          root (create-node! ctx sheet-id :sequence nil nil)
+          producer (code-node! ctx sheet-id root 0 "produce-audit" [:seed] [:audit/current])
+          consumer (code-node! ctx sheet-id root 1 "consume-audit" [:audit/current] [:observed])
+          result (orc/execute ctx sheet-id {:seed 37} :timeout-ms 10000)
+          tick-id (:trace-id result)
+          expected {:count 37 :marker "consumed-audit"}]
+      (is (= :success (:status result)))
+      (is (= "consumed-audit:37" (get-in result [:outputs :observed])))
+      (is (h/settle-until! #(h/trace-stored? ctx tick-id)))
+      (let [events (h/read-tick-events ctx tick-id)
+            completion (first (filter #(and (= :sheet/node-execution-completed (:event/type %))
+                                            (= consumer (:node-id %))) events))
+            write (first (filter #(and (= :sheet/execution-value-written (:event/type %))
+                                       (= producer (:node-id %))
+                                       (= :audit/current (:key %))) events))
+            consumer-writes (filter #(and (= :sheet/execution-value-written (:event/type %))
+                                          (= consumer (:node-id %))) events)
+            trace (get-in (query ctx :sheet/get-trace {:trace-id tick-id}) [:query/result :trace])
+            node-trace (first (filter #(= consumer (:node-id %)) (:node-traces trace)))
+            detail (:query/result (node-detail ctx tick-id (:trace-instance-id node-trace)))
+            source (get-in completion [:read-sources :audit/current])]
+        (is (some? completion))
+        (is (= expected (:value write)))
+        (is (= {:tick-id tick-id :event-id (:event/id write)} source))
+        (is (= expected (get (orc/value-log-resolve-writes
+                             ctx (:tenant-id ctx) tick-id
+                             (first (filter #(and (= :sheet/node-execution-completed (:event/type %))
+                                                  (= producer (:node-id %))) events)))
+                            :audit/current)))
+        (is (= [:audit/current] (:read-keys completion)))
+        (is (= {:type :map :length 2} (get-in completion [:input-profile :audit/current])))
+        (is (= [:audit/current] (:read-keys node-trace)))
+        (is (= {:audit/current expected} (:inputs detail)))
+        (is (= {:observed "consumed-audit:37"} (:outputs detail)))
+        (is (not (contains? (:inputs completion) :audit/current)))
+        (is (seq consumer-writes))
+        (is (every? #(not (contains? (:exec-context %) :audit/current)) consumer-writes))))))
+
+(defn consume-mixed-seeds [{:keys [inputs]}]
+  {:observed (str (:seed inputs) ":" (get inputs :audit/seed))})
+
+(deftest mixed-namespaced-seed-inputs-are-inspectable
+  ;; Allium: WorkflowExecution.ExactNodeExecutionInspection; DET-E2E-328.
+  (h/with-async-test-context [ctx]
+    (let [sheet-id (sheet! ctx "mixed-namespaced-seed-inspection"
+                           [[:seed :int] [:audit/seed :string] [:observed :string]])
+          consumer (code-node! ctx sheet-id nil nil "consume-mixed-seeds"
+                               [:seed :audit/seed] [:observed])
+          result (orc/execute ctx sheet-id {:seed 19 :audit/seed "exact-seed"}
+                              :timeout-ms 10000)
+          tick-id (:trace-id result)]
+      (is (= :success (:status result)))
+      (is (= "19:exact-seed" (get-in result [:outputs :observed])))
+      (is (h/settle-until! #(h/trace-stored? ctx tick-id)))
+      (let [completion (first (filter #(and (= :sheet/node-execution-completed (:event/type %))
+                                            (= consumer (:node-id %)))
+                                      (h/read-tick-events ctx tick-id)))
+            trace (get-in (query ctx :sheet/get-trace {:trace-id tick-id}) [:query/result :trace])
+            node-trace (first (filter #(= consumer (:node-id %)) (:node-traces trace)))
+            detail (:query/result (node-detail ctx tick-id (:trace-instance-id node-trace)))]
+        (is (= #{:seed :audit/seed} (set (:read-keys completion))))
+        (is (= #{:seed :audit/seed} (set (keys (:input-profile completion)))))
+        (is (= #{:seed :audit/seed} (set (:read-keys node-trace))))
+        (is (= {:seed 19 :audit/seed "exact-seed"} (:inputs detail)))
+        (is (empty? (:inputs completion)))))))
+
+(defn double-namespaced-item [{:keys [inputs] :inspection/keys [barrier]}]
+  (.countDown ^java.util.concurrent.CountDownLatch barrier)
+  (when-not (.await ^java.util.concurrent.CountDownLatch barrier
+                    3 java.util.concurrent.TimeUnit/SECONDS)
+    (throw (ex-info "map-each children did not overlap" {})))
+  {:audit/item (* 2 (:audit/item inputs))})
+
+(deftest concurrent-namespaced-item-inputs-retain-engine-context
+  ;; Allium: WorkflowExecution.ExactNodeExecutionInspection; DET-E2E-329.
+  (let [barrier (java.util.concurrent.CountDownLatch. 2)]
+    (h/with-async-test-context [ctx {:context {:inspection/barrier barrier}}]
+      (let [sheet-id (sheet! ctx "namespaced-map-each-inspection"
+                             [[:items [:vector :int]] [:audit/item :int]
+                              [:results [:vector :int]]])
+            root (create-node! ctx sheet-id :map-each nil nil)
+            child (code-node! ctx sheet-id root 0 "double-namespaced-item"
+                              [:audit/item] [:audit/item])
+            _ (h/run-and-apply! ctx (h/make-set-map-each-config-command
+                                     sheet-id root :items :audit/item :results
+                                     :max-concurrency 2))
+            result (orc/execute ctx sheet-id {:items [11 23]} :timeout-ms 10000)
+            tick-id (:trace-id result)
+            index-key :ai.obney.orc.orc-service.core.todo-processors/map-each-index
+            parent-key :ai.obney.orc.orc-service.core.todo-processors/map-each-parent]
+        (is (= :success (:status result)))
+        (is (= [22 46] (get-in result [:outputs :results])))
+        (is (zero? (.getCount barrier)))
+        (is (h/settle-until! #(h/trace-stored? ctx tick-id)))
+        (let [events (h/read-tick-events ctx tick-id)
+              completions (filter #(and (= :sheet/node-execution-completed (:event/type %))
+                                         (= child (:node-id %))) events)
+              writes (filter #(and (= :sheet/execution-value-written (:event/type %))
+                                    (= child (:node-id %))
+                                    (not (:input-seed? %))) events)
+              trace (get-in (query ctx :sheet/get-trace {:trace-id tick-id}) [:query/result :trace])
+              node-traces (filter #(= child (:node-id %)) (:node-traces trace))
+              details (mapv #(:query/result (node-detail ctx tick-id (:trace-instance-id %)))
+                            node-traces)
+              expected-contexts #{{index-key 0 parent-key root} {index-key 1 parent-key root}}]
+          (is (= 2 (count completions) (count node-traces) (count writes)))
+          (is (= 2 (count (set (map :trace-instance-id node-traces)))))
+          (is (= expected-contexts (set (map :inputs completions))))
+          (is (= expected-contexts (set (map :exec-context writes))))
+          (is (= expected-contexts (set (map :exec-context details))))
+          (is (every? #(= [:audit/item] (:read-keys %)) completions))
+          (is (every? #(contains? (:input-profile %) :audit/item) completions))
+          (is (= #{{:audit/item 11} {:audit/item 23}} (set (map :inputs details))))
+          (is (= #{{:audit/item 22} {:audit/item 46}} (set (map :outputs details))))
+          (doseq [detail details]
+            (is (= (* 2 (get-in detail [:inputs :audit/item]))
+                   (get-in detail [:outputs :audit/item])))))))))
