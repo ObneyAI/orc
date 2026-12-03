@@ -178,7 +178,7 @@ All decisions, with their reasons, are recorded in `DECISIONS.md`. Principles: P
 
 **Load-bearing invariants**, specified in the specs and named here only:
 - **`LearningOntology` contract:** `OneLearningOntologyPerTenant`, `BehaviorsAreEntities`, `DescriptionClaimsAreLinkedNodes`, `EvidenceIsReferencedNotCopied`, `EvidenceBasisIsWriteOnce`, `ClaimIdentityIsKnownBeforeCommit`, `LivingDescriptionIsDerived`, `WholesaleTargetsKeepTheirBodies`, `DecisionAndKnowledgeCommitTogether`, `StaleDecisionsAreRefused`, `LearnedArtifactModelProvenance`.
-- **`SemanticMemory` surface:** `SignalFailureIsNeverSilent`, `LegacyEventNamesStayReadable`, `TenantBoundary`, `AuditableEvolution`, `ReadWriteOptInSeparation`, `ExactIdentitySurvivesRerankerFailure`.
+- **`SemanticMemory` surface:** `SignalFailureIsNeverSilent`, `LegacyEventNamesStayReadable`, `TenantBoundary`, `AuditableEvolution`, `ReadWriteOptInSeparation`, `RerankerFailureLeavesClassificationUncertain`.
 - **Retained claim rules:** `RecordClaimDeltas`, `RefuseStaleClaimDeltas`, `RetireExhaustedClaim`, `ValidateAuthoredClaimAtCreation`, `AssembleDescriptionFromClaims`, `DescriptionHistoryIsAppendOnly`, `OnlyValidatedClaimsEnforce`, `ClaimsCarryResolvableProvenance`.
 - **The library specification,** once tended: the identity, guard, revision, schema, traversal, signal and index obligations of the library decisions above, plus re-tended `ExplicitConceptLifecycle`, `AtomicHostVocabulary` and `DeterministicResolutionAndMerge`.
 

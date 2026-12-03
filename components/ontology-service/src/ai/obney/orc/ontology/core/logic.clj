@@ -2189,9 +2189,9 @@ whose grounding cannot be established must not become a durable claim.")
   "Conservative defaults. Only a class with real recurring volume (>= 10),
    EVERY judge dimension clearing :dimension-floor over its most recent
    :dimension-window scored occurrences, EVERY one of its last
-   :consistency-window scored occurrences clearing :consistency-floor, and
-   shape-convergence (<= half as many distinct shapes as occurrences) is
-   harvested.
+   :consistency-window scored occurrences clearing :consistency-floor, is
+   harvested. Shape coherence is reported beside the gate and never gates it
+   (see the RR-21 note on the harvest gate).
 
    Mirrors specs/ontology.allium's config block:
      promotion_occurrence_threshold = 10   maximum_shape_ratio = 0.5

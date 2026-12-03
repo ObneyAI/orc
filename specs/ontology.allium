@@ -528,8 +528,8 @@ contract CustomOntologyMutation {
 
     @invariant BehavioralMintIdentityIsStable
         -- Repeated behavioral mints with the same name and parent resolve to
-        -- one stable concept identity. Every invocation remains represented by
-        -- its own provenance audit; idempotency does not erase retry evidence.
+        -- one stable concept identity. A repeat records nothing and returns
+        -- that identity.
 }
 
 -- ADR 0009: ORC keeps its learning knowledge in the ontology library as a true
@@ -682,8 +682,9 @@ contract LearningOntology {
         -- same rule.
 
     @invariant BehavioursLearnFromTheRunsThatUseThem
-        -- A judged run counts toward each behaviour its classification
-        -- assigned, as it counts toward its tree class, and a behaviour
+        -- A run that records an occurrence of its tree class counts toward each
+        -- behaviour its classification assigned, as it counts toward its tree
+        -- class, and a behaviour
         -- consolidates on its claims when enough such runs accrue. Its claims'
         -- evidence is those runs.
 
@@ -784,7 +785,9 @@ enum ConceptScope {
 -- declared. matched/bundled/walked_down/minted mirror the classified event's
 -- assigned_via provenance; uncertain is the deferral outcome (its own event,
 -- never an assignment). Contract return types here are NOMINAL — the code
--- returns richer maps carrying these outcomes, not bare enum values.
+-- returns richer maps carrying these outcomes, not bare enum values. The
+-- classified event also records the three-state outcome (matched, novel,
+-- uncertain) beside this provenance.
 -- R-Inject specialisation: the domain-child provenances a tree-class match can
 -- widen into. Since ADR 0007 every birth is a judged family birth
 -- (MintDomainFamily, domain_child_minted) and every recurrence a judged landing
@@ -826,7 +829,9 @@ enum ClaimOperation { add | support | contradict | edit }
 -- judgement: a classification signature, an emitted artifact, or a body
 -- converted from the pre-claim corpus. A classification signature records a
 -- newly minted class's representative use: the task it was minted for, as that
--- task is instructed, without the signature's other lines. Declaring the basis is what lets those
+-- task is instructed, without the signature's other lines. A domain family's
+-- birth also records, on this basis, the reranker's description of the task's
+-- domain as a capability. Declaring the basis is what lets those
 -- writers through the evidence guard without pretending to be something they
 -- are not — and a declaration is honoured ONLY when the delta names no
 -- occurrence, so it can never excuse evidence that exists and failed.
@@ -1109,6 +1114,8 @@ rule SeedBaselineDescriptions {
 
     -- Each seed is recorded as authored claims with its name as its label and
     -- its dates kept; a seed target that already holds claims records nothing.
+    -- A structural seed is recorded at both tree-class and tree-fingerprint
+    -- granularity.
     ensures: BaselineDescriptionsRecorded(
         scopes: { node_type, tree_class, behavioral_subtree },
         preserve_history: true
@@ -1334,6 +1341,7 @@ rule ExcludeUngroundedDelta {
     when: DescriptionConsolidationCompleted(granularity, target_identifier, deltas, evidence_count, claim_set_version)
     let ungrounded = deltas.filter(delta => evidence_is_grounded(delta) = false)
     requires: ungrounded.count > 0
+    requires: claim_set_version = current_claim_set_version(current_description(granularity, target_identifier))
 
     ensures: PromotionEvidenceExcluded(
         granularity: granularity,
@@ -1636,7 +1644,7 @@ rule PromoteWellScoredClass {
     ensures: BehavioralSubtreeMinted(
         tree_class: tree_class,
         body: synthesised_behavior_body(tree_class),
-        supporting_evidence: validated_claims(tree_class)
+        supporting_evidence: unretired_claims(tree_class)
     )
 }
 
@@ -1848,11 +1856,9 @@ surface SemanticMemory {
         -- the mechanism-specific names does. Learning history cannot be rebuilt
         -- from sources, so the earlier names stay readable permanently.
 
-    @guarantee ExactIdentitySurvivesRerankerFailure
-        -- A failed semantic reranker normally leaves classification uncertain.
-        -- A behavioral candidate may still match when its canonical summary
-        -- contains every meaningful token of a multi-token query; this narrow
-        -- deterministic identity check does not authorize similarity guesses.
+    @guarantee RerankerFailureLeavesClassificationUncertain
+        -- A failed semantic reranker leaves classification uncertain. No
+        -- token or identity shortcut assigns a candidate in its place.
 }
 
 -- TRACKED GAP (CC-20 follow-up): the EL-5 penalty pass now carries
