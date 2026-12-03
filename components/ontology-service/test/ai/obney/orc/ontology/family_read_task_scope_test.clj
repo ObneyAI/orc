@@ -167,4 +167,27 @@
           (is (= :uncertain (:outcome result)))
           (is (nil? (:assigned-tree-id result)))
           (is (nil? (:domain-deferral result)))
-          (is (= before (newest-labels ctx)) "no domain family is minted"))))))
+          (is (= before (newest-labels ctx)) "no domain family is minted")
+          (is (= :family-read-failed (get-in result [:top-candidates 0 :rerank-failure :reason]))
+              "the stored candidates say why the rerank fell back")
+          (is (str/includes? (:reasoning result) "domain families")
+              "the stored reasoning names the failed family read"))))))
+
+(deftest a-reranker-that-throws-leaves-its-reason-on-the-classification
+  (with-ctx [ctx {logic/family-index-id (logic/family-index-definition (word-model false))
+                  ontology/description-index-id (ontology/description-index-definition (word-model false))}]
+    (let [shape (random-uuid)]
+      (ontology/record-seed! ctx :tree-class
+                             {:target-id shape
+                              :body {:capabilities ["a capability"] :strengths [] :weaknesses []
+                                     :representative-uses ["a use"] :avoid-when ["unrelated"]
+                                     :summary "scales a recipe to a bake batch" :version 1
+                                     :consolidated-from-event-count 0}})
+      (with-redefs [logic/reranker-rerank! (fn [_ _] (throw (ex-info "the provider refused the call" {})))]
+        (let [result (ontology/classify-task ctx {:task-signature task :threshold 0.7 :walk-down? false})]
+          (is (true? (:rerank-fallback? result)))
+          (is (= :uncertain (:outcome result)))
+          (is (= {:reason :rerank-error :message "the provider refused the call"}
+                 (get-in result [:top-candidates 0 :rerank-failure])))
+          (is (str/includes? (:reasoning result) "the provider refused the call")
+              "the stored reasoning carries the error"))))))

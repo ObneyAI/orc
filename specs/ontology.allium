@@ -1907,7 +1907,9 @@ surface SemanticMemory {
         -- A failed semantic reranker leaves classification uncertain. No
         -- token or identity shortcut assigns a candidate in its place. A failed
         -- read of the domain families the reranker is shown is a reranker
-        -- failure: no label is coined from a list that could not be read.
+        -- failure: no label is coined from a list that could not be read. The
+        -- stored classification records why the rerank failed: an unusable
+        -- ranking, a timeout, a failed family read or the reranker's error.
 }
 
 -- TRACKED GAP (CC-20 follow-up): the EL-5 penalty pass now carries

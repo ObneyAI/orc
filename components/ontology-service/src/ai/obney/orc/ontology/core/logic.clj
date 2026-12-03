@@ -3003,15 +3003,26 @@ per input candidate."))
   #{:covered :partial :uncovered :unknown})
 
 (defn rerank-failure-reasoning
-  "The words a deferral records for a reranker that answered but whose ranking
-   could not be used: why, the positions it named, and how many candidates it
-   was offered. `failure` is the `:rerank-invalid` map `check-ranking` makes."
-  [{:keys [reason positions offered out-of-range duplicates]}]
-  (str "Reranker answered but its ranking was unusable (" (name reason) "): it named positions "
-       (pr-str (vec positions)) " of " offered " offered"
-       (when (seq out-of-range) (str "; outside 1.." offered ": " (pr-str (vec out-of-range))))
-       (when (seq duplicates) (str "; named twice: " (pr-str (vec duplicates))))
-       "; classification deferred (uncertain)."))
+  "The words a deferral records for a rerank that failed. For a reranker that answered but
+   whose ranking could not be used (`failure` is the `:rerank-invalid` map `check-ranking`
+   makes): why, the positions it named, and how many candidates it was offered. For a rerank
+   that could not run: the domain families it is shown could not be read
+   (`:family-read-failed`), or the reranker raised an error (`:rerank-error`), with the
+   error's message."
+  [{:keys [reason message positions offered out-of-range duplicates]}]
+  (case reason
+    :family-read-failed
+    (str "Reranker not run: the domain families it is shown could not be read (" message
+         "); classification deferred (uncertain).")
+
+    :rerank-error
+    (str "Reranker failed with an error (" message "); classification deferred (uncertain).")
+
+    (str "Reranker answered but its ranking was unusable (" (name reason) "): it named positions "
+         (pr-str (vec positions)) " of " offered " offered"
+         (when (seq out-of-range) (str "; outside 1.." offered ": " (pr-str (vec out-of-range))))
+         (when (seq duplicates) (str "; named twice: " (pr-str (vec duplicates))))
+         "; classification deferred (uncertain).")))
 
 (defn walk-down-stopped-reasoning
   "The words a classification records when the reranker fails while choosing

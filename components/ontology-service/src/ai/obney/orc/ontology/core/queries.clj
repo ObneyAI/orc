@@ -329,29 +329,31 @@
   (let [annotated (mapv #(enrich-candidate-evidence ctx %) candidates)
         enriched (mapv #(dissoc % :ai.obney.orc.ontology.interface/parent-behavior) annotated)
         prompt-candidates (logic/shape-candidate-richness annotated)
-        existing-domain-labels (try
-                                  (->> (logic/existing-domain-families ctx query)
-                                       (mapv :domain-label)
-                                       distinct
-                                       vec)
-                                  (catch Throwable t
-                                    (u/log :ai.obney.orc.ontology.interface/domain-families-read-failed
-                                           :query query
-                                           :error (.getMessage t))
-                                    nil))
-        reranked (try
-                   (when existing-domain-labels
-                     (logic/reranker-rerank! ctx
-                       {:query query
-                        :intent rerank-intent
-                        :candidates prompt-candidates
-                        :existing-domain-labels existing-domain-labels
-                        :model model}))
+        family-read (try
+                      {:labels (->> (logic/existing-domain-families ctx query)
+                                    (mapv :domain-label)
+                                    distinct
+                                    vec)}
+                      (catch Throwable t
+                        (u/log :ai.obney.orc.ontology.interface/domain-families-read-failed
+                               :query query
+                               :error (.getMessage t))
+                        {:failure {:reason :family-read-failed :message (.getMessage t)}}))
+        rerank (if (:failure family-read)
+                 family-read
+                 (try
+                   {:reranked (logic/reranker-rerank! ctx
+                                {:query query
+                                 :intent rerank-intent
+                                 :candidates prompt-candidates
+                                 :existing-domain-labels (:labels family-read)
+                                 :model model})}
                    (catch Throwable t
                      (u/log :ai.obney.orc.ontology.interface/rerank-failed
                             :query query
                             :error (.getMessage t))
-                     nil))]
+                     {:failure {:reason :rerank-error :message (.getMessage t)}})))
+        reranked (:reranked rerank)]
     (let [by-doc-id (into {} (map (juxt :document-id identity)) enriched)
           joined (vec (keep (fn [r]
                               (when-let [orig (get by-doc-id (:document-id r))]
@@ -379,7 +381,8 @@
           (mapv #(dissoc % :ai.obney.orc.ontology.core.domain-penalty/enforcing-avoid-when)
                 (take k (concat penalized unranked))))
         (let [timeout? (logic/timed-out? reranked)
-              failure (or (:rerank-invalid (meta reranked))
+              failure (or (:failure rerank)
+                          (:rerank-invalid (meta reranked))
                           (when (seq reranked)
                             {:reason :names-no-candidate
                              :positions (mapv :position reranked)
@@ -392,6 +395,7 @@
                  :rerank-failure failure
                  :note (cond
                          timeout? "Reranker timed out (including its retry); falling back to pure ColBERT ordering."
+                         (:failure rerank) "Reranker could not run; falling back to pure ColBERT ordering."
                          failure "Reranker answered but its ranking named no usable offered candidate; falling back to pure ColBERT ordering."
                          :else "Reranker returned no results; falling back to pure ColBERT ordering."))
           (->> candidates
