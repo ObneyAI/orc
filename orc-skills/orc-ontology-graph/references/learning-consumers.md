@@ -39,7 +39,9 @@ How claims arise:
 
 `search-claims` finds any part of a behaviour, task, strength, weakness or description by the meaning of one claim's text. It reads the claim index, `"orc-claims"` (`claim-index-id`), which the host defines in `:ontology/indexes` with `(claim-index-definition model)` on the same late-interaction model as the description index. A claim recorded or changed before a search is found, or found changed, by it.
 
-Every narrowing is made at the source, before ranking, so the result is the top `k` of what was asked for, ranked 1 to `k`.
+Every narrowing is made at the source, before ranking, so the result is the top `k` of what was asked for, ranked 1 to `k`. `search-claims` ranks and has no relevance cutoff: every claim that passes the narrowing is a candidate, so `:k 5` returns five claims when five exist, related or not. Keep `:k` small, or scope the search with `:kind`, `:targets` or `:family`. With `:targets` and a large `:k`, it lists every claim of those targets whatever the query.
+
+The context needs `:ontology/store-id`, `:ontology/index-store` and the claim index in `:ontology/indexes`. A lexical search of a custom graph needs none of them. See `testing.md` for a test context and for recording claims in a test.
 
 | Option | Meaning |
 | --- | --- |

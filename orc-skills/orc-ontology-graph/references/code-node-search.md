@@ -82,6 +82,8 @@ Use `neighbours` instead of `subgraph` when one hop is enough. Use `expand` when
 
 `search` takes three filters that decide which concepts are candidates at all. They apply to every signal, before floors (`:min-scores`), windows (`:windows`), fusion, reranking and `:limit`. Ranks run 1 to k among the concepts that pass, so a filtered search returns the top `:limit` of what was asked for, never a larger search cut down afterwards.
 
+Filters narrow the candidates; they do not produce them. Candidates come from the signals: query text for the lexical, embedding and late-interaction signals, `:seed-uris` for the graph signal. A search with filters and empty query text returns `[]`. To list concepts by a relationship alone, give the graph signal a seed: `{:signals #{:graph} :seed-uris ["urn:shop:bandsaw"] :related [...]}`.
+
 | Filter | Shape | Keeps a concept when |
 | --- | --- | --- |
 | `:classes` | `["Tool"]` | It is an instance of a named class or of a sub-class of one. |

@@ -31,6 +31,39 @@ Give the index a directory store under a temporary directory and delete it after
                               :embedder (fake-embedder failing?)}}}
 ```
 
+## Record claims in a test
+
+ORC records claims itself, from consolidation, mints, harvests and conversions. A test that needs claims records them through the same command, `:living-description/record-claim-deltas`, on a context that defines the claim index:
+
+```clojure
+(require '[ai.obney.orc.ontology.interface :as ontology]
+         '[ai.obney.ontology.colbert :as colbert]
+         '[ai.obney.ontology.index-store :as index-store]
+         '[ai.obney.grain.command-processor-v2.interface :as cp]
+         '[ai.obney.grain.time.interface :as time])
+
+;; host-keys, passed through with-async-test-context's :context option
+{:ontology/store-id "test-store"
+ :ontology/index-store (index-store/directory-index-store dir)
+ :ontology/indexes {ontology/claim-index-id
+                    (ontology/claim-index-definition
+                      (colbert/model (colbert/encoder {}) ontology/description-model-settings))}}
+
+(cp/process-command
+  (assoc ctx :command
+         {:command/name :living-description/record-claim-deltas
+          :command/id (random-uuid) :command/timestamp (time/now)
+          :granularity :tree-class :target-identifier target-id
+          :evidence-event-count 0
+          :claim-set-version (ontology/get-claim-set-version ctx :tree-class target-id)
+          :deltas [{:operation :add :kind :weakness
+                    :content "Fails on supplier invoices that are scanned handwritten notes."
+                    :context-guard nil :recommendation nil :episodes []
+                    :from-legacy-corpus false :evidence-basis :authored}]}))
+```
+
+The command refuses a stale `:claim-set-version`, so read it just before each decision. The ColBERT model runs in the JVM from a cached checkpoint and needs `--add-opens=java.base/java.nio=ALL-UNNAMED` and `--add-opens=java.base/sun.nio.ch=ALL-UNNAMED`. The root `deps.edn` aliases set them; a run from a component directory passes them with `-J`.
+
 ## Run the sheet with a fake provider
 
 Use the public seam: `build-workflow!` and `execute` from `ai.obney.orc.orc-service.interface`, in a context from `ai.obney.orc.orc-service.test-helpers/with-async-test-context`. Pass the host keys through the helper's `:context` option so the code node's context carries them.
