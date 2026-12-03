@@ -130,8 +130,8 @@
                                       (swap! logs conj {:event event-name
                                                         :pairs (apply hash-map pairs)}))
                     llm/predict
-                    (fn [_provider _module inputs & _]
-                      (swap! prompts conj (str (:task inputs)))
+                    (fn [_provider module inputs & _]
+                      (swap! prompts conj (str (:instructions module) "\n" (:task inputs)))
                       (case (swap! calls inc)
                         1 {:outputs {:code (str "(emit-tree! (quote " emitted-source "))")}
                            :reasoning "emit the draft-then-summarize tree"

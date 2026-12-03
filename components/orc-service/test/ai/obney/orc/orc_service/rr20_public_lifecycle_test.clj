@@ -34,6 +34,7 @@
    return value alone. Every wait is a settle loop on the real store; no
    fixed sleep stands in for a proof."
   (:require [clojure.test :refer [deftest testing is]]
+            [ai.obney.orc.evaluation.interface]
             [ai.obney.orc.orc-service.test-helpers :as h]
             [ai.obney.orc.orc-service.core.read-models :as rm]
             [ai.obney.orc.orc-service.core.logic :as logic]
@@ -113,6 +114,18 @@
                        (= fingerprint (:tree-fingerprint %)))
                  events)))
 
+(defn- with-learning-on
+  "These tests describe learning: an emitted pattern recorded as a claim and its campaign
+   corroboration are written only while the tenant's learning setting is on, so the context
+   turns it on with the real command."
+  [ctx]
+  (cp/process-command
+    (assoc ctx :command {:command/name :evaluation/set-learning-judges-enabled
+                         :command/id (random-uuid)
+                         :command/timestamp (time/now)
+                         :enabled? true}))
+  ctx)
+
 (deftest a-fail-then-repair-campaign-crystallizes-the-repaired-shape-as-the-proven-pattern
   (testing "RR-20 Cycle 6 — the full public lifecycle: through sheet/execute, a
             checkpointed researcher's Phase-2 tree FAILS then a repair SUCCEEDS
@@ -121,6 +134,7 @@
             the assembled strengths — all agree the REPAIRED shape is the class's proven
             worked pattern and the failed shape is recorded as failed"
     (h/with-async-test-context [ctx {:context {:llm-provider :test}}]
+      (with-learning-on ctx)
       (let [class-id (random-uuid)
             calls (atom 0)
             definition

@@ -23,6 +23,7 @@
    projections; NO bare appends), assert by READING the description read-model
    BACK. NO second synthesis LLM."
   (:require [clojure.test :refer [deftest testing is use-fixtures]]
+            [ai.obney.orc.evaluation.interface]
             [ai.obney.orc.llm.interface :as llm]
             [ai.obney.orc.orc-service.interface :as orc]
             [ai.obney.orc.orc-service.interface.schemas]
@@ -88,8 +89,20 @@
         (doseq [c (.listFiles f)] (.delete c))
         (.delete f)))))
 
+(defn- with-learning-on
+  "These tests describe learning: an emitted pattern recorded as a claim and its campaign
+   corroboration are written only while the tenant's learning setting is on, so the context
+   turns it on with the real command."
+  [ctx]
+  (cp/process-command
+    (assoc ctx :command {:command/name :evaluation/set-learning-judges-enabled
+                         :command/id (random-uuid)
+                         :command/timestamp (time/now)
+                         :enabled? true}))
+  ctx)
+
 (defmacro with-test-ctx [[sym] & body]
-  `(let [~sym (create-context)]
+  `(let [~sym (with-learning-on (create-context))]
      (try ~@body (finally (stop-context ~sym)))))
 
 (def ^:private emitted-tree

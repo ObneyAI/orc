@@ -161,8 +161,8 @@
               adopted-tree-code (str "(emit-tree! (quote " offered-tree-source "))")]
           (classify! ctx sheet-id tick-id researcher-id class-id)
           (with-redefs [llm/predict
-                        (fn [_provider _module inputs & _]
-                          (swap! received-tasks conj (:task inputs))
+                        (fn [_provider module inputs & _]
+                          (swap! received-tasks conj (str (:instructions module) "\n" (:task inputs)))
                           (case (swap! calls inc)
                             1 {:outputs {:code adopted-tree-code}
                                :reasoning "adopt the proven draft-then-summarize pattern as-is"

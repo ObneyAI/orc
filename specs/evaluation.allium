@@ -287,9 +287,11 @@ contract EvaluationAttachmentResolver {
 
     @invariant AttachmentIsMonitoring
         -- An explicitly attached judge always assesses the completions of the
-        -- node it is attached to, whether or not the learning-judge switch is
-        -- on. Any node may carry judges: leaves, researchers, composites,
-        -- delegates and the root.
+        -- node it is attached to, and for a researcher the trees it generates,
+        -- whether or not the learning-judge switch is on. Monitoring records the
+        -- scores; while the switch is off nothing in learning follows from them.
+        -- Any node may carry judges: leaves, researchers, composites, delegates
+        -- and the root.
 
     @invariant OptimizationWorkIsNotAutoAssessed
         -- A completion under a run done for an optimization, including every

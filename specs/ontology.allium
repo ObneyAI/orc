@@ -16,6 +16,7 @@ value ModelProvenance {
     trace_identifier: String
     provider: String?
     model: String?
+    requested_model: String?
     resolved_models: List<String>?
     usage: Any?
     call_evidence: Any?
@@ -133,7 +134,18 @@ contract ClaimConsolidation {
         -- The hourly consolidation budget counts failed attempts alongside
         -- successes; a target whose every attempt dies must not retry
         -- unthrottled, and the budget read cannot report a dying target as
-        -- idle.
+        -- idle. Only attempts at requested consolidations count: a claim
+        -- decision counts when it answers a consolidation request, and a
+        -- mechanical claim write (an emitted pattern's outcome, a
+        -- classification signature, a campaign verdict) spends nothing.
+
+    @invariant SkippedRequestKeepsItsCount
+        -- A request clears its target's count of relevant events. When the
+        -- budget gate skips it, or it is skipped because learning is off or the
+        -- tenant's history is not cut over, the count it cleared is given
+        -- back, so the target asks again on its next relevant event rather than
+        -- after a whole new threshold. A consolidation that runs leaves the
+        -- count cleared.
 
     @invariant BoundedReflectionEvidence
         -- The reflection's evidence window is selected newest-first within a
@@ -394,11 +406,13 @@ contract TaskClassification {
         -- and the canonical domain label, once, at its first mint — so every
         -- identity minted before this arc stays valid — and a later occurrence of
         -- the same domain FINDS it by that canonical label among the tenant's
-        -- most recently minted domain families (family_label_list_bound of
-        -- them, the same bound as the reranker's label list) through the concept
-        -- graph, whatever shape retrieval scored top-1 this time (convergence
-        -- grill C0/C1; ADR 0007). Past that bound an older family is found only
-        -- through the merge judge's nearest-families search.
+        -- listed domain families (family_label_list_bound of them, the same
+        -- list as the reranker's labels: the families nearest the task by
+        -- meaning when the host defines the family index, the most recently
+        -- minted otherwise) through the concept graph, whatever shape retrieval
+        -- scored top-1 this time (convergence grill C0/C1; ADR 0007). A family
+        -- outside that list is found only through the merge judge's
+        -- nearest-families search.
         -- The family's parent edge is its birth shape, which the render shows as
         -- the shape the task matched. The label is canonical because it is
         -- CHOSEN: the reranker is shown the tenant's existing family labels (a
@@ -518,11 +532,8 @@ contract CustomOntologyMutation {
         -- a shape whose campaign reached a durable success verdict is
         -- preferred over one that was merely emitted and observed to run,
         -- however many times the latter was emitted.
-        -- TRACKED GAP: a campaign verdict adds support and is counted on the
-        -- shape's claim, but strengths are offered in earned-support order, so a
-        -- bare shape re-emitted more often still precedes a corroborated one.
-        -- The only ranking that put corroboration first chose a harvest body's
-        -- top-level pattern, which no consumer read; it is removed.
+        -- The assembled strengths list those with more campaign-verdict
+        -- corroborations first, and by earned support among equals.
 
     @invariant OfferedPatternsAreUsable
         -- A pattern offered to a model as proven can actually be used: the code
@@ -694,6 +705,17 @@ contract LearningOntology {
         -- change to its node's summary, so it counts toward no workflow. The
         -- first consolidation of a target's legacy body converts it by the
         -- same rule.
+
+    @invariant LearningOffReadsTheCorpusWithoutImprovingIt
+        -- While the tenant's learning setting is off, a classified run reads
+        -- the corpus and writes no learning data: no emitted-pattern claim, no
+        -- campaign corroboration, no shape-coherence report and no harvest, so
+        -- PromoteWellScoredClass and ReportSuccessfulShapeCoherence apply only
+        -- while it is on. The classification's own records, the floor that
+        -- makes a newly minted class findable, and the occurrence record the
+        -- retrieval gate reads are written whatever the setting, because
+        -- classification needs them to converge. A researcher does not wait for
+        -- an enrichment decision that is never written.
 
     @invariant HostSeedsAreAuthoredClaims
         -- A host authors a seed by recording it: the body's graph metadata,
@@ -1017,8 +1039,9 @@ config {
     -- count are what produce the timeout fallback deferral.
     -- Convergence grill C2/C3: merge_candidate_count bounds the families the
     -- merge judge is shown (a rank bound, never a similarity cutoff);
-    -- family_label_list_bound bounds the tenant-wide label list the reranker is
-    -- shown (most recently minted first).
+    -- family_label_list_bound bounds the label list the reranker is shown: the
+    -- families nearest the task when the host defines the family index, the
+    -- most recently minted otherwise, listed most recently minted first.
     -- A researcher's classification is confident at auto_classify_threshold
     -- (its tree class) and auto_classify_behavioral_threshold (its behaviors);
     -- the researcher's own configuration may set either.
@@ -1882,7 +1905,9 @@ surface SemanticMemory {
 
     @guarantee RerankerFailureLeavesClassificationUncertain
         -- A failed semantic reranker leaves classification uncertain. No
-        -- token or identity shortcut assigns a candidate in its place.
+        -- token or identity shortcut assigns a candidate in its place. A failed
+        -- read of the domain families the reranker is shown is a reranker
+        -- failure: no label is coined from a list that could not be read.
 }
 
 -- TRACKED GAP (CC-20 follow-up): the EL-5 penalty pass now carries
