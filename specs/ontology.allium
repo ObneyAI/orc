@@ -831,10 +831,15 @@ enum ClaimOperation { add | support | contradict | edit }
 -- campaign_verdict: the delta rests on a campaign's durable terminal verdict.
 -- This is the strongest artifact basis: what is offered as proven is something
 -- a campaign SUCCEEDED with, not merely something that was emitted often.
+-- observed_runs: runs of the target that no judge scored. They show what the
+-- target does, so they ground a descriptive claim (a capability or a
+-- representative use) and nothing else: whether the target does it well needs a
+-- judge. A claim on this basis is a candidate, counts toward support, and cannot
+-- by itself validate.
 enum EvidenceBasis {
     judged_occurrences | legacy_corpus | classification_signature
     | emitted_artifact | emitted_artifact_outcome | campaign_verdict
-    | authored
+    | authored | observed_runs
 }
 
 -- Why a proposed delta was refused before it could become a claim. The guard
@@ -1275,6 +1280,13 @@ rule RequestThresholdConsolidation {
 -- reject a consolidation's valid work — that all-or-nothing shape is the
 -- protection-induced starvation this design exists to end, and it is why the
 -- excluded deltas are recorded rather than silently dropped.
+--
+-- A consolidation whose window holds no judged run asks only for descriptive
+-- claims, capabilities and representative uses, and records them on observed
+-- runs, so a target no judge has scored still describes what it does. Strengths,
+-- weaknesses and guards need judged evidence, and a proposal of one with none is
+-- excluded as before. A later judged run supports, contradicts or validates the
+-- descriptive claims like any others.
 --
 -- The claim-existence condition is enforced at the MERGE, not here: a delta
 -- naming a claim that has since retired is a normal outcome of concurrent
