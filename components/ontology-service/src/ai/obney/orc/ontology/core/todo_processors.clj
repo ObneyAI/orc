@@ -115,20 +115,39 @@
                  (read-models/get-tree-tracking? context target-id)))
            targets))
 
+(defn- behaviour-targets
+  "The behaviours a verdict occurrence counts toward: the behaviours its campaign's
+   classification assigned, as `[:tree-fingerprint behavior-id]` targets (a behaviour is a
+   tree-fingerprint target whose description states the scope `:behavioral-subtree`). A
+   campaign whose classification assigned no behaviour counts toward none."
+  [context event]
+  (if (names/same-name? :harvest/tree-class-occurrence-recorded (:event/type event))
+    (let [classification (completion-classification
+                           context {:sheet-id (:source-sheet-id event)
+                                    :tick-id (:source-tick-id event)
+                                    :node-id (:source-node-id event)})]
+      (into []
+            (comp (filter #(logic/behavior-description? (read-models/learning-current-description
+                                                          context :tree-fingerprint %)))
+                  (map (fn [behavior-id] [:tree-fingerprint behavior-id])))
+            (logic/assigned-behavior-ids classification)))
+    []))
+
 (defn- count-toward-targets!
   "Decide whether the source event counts. Nothing counts while the learning
    setting is off or when the event belongs to work done for an assessment or an
    optimization; otherwise each target the event is relevant to records one
    relevant learning event and is checked against its threshold. A change of a
    node summary counts toward its workflow only while tree tracking is on for
-   it."
+   it. A verdict occurrence also counts toward each behaviour its classification
+   assigned."
   [context]
   (let [{:keys [event]} context
         targets (tracked-targets context (logic/relevant-learning-targets event))]
     (when (and (seq targets)
                (logic/learning-setting-on? context)
                (not (under-an-origin? context event)))
-      (doseq [[target-type target-id] targets]
+      (doseq [[target-type target-id] (into targets (behaviour-targets context event))]
         (record-relevant-learning-event! context target-type target-id (:event/id event))
         (maybe-fire-consolidation! context target-type target-id)))))
 
@@ -734,52 +753,13 @@
   (let [under? (origin-lookup ctx)]
     (into [] (remove #(some under? (logic/learning-source-tick-ids %))) events)))
 
-(defn- gather-tree-class-window-facts
-  "C-Loop-1 + Gap-3: for :tree-class targets, gather task-classified
-   observations JOINED to their matching
-   :sheet/rlm-tree-execution-completed events (by sheet-id) AND any
-   :judge/score-emitted events for the same sheet+tick (Gap-3). Each
-   output observation carries:
-     - classification metadata at top-level (assigned-tree-id, confidence, ...)
-     - :execution — submap with tree fingerprint, status, duration, usage,
-       compact trajectory summary
-     - :judge-scores — vector of per-judge {:judge-name :score :feedback ...}
-       entries, joined by (sheet-id, tick-id) from :judge/score-emitted events.
-
-   The judge-scores join lets the LLM weight judge-grounded signal
-   alongside raw execution evidence (Gap-3 C-3 wiring).
-
-   Per LIVING-DESCRIPTIONS.md's decoupled-threshold-and-window safeguard the
-   window is BOUNDED — since PR-1 by the token budget (newest-first, ADR
-   0030) rather than an event count — by the CALLER; this fn returns every
-   fact, each carrying the raw source event and its judged node ids as
-   metadata (LD-2); aggregate metrics give the LLM the historical baseline to
-   compare against.
-
-   RR-23: `task-classifieds` is scoped by the `[:description-target
-   target-id]` tag it already carries. Executions, judge scores and
-   iteration records are then read ONCE PER OCCURRENCE (this class's
-   distinct `[source-sheet-id source-tick-id source-node-id]` triples),
-   scoped by `[:source-tick tick-id]` (bookends, per RR-23's new emit-site
-   tag), `[:tick tick-id]` (judge scores), and `[:tick tick-id] [:node
-   node-id]` (iteration records) — replacing four type-wide tenant scans.
-   Cost is now proportional to this class's occurrence count, not the
-   store's total event count. `:source-sheet-id`/`:sheet-id` stay
-   defensive filters (tag narrows, filter decides); legacy bookends
-   written before this slice (no `:source-tick` tag) are invisible to the
-   scoped read, same as the prior `and (:source-sheet-id e) (:source-tick-
-   id e)` guard already excluded bookends missing either field — no
-   caller here needs legacy replay (a live reflection over the current
-   store), so no opt-in fallback is wired."
-  [ctx target-id]
-  (let [task-classifieds (->> (es/read (:event-store ctx)
-                                       {:types (names/name-types :classification/task-classified)
-                                        :tenant-id (:tenant-id ctx)
-                                        :tags #{[:description-target target-id]}})
-                              (into [])
-                              (filter #(= target-id (:assigned-tree-id %)))
-                              (origin-free ctx))
-        occurrence-keys (->> task-classifieds
+(defn- gather-classified-window-facts
+  "The classifications `task-classifieds` as FACTS, each joined to its execution outcome,
+   the judge scores of its run and its researcher iteration records (see
+   `gather-tree-class-window-facts`, which a tree class's window is, and
+   `gather-behavior-window-facts`, which a behaviour's is)."
+  [ctx task-classifieds]
+  (let [occurrence-keys (->> task-classifieds
                              (map (juxt :source-sheet-id :source-tick-id :source-node-id))
                              distinct)
         executions-by-occurrence
@@ -858,6 +838,72 @@
                            ::judge-node-ids (into #{} (keep :node-id) judge-events)})))
                      task-classifieds)]
     joined))
+
+(defn- gather-tree-class-window-facts
+  "C-Loop-1 + Gap-3: for :tree-class targets, gather task-classified
+   observations JOINED to their matching
+   :sheet/rlm-tree-execution-completed events (by sheet-id) AND any
+   :judge/score-emitted events for the same sheet+tick (Gap-3). Each
+   output observation carries:
+     - classification metadata at top-level (assigned-tree-id, confidence, ...)
+     - :execution — submap with tree fingerprint, status, duration, usage,
+       compact trajectory summary
+     - :judge-scores — vector of per-judge {:judge-name :score :feedback ...}
+       entries, joined by (sheet-id, tick-id) from :judge/score-emitted events.
+
+   The judge-scores join lets the LLM weight judge-grounded signal
+   alongside raw execution evidence (Gap-3 C-3 wiring).
+
+   Per LIVING-DESCRIPTIONS.md's decoupled-threshold-and-window safeguard the
+   window is BOUNDED — since PR-1 by the token budget (newest-first, ADR
+   0030) rather than an event count — by the CALLER; this fn returns every
+   fact, each carrying the raw source event and its judged node ids as
+   metadata (LD-2); aggregate metrics give the LLM the historical baseline to
+   compare against.
+
+   RR-23: `task-classifieds` is scoped by the `[:description-target
+   target-id]` tag it already carries. Executions, judge scores and
+   iteration records are then read ONCE PER OCCURRENCE (this class's
+   distinct `[source-sheet-id source-tick-id source-node-id]` triples),
+   scoped by `[:source-tick tick-id]` (bookends, per RR-23's new emit-site
+   tag), `[:tick tick-id]` (judge scores), and `[:tick tick-id] [:node
+   node-id]` (iteration records) — replacing four type-wide tenant scans.
+   Cost is now proportional to this class's occurrence count, not the
+   store's total event count. `:source-sheet-id`/`:sheet-id` stay
+   defensive filters (tag narrows, filter decides); legacy bookends
+   written before this slice (no `:source-tick` tag) are invisible to the
+   scoped read, same as the prior `and (:source-sheet-id e) (:source-tick-
+   id e)` guard already excluded bookends missing either field — no
+   caller here needs legacy replay (a live reflection over the current
+   store), so no opt-in fallback is wired."
+  [ctx target-id]
+  (gather-classified-window-facts
+    ctx
+    (->> (es/read (:event-store ctx)
+                  {:types (names/name-types :classification/task-classified)
+                   :tenant-id (:tenant-id ctx)
+                   :tags #{[:description-target target-id]}})
+         (into [])
+         (filter #(= target-id (:assigned-tree-id %)))
+         (origin-free ctx))))
+
+(defn- gather-behavior-window-facts
+  "The window of a behaviour: the classifications that assigned it, joined to their
+   execution outcomes and judge scores exactly as a tree class's are
+   (`gather-classified-window-facts`). A classification carries a
+   `[:description-target behavior-id]` tag for each behaviour it assigns, so the read is
+   scoped to the behaviour's own runs. Runs classified before behaviours learned carry no
+   such tag and are not counted toward the behaviour either."
+  [ctx behavior-id]
+  (gather-classified-window-facts
+    ctx
+    (->> (es/read (:event-store ctx)
+                  {:types (names/name-types :classification/task-classified)
+                   :tenant-id (:tenant-id ctx)
+                   :tags #{[:description-target behavior-id]}})
+         (into [])
+         (filter #(some #{behavior-id} (logic/assigned-behavior-ids %)))
+         (origin-free ctx))))
 
 (defn- tick-node-completions
   "The node completions of one tick, in event-store order."
@@ -1004,6 +1050,13 @@
            :excluded (cond-> (mapv (fn [run] (with-meta {:timestamp (:at run)} {::logic/unread-tick-id (:tick-id run)})) (take unread runs))
                        overflow (conj overflow)))))
 
+(defn- behavior-target?
+  "Whether the target is a behaviour: a tree-fingerprint target whose description states the
+   scope `:behavioral-subtree`."
+  [ctx target-type target-id]
+  (and (= :tree-fingerprint target-type)
+       (logic/behavior-description? (read-models/learning-current-description ctx target-type target-id))))
+
 (defn- gather-window-facts
   "Every observation of this target as a FACT (the cleaned, shape-projected
    event, with its joined judge scores), in event-store order (most recent
@@ -1020,6 +1073,8 @@
   (case target-type
     :tree-class (gather-tree-class-window-facts ctx target-id)
     :workflow (gather-workflow-window-facts ctx target-id)
+    (if (behavior-target? ctx target-type target-id)
+    (gather-behavior-window-facts ctx target-id)
     (let [event-type (logic/source-event-type-for-target target-type)
           source-events (->> (es/read (:event-store ctx)
                                       {:types (names/name-types event-type)
@@ -1044,7 +1099,7 @@
                                  scores)))
                   {::raw event
                    ::judge-node-ids (into #{} (keep :node-id) scores)})))
-            source-events))))
+            source-events)))))
 
 (defn- gather-recent-tree-class-events
   "The :tree-class window as budgeted FACTS — see `gather-tree-class-window-facts`."
@@ -1165,15 +1220,16 @@
 (defn- build-learning-run
   "One chosen run as a fit candidate, or `{:unavailable ref}` when its recorded
    values cannot be read or the model call cannot represent them; either way
-   LOUD."
-  [ctx target-type target-id c fact]
-  (let [built (try (learning-run-candidate ctx target-type c fact)
+   LOUD. `run-type` is the shape of the window's source events (a behaviour's window is of
+   classifications, as a tree class's is)."
+  [ctx target-type run-type target-id c fact]
+  (let [built (try (learning-run-candidate ctx run-type c fact)
                    (catch Exception e
                      (u/log :ai.obney.orc.ontology.core.consolidator/learning-run-values-unavailable
                             :target-type target-type :target-id target-id
                             :class (:class c)
                             :error (.getMessage e))
-                     {:unavailable (assoc (logic/learning-run-ref target-type (::raw (meta fact)))
+                     {:unavailable (assoc (logic/learning-run-ref run-type (::raw (meta fact)))
                                           :class (:class c)
                                           :predicted-tokens 0
                                           :reason :values-unavailable)}))]
@@ -1211,6 +1267,7 @@
         summaries (when (= :workflow target-type) (workflow-summaries ctx target-id))
         constants (cond-> (logic/evidence-density-constants target-type)
                     summaries (update :overhead-chars + (count (pr-str summaries))))
+        run-type (if (behavior-target? ctx target-type target-id) :tree-class target-type)
         read-cache (atom {})
         select-window (if (= :workflow target-type)
                         (fn [tokens] (bounded-workflow-window ctx target-id constants tokens read-cache))
@@ -1223,9 +1280,9 @@
         built-runs (atom {})
         build-run (fn [selected {:keys [index class]}]
                     (let [fact (nth selected index)
-                          ref (logic/learning-run-ref target-type (::raw (meta fact)))
+                          ref (logic/learning-run-ref run-type (::raw (meta fact)))
                           built (or (get @built-runs ref)
-                                    (let [built (build-learning-run ctx target-type target-id {:index index :class class} fact)]
+                                    (let [built (build-learning-run ctx target-type run-type target-id {:index index :class class} fact)]
                                       (swap! built-runs assoc ref built)
                                       built))]
                       (logic/learning-run-under-class built class index)))

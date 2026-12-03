@@ -350,6 +350,23 @@
 
 (def ^:private converted-event :living-description/whole-bodies-converted)
 
+(defn- convert-whole-body-resuming!
+  "`convert-whole-body!` for a conversion that may meet another process's conversion of the
+   same target. When the conversion stops on a CAS conflict, because the other process
+   recorded the target's claims first, the target is read again: if it now holds claims the
+   conversion is done, otherwise it is converted again from fresh state (a conversion being
+   idempotent), up to `logic/claim-delta-retry-attempts` passes. Any other anomaly returns at
+   once, and a conflict on the last pass is returned."
+  [ctx granularity target-id]
+  (let [category :cognitect.anomalies/category]
+    (loop [attempt 1]
+      (let [result (convert-whole-body! ctx granularity target-id)]
+        (cond
+          (not= :cognitect.anomalies/conflict (category result)) result
+          (read-models/learning-claim-backed? (dissoc ctx :command) granularity target-id) nil
+          (< attempt logic/claim-delta-retry-attempts) (recur (inc attempt))
+          :else result)))))
+
 (defn convert-whole-bodies!
   "Convert every whole body of the tenant's targets of `granularity` to claims, once per
    tenant, after the history replay. Returns `{:converted n}`, or the anomaly that stopped
@@ -376,7 +393,7 @@
                                                         (logic/legacy-knowledge? (:living-description attributes)))))
                                        (map #(logic/learning-target-ref (:uri %))))
                               concepts)
-                results (mapv (fn [[g id]] (convert-whole-body! lctx g id)) targets)
+                results (mapv (fn [[g id]] (convert-whole-body-resuming! lctx g id)) targets)
                 failure (some #(when (category %) %) results)]
             (if failure
               failure
@@ -1323,8 +1340,10 @@
       {:command-result/events
        [(es/->event
          {:type :classification/task-classified
-          :tags #{[:tick source-tick-id]
-                  [:description-target assigned-tree-id]}
+          :tags (into #{[:tick source-tick-id]
+                        [:description-target assigned-tree-id]}
+                      (map (fn [behavior-id] [:description-target behavior-id]))
+                      (logic/assigned-behavior-ids {:behavioral-subtrees behavioral-subtrees}))
           :body (cond-> {:source-sheet-id source-sheet-id
                          :source-tick-id source-tick-id
                          :source-node-id source-node-id
