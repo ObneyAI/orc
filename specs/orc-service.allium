@@ -267,6 +267,14 @@ contract LeafExecutor {
         -- conflicting declarations for one new key also fail, never silently
         -- selecting whichever declaration happens to occur last.
 
+    @invariant LearnedGuidanceShowsKnowledge
+        -- The learned guidance a researcher sees for its node type shows that
+        -- type's knowledge as its description holds it: its summary,
+        -- capabilities, representative uses, strengths, weaknesses and guards.
+        -- It never shows the description's internal bookkeeping, such as a
+        -- kept authored summary beside the summary, carried graph keys, or
+        -- values derived for other readers.
+
     @invariant ResearcherGuidanceMatchesCallableContracts
         -- The researcher is told which displayed values are previews and that
         -- selected specialist reads receive complete values. Lexical bindings

@@ -6207,6 +6207,12 @@ per input candidate."))
     "Emit an empty operation list only when the evidence genuinely bears on "
     "nothing in the set and contains no new insight."))
 
+(defn behavior-description?
+  "Whether a tree-fingerprint target's current description states the scope
+   `:behavioral-subtree`, which is what makes the target a behaviour."
+  [description]
+  (= :behavioral-subtree (:scope description)))
+
 (defn claim-target-kind
   "What a claim reflection is told its target is: a node type, a node instance, a tree
    fingerprint, a behavior (a tree fingerprint whose `description` states the scope
@@ -6215,7 +6221,7 @@ per input candidate."))
   [target-type description]
   (case target-type
     :tree-class nil
-    :tree-fingerprint (if (= :behavioral-subtree (:scope description)) :behavior :tree-fingerprint)
+    :tree-fingerprint (if (behavior-description? description) :behavior :tree-fingerprint)
     target-type))
 
 (defn- claim-reflection-instruction-for
@@ -8495,6 +8501,14 @@ per input candidate."))
       [])
 
     []))
+
+(defn assigned-behavior-ids
+  "The behaviours a classification assigned, as distinct ids in the order assigned. A
+   fresh-mint marker (the classifier's answer when no behaviour fits) is no behaviour, and
+   a classification that assigned none (or no classification) yields []."
+  [classification]
+  (into [] (comp (remove :was-fresh-mint?) (keep :behavior-id) (distinct))
+        (:behavioral-subtrees classification)))
 
 (def ^:private rolling-window-size
   "How many recent executions a baseline keeps (the size the rolling-metrics read

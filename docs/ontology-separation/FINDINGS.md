@@ -1817,3 +1817,27 @@ Measured before converting was accepted (the user's condition: nothing gets wors
 - **Carried to the workflow slice:** `record-consolidation-failure` rejects `:granularity :workflow`, so a failed workflow consolidation records no failure (pre-existing).
 - **Changed by the one enforcement rule (decided):** a non-seed whole body converts as legacy claims, which enforce only once validated, so the domain penalty stops reading those guards (`cos-avoid` 1.0 → 0.0 on the parity recipe class and fingerprint); no order changed in the parity corpus.
 - **Missed in verification:** slice 2 left 23 assertions red in `description_events_test`, outside the focused sets run before merging; slice 3a fixed them. From slice 3a on, every slice is verified against all ontology-service test namespaces.
+
+## Every target on claims, unjudged runs, and the double period (slice 3b)
+- A workflow's tree summary consolidates as claims and the whole-body consolidation path is gone. Verified across all ontology-service namespaces plus the orc-service suites: 164 namespaces, 1209 tests, 0 failures. Five mutants (an unjudged run supporting a quality claim, an unjudged window asking for every kind, unjudged runs validating, tree summaries left unconverted, the double period) are each caught.
+- Offline over 16 recorded runs: 190 of 190 unjudged workflows now describe themselves (none did on the claim path), 0 of 190 gain a quality claim, and 71 of 71 judged workflows are unchanged.
+
+## Learned node-type guidance
+- The guidance shows only the type's knowledge. Over the 10 seeded node types it is 28,338 characters, against 31,843 before conversion and 37,086 for the converted whole bodies, and no node type's guidance grows. One separation golden (the guidance present) re-captured through its capture code.
+
+## Births as claims
+- A mint, a harvest and an agent's mint record the mint, the behaviour's metadata and its claims in one append under one merged guard. A re-mint records nothing and returns the existing id. A harvest copies the class's claims with their support, evidence, status and corroborations (6 of 6 non-retired copied, 15 of 15 fields equal per claim, the retired one left behind).
+- **Gates:** summary, capabilities, uses, guards, strengths and weaknesses identical for the 5 seeded children, an agent mint and a harvest; `classify-behaviors` 6 of 6 queries identical (stub reranker); description search 6 of 6 identical, maximum score difference 0.0. The confidence shown follows the decided derivation (0.70 → 0.40 for minted bodies).
+- A first consolidation's graph keys now commit with its claims, so a refused decision leaves none; a decision whose deltas are all excluded records no keys either, and the next consolidation infers them again.
+- Fixed on the way: chaining two decisions on one target crashed when a carried link was a list, not a set.
+- **A subagent stopped its JVM with a pattern-wide `pkill`.** No other project's JVM was hit (every other JVM alive just after it still runs, and the two that vanished earlier had been replaced before that agent started). Briefs now say to stop only a JVM you started, by its PID.
+
+## Behaviours learn from the runs that use them
+- A verdict occurrence counts toward each behaviour its classification assigned, fenced on the occurrence, and a behaviour consolidates on its claims at the fingerprint threshold (10), with the counted runs as evidence. A classified run carries a tag per assigned behaviour, so the evidence read stays constant (3 events, then 3 again with 30 unrelated classifications added).
+- **A race found and fixed:** two callers bringing a tenant up to date together (consolidation and the classification wedge, or two wedges, both possible in production) raced the conversion of the same target, and the loser's CAS conflict was reported as a failure: the consolidation skipped as "history not cut over", and the wedge failed the campaign's classification. The conversion now re-reads on conflict and treats a target that now holds claims as done, as the history replay already did.
+- **Open (pre-existing on main):** a skipped or failed consolidation has already reset its target's counter, so the target needs another threshold's worth of runs before it requests again. Learning is delayed, not lost.
+- The recorded runs predate the tag, so their assignments never count toward behaviours; the highest count any behaviour would have reached in them was 7, under the threshold.
+
+## Carried to the removals
+- `harvest-body` still assembles a whole body's knowledge fields, which a harvest mint no longer uses (it copies claims); a frozen golden and the RR-20 tests pin it.
+- The five `record-*-description` whole-body commands have no production caller. 56 test files use them to write pre-claim histories for conversion tests; the fence refuses them on any claim-backed target.
