@@ -107,22 +107,29 @@
      :node          {:id :type :name :instruction :context {:r05-classifier ..}}
      :ctx           ctx overrides handed to the render (the holdout arms)
      :descriptions  [{:granularity :target-id :body}] the Living Description
-                    table the stubbed `ontology/get-description` serves"
-  [{:keys [node ctx descriptions]}]
-  (let [table (into {} (map (fn [{:keys [granularity target-id body]}]
-                              [[granularity target-id] body]))
-                    descriptions)
-        node (set/rename-keys node {:context :orc.runtime/classification})
-        payload (get-in node [:orc.runtime/classification :r05-classifier])
-        ctx (or ctx {})]
-    (with-redefs [ontology/get-description (fn [_ctx granularity target-id]
-                                              (get table [granularity target-id]))]
-      (let [result (quietly #(tp/apply-r05-classifier-context node ctx))
-            arm (logic/assign-arm ctx (logic/holdout-config ctx)
-                                  (logic/claim-holdout-config ctx) (:id node))]
-        {:arm arm
-         :instruction (:instruction result)
-         :injected-candidates (logic/injected-candidates ctx (= :claim-holdout arm) payload)}))))
+                    table the stubbed `ontology/get-description` serves
+
+   opts:
+     :learning-on?  the tenant's learning setting the render sees (default true).
+                    The goldens were captured when the corpus block always offered a
+                    mint, which is the learning-on render."
+  ([inputs] (replay inputs {}))
+  ([{:keys [node ctx descriptions]} {:keys [learning-on?] :or {learning-on? true}}]
+   (let [table (into {} (map (fn [{:keys [granularity target-id body]}]
+                               [[granularity target-id] body]))
+                     descriptions)
+         node (set/rename-keys node {:context :orc.runtime/classification})
+         payload (get-in node [:orc.runtime/classification :r05-classifier])
+         ctx (or ctx {})]
+     (with-redefs [ontology/get-description (fn [_ctx granularity target-id]
+                                               (get table [granularity target-id]))
+                   logic/mint-offered? (constantly learning-on?)]
+       (let [result (quietly #(tp/apply-r05-classifier-context node ctx))
+             arm (logic/assign-arm ctx (logic/holdout-config ctx)
+                                   (logic/claim-holdout-config ctx) (:id node))]
+         {:arm arm
+          :instruction (:instruction result)
+          :injected-candidates (logic/injected-candidates ctx (= :claim-holdout arm) payload)})))))
 
 ;; ---------------------------------------------------------------------------
 ;; Golden specs

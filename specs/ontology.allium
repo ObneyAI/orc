@@ -715,7 +715,12 @@ contract LearningOntology {
         -- makes a newly minted class findable, and the occurrence record the
         -- retrieval gate reads are written whatever the setting, because
         -- classification needs them to converge. A researcher does not wait for
-        -- an enrichment decision that is never written.
+        -- an enrichment decision that is never written. A researcher is offered
+        -- no mint: mint-behavior! is not in its sandbox, its instructions do not
+        -- describe it, and the corpus block invites no mint, no specialised child
+        -- and no adjacent behaviour, because a mint adds a behaviour to the corpus
+        -- for future tasks. Classification's own domain-child assignment is still
+        -- shown, since the runtime made it.
 
     @invariant HostSeedsAreAuthoredClaims
         -- A host authors a seed by recording it: the body's graph metadata,

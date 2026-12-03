@@ -14,10 +14,19 @@
 
    The wedge integration + pipeline wiring are exercised by separate
    tests in the same component (matches R05b/R05c test-file pattern)."
-  (:require [clojure.test :refer [deftest testing is]]
+  (:require [clojure.test :refer [deftest testing is use-fixtures]]
             [clojure.string :as str]
             [ai.obney.orc.orc-service.core.todo-processors :as tp]
+            [ai.obney.orc.orc-service.core.logic :as service-logic]
             [ai.obney.orc.ontology.interface :as ontology]))
+
+(defn- with-minting-offered
+  "These tests describe the corpus block a researcher sees while the tenant's learning setting
+   is on, which offers a mint. The render runs here without a store, which reads as learning off."
+  [f]
+  (with-redefs [service-logic/mint-offered? (constantly true)] (f)))
+
+(use-fixtures :each with-minting-offered)
 
 (deftest r-inject-includes-current-node-type-living-description
   (let [body {:summary "Use evaluated evidence from the prior execution."

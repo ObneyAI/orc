@@ -30,7 +30,8 @@
   "Run the sandbox's own `mint-behavior!` primitive, as a researcher's code does."
   [ctx]
   (let [rlm-ctx (service-processors/build-rlm-context
-                 {:provider :openrouter
+                 {:mint-offered? true
+                  :provider :openrouter
                   :blackboard {}
                   :declared-writes [:result]
                   :event-store (:event-store ctx)

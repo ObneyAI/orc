@@ -65,7 +65,8 @@
    RR-7 durable-effect options. `claims` records every claim the sandbox makes."
   [ctx {:keys [sheet-id tick-id node-id iteration attempt epoch code-hash claims name]}]
   (let [rlm-ctx (service-processors/build-rlm-context
-                 {:provider :openrouter :blackboard {} :declared-writes [:result]
+                 {:mint-offered? true
+                  :provider :openrouter :blackboard {} :declared-writes [:result]
                   :event-store (:event-store ctx) :tenant-id (:tenant-id ctx) :cache (:cache ctx)
                   :command-registry (:command-registry ctx)
                   :sheet-id sheet-id :tick-id tick-id :node-id node-id
@@ -140,7 +141,8 @@
           expected (java.util.UUID/nameUUIDFromBytes (.getBytes (str "mint:rr24-stable:" parent) "UTF-8"))]
       (doseq [[iteration attempt epoch] [[1 0 1] [1 1 1] [1 0 2]]]
         (let [rlm-ctx (service-processors/build-rlm-context
-                       {:provider :openrouter :blackboard {} :declared-writes [:result]
+                       {:mint-offered? true
+                        :provider :openrouter :blackboard {} :declared-writes [:result]
                         :event-store (:event-store ctx) :tenant-id (:tenant-id ctx) :cache (:cache ctx)
                         :command-registry (:command-registry ctx)
                         :sheet-id (random-uuid) :tick-id (random-uuid) :node-id (random-uuid)

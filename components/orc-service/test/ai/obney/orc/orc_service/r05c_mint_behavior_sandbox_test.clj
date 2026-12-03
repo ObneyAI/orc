@@ -72,7 +72,8 @@
     (let [sheet-id (random-uuid)
           tick-id (random-uuid)
           rlm-ctx (service-processors/build-rlm-context
-                    {:provider :openrouter
+                    {:mint-offered? true
+                     :provider :openrouter
                      :blackboard {}
                      :declared-writes [:result]
                      :event-store (:event-store ctx)
@@ -109,7 +110,8 @@
 (deftest sandbox-primitive-return-value-roundtrips
   (with-ctx [ctx]
     (let [rlm-ctx (service-processors/build-rlm-context
-                    {:provider :openrouter
+                    {:mint-offered? true
+                     :provider :openrouter
                      :blackboard {}
                      :declared-writes [:result]
                      :event-store (:event-store ctx)
@@ -135,7 +137,8 @@
 (deftest sandbox-primitive-returns-the-existing-id-when-the-name-and-parent-exist
   (with-ctx [ctx]
     (let [rlm-ctx (service-processors/build-rlm-context
-                    {:provider :openrouter
+                    {:mint-offered? true
+                     :provider :openrouter
                      :blackboard {}
                      :declared-writes [:result]
                      :event-store (:event-store ctx)
@@ -163,7 +166,8 @@
   (with-ctx [ctx]
     (let [parent-id (random-uuid)
           rlm-ctx (service-processors/build-rlm-context
-                    {:provider :openrouter
+                    {:mint-offered? true
+                     :provider :openrouter
                      :blackboard {}
                      :declared-writes [:result]
                      :event-store (:event-store ctx)
@@ -188,7 +192,8 @@
 
 (deftest sandbox-primitive-without-command-context-throws
   (let [rlm-ctx (service-processors/build-rlm-context
-                  {:provider :openrouter
+                  {:mint-offered? true
+                   :provider :openrouter
                    :blackboard {}
                    :declared-writes [:result]})
         code (str "(mint-behavior! \"will-fail\" "
@@ -208,7 +213,8 @@
     (let [sheet-id (random-uuid)
           tick-id (random-uuid)
           rlm-ctx (service-processors/build-rlm-context
-                    {:provider :openrouter
+                    {:mint-offered? true
+                     :provider :openrouter
                      :blackboard {}
                      :declared-writes [:result]
                      :event-store (:event-store ctx)
@@ -253,7 +259,8 @@
     (let [sheet-id (random-uuid)
           tick-id (random-uuid)
           rlm-ctx (service-processors/build-rlm-context
-                    {:provider :openrouter
+                    {:mint-offered? true
+                     :provider :openrouter
                      :blackboard {}
                      :declared-writes [:result]
                      :event-store (:event-store ctx)
@@ -285,7 +292,8 @@
 (deftest sandbox-get-description-returns-nil-for-unknown-target
   (with-ctx [ctx]
     (let [rlm-ctx (service-processors/build-rlm-context
-                    {:provider :openrouter
+                    {:mint-offered? true
+                     :provider :openrouter
                      :blackboard {}
                      :declared-writes [:result]
                      :event-store (:event-store ctx)

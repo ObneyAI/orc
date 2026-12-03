@@ -15,6 +15,7 @@
             [ai.obney.orc.ontology.core.commands]
             [ai.obney.orc.ontology.core.read-models]
             [ai.obney.orc.ontology.interface.schemas]
+            [ai.obney.orc.evaluation.interface]
             [ai.obney.grain.command-processor-v2.interface :as cp]
             [ai.obney.grain.time.interface :as time]
             [cognitect.anomalies :as anom]
@@ -2580,9 +2581,21 @@
                             (h/read-all-events ctx))))
                 "releasing the old parent cannot create a second child")))))))
 
+(defn- learning-on!
+  "A researcher is offered minting only while the tenant's learning setting is on, so a
+   test of the mint turns it on with the real command."
+  [ctx]
+  (cp/process-command
+    (assoc ctx :command {:command/name :evaluation/set-learning-judges-enabled
+                         :command/id (random-uuid)
+                         :command/timestamp (time/now)
+                         :enabled? true}))
+  ctx)
+
 (deftest checkpointed-behavior-mint-is-claimed-before-ontology-command
   (h/with-async-test-context [ctx {:context {:llm-provider :test}}]
-    (let [mint-body {:capabilities ["retain evidence"]
+    (let [_ (learning-on! ctx)
+          mint-body {:capabilities ["retain evidence"]
                      :strengths []
                      :weaknesses []
                      :representative-uses ["durable research"]
@@ -2721,7 +2734,8 @@
 (deftest det-e2e-272-behavior-mint-owner-recovers-an-indeterminate-retry
   (testing "the recovered mint attempt returns the one target its owner already created"
     (h/with-async-test-context [ctx {:context {:llm-provider :test}}]
-      (let [provider-calls (atom 0)
+      (let [_ (learning-on! ctx)
+            provider-calls (atom 0)
             old-mint-attempt-id (atom nil)
             old-mint-result-observed (promise)
             release-old-completion (promise)

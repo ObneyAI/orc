@@ -20,12 +20,20 @@
    Mirrors r_inject_classifier_context_test's builders and with-redefs
    pattern; apply-r05-classifier-context is called directly (`{}` as ctx)
    so these tests never touch the event store."
-  (:require [clojure.test :refer [deftest testing is]]
+  (:require [clojure.test :refer [deftest testing is use-fixtures]]
             [clojure.string :as str]
             [ai.obney.orc.orc-service.core.todo-processors :as tp]
             [ai.obney.orc.ontology.interface :as ontology]
             [ai.obney.orc.orc-service.core.logic :as service-logic]))
 
+
+(defn- with-minting-offered
+  "These tests describe the corpus block a researcher sees while the tenant's learning setting
+   is on, which offers a mint. The render runs here without a store, which reads as learning off."
+  [f]
+  (with-redefs [service-logic/mint-offered? (constantly true)] (f)))
+
+(use-fixtures :each with-minting-offered)
 
 (defn- mk-structural-candidate
   [target-id reasoning content fitness]

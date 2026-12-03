@@ -1804,7 +1804,8 @@
    - :usage-tracker - Optional atom for aggregating sub-LLM token usage
    - :recursive? - When true, enables R-2 drill-down primitives (tree-detail, etc.)
    - :event-store - Required when :recursive? true. Used by drill-down primitives.
-   - :tenant-id - Optional; passed through to the event-store read"
+   - :tenant-id - Optional; passed through to the event-store read
+   - :mint-offered? - When true, binds mint-behavior! (see `logic/mint-offered?`)"
   [{:keys [provider blackboard declared-writes optional-writes parent-trace-id
            call-tool-fn mcp-tools sandbox-vars usage-tracker
            recursive? event-store tenant-id cache
@@ -1815,7 +1816,7 @@
            effect-attempt-ordinal claim-researcher-effect!
            complete-researcher-effect!
            completed-researcher-effects
-           encode-researcher-effect-value] :as context}]
+           encode-researcher-effect-value mint-offered?] :as context}]
   (let [
         final-output (atom nil)
 
@@ -2043,8 +2044,9 @@
              (some? sheet-id)
              (some? tick-id))
         mint-behavior-available?
-        (or (nil? command-registry)
-            (contains? command-registry :classification/mint-behavioral-subtree))
+        (and mint-offered?
+             (or (nil? command-registry)
+                 (contains? command-registry :classification/mint-behavioral-subtree)))
         mint-behavior!-fn
         (fn [name body & kw-args]
           (when-not command-context-ready?
@@ -3687,8 +3689,10 @@
                                                          (or (:iteration-ms timeout-config)
                                                              campaign-timeout-ms))]))
                 _ (reset! current-iteration-deadline-ms iteration-deadline-ms)
+                offer-mint? (logic/mint-offered? context)
                 mint-behavior-contract
-                (logic/registered-mint-behavior-contract (:command-registry context))
+                (when offer-mint?
+                  (logic/registered-mint-behavior-contract (:command-registry context)))
                 module (logic/build-rlm-code-generation-module node inputs-preview history
                                                           blackboard @sandbox-vars @var-creation-times
                                                           mcp-tools
@@ -4025,6 +4029,7 @@
                              :event-store (:event-store context)
                              :tenant-id (:tenant-id context)
                              :command-registry (:command-registry context)
+                             :mint-offered? offer-mint?
                              :cache (:cache context)
                              :sheet-id (:sheet-id context)
                              :tick-id (:tick-id context)
@@ -5606,6 +5611,7 @@
             claim-holdout (logic/claim-holdout-config ctx)
             arm (logic/assign-arm ctx holdout claim-holdout (:id node))
             suppress-claims? (= :claim-holdout arm)
+            offer-mint? (logic/mint-offered? ctx)
             rendering? (not= :holdout arm)
             node-type-guidance (when rendering?
                                  (logic/current-node-type-guidance ctx node))
@@ -5619,15 +5625,10 @@
                        "  - Proven STRENGTHS — traits observed to work, each with a worked-example DSL snippet you can adapt\n"
                        "  - Observed WEAKNESSES — failure modes others hit, with the recommended fix\n"
                        "  - Representative uses where this pattern has shipped\n\n"
-                       "You always have FOUR moves, and the references below are EVIDENCE for choosing — not a mandate:\n"
-                       "  - ADOPT — use a reference as-is when it is an EXACT fit.\n"
-                       "  - ADAPT — keep a reference's pattern, override the specifics, when it mostly fits.\n"
-                       (logic/format-specialize-bullet structural)
-                       "  - MINT — mint a fresh behavior (`:parent nil`) when the task is genuinely novel and no reference is a true parent.\n"
-                       "A match clearing threshold does NOT mean adopt/adapt is your only option — weigh each reference's strengths AND its `:avoid-when` against THIS task, then pick the right move. Your job is the RIGHT tree for THIS task; the corpus is evidence, not gospel.\n\n"
+                       (logic/format-move-menu structural offer-mint?)
                        (logic/format-structural-section ctx suppress-claims? structural)
                        "\n"
-                       (logic/format-behavioral-section ctx suppress-claims? behavioral)
+                       (logic/format-behavioral-section ctx suppress-claims? offer-mint? behavioral)
                        "\n"
                        (logic/format-node-type-guidance node-type-guidance)
                        "\n---\n"))

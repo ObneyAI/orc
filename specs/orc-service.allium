@@ -209,7 +209,9 @@ contract LeafExecutor {
         -- declarations are never exposed.
 
     @invariant ResearcherSeesMintBehaviorContract
-        -- Whenever mint-behavior! is available in the researcher sandbox, the
+        -- mint-behavior! is available in the researcher sandbox only while the
+        -- tenant's learning setting is on (LearningOffReadsTheCorpusWithoutImprovingIt
+        -- in ontology.allium). Whenever it is available, the
         -- Phase-1 model receives the authoritative behavioral-description body
         -- schema and the call's name, body, and optional-parent shape before it
         -- generates code. The contract is present even when corpus

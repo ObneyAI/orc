@@ -10545,7 +10545,7 @@
                 (map-indexed (fn [i c] (format-structural-candidate ctx suppress-claims? (inc i) c)))
                 (str/join "\n"))))))
 
-(defn- format-behavioral-entry [ctx suppress-claims? idx behavior]
+(defn- format-behavioral-entry [ctx suppress-claims? offer-mint? idx behavior]
   (let [{:keys [behavior-id confidence was-fresh-mint? reasoning
                 rerank-source]} behavior]
     (if was-fresh-mint?
@@ -10557,6 +10557,8 @@
            "   The existing behavioral categories in the corpus are: research, "
            "extraction, analysis, synthesis, ideation, design, critique, validation, "
            "code-building, transformation, classification, investigation.\n\n"
+           (if offer-mint?
+           (str
            "   Before designing your tree, in your :reasoning output, state EITHER:\n"
            "     (a) which existing category fits this task (e.g., \"this is a "
            "design task — produces a single committed plan from constraints\"), OR\n"
@@ -10599,6 +10601,9 @@
            "minting, a genuinely novel pattern is LOST when this task completes.\n\n"
            "   If (a) — the task fits an existing category by your judgement — no mint "
            "is needed; designing the tree using known patterns is the right call.\n")
+           (str "   In your :reasoning output, state which existing category fits this task, "
+                "or name the behavioral pattern your tree will exercise that none of them "
+                "captures. Then design your tree for the task.\n")))
       (let [body (fetch-behavioral-body ctx behavior-id)
             summary (:summary body)
             rich (format-seed-body body traits-per-seed-cap suppress-claims?)
@@ -10615,6 +10620,8 @@
              "   " (or (guidance-summary summary body suppress-claims?)
                        reasoning "(no guidance recorded)") "\n\n"
              (or rich "")
+             (if offer-mint?
+             (str
              "\n   Adopt / adapt / SPECIALIZE / mint-adjacent — use the evidence above, not the score alone:\n"
              "   - ADOPT this pattern as-is if it is an EXACT fit for your task.\n"
              "   - ADAPT it (keep the shape, override the specifics) if it mostly fits.\n"
@@ -10646,7 +10653,10 @@
              " reference is the true nearest parent).\n"
              "   :strengths/:weaknesses are VECTORS OF MAPS (principle-shaped: :trait + context-guard +"
              " concrete recommended action + :confidence + :evidence-count) — a vector of bare strings"
-             " fails schema validation; the rejection is returned in iteration history for correction.\n")))))
+             " fails schema validation; the rejection is returned in iteration history for correction.\n")
+             (str "\n   Adopt / adapt — use the evidence above, not the score alone:\n"
+                  "   - ADOPT this pattern as-is if it is an EXACT fit for your task.\n"
+                  "   - ADAPT it (keep the shape, override the specifics) if it mostly fits.\n")))))))
 
 (defn- behavioral-display-entries
   "The behavioral entries the render puts in front of the model. Companion to
@@ -10654,7 +10664,7 @@
   [{:keys [behaviors]}]
   (vec (take behavioral-cap (or behaviors []))))
 
-(defn format-behavioral-section [ctx suppress-claims? behavioral]
+(defn format-behavioral-section [ctx suppress-claims? offer-mint? behavioral]
   (let [{:keys [rerank-fallback?]} behavioral
         entries (behavioral-display-entries behavioral)]
     (when (seq entries)
@@ -10663,7 +10673,7 @@
            (when rerank-fallback?
              "Classifier reranker fell back on the behavioral axis; treat the suggestions below with caution.\n\n")
            (->> entries
-                (map-indexed (partial format-behavioral-entry ctx suppress-claims?))
+                (map-indexed (partial format-behavioral-entry ctx suppress-claims? offer-mint?))
                 (str/join "\n"))))))
 
 (defn current-node-type-guidance
@@ -10938,14 +10948,52 @@
 
    Without `:domain` the bullet is BYTE-IDENTICAL to the pre-RS-4 text —
    every other render (plain match, walk-down's own mint, top-level fresh
-   mint, uncertain) is unaffected."
-  [structural]
-  (if-let [domain (:domain structural)]
-    (str "  - SPECIALIZE — the runtime has already assigned this task to a "
-         "domain child of the top match (label: " (:domain-label domain)
-         "); design for that domain under the parent's shape, do NOT mint a "
-         "structural child yourself.\n")
-    (str "  - SPECIALIZE — mint a CHILD of the nearest reference (`mint-behavior!` with `:parent <that behavior-id>`) when the top hit is a BROAD shape rather than an exact fit; the child keeps the proven shape, pins your domain, and accrues evidence under the parent. This is the RECOMMENDED move when a match cleared threshold only on shape.\n")))
+   mint, uncertain) is unaffected.
+
+   While minting is not offered (the tenant's learning setting is off), the
+   domain bullet names the assignment without mentioning a mint, and without a
+   domain there is no SPECIALIZE bullet, since specializing is a mint."
+  ([structural] (format-specialize-bullet structural true))
+  ([structural offer-mint?]
+   (if-let [domain (:domain structural)]
+     (str "  - SPECIALIZE — the runtime has already assigned this task to a "
+          "domain child of the top match (label: " (:domain-label domain)
+          (if offer-mint?
+            "); design for that domain under the parent's shape, do NOT mint a structural child yourself.\n"
+            "); design for that domain under the parent's shape.\n"))
+     (when offer-mint?
+       (str "  - SPECIALIZE — mint a CHILD of the nearest reference (`mint-behavior!` with `:parent <that behavior-id>`) when the top hit is a BROAD shape rather than an exact fit; the child keeps the proven shape, pins your domain, and accrues evidence under the parent. This is the RECOMMENDED move when a match cleared threshold only on shape.\n")))))
+
+(defn mint-offered?
+  "Whether a researcher is offered minting: the `mint-behavior!` primitive, its contract and
+   the corpus block's invitations to mint. A mint adds a behaviour to the corpus for future
+   tasks, which is learning, so it is offered only while the tenant's learning setting is on.
+   With no event store there is no tenant setting, and it reads as off."
+  [ctx]
+  (boolean
+    (when (:event-store ctx)
+      (when-let [enabled? (integrations/capability :evaluation :learning-judges-enabled?)]
+        (enabled? ctx)))))
+
+(defn format-move-menu
+  "The moves the corpus block offers a researcher. While minting is offered (the
+   tenant's learning setting is on) there are four: adopt, adapt, specialize and
+   mint. Otherwise the researcher adopts or adapts a reference or designs its own
+   tree, and a runtime domain assignment is still named."
+  [structural offer-mint?]
+  (if offer-mint?
+    (str "You always have FOUR moves, and the references below are EVIDENCE for choosing — not a mandate:\n"
+         "  - ADOPT — use a reference as-is when it is an EXACT fit.\n"
+         "  - ADAPT — keep a reference's pattern, override the specifics, when it mostly fits.\n"
+         (format-specialize-bullet structural true)
+         "  - MINT — mint a fresh behavior (`:parent nil`) when the task is genuinely novel and no reference is a true parent.\n"
+         "A match clearing threshold does NOT mean adopt/adapt is your only option — weigh each reference's strengths AND its `:avoid-when` against THIS task, then pick the right move. Your job is the RIGHT tree for THIS task; the corpus is evidence, not gospel.\n\n")
+    (str "The references below are EVIDENCE for choosing — not a mandate:\n"
+         "  - ADOPT — use a reference as-is when it is an EXACT fit.\n"
+         "  - ADAPT — keep a reference's pattern, override the specifics, when it mostly fits.\n"
+         (format-specialize-bullet structural false)
+         "  - DESIGN — design your own tree when no reference fits the task.\n"
+         "Weigh each reference's strengths AND its `:avoid-when` against THIS task, then pick the right move. Your job is the RIGHT tree for THIS task; the corpus is evidence, not gospel.\n\n")))
 
 (defn make-bb-write-event
   "Create a tick-scoped blackboard write event (isolated per execution).
