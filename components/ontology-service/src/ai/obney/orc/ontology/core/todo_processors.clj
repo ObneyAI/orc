@@ -1583,7 +1583,8 @@
    claim set the caller never saw.
 
    CC-31: `model-provenance` is the completion that PROPOSED the deltas
-   (trace-id / model / usage), threaded exactly as the retained description
+   (trace-id / model, the model that answered / requested-model, when the
+   completion records it / usage), threaded exactly as the retained description
    path threads it. Nil for writers with no model — the legacy-body backfill
    converts authored prose, no LLM proposed it — and the command omits the
    field rather than sending nil.
@@ -1698,17 +1699,20 @@
                                           (merge (select-keys evidence [:node-summaries
                                                                         :delegated-summaries]))))
         model-completion (some #(when (and (= (:trace-id exec-result) (:tick-id %))
-                                           (:model %))
+                                           (or (:model %) (:resolved-model %) (:requested-model %)))
                                   %)
                                (into [] (es/read (:event-store context)
                                                 {:tenant-id (:tenant-id context)
                                                  :types #{:sheet/node-execution-completed}
                                                  :tags #{[:tick (:trace-id exec-result)]}})))
         model-provenance (when model-completion
-                           {:trace-id (:trace-id exec-result)
-                            :model (or (:requested-model model-completion)
-                                       (:model model-completion))
-                            :usage (:usage model-completion)})
+                           (cond-> {:trace-id (:trace-id exec-result)
+                                    :model (or (:resolved-model model-completion)
+                                               (:model model-completion)
+                                               (:requested-model model-completion))
+                                    :usage (:usage model-completion)}
+                             (:requested-model model-completion)
+                             (assoc :requested-model (:requested-model model-completion))))
         operations (get-in exec-result [:outputs :operations])]
     (cond
       (not= :success (:status exec-result))

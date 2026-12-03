@@ -994,7 +994,10 @@
            configured threshold from read-models.
          * Derives crossing-number = (quot total threshold) — stable
            across all concurrent handlers within the same threshold
-           window of source events. The identity names the counter it
+           window of source events. A request the budget gate skipped
+           gave its count back, and the number of such give-backs joins
+           the crossing's identity, so the count that crossed the
+           threshold again is a new crossing rather than the skipped one. The identity names the counter it
            counts (`relevant-learning-counters`): the crossings of the
            counter this one replaced (every completion and occurrence)
            are recorded under their own identity, so a store that holds
@@ -1017,10 +1020,13 @@
                                       ctx target-type target-id)
                               threshold (read-models/get-consolidation-threshold
                                           ctx target-type)
-                              crossing-num (quot total threshold)]
+                              crossing-num (quot total threshold)
+                              give-backs (read-models/get-consolidation-give-backs
+                                           ctx target-type target-id)]
                           (logic/stable-uuid-from
                             (str (name target-type) ":" target-id
-                                 ":relevant-learning-counters:crossing-" crossing-num))))
+                                 ":relevant-learning-counters:crossing-" crossing-num
+                                 (when (pos? give-backs) (str ":give-backs-" give-backs))))))
         event (es/->event
                 (cond-> {:type :living-description/consolidation-requested
                          :tags (cond-> #{[:description-target target-uuid]}

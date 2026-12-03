@@ -109,8 +109,10 @@
    `:family` (the id of a domain family: the claims of the family, of its sub-families
    transitively, and of the observed trees that are instances of any of them), `:status` (`:validated` or `:candidate`) and `:include-retired?` (retired
    claims are excluded unless true). A context that defines no claim index, and a tenant with no
-   learning ontology, give []."
+   learning ontology, give []. A `:k` that is not a positive integer is refused, with or without
+   an index: `ex-info` with `:cognitect.anomalies/incorrect`."
   [ctx {:keys [query k] :or {k 10} :as options}]
+  (logic/require-positive-limit! options)
   (if-not (contains? (:ontology/indexes ctx) logic/claim-index-id)
     (do (u/log :ai.obney.orc.ontology.interface/search-claims-cold-no-index :query query
                :note "The context defines no claim index. Returning empty results.")
@@ -488,6 +490,10 @@
    across both tree axes asks for twice that, because a class is indexed on both axes and the two
    rows fold into one candidate (`tree-class-representatives`).
 
+   Limit: a `:k` that is not a positive integer is refused before anything else,
+   with or without an index: `ex-info` with
+   `:cognitect.anomalies/category :cognitect.anomalies/incorrect`.
+
    Cold-search semantics: if the context defines no description index
    (`description-index-id` in `:ontology/indexes`), returns [] and logs
    ::search-cold-no-index. Recall is `recall-descriptions`.
@@ -496,7 +502,8 @@
    fall back to the pure-ColBERT top-K + log ::rerank-failed. The
    caller sees no exception."
   [ctx {:keys [query granularity k rerank-with-intent model exclude-classes]
-        :or {granularity :all k 10}}]
+        :or {granularity :all k 10} :as options}]
+  (logic/require-positive-limit! options)
   (let [both-axes? (and (set? granularity)
                         (contains? granularity :tree-class)
                         (contains? granularity :tree-fingerprint))

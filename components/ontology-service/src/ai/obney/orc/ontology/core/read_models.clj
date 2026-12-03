@@ -251,7 +251,10 @@
 
 (defn get-recent-consolidation-count
   "Return how many consolidation attempts — successes (:*-description-updated,
-   :living-description/claim-deltas-recorded) AND terminal failures
+   and a :living-description/claim-deltas-recorded that answers a consolidation
+   request: a claim decision no consolidation drove, such as an emitted-artifact
+   enrichment, a classification signature or a campaign verdict, is not counted)
+   AND terminal failures
    (:living-description/consolidation-failed, CC-28) — have fired for the
    given target-type in the rolling last-hour window. Used by the
    consolidator's budget gate: FailuresConsumeBudget means a dying target
@@ -334,7 +337,8 @@
 
 (rmp/defreadmodel :living-description relevant-learning-counters
   {:events (names/name-types :living-description/relevant-learning-event-recorded
-                             :living-description/consolidation-requested)
+                             :living-description/consolidation-requested
+                             :living-description/consolidation-skipped)
    :version 1}
   [state event] (logic/consolidation-delta-counters* state event))
 
@@ -347,6 +351,25 @@
               [target-type target-id :delta])
       0))
 
+(defn- target-counters
+  "The counter entry of the (target-type, target-id) target. A `:tree-class`
+   target queries ONLY the events tagged with its `:description-target`, through
+   the read-model's OWN registered reducer (`rmp/project` `{:queries [...]}`, the
+   engine's documented scope override), and yields an entry identical to the
+   full unscoped fold's, without growing with other targets' event volume.
+   Other target-types stay on the general (unscoped) path."
+  [ctx target-type target-id]
+  (get-in (if (= target-type :tree-class)
+            (rmp/project ctx :living-description/relevant-learning-counters
+                         {:queries [{:types (names/name-types :living-description/relevant-learning-event-recorded
+                                                              :living-description/consolidation-requested
+                                                              :living-description/consolidation-skipped)
+                                     :tags #{[:description-target
+                                              (logic/relevant-learning-target-uuid
+                                                :tree-class target-id)]}}]})
+            (rmp/project ctx :living-description/relevant-learning-counters))
+          [target-type target-id]))
+
 (defn get-consolidation-total
   "Return the lifetime count of relevant learning events for the
    (target-type, target-id) target. Used by the CAS guard on
@@ -357,25 +380,18 @@
    `[target-type target-id :total]` is bumped only by
    `:living-description/relevant-learning-event-recorded` events whose target
    is that target (`bump-counter`, the `consolidation-delta-counters*`
-   multimethod); `:living-description/consolidation-requested` touches only
-   `:delta`, never `:total`. Each relevant event carries a
-   `[:description-target <stable uuid of the target>]` tag, so a `:tree-class`
-   target queries ONLY that type under that tag, through the read-model's OWN
-   registered reducer (`rmp/project` `{:queries [...]}`, the engine's documented
-   scope override), and yields a state identical at
-   `[:tree-class target-id :total]` to the full unscoped fold, without growing
-   with other targets' relevant-event and consolidation-request volume. Other
-   target-types stay on the general (unscoped) path."
+   multimethod); `:living-description/consolidation-requested` and a skip's
+   give-back touch only `:delta`, never `:total`."
   [ctx target-type target-id]
-  (or (get-in (if (= target-type :tree-class)
-                (rmp/project ctx :living-description/relevant-learning-counters
-                             {:queries [{:types (names/name-types :living-description/relevant-learning-event-recorded)
-                                         :tags #{[:description-target
-                                                  (logic/relevant-learning-target-uuid
-                                                    :tree-class target-id)]}}]})
-                (rmp/project ctx :living-description/relevant-learning-counters))
-              [target-type target-id :total])
-      0))
+  (or (:total (target-counters ctx target-type target-id)) 0))
+
+(defn get-consolidation-give-backs
+  "How many consolidation requests for the target a skip has given the count back
+   for. The request command names its crossing by the total and by this number:
+   after a give-back the same total crosses the threshold again as a new crossing,
+   not as the one whose request was skipped."
+  [ctx target-type target-id]
+  (or (:given-back (target-counters ctx target-type target-id)) 0))
 
 (rmp/defreadmodel :harvest tree-class-occurrence-totals
   {:events (names/name-types :harvest/tree-class-occurrence-recorded) :version 1}

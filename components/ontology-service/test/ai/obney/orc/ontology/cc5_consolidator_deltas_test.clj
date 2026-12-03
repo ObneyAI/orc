@@ -288,11 +288,32 @@
         (is (some? prov)
             "the RECORDED event carries the provenance of the completion that
              proposed the deltas — same shape the description events carry")
-        (is (= "stub-model" (:model prov))
-            "the model is the one the reflection call was pinned to")
+        (is (= "stub" (:model prov))
+            "the model is the one that answered, not the one the reflection call was pinned to")
+        (is (= "stub-model" (:requested-model prov))
+            "and the one it was pinned to is kept as the requested model")
         (is (uuid? (:trace-id prov))
             "the trace-id pins the exact execution that proposed them")
         (is (map? (:usage prov)))))))
+
+(deftest provenance-names-the-model-that-answered-and-keeps-the-one-requested
+  (with-test-ctx [ctx]
+    (let [ctx (assoc ctx :ontology-consolidator-model "requested-model")
+          target (random-uuid)]
+      (with-window! ctx target 6)
+      (with-redefs [llm/predict (fn [& _]
+                                  {:outputs {:operations [{:operation :add :kind :weakness
+                                                           :content "claims success on an empty diff"}]}
+                                   :usage {:total-tokens 1}
+                                   :model "answering-model"})]
+        (processors/consolidate! ctx :tree-class target))
+      (let [prov (:model-provenance (first (into [] (es/read (:event-store ctx)
+                                                             {:types #{:living-description/claim-deltas-recorded}
+                                                              :tenant-id (:tenant-id ctx)}))))]
+        (is (= "answering-model" (:model prov))
+            "the model is the one that answered")
+        (is (= "requested-model" (:requested-model prov))
+            "and the one asked for is kept beside it")))))
 
 (deftest deltas-recorded-without-a-model-still-record-and-fold
   (with-test-ctx [ctx]

@@ -559,6 +559,10 @@
    across both tree axes asks for twice that, because a class is indexed on both axes and the two
    rows fold into one candidate.
 
+   Limit: a `:k` that is not a positive integer is refused before anything else,
+   with or without an index: `ex-info` with
+   `:cognitect.anomalies/category :cognitect.anomalies/incorrect`.
+
    Cold-search semantics: if the context defines no description index
    (`description-index-id` in `:ontology/indexes`), returns [] and logs
    ::search-cold-no-index. Recall is `recall-descriptions`.
@@ -594,7 +598,9 @@
 
    Returns a vector of `{:claim-id :kind :content :granularity :target-id :status :support
    :retired? :matching-passage :score :rank}`, `:rank` from 1. A context that defines no claim
-   index, and a tenant that has no learning ontology, give []."
+   index, and a tenant that has no learning ontology, give []. A `:k` that is not a positive
+   integer is refused, with or without an index: `ex-info` with
+   `:cognitect.anomalies/category :cognitect.anomalies/incorrect`."
   [ctx options]
   (queries/search-claims ctx options))
 

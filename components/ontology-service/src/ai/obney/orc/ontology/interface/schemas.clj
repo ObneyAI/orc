@@ -674,6 +674,7 @@
     [:model-provenance {:optional true} [:maybe [:map
                                                  [:trace-id :uuid]
                                                  [:model :string]
+                                                 [:requested-model {:optional true} :string]
                                                  [:usage model-usage]]]]
     [:request-id {:optional true} :uuid]
     [:recorded-at :string]]
@@ -686,6 +687,7 @@
     [:model-provenance {:optional true} [:maybe [:map
                                                  [:trace-id :uuid]
                                                  [:model :string]
+                                                 [:requested-model {:optional true} :string]
                                                  [:usage model-usage]]]]
     [:request-id {:optional true} :uuid]
     [:recorded-at :string]]
@@ -698,6 +700,7 @@
     [:model-provenance {:optional true} [:maybe [:map
                                                  [:trace-id :uuid]
                                                  [:model :string]
+                                                 [:requested-model {:optional true} :string]
                                                  [:usage model-usage]]]]
     [:request-id {:optional true} :uuid]
     [:recorded-at :string]]
@@ -810,6 +813,7 @@
     [:model-provenance     {:optional true} [:maybe [:map
                                                      [:trace-id :uuid]
                                                      [:model :string]
+                                                     [:requested-model {:optional true} :string]
                                                      [:usage model-usage]]]]
     [:request-id           {:optional true} :uuid]
     [:claim-ids            {:optional true} [:vector [:maybe :string]]]
@@ -918,6 +922,7 @@
     [:model-provenance {:optional true} [:maybe [:map
                                                  [:trace-id :uuid]
                                                  [:model :string]
+                                                 [:requested-model {:optional true} :string]
                                                  [:usage model-usage]]]]
     [:detected-at     :string]]
 

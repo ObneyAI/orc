@@ -497,10 +497,11 @@
       (is (= before (counts))
           "recording a whole body's claims is no model call: none of them is counted against the budget"))))
 
-(deftest a-learned-claim-decision-is-a-consolidation
+(deftest a-claim-decision-answering-a-consolidation-request-is-a-consolidation
   (with-ctx [ctx]
     (command! ctx :living-description/record-claim-deltas
               {:granularity :node-type :target-identifier :llm :evidence-event-count 0 :claim-set-version 0
+               :request-id (random-uuid)
                :deltas [{:operation :add :kind :capability :content "x" :episodes []
                          :from-legacy-corpus false :evidence-basis :classification-signature}]})
     (is (= 1 (read-models/get-recent-consolidation-count ctx :node-type)))))

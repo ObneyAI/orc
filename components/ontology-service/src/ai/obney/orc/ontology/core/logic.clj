@@ -2472,6 +2472,18 @@ whose grounding cannot be established must not become a durable claim.")
 
 ;; --- Task classifier ---
 
+(defn require-positive-limit!
+  "Refuse a search whose `:k` is given (not nil) and is not a positive integer, before any
+   other work, so that a search with an index and one without refuse alike. A nil `:k` is
+   not given, and the search takes its default. Throws `ex-info` with
+   `:cognitect.anomalies/category :cognitect.anomalies/incorrect`."
+  [{:keys [k]}]
+  (when (and (some? k) (not (pos-int? k)))
+    (throw (ex-info (str "A search limit :k must be a positive integer, got " (pr-str k))
+                    {:cognitect.anomalies/category :cognitect.anomalies/incorrect
+                     :cognitect.anomalies/message (str "A search limit :k must be a positive integer, got " (pr-str k))
+                     :k k}))))
+
 (defn search-descriptions
   [ctx opts]
   ((integrations/capability :ontology :search-descriptions)
@@ -8016,7 +8028,12 @@ per input candidate."))
    claim set (plus the carried-forward graph metadata and the previous
    version number). Called from the fold, so it must never read a clock or
    any state outside its arguments: a rebuild from the log has to reproduce
-   this body exactly."
+   this body exactly.
+
+   The `:strengths` list the claims a campaign verdict corroborated more often
+   first (a worked pattern a campaign proved is offered before one only
+   emitted, however often), and keep the earned-support order within equal
+   corroboration."
   [claims prev-body evidence-event-count]
   (let [ranked     (read-models-by-earned-support claims)
         of-kind    (fn [k] (filter #(= k (:kind %)) ranked))
@@ -8024,7 +8041,8 @@ per input candidate."))
                     :representative-uses (claim-contents ranked :representative-use)
                     :avoid-when          (claim-contents ranked :guard)
                     :strengths           (mapv #(principle-entry % :good-when :recommended-pattern)
-                                               (of-kind :strength))
+                                               (sort-by #(- (or (:verdict-corroborations %) 0))
+                                                        (of-kind :strength)))
                     :weaknesses          (mapv #(principle-entry % :avoid-when :recommended-alternative)
                                                (of-kind :weakness))}
         prev-version (:version prev-body)
@@ -8353,9 +8371,9 @@ per input candidate."))
   (record-consolidation-timestamp state event))
 
 (defmethod recent-consolidations* :living-description/claim-deltas-recorded [state event]
-  (if (every? #(contains? asserted-bases (:evidence-basis %)) (:deltas event))
-    state
-    (record-consolidation-timestamp state (assoc event :target-type (:granularity event)))))
+  (if (some? (:request-id event))
+    (record-consolidation-timestamp state (assoc event :target-type (:granularity event)))
+    state))
 
 (defmethod recent-consolidations* :living-description/consolidation-failed [state event]
   (record-consolidation-timestamp state (assoc event :target-type (:granularity event))))
@@ -8534,11 +8552,34 @@ per input candidate."))
   (into [] (comp (keep identity) (distinct))
         [(:tick-id event) (:source-tick-id event)]))
 
+(def given-back-skip-reasons
+  "The reasons of a consolidation skip that mean the consolidation did not run
+   over the evidence its request cleared, so the skip gives the count back. A
+   skip with any other reason (`:no-operations-proposed`) answers a run that
+   did read the evidence."
+  #{:budget-exhausted :history-not-cut-over :learning-off})
+
 (defmethod consolidation-delta-counters* :living-description/consolidation-requested
   [state event]
   (let [target-type (:target-type event)
-        target-id   (:target-id event)]
-    (assoc-in state [target-type target-id :delta] 0)))
+        target-id   (:target-id event)
+        path        [target-type target-id]
+        cleared     (get-in state (conj path :delta) 0)]
+    (cond-> (assoc-in state (conj path :delta) 0)
+      (and (pos? cleared) (some? (:event/id event)))
+      (assoc-in (conj path :cleared (:event/id event)) cleared))))
+
+(defmethod consolidation-delta-counters* :living-description/consolidation-skipped
+  [state event]
+  (let [path    [(:target-type event) (:target-id event)]
+        rid     (:request-id event)
+        cleared (when (some? rid) (get-in state (conj path :cleared rid)))]
+    (if (and cleared (contains? given-back-skip-reasons (:reason event)))
+      (-> state
+          (update-in (conj path :delta) (fnil + 0) cleared)
+          (update-in (conj path :cleared) dissoc rid)
+          (update-in (conj path :given-back) (fnil inc 0)))
+      state)))
 
 (defn consolidation-delta-counters
   "Build the delta-counter state from a seq of events."

@@ -389,7 +389,7 @@
       (is (zero? (ontology/get-recent-consolidation-count ctx :tree-class))
           "precondition: nothing consolidated yet")
       (with-reflection [{:operation :add :kind :weakness :content "an insight"}]
-        (processors/consolidate! ctx :tree-class target))
+        (processors/consolidate! (assoc ctx :consolidation-request-id (random-uuid)) :tree-class target))
       (is (= 1 (ontology/get-recent-consolidation-count ctx :tree-class))
           "a claim-path consolidation costs the same LLM call as a body-path one
            and must count against the same budget — it emits no
