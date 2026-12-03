@@ -63,7 +63,7 @@
 
 (deftest a-tree-fingerprint-whose-trace-holds-timestamps-reaches-the-model
   (let [stamp (java.time.OffsetDateTime/parse "2026-11-30T10:15:30.123+01:00")]
-    (with-ctx [ctx provider (fn [_] body-reply)]
+    (with-ctx [ctx provider (fn [_] {:operations []})]
       (let [r (cp/process-command
                 (assoc ctx :command
                        {:command/name :sheet/record-rlm-tree-execution-completion

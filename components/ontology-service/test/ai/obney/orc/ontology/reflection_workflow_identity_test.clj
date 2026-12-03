@@ -22,8 +22,7 @@
             [ai.obney.grain.time.interface :as time]))
 
 (def ^:private reply
-  {:capabilities ["c"] :strengths [] :weaknesses []
-   :representative-uses ["u"] :avoid-when ["a"] :summary "scripted summary"})
+  {:operations [{:operation :add :kind :capability :content "c"}]})
 
 (defn- create-context [overrides]
   (let [ps (pubsub/start {:type :core-async :topic-fn :event/type})
@@ -105,6 +104,20 @@
 
 (def ^:private iterations 20)
 
+(defn- judge-a-run!
+  "One run of a node of `node-type` with one substantive judge score against it, so the claims
+   a consolidation proposes over it are grounded."
+  [ctx node-type]
+  (let [sheet-id (random-uuid) tick-id (random-uuid)]
+    (cmd! ctx {:command/name :sheet/complete-node-execution
+               :sheet-id sheet-id :tick-id tick-id :node-id (random-uuid)
+               :node-type node-type :status :success :writes {} :duration-ms 100})
+    (cmd! ctx {:command/name :evaluation/record-judge-score
+               :sheet-id sheet-id :node-id (random-uuid) :tick-id tick-id
+               :judge-name "verified-work" :judge-config {} :score 0.8
+               :feedback "The execution preserved the verified evidence and its supporting source."
+               :dimensions []})))
+
 (deftest overlapping-consolidations-on-two-models-each-land-a-description
   (with-ctx [ctx]
     (cmd! ctx {:command/name :living-description/set-consolidation-budget
@@ -115,6 +128,7 @@
               (let [node-c (keyword (str "rwi-c-" i))
                     node-a (keyword (str "rwi-a-" i))
                     node-b (keyword (str "rwi-b-" i))
+                    _ (doseq [node [node-a node-b node-c]] (judge-a-run! ctx node))
                     run (fn [model target-type target-id]
                           (future
                             (try (processors/consolidate!

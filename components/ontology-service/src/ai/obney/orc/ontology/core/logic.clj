@@ -5627,7 +5627,7 @@ per input candidate."))
 
 (def ^:private banked-claim-reflection-instruction-chars
   "As `banked-reflection-instruction-chars`, for the claim path's
-   `claim-reflection-instruction`."
+   the generic `claim-reflection-instruction-for` (kind nil)."
   3920)
 
 (def ^:private evidence-density-chars-per-token
@@ -6259,11 +6259,37 @@ per input candidate."))
    [:context-guard  {:optional true} [:maybe :string]]
    [:recommendation {:optional true} [:maybe :string]]])
 
-(def ^:private claim-reflection-instruction
-  (str
-    "You are updating an accumulated set of CLAIMS about a behavior-tree "
-    "component from newly observed execution evidence.\n\n"
+(def ^:private claim-target-framings
+  "How a claim reflection is told what its target IS, by the kind of the target, for the
+   kinds that have a framing of their own. A tree class, and a target with no kind, are told
+   only that it is a behavior-tree component."
+  {:node-type
+   (str "The target is a NODE TYPE: one kind of behavior-tree node (the :target-id is its "
+        "keyword, for example :llm or :code), across every workflow that uses it. A claim "
+        "states what this node type does well or badly, when it fits and what to do about "
+        "it, whichever workflow it runs in. It is not about one workflow's node, and not "
+        "about a tree.")
+   :node-instance
+   (str "The target is a NODE INSTANCE: one particular node in one particular workflow (the "
+        ":target-id is [sheet-id node-id]), with its own instruction, reads and writes. A "
+        "claim states what this node does well or badly in its place, which inputs it "
+        "handles and which it fails on, and what to do about it. It is not what the node's "
+        "type does in general.")
+   :tree-fingerprint
+   (str "The target is an OBSERVED TREE: the executions of every tree with one canonical "
+        "structure (the :target-id is the fingerprint of that structure and "
+        ":structural-context is the tree itself). A claim states what this structure "
+        "achieves, when it works, where it fails and what to change, as a whole tree and "
+        "not as one of its nodes.")
+   :behavior
+   (str "The target is a BEHAVIOR: an accomplishment-shaped competency, such as researching, "
+        "extracting or validating, which trees of different structures are composed from "
+        "(the :target-id names it). A claim states what it takes to do it well, when to "
+        "reach for it and how it fails, in terms that hold across the trees that carry it "
+        "and not in terms of one tree's structure.")})
 
+(def ^:private claim-reflection-instruction-body
+  (str
     "You are NOT writing a description. You do not rewrite, summarise or "
     "replace anything. You emit a list of OPERATIONS over the numbered claim "
     "set you are given, and deterministic code applies them. A claim you say "
@@ -6340,6 +6366,30 @@ per input candidate."))
     "Emit an empty operation list only when the evidence genuinely bears on "
     "nothing in the set and contains no new insight."))
 
+(defn claim-target-kind
+  "What a claim reflection is told its target is: a node type, a node instance, a tree
+   fingerprint, or a behavior (a tree fingerprint whose `description` states the scope
+   `:behavioral-subtree`). Nil for a tree class, which keeps the generic instruction."
+  [target-type description]
+  (case target-type
+    :tree-class nil
+    :tree-fingerprint (if (= :behavioral-subtree (:scope description)) :behavior :tree-fingerprint)
+    target-type))
+
+(defn- claim-reflection-instruction-for
+  "The instruction of the claim reflection for a target of `kind` (see `claim-target-kind`):
+   the same procedure and reply contract for every kind, opened by what the target is."
+  [kind]
+  (str "You are updating an accumulated set of CLAIMS about "
+       (if (contains? claim-target-framings kind) "one target" "a behavior-tree component")
+       " from newly observed execution evidence.\n\n"
+       (when-let [framing (get claim-target-framings kind)] (str framing "\n\n"))
+       claim-reflection-instruction-body))
+
+(def ^:private claim-reflection-instruction
+  "The generic claim reflection instruction: a target of no kind of its own (a tree class)."
+  (claim-reflection-instruction-for nil))
+
 (defn claim-reflection-workflow
   "Single-:llm-node ORC workflow for the CLAIM reflection call.
 
@@ -6360,10 +6410,15 @@ per input candidate."))
    the pre-CC-31 shape unchanged.
 
    `output-mode` is the consolidator's configured request mode (nil: the
-   reflection asks the way any model step does)."
+   reflection asks the way any model step does). `kind` is what the target is
+   (`claim-target-kind`); a node type, a node instance, a tree fingerprint and a behavior are
+   each described as what they are, and any other kind keeps the generic instruction. The
+   procedure and the reply contract are the same for every kind."
   ([model]
-   (claim-reflection-workflow model nil))
+   (claim-reflection-workflow model nil nil))
   ([model output-mode]
+   (claim-reflection-workflow model output-mode nil))
+  ([model output-mode kind]
   (named-by-content "ontology-consolidator-claim-reflection"
    (orc/workflow "ontology-consolidator-claim-reflection"
     (orc/blackboard
@@ -6379,7 +6434,7 @@ per input candidate."))
 
     (cond->
       (orc/llm "propose-claim-operations"
-        :instruction claim-reflection-instruction
+        :instruction (claim-reflection-instruction-for kind)
         :reads [:target-type :target-id :claim-set
                 :recent-events :learning-runs :aggregate-metrics
                 :recent-vs-historical-delta :structural-context]
@@ -6717,12 +6772,15 @@ per input candidate."))
 (def ^:private evidence-instruction-growth-chars
   "How many chars the reflection instructions have grown since CC-21 banked the
    +9,000-char overhead: the instruction text goes into the prompt verbatim, so
-   the growth is added EXACTLY (the larger of the two paths, the conservative
+   the growth is added EXACTLY (the larger of the two paths, and of the claim path's
+   instructions the longest, a framed one; the conservative
    direction) and the banked envelope stays a statement about the rest of the
    prompt."
   (max 0
        (- (count reflection-instruction) banked-reflection-instruction-chars)
-       (- (count claim-reflection-instruction) banked-claim-reflection-instruction-chars)))
+       (- (apply max (map #(count (claim-reflection-instruction-for %))
+                          [nil :node-type :node-instance :tree-fingerprint :behavior]))
+          banked-claim-reflection-instruction-chars)))
 
 (def ^:private workflow-summary-schema-chars
   "What the rendered prompt of a tree summary's reflection spends describing the
@@ -7046,38 +7104,23 @@ per input candidate."))
    examples to triangulate."
   3)
 
+(def ^:private claim-path-target-types
+  "The granularities whose knowledge is kept as claims: every learning target but a workflow's
+   tree summary."
+  #{:tree-class :node-type :node-instance :tree-fingerprint})
+
 (defn claim-path-target-type?
-  "Which granularities consolidate as CLAIM DELTAS rather than as a whole body.
+  "Which granularities consolidate as CLAIM DELTAS rather than as a whole body: tree classes,
+   node types, node instances and tree fingerprints (behaviors included, which are tree
+   fingerprints that state their scope). A workflow's tree summary still consolidates as a
+   whole body.
 
-   Today: `:tree-class` only, and the boundary is a consequence of two concrete
-   blockers rather than a preference.
-
-   `:node-type` and `:node-instance` CANNOT join the claim model at all. CC-1's
-   `:living-description/record-claim-deltas` types `:target-identifier` as
-   `[:or :string :uuid]` (so does the recorded event, and so does the spec's
-   ClaimDeltasRecorded). A node-type target is a KEYWORD (`:llm`) and a
-   node-instance target is a `[sheet-id node-id]` TUPLE. Neither is
-   representable, and stringifying them would key the claim set at a DIFFERENT
-   read-model node from the description they belong to — `[:node-type \":llm\"]`
-   is not `[:node-type :llm]` — which would fork one target's Living
-   Description into two. That is a schema change (CC-1's contract and the
-   spec's), not something this slice may make silently.
-
-   `:tree-fingerprint` is blocked by a different thing: its body is the ONLY
-   carrier for the C-2d-2 `:parent-tree-id` and R05d `:behavioral-subtree-ids`
-   graph metadata, which the reactive projector and the behavior:composes-into
-   edge growth both read off the emitted description event. CC-3's
-   `assemble-body` can only CARRY those keys FORWARD from a previous body, so a
-   brand-new tree-fingerprint consolidating through the claim path would never
-   be parented and would never grow its composes-into edges. A ClaimDelta has
-   no field for graph metadata, so giving it one is a spec change too.
-
-   Both are reported as findings rather than worked around. What matters for
-   the two-writers-on-one-slot defect is that the split is TOTAL: a target that
-   has a claim path never takes the body path, and a target that takes the body
-   path can never have claims. No `:current` slot has two writers."
+   The split is TOTAL: a target that has a claim path never takes the body path, and a target
+   that takes the body path can never have claims. No `:current` slot has two writers. A
+   target's graph keys are stated by a decision of their own (`:living-description/set-target-metadata`),
+   never carried in a claim, and a claim assembly carries them forward."
   [target-type]
-  (= :tree-class target-type))
+  (contains? claim-path-target-types target-type))
 
 (def ^:private permitted-delta-keys
   "The key set an operation may carry, DERIVED from `claim-delta` rather than
@@ -7329,15 +7372,37 @@ per input candidate."))
             (keep #(add :weakness (:trait %) (:avoid-when %) (:recommended-alternative %) (:first-observed-at %))
                   (:weaknesses body)))))))
 
-(def ^:private tree-class-seed-bodies
-  "The bodies of the tree-class seeds the baseline corpus records, by target identifier."
-  (delay (into {} (map (juxt :target-id :body)) (read-seeds "seeds/tree-classes.edn"))))
+(defn minted-behavior-id
+  "The identifier a mint gives the behavior named `name` under `parent-behavior`: stable, so
+   minting it again lands at the same target."
+  [name parent-behavior]
+  (java.util.UUID/nameUUIDFromBytes (.getBytes (str "mint:" name ":" parent-behavior) "UTF-8")))
+
+(defn minted-behavior-body
+  "The body a mint records for a behavior: the given `body` stating its scope, and its parent
+   behavior when it has one."
+  [body parent-behavior]
+  (cond-> (assoc body :scope :behavioral-subtree)
+    parent-behavior (assoc :parent-behavior parent-behavior)))
+
+(def ^:private seed-bodies
+  "The bodies of the seeds the baseline corpus records, by target identifier: node types, the
+   structural tree classes (also recorded as tree fingerprints), the behavior parents and the
+   behavior children a mint records."
+  (delay
+    (merge (into {} (map (juxt :target-id :body))
+                 (concat (read-seeds "seeds/node-types.edn")
+                         (read-seeds "seeds/tree-classes.edn")
+                         (read-seeds "seeds/behavioral-subtrees.edn")))
+           (into {} (map (fn [{:keys [name parent-behavior body]}]
+                           [(minted-behavior-id name parent-behavior) (minted-behavior-body body parent-behavior)]))
+                 (read-seeds "seeds/behavioral-subtree-children.edn")))))
 
 (defn seed-body
-  "The body the baseline corpus records for the tree-class seed `target-id`, or nil when the
-   corpus has no such seed."
+  "The body the baseline corpus records for the seed `target-id`, or nil when the corpus has no
+   such seed."
   [target-id]
-  (get @tree-class-seed-bodies target-id))
+  (get @seed-bodies target-id))
 
 (defn conversion-timestamp
   "The timestamp of the command that records the claims a whole body converts to: the
@@ -8184,6 +8249,22 @@ per input candidate."))
   [initial-state events]
   (reduce descriptions* initial-state events))
 
+(defn proposed-body
+  "The body a target's description becomes when `deltas` are recorded against an empty claim
+   set: the fold's own assembly of them, so a first consolidation's graph keys can be
+   inferred from what the consolidation proposes before it is recorded. Pure: nothing of the
+   returned body depends on a clock, and the event it folds is never recorded."
+  [granularity target-id deltas]
+  (get-in (descriptions* {} {:event/type :living-description/claim-deltas-recorded
+                             :event/id (random-uuid)
+                             :granularity granularity
+                             :target-identifier target-id
+                             :deltas deltas
+                             :evidence-event-count 0
+                             :claim-set-version 0
+                             :recorded-at "1970-01-01T00:00:00Z"})
+          [granularity target-id :current]))
+
 (def default-consolidation-threshold
   "Default delta-since-last-consolidation count that triggers a
    consolidation request when no per-target-type override has been set."
@@ -8378,6 +8459,11 @@ per input candidate."))
   [initial-state events]
   (reduce reflection-evidence-exclusions* initial-state events))
 
+(def ^:private whole-body-conversion-bases
+  "The evidence bases of the claims a whole body converts to: knowledge a body asserted, not
+   something learned, so recording it does not change what a node's summary says."
+  #{:authored :legacy-corpus})
+
 (defmulti recent-consolidations*
   (fn [_state event] (names/canonical-name (:event/type event))))
 
@@ -8398,7 +8484,9 @@ per input candidate."))
   (record-consolidation-timestamp state event))
 
 (defmethod recent-consolidations* :living-description/claim-deltas-recorded [state event]
-  (record-consolidation-timestamp state (assoc event :target-type (:granularity event))))
+  (if (every? #(contains? whole-body-conversion-bases (:evidence-basis %)) (:deltas event))
+    state
+    (record-consolidation-timestamp state (assoc event :target-type (:granularity event)))))
 
 (defmethod recent-consolidations* :living-description/consolidation-failed [state event]
   (record-consolidation-timestamp state (assoc event :target-type (:granularity event))))
@@ -8497,8 +8585,8 @@ per input candidate."))
    verdict occurrence counts toward its tree class. A completion of any other
    node counts toward nothing; a learning judge's scored result that carries
    feedback counts toward the judged node in its workflow; a change of a node
-   summary counts toward the workflow the node belongs to (the caller keeps it
-   only while tree tracking is switched on for that workflow)."
+   summary, a claim decision on the node that is not the conversion of a whole body, counts toward the workflow the node belongs to (the
+   caller keeps it only while tree tracking is switched on for that workflow)."
   [event]
   (case (names/canonical-name (:event/type event))
     :sheet/node-execution-completed
@@ -8527,6 +8615,12 @@ per input candidate."))
     (if-let [sheet-id (when (= :node-instance (:target-type event))
                         (first (:target-id event)))]
       [[:workflow sheet-id]]
+      [])
+
+    :living-description/claim-deltas-recorded
+    (if (and (= :node-instance (:granularity event))
+             (some #(not (contains? whole-body-conversion-bases (:evidence-basis %))) (:deltas event)))
+      [[:workflow (first (:target-identifier event))]]
       [])
 
     []))

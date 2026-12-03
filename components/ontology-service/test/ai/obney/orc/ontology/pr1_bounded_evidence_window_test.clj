@@ -232,9 +232,13 @@
         "reflection-instruction length drifted: re-pin, and re-measure the CC-21 envelope")
     (is (= 4309 (count @#'logic/claim-reflection-instruction))
         "claim-reflection-instruction length drifted: re-pin, and re-measure the CC-21 envelope")
-    (is (= (+ 9000 (- 4309 3920))
+    (is (= {:node-type 4632 :node-instance 4640 :tree-fingerprint 4623 :behavior 4661}
+           (into {} (map (fn [kind] [kind (count (@#'logic/claim-reflection-instruction-for kind))]))
+                 [:node-type :node-instance :tree-fingerprint :behavior]))
+        "the framed claim instructions (a node type, a node instance, a tree fingerprint, a behavior) length drifted: re-pin, and re-measure the CC-21 envelope")
+    (is (= (+ 9000 (- 4661 3920))
            (:overhead-chars (logic/evidence-density-constants :node-type)))
-        "overhead = the banked 9,000 + the exact instruction growth (the larger of the two paths: the claim path now, since the reflection instruction is shorter than the length CC-21 banked)")))
+        "overhead = the banked 9,000 + the exact instruction growth (the larger of the two paths: the claim path now, its longest framed instruction, a behavior's, since the reflection instruction is shorter than the length CC-21 banked)")))
 
 
 (deftest default-budget-is-derived-not-invented

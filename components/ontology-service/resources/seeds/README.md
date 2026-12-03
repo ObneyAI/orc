@@ -34,19 +34,21 @@ fixes + representative-uses + a prose summary.
 ;; => vec of command-results, one per dispatch (68 total — see below)
 ```
 
-`seed-baseline-corpus!` dispatches the appropriate `:living-description/record-*-description`
-command per seed. The 23 tree-class seeds are dual-emitted under both
-`:tree-fingerprint` and `:tree-class` scopes so the R-Inject prepend
-assembler's body-fetch hits from bootstrap onward. Total dispatches:
+`seed-baseline-corpus!` records each seed as authored claims: its graph keys, the name
+R-Inject shows for it and its authored summary by `:living-description/set-target-metadata`,
+then its knowledge by `:living-description/record-claim-deltas`. The 23 tree-class seeds are
+recorded under both `:tree-fingerprint` and `:tree-class` scopes so the R-Inject prepend
+assembler's body-fetch hits from bootstrap onward. The behavioral-subtree children are the
+exception: each is minted by `:classification/mint-behavioral-subtree` (a birth, which writes a
+whole body) and converts to authored claims at the tenant's cutover. Total targets:
 
 ```
-10 node-type + 23 tree-fingerprint + 23 tree-class + 12 behavioral = 68
+10 node-type + 23 tree-fingerprint + 23 tree-class + 12 behavioral + 5 children = 73
 ```
 
-The call is idempotent — re-running appends new
-`:living-description/tree-description-updated` events with the same body. The descriptions
-read-model projects the latest as `:current` while preserving `:history`
-for audit.
+The call is idempotent: a seed that already holds claims records nothing, a seed a tenant
+recorded as a whole body converts, and a child that holds claims is not minted again. A seed's
+authored summary stays its description text until a learned claim accrues.
 
 ## How consumers extend the corpus
 

@@ -143,51 +143,80 @@
     (f)))
 
 
+(def ^:private fake-claim-operations
+  "The operations the fake claim reflection proposes: one new capability."
+  [{:operation :add :kind :capability :content "calls the model once with the prompt it is given"}])
+
+(defn- complete-judged-node-event!
+  "One run of a node of `node-type` with one substantive judge score against its occurrence:
+   a window a consolidation's claims are grounded in. Returns the run's identifiers."
+  ([ctx node-type] (complete-judged-node-event! ctx node-type (random-uuid) (random-uuid)))
+  ([ctx node-type sheet-id node-id]
+   (let [tick-id (random-uuid)]
+     (cp/process-command
+       (assoc ctx :command
+              {:command/name :sheet/complete-node-execution
+               :command/id (random-uuid)
+               :command/timestamp (time/now)
+               :sheet-id sheet-id :tick-id tick-id :node-id node-id
+               :node-type node-type :status :success :writes {} :duration-ms 100}))
+     (cp/process-command
+       (assoc ctx :command
+              {:command/name :evaluation/record-judge-score
+               :command/id (random-uuid)
+               :command/timestamp (time/now)
+               :sheet-id sheet-id :node-id node-id :tick-id tick-id
+               :judge-name "verified-work" :judge-config {} :score 0.8
+               :feedback "The execution preserved the verified evidence and its supporting source."
+               :dimensions []}))
+     {:sheet-id sheet-id :tick-id tick-id :node-id node-id})))
+
+(defn- request-on-demand! [ctx target-type target-id]
+  (cp/process-command
+    (assoc ctx :command
+           {:command/name :living-description/request-consolidation
+            :command/id (random-uuid)
+            :command/timestamp (time/now)
+            :target-type target-type
+            :target-id target-id
+            :on-demand? true})))
+
 (deftest consolidator-receives-consolidation-requested-event
-  (testing "After an on-demand consolidation-requested, the consolidator emits a matching :*-description-updated event"
+  (testing "After an on-demand consolidation-requested, the consolidator records the claims the reflection proposes, and the description is assembled from them"
     (with-test-ctx [ctx]
-      (with-faked-llm fake-description-body
+      (complete-judged-node-event! ctx :llm)
+      (Thread/sleep 200)
+      (with-faked-claim-reflection fake-claim-operations
         (fn []
-          (cp/process-command
-            (assoc ctx :command
-                   {:command/name :living-description/request-consolidation
-                    :command/id (random-uuid)
-                    :command/timestamp (time/now)
-                    :target-type :node-type
-                    :target-id :llm
-                    :on-demand? true}))
+          (request-on-demand! ctx :node-type :llm)
           (let [body (loop [waited 0]
                        (or (ontology/get-description ctx :node-type :llm)
                            (when (< waited 10000)
                              (Thread/sleep 50)
                              (recur (+ waited 50)))))]
             (is (some? body)
-                "Consolidator should have emitted a :living-description/node-type-description-updated event")
-            (is (= "Sample LLM-authored description body." (:summary body))
-                "Description body should contain the LLM's summary")))))))
+                "Consolidator should have recorded a :living-description/claim-deltas-recorded decision")
+            (is (str/includes? (:summary body) "calls the model once with the prompt it is given")
+                "Description body is assembled from the reflection's claim")))))))
 
 
 (deftest first-consolidation-emits-version-1
-  (testing "With no prior description in the store, the consolidator emits :version 1"
+  (testing "With no prior description in the store, the first claim decision assembles :version 1"
     (with-test-ctx [ctx]
-      (with-faked-llm fake-description-body
+      (complete-judged-node-event! ctx :code)
+      (Thread/sleep 200)
+      (with-faked-claim-reflection fake-claim-operations
         (fn []
-          (cp/process-command
-            (assoc ctx :command
-                   {:command/name :living-description/request-consolidation
-                    :command/id (random-uuid)
-                    :command/timestamp (time/now)
-                    :target-type :node-type
-                    :target-id :code
-                    :on-demand? true}))
+          (request-on-demand! ctx :node-type :code)
           (Thread/sleep 500)
           (let [body (ontology/get-description ctx :node-type :code)]
             (is (= 1 (:version body))
-                "First consolidation overrides LLM's :version 99 to computed :version 1")))))))
+                "The version is derived: the first decision assembles :version 1")))))))
 
 (deftest subsequent-consolidation-increments-version
-  (testing "With a prior description at version 3, the consolidator emits :version 4"
+  (testing "With a prior whole body at version 3, its conversion to claims is a decision (:version 4) and the consolidation another (:version 5)"
     (with-test-ctx [ctx]
+      (complete-judged-node-event! ctx :map-each)
       (cp/process-command
         (assoc ctx :command
                {:command/name :living-description/record-node-type-description
@@ -200,22 +229,17 @@
       (Thread/sleep 200)
       (is (= 3 (:version (ontology/get-description ctx :node-type :map-each)))
           "Sanity: prior body is at v3")
-      (with-faked-llm fake-description-body
+      (with-faked-claim-reflection fake-claim-operations
         (fn []
-          (cp/process-command
-            (assoc ctx :command
-                   {:command/name :living-description/request-consolidation
-                    :command/id (random-uuid)
-                    :command/timestamp (time/now)
-                    :target-type :node-type
-                    :target-id :map-each
-                    :on-demand? true}))
-          (Thread/sleep 500)
+          (request-on-demand! ctx :node-type :map-each)
+          (Thread/sleep 1500)
           (let [body (ontology/get-description ctx :node-type :map-each)]
-            (is (= 4 (:version body))
-                "Consolidator overrides LLM's :version 99 to computed :version 4 (prior 3 + 1)")
-            (is (= "Sample LLM-authored description body." (:summary body))
-                "Body otherwise reflects the LLM's output")))))))
+            (is (= 5 (:version body))
+                "Prior 3, the conversion of the whole body 4, the consolidation 5: the version is derived")
+            (is (str/includes? (:summary body) "calls the model once with the prompt it is given")
+                "Body otherwise reflects the reflection's claim")
+            (is (some #{"x"} (:capabilities body))
+                "the converted body's knowledge is kept")))))))
 
 
 (defn- complete-node-event! [ctx node-type]
@@ -233,24 +257,17 @@
             :duration-ms 100})))
 
 (deftest consolidated-from-event-count-matches-recent-events
-  (testing "After 3 node-execution-completed events for the target, the consolidator's emitted body has :consolidated-from-event-count 3"
+  (testing "After 3 node-execution-completed events for the target, the assembled body has :consolidated-from-event-count 3"
     (with-test-ctx [ctx]
-      (dotimes [_ 3] (complete-node-event! ctx :sequence))
+      (dotimes [_ 3] (complete-judged-node-event! ctx :sequence))
       (Thread/sleep 200)
-      (with-faked-llm fake-description-body
+      (with-faked-claim-reflection fake-claim-operations
         (fn []
-          (cp/process-command
-            (assoc ctx :command
-                   {:command/name :living-description/request-consolidation
-                    :command/id (random-uuid)
-                    :command/timestamp (time/now)
-                    :target-type :node-type
-                    :target-id :sequence
-                    :on-demand? true}))
+          (request-on-demand! ctx :node-type :sequence)
           (Thread/sleep 2000)
           (let [body (ontology/get-description ctx :node-type :sequence)]
             (is (= 3 (:consolidated-from-event-count body))
-                "Consolidator computes count from gathered events, overriding LLM's 99")))))))
+                "The claim decision carries the count of the events its window was gathered from")))))))
 
 
 (def malformed-description-body
@@ -279,43 +296,48 @@
 
 
 (deftest fan-out-to-all-three-target-types
-  (testing "Consolidator emits the matching :*-description-updated event for each target type"
+  (testing "Consolidator records the claims the reflection proposes for each target type, and each description is assembled from them"
     (with-test-ctx [ctx]
-      (let [node-instance-target [(random-uuid) (random-uuid)]
-            tree-fp "fp-consolidator-fan-out"]
-        (with-faked-llm fake-description-body
-          (fn []
-            (cp/process-command
-              (assoc ctx :command
-                     {:command/name :living-description/request-consolidation
-                      :command/id (random-uuid)
-                      :command/timestamp (time/now)
-                      :target-type :node-type
-                      :target-id :final
-                      :on-demand? true}))
-            (cp/process-command
-              (assoc ctx :command
-                     {:command/name :living-description/request-consolidation
-                      :command/id (random-uuid)
-                      :command/timestamp (time/now)
-                      :target-type :node-instance
-                      :target-id node-instance-target
-                      :on-demand? true}))
-            (cp/process-command
-              (assoc ctx :command
-                     {:command/name :living-description/request-consolidation
-                      :command/id (random-uuid)
-                      :command/timestamp (time/now)
-                      :target-type :tree-fingerprint
-                      :target-id tree-fp
-                      :on-demand? true}))
-            (Thread/sleep 2000)
-            (is (some? (ontology/get-description ctx :node-type :final))
-                "node-type target produces a node-type description event")
-            (is (some? (ontology/get-description ctx :node-instance node-instance-target))
-                "node-instance target produces a node-instance description event")
-            (is (some? (ontology/get-description ctx :tree-fingerprint tree-fp))
-                "tree-fingerprint target produces a tree description event")))))))
+      (let [sheet-id (random-uuid)
+            node-id (random-uuid)
+            node-instance-target [sheet-id node-id]
+            tree-fp "fp-consolidator-fan-out"
+            source-sheet (random-uuid)
+            source-tick (random-uuid)]
+        (complete-judged-node-event! ctx :final)
+        (complete-judged-node-event! ctx :code sheet-id node-id)
+        (cp/process-command
+          (assoc ctx :command
+                 {:command/name :sheet/record-rlm-tree-execution-completion
+                  :command/id (random-uuid) :command/timestamp (time/now)
+                  :sheet-id (random-uuid) :tick-id (random-uuid)
+                  :source-sheet-id source-sheet :source-tick-id source-tick
+                  :trajectory [] :total-usage {:total-tokens 0} :tree-fingerprint tree-fp
+                  :status :success :duration-ms 1
+                  :generated-tree [:sequence] :generated-tree-source "[:sequence]"}))
+        (cp/process-command
+          (assoc ctx :command
+                 {:command/name :evaluation/record-judge-score
+                  :command/id (random-uuid) :command/timestamp (time/now)
+                  :sheet-id source-sheet :node-id (random-uuid) :tick-id source-tick
+                  :judge-name "verified-work" :judge-config {} :score 0.8
+                  :feedback "The execution preserved the verified evidence and its supporting source."
+                  :dimensions []}))
+        (Thread/sleep 200)
+        (with-redefs [ontology/classify-task (fn [& _] {:was-fresh-mint? true :confidence 0.0})
+                      ontology/classify-behaviors (fn [& _] {:behaviors []})]
+          (with-faked-claim-reflection fake-claim-operations
+            (fn []
+              (request-on-demand! ctx :node-type :final)
+              (request-on-demand! ctx :node-instance node-instance-target)
+              (request-on-demand! ctx :tree-fingerprint tree-fp)
+              (Thread/sleep 2000)
+              (is (some? (ontology/get-description ctx :node-type :final))
+                  "node-type target produces a node-type description")
+              (is (some? (ontology/get-description ctx :node-instance node-instance-target))
+                  "node-instance target produces a node-instance description")
+              (is (some? (ontology/get-description ctx :tree-fingerprint tree-fp))
+                  "tree-fingerprint target produces a tree description"))))))))
 
 
 (defn- complete-node-event-with-status! [ctx node-type status]
@@ -415,7 +437,7 @@
 
 
 (deftest budget-cap-blocks-consolidation-after-limit
-  (testing "After setting node-type budget to 2, three sequential consolidations produce only 2 description-updated events; the 3rd is blocked"
+  (testing "After setting node-type budget to 2, three sequential consolidations record claims for only 2 targets; the 3rd is blocked"
     (with-test-ctx [ctx]
       (cp/process-command
         (assoc ctx :command
@@ -425,24 +447,18 @@
                 :target-type :node-type
                 :budget 2}))
       (Thread/sleep 200)
-      (with-faked-llm fake-description-body
+      (dotimes [i 3] (complete-judged-node-event! ctx (keyword (str "budget-test-" i))))
+      (with-faked-claim-reflection fake-claim-operations
         (fn []
           (dotimes [i 3]
-            (cp/process-command
-              (assoc ctx :command
-                     {:command/name :living-description/request-consolidation
-                      :command/id (random-uuid)
-                      :command/timestamp (time/now)
-                      :target-type :node-type
-                      :target-id (keyword (str "budget-test-" i))
-                      :on-demand? true}))
+            (request-on-demand! ctx :node-type (keyword (str "budget-test-" i)))
             (Thread/sleep 1500))
           (let [t0 (ontology/get-description ctx :node-type :budget-test-0)
                 t1 (ontology/get-description ctx :node-type :budget-test-1)
                 t2 (ontology/get-description ctx :node-type :budget-test-2)
                 emitted-count (count (filter some? [t0 t1 t2]))]
             (is (= 2 emitted-count)
-                (str "Only 2 description-updated events should be emitted "
+                (str "Only 2 consolidations should record claims "
                      "(targets " (if t0 "0✓" "0✗") " " (if t1 "1✓" "1✗") " " (if t2 "2✓" "2✗") ")."
                      " The 3rd is blocked by the budget cap."))))))))
 

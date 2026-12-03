@@ -10,7 +10,7 @@
             [ai.obney.orc.ontology.core.read-models]
             [ai.obney.orc.ontology.core.commands]
             [ai.obney.orc.ontology.core.logic :as logic]
-            [ai.obney.orc.ontology.interface]
+            [ai.obney.orc.ontology.interface :as ontology]
             [ai.obney.orc.ontology.interface.schemas]
             [ai.obney.orc.evaluation.interface.schemas]
             [ai.obney.orc.evaluation.core.commands]
@@ -24,7 +24,8 @@
             [ai.obney.grain.pubsub.interface :as pubsub]
             [ai.obney.grain.todo-processor-v2.interface :as tp]
             [ai.obney.grain.kv-store.interface :as kv]
-            [ai.obney.grain.kv-store-lmdb.interface :as lmdb]))
+            [ai.obney.grain.kv-store-lmdb.interface :as lmdb]
+            [ai.obney.grain.time.interface :as time]))
 
 (defn- create-context [overrides]
   (let [ps (pubsub/start {:type :core-async :topic-fn :event/type})
@@ -58,44 +59,59 @@
          ~ctx (create-context (merge {:llm-provider ~provider} ~overrides))]
      (try ~@body (finally (stop-context ~ctx)))))
 
-(def ^:private strength
-  {:trait "t" :good-when "g" :recommended-pattern "p" :confidence 0.9 :evidence-count 2
-   :first-observed-at "2026-06-08T00:00:00Z" :last-reinforced-at "2026-06-08T00:00:00Z"})
+(defn- operations-reply [operations]
+  {:operations operations})
 
-(def ^:private weakness
-  {:trait "t" :avoid-when "a" :recommended-alternative "alt" :confidence 0.4 :evidence-count 1
-   :first-observed-at "2026-06-08T00:00:00Z" :last-reinforced-at "2026-06-08T00:00:00Z"})
-
-(defn- body-reply [strengths weaknesses]
-  {:capabilities ["c"] :strengths strengths :weaknesses weaknesses
-   :representative-uses ["u"] :avoid-when ["a"] :summary "s"})
+(def ^:private add-operation
+  {:operation :add :kind :strength :content "bounds the fan-out of a map"
+   :context-guard "the items are independent" :recommendation "[:map-each {:max-concurrency 3}]"})
 
 (defn- events-of [ctx type]
   (into [] (es/read (:event-store ctx) {:tenant-id (:tenant-id ctx) :types #{type}})))
 
-(defn- consolidate! [ctx] (processors/consolidate! ctx :node-type :q3-node))
+(defn- judge-a-run!
+  "One run of a node of `node-type` with one substantive judge score against it, so the
+   claims a consolidation proposes over it are grounded."
+  [ctx node-type]
+  (let [sheet-id (random-uuid) tick-id (random-uuid)]
+    (cp/process-command
+      (assoc ctx :command {:command/name :sheet/complete-node-execution
+                           :command/id (random-uuid) :command/timestamp (time/now)
+                           :sheet-id sheet-id :tick-id tick-id :node-id (random-uuid)
+                           :node-type node-type :status :success :writes {} :duration-ms 100}))
+    (cp/process-command
+      (assoc ctx :command {:command/name :evaluation/record-judge-score
+                           :command/id (random-uuid) :command/timestamp (time/now)
+                           :sheet-id sheet-id :node-id (random-uuid) :tick-id tick-id
+                           :judge-name "verified-work" :judge-config {} :score 0.8
+                           :feedback "The execution preserved the verified evidence and its supporting source."
+                           :dimensions []}))))
+
+(defn- consolidate! [ctx]
+  (judge-a-run! ctx :q3-node)
+  (processors/consolidate! ctx :node-type :q3-node))
 
 (deftest a-typed-reply-is-stored-as-it-arrived
   (doseq [mode [nil :marker :function-calling :json-schema]]
-    (with-scripted [ctx provider (body-reply [strength] [weakness])
+    (with-scripted [ctx provider (operations-reply [add-operation])
                     (when mode {:ontology-consolidator-output-mode mode})]
       (consolidate! ctx)
-      (let [[updated :as updates] (events-of ctx :living-description/node-type-description-updated)
-            body (:body updated)]
-        (is (= 1 (count updates)) (str mode))
-        (is (= [strength] (:strengths body)) (str mode))
-        (is (= [weakness] (:weaknesses body)) (str mode))))))
+      (let [claims (ontology/get-claims ctx :node-type :q3-node)]
+        (is (= 1 (count (events-of ctx :living-description/claim-deltas-recorded))) (str mode))
+        (is (= [(select-keys add-operation [:kind :content :context-guard :recommendation])]
+               (mapv #(select-keys % [:kind :content :context-guard :recommendation]) claims))
+            (str mode))))))
 
 (deftest a-string-in-place-of-the-entries-is-a-contract-failure-never-decoded
-  (doseq [[mode wrong] [[nil (json/generate-string [strength])]
-                        [:json-schema (pr-str [strength])]
-                        [:function-calling (json/generate-string [strength])]
-                        [:marker (pr-str [strength])]
+  (doseq [[mode wrong] [[nil (json/generate-string [add-operation])]
+                        [:json-schema (pr-str [add-operation])]
+                        [:function-calling (json/generate-string [add-operation])]
+                        [:marker (pr-str [add-operation])]
                         [:marker "not a vector"]]]
-    (with-scripted [ctx provider (body-reply wrong [weakness])
+    (with-scripted [ctx provider (operations-reply wrong)
                     (when mode {:ontology-consolidator-output-mode mode})]
       (consolidate! ctx)
-      (is (empty? (events-of ctx :living-description/node-type-description-updated))
+      (is (empty? (events-of ctx :living-description/claim-deltas-recorded))
           (str mode " " (pr-str wrong) ": nothing is stored"))
       (is (= 1 (count (events-of ctx :living-description/consolidation-failed)))
           (str mode " " (pr-str wrong) ": the failure is recorded")))))
@@ -104,14 +120,13 @@
   (is (nil? (resolve 'ai.obney.orc.ontology.core.logic/parse-vector-of-maps))))
 
 (deftest the-model-is-not-asked-for-what-assembly-derives
-  (with-scripted [ctx provider (body-reply [strength] [weakness])]
+  (with-scripted [ctx provider (operations-reply [add-operation])]
     (consolidate! ctx)
     (let [request (first (llm/scripted-provider-requests provider))
           schema (get-in request [:response-format :json_schema :schema])
-          entry-keys (fn [field] (set (keys (get-in schema [:properties field :items :properties]))))]
-      (is (= #{"trait" "good-when" "avoid-when" "recommended-pattern" "recommended-alternative"
-               "confidence" "evidence-count" "first-observed-at" "last-reinforced-at"}
-             (entry-keys "strengths") (entry-keys "weaknesses")))
+          operation-keys (set (keys (get-in schema [:properties "operations" :items :properties])))]
+      (is (= #{"operation" "target-claim" "kind" "content" "context-guard" "recommendation"} operation-keys)
+          "an operation names no confidence, no episode, no timestamp and no evidence count: the system supplies them")
       (is (= (set (map name logic/derived-principle-entry-keys))
              #{"pattern-reads" "pattern-writes" "pattern-outputs" "verdict-corroborations"})))))
 

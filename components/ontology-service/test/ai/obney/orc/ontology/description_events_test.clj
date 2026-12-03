@@ -345,8 +345,17 @@
        (filter string?)))
 
 
+(defn- seeded-knowledge
+  "What a seed states and a claim carries: its summary, its graph keys and the content of
+   every section, without the confidence, evidence count and dates an assembly derives."
+  [body]
+  (-> (select-keys body [:capabilities :representative-uses :avoid-when :summary :parent-tree-id
+                         :scope :composes-into :parent-behavior])
+      (assoc :strengths (mapv #(select-keys % [:trait :good-when :recommended-pattern]) (:strengths body))
+             :weaknesses (mapv #(select-keys % [:trait :avoid-when :recommended-alternative]) (:weaknesses body)))))
+
 (deftest seed-all-emits-everything-and-each-is-queryable
-  (testing "seed-all! emits every authored seed; get-description retrieves each one's body verbatim"
+  (testing "seed-all! records every authored seed as authored claims; get-description retrieves each one's summary, graph keys and knowledge"
     (with-test-ctx [ctx]
       (let [results (seeds/seed-all! ctx)
             tree-fp-count (count seeds/all-tree-fingerprint-seeds)
@@ -364,16 +373,16 @@
                  (count results))))
       (Thread/sleep 200)
       (doseq [{:keys [target-id body]} seeds/all-node-type-seeds]
-        (is (= body (ontology/get-description ctx :node-type target-id))
-            (str "Node-type seed " (pr-str target-id) " should be queryable verbatim")))
+        (is (= (seeded-knowledge body) (seeded-knowledge (ontology/get-description ctx :node-type target-id)))
+            (str "Node-type seed " (pr-str target-id) " should be queryable as its summary and knowledge")))
       (doseq [{:keys [target-id body]} seeds/all-tree-fingerprint-seeds]
-        (is (= body (ontology/get-description ctx :tree-fingerprint target-id))
-            (str "Tree-fingerprint seed " (pr-str target-id) " should be queryable verbatim"))
-        (is (= body (ontology/get-description ctx :tree-class target-id))
-            (str "C-Loop-1: tree-class seed " (pr-str target-id) " should also be queryable verbatim under :tree-class scope")))
+        (is (= (seeded-knowledge body) (seeded-knowledge (ontology/get-description ctx :tree-fingerprint target-id)))
+            (str "Tree-fingerprint seed " (pr-str target-id) " should be queryable as its summary and knowledge"))
+        (is (= (seeded-knowledge body) (seeded-knowledge (ontology/get-description ctx :tree-class target-id)))
+            (str "C-Loop-1: tree-class seed " (pr-str target-id) " should also be queryable under :tree-class scope")))
       (doseq [{:keys [target-id body]} seeds/all-behavioral-subtree-seeds]
-        (is (= body (ontology/get-description ctx :tree-fingerprint target-id))
-            (str "Behavioral-subtree seed " (pr-str target-id) " should be queryable verbatim"))))))
+        (is (= (seeded-knowledge body) (seeded-knowledge (ontology/get-description ctx :tree-fingerprint target-id)))
+            (str "Behavioral-subtree seed " (pr-str target-id) " should be queryable as its summary, scope and knowledge"))))))
 
 (deftest all-seed-recommended-patterns-validate-via-rlm-dsl
   (testing "Every :recommended-pattern / :recommended-alternative snippet either passes rlm-dsl/rlm-dsl->orc-dsl OR uses a documented-unsupported node type (:fallback/:condition)"

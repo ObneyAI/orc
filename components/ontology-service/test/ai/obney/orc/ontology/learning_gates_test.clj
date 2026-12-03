@@ -289,12 +289,13 @@
       (is (false? (evaluation/get-learning-judges-enabled? ctx)))
       (command! ctx {:command/name :living-description/request-consolidation
                      :target-type :node-type :target-id :llm :on-demand? true})
-      (is (h/settle-until! #(seq (events-of ctx #{:living-description/node-type-description-updated})) :timeout-ms 60000))
+      (is (h/settle-until! #(some (comp #{:no-operations-proposed} :reason) (skips ctx)) :timeout-ms 60000)
+          "the claim reflection ran and proposed nothing")
       (is (empty? (filter #(= :learning-off (:reason %)) (skips ctx))))
       (is (seq (orc/scripted-provider-requests provider)))
       (let [[request] (requests ctx)]
         (is (true? (:on-demand? request)) "a plain node with no judges, setting off")
-        (is (= :description-updated
+        (is (= :skipped
                (:status (ontology/get-consolidation-outcome ctx (:event/id request)))))))))
 
 (deftest a-consolidations-own-reflection-never-counts
@@ -302,7 +303,7 @@
     (set-learning! ctx true)
     (command! ctx {:command/name :living-description/request-consolidation
                    :target-type :node-type :target-id :llm :on-demand? true})
-    (is (h/settle-until! #(seq (events-of ctx #{:living-description/node-type-description-updated})) :timeout-ms 60000))
+    (is (h/settle-until! #(some (comp #{:no-operations-proposed} :reason) (skips ctx)) :timeout-ms 60000))
     (is (h/settle-until! #(seq (events-of ctx #{:sheet/node-execution-completed})) :timeout-ms 10000)
         "the reflection ran as an ordinary workflow")
     (quiesce!)
