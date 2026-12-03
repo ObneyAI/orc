@@ -1327,3 +1327,17 @@ is weakened.
 ## Researcher usage and request receipt boundary
 
 - [ ] **RICH-PROVIDER-USAGE — Researcher metadata and accounting.** Through a local HTTP provider, SIO, a checkpointed researcher, Grain events and public queries, return a valid prime and child response carrying numeric token/cost metrics, nested usage details and a false provider flag. Verify success, original observations, numeric accounting once, and completed request receipt recovery without another HTTP call. Preserve nil/absent usage and provider-error observations. Repeat with an actual schema-refused receipt to verify the execution records the typed persistence failure instead of rejecting its own completion. Unit validation alone does not close this integration obligation.
+
+## Namespaced blackboard inspection
+
+- [x] **DET-E2E-327 — Inspect namespaced producer-to-consumer reads.**
+  - **Purpose:** Exercise `ExactNodeExecutionInspection` and canonical value placement through real Grain commands, processors, store and public trace queries.
+  - **Falsifiable predictions:** A producer writes a declared application-namespaced map and its consumer computes the expected output; completion and trace read keys/profiles include the key; public node detail returns the exact consumed value; canonical write/source identities agree; read bytes never appear in completion inputs or write execution context.
+
+- [x] **DET-E2E-328 — Inspect mixed simple and namespaced seed reads.**
+  - **Purpose:** Protect canonical seed resolution when a leaf reads both key forms.
+  - **Falsifiable predictions:** The consumer's output depends on both supplied seed values; completion/trace shape and public detail retain both exact inputs; application reads are absent from execution metadata.
+
+- [x] **DET-E2E-329 — Inspect namespaced reads in concurrent map-each executions.**
+  - **Purpose:** Preserve engine correlation while application keys become read shape.
+  - **Falsifiable predictions:** A two-party latch proves overlapping code children; each instance retains its exact engine index/parent context and exact namespaced item input/output; application bytes never enter completion/write execution context.
