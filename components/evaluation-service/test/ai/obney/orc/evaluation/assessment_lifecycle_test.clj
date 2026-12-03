@@ -10,7 +10,7 @@
    deterministic heuristic evaluator are ever substituted."
   (:require [ai.obney.orc.evaluation.core.logic :as eval-logic]
             [ai.obney.orc.evaluation.core.todo-processors :as eval-processors]
-            [clojure.test :refer [deftest testing is]]
+            [clojure.test :refer [deftest testing is use-fixtures]]
             [ai.obney.orc.evaluation.interface.schemas]
             [ai.obney.orc.evaluation.core.judge-runtime]
             [ai.obney.orc.evaluation.core.commands]
@@ -37,11 +37,24 @@
             [ai.obney.grain.time.interface :as time]
             [litellm.router :as litellm-router]))
 
-(litellm-router/register! :openrouter
-                          {:provider :openrouter
-                           :model "test-noop"
-                           :config {:api-base "http://localhost:0"
-                                    :api-key "test"}})
+(defn- with-unreachable-openrouter
+  "Registers an unreachable :openrouter for this namespace's tests, so a model
+   call fails at once instead of reaching the network, and restores the
+   previous registration after them, so no other namespace inherits it."
+  [f]
+  (let [previous (litellm-router/get-config :openrouter)]
+    (litellm-router/register! :openrouter
+                              {:provider :openrouter
+                               :model "test-noop"
+                               :config {:api-base "http://localhost:0"
+                                        :api-key "test"}})
+    (try (f)
+         (finally
+           (if previous
+             (litellm-router/register! :openrouter previous)
+             (litellm-router/unregister! :openrouter))))))
+
+(use-fixtures :once with-unreachable-openrouter)
 
 
 (defn- create-context
