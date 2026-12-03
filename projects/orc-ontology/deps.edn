@@ -20,6 +20,10 @@
         ;; declares its indexes.
         orc/llm         {:local/root "../../components/llm"}
         orc/ontology-service    {:local/root "../../components/ontology-service"}
+        ;; The ontology library is declared here, at the top level: each companion names it by a
+        ;; relative path inside its own checkout, which tools.deps cannot compare with a Git
+        ;; coordinate, and a top-level coordinate wins without comparing.
+        ai.obney/ontology {:git/url "https://github.com/ObneyAI/ontology.git" :git/sha "96a07f5d54f1488b57bebc84434ea14e7ec941d4"}
         orc/orc-service {:local/root "../../components/orc-service"}
         orc/file-store  {:local/root "../../components/file-store"}
         orc/langfuse    {:local/root "../../components/langfuse"}}

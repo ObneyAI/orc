@@ -19,6 +19,10 @@
         orc/gepa-service              {:local/root "../../components/gepa-service"}
         orc/evaluation-service        {:local/root "../../components/evaluation-service"}
         orc/ontology-service          {:local/root "../../components/ontology-service"}
+        ;; The ontology library is declared here, at the top level: each companion names it by a
+        ;; relative path inside its own checkout, which tools.deps cannot compare with a Git
+        ;; coordinate, and a top-level coordinate wins without comparing.
+        ai.obney/ontology {:git/url "https://github.com/ObneyAI/ontology.git" :git/sha "96a07f5d54f1488b57bebc84434ea14e7ec941d4"}
         orc/mcp-client {:local/root "../../components/mcp-client"}
         orc/langfuse          {:local/root "../../components/langfuse"}
         orc/file-store        {:local/root "../../components/file-store"}

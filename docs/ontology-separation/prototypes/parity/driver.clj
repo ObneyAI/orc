@@ -215,17 +215,21 @@
 ;; --- ids: driver-chosen ids are the same on both sides
 (defn step-uuid [label] (java.util.UUID/nameUUIDFromBytes (.getBytes (str "parity-tick:" label) "UTF-8")))
 
-(defn researcher [label {:keys [instruction max-iterations]}]
-  (orc/workflow (str "parity-" label)
-    (orc/blackboard {:task [:string {:description "The task, with every detail the answer needs."}]
-                     :answer [:string {:description "The complete answer to the task."}]})
-    (orc/repl-researcher "researcher"
-      :model (first models) :reads [:task] :writes [:answer]
-      :instruction instruction
-      :max-iterations (or max-iterations 6)
-      :options {:max-tokens 8000 :max-retries 1}
-      :rlm {:recursive? true :checkpointed? true :auto-classify? true
-            :timeouts {:provider-ms 90000 :iteration-ms 120000 :phase2-ms 180000 :campaign-ms 300000}})))
+(defn researcher [label {:keys [instruction max-iterations judges]}]
+  (apply orc/workflow (str "parity-" label)
+    (concat
+      [(orc/blackboard {:task [:string {:description "The task, with every detail the answer needs."}]
+                        :answer [:string {:description "The complete answer to the task."}]})]
+      (when (seq judges) [(orc/judges judges)])
+      [(apply orc/repl-researcher "researcher"
+         (concat
+           [:model (first models) :reads [:task] :writes [:answer]
+            :instruction instruction
+            :max-iterations (or max-iterations 6)
+            :options {:max-tokens 8000 :max-retries 1}
+            :rlm {:recursive? true :checkpointed? true :auto-classify? true
+                  :timeouts {:provider-ms 90000 :iteration-ms 120000 :phase2-ms 180000 :campaign-ms 300000}}]
+           (when (seq judges) [:judges (mapv name (keys judges))])))])))
 
 (defn llm-workflow [sheet-key {:keys [instruction]}]
   (orc/workflow (str "parity-" sheet-key)

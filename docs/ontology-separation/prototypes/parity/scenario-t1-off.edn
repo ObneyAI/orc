@@ -1,0 +1,14 @@
+{;; Learning off, researchers classified: attached judges grade (item 3), and no learning data
+ ;; is written after a classified run (option A). The first run carries an answer judge and a
+ ;; tree-shape judge; the second carries none.
+ :seed? true
+ :judges? false
+ :thresholds {:tree-class 3 :node-type 1000 :node-instance 1000 :tree-fingerprint 1000}
+ :steps [{:label "r1-marathon" :kind :researcher
+          :instruction "Produce a week-by-week training plan for the runner described in the task. Give each week's sessions, distances and purpose."
+          :task "A first-time marathoner who runs 25 km a week now wants a 16-week plan to finish a marathon. Three to five runs a week; one long run on Sundays."
+          :judges {:answer {:type :completeness :criteria "The answer is a complete week-by-week plan that fits the runner's constraints."}
+                   :shape {:type :heuristic-structural}}}
+         {:label "r2-half" :kind :researcher
+          :instruction "Produce a week-by-week training plan for the runner described in the task. Give each week's sessions, distances and purpose."
+          :task "A runner who can run 10 km comfortably wants a 12-week plan for a half marathon. Four runs a week; long runs on Saturdays."}]}
