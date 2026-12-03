@@ -1,10 +1,14 @@
-(ns ai.obney.orc.orc-service.o10-minted-behaviour-reachable-test
-  "O10: a behaviour an agent mints through the sandbox's `mint-behavior!` is found by a
+(ns ai.obney.orc.ontology.o10-minted-behaviour-reachable-test
+  "A behaviour an agent mints through the sandbox's `mint-behavior!` is found by a
    description search at the `:behavioral-subtree` granularity, in the async context the
    live adaptive-loop tests run in (pubsub and every todo processor). The context carries the
    description index only when it is asked for: a description search of a context that
    defines no index finds nothing, by design (`without-a-description-index-a-search-finds-
-   nothing`), so a live test that searches must run in a context that defines it."
+   nothing`), so a live test that searches must run in a context that defines it.
+
+   The index loads the ColBERT companion's native tokenizer. A JVM loads a native library
+   into one classloader only, and poly runs every project in one JVM, so this namespace sits
+   with the ontology-service tests, which run once, in the aggregate project."
   (:require [ai.obney.orc.ontology.core.read-models]
             [ai.obney.orc.ontology.core.commands]
             [ai.obney.orc.ontology.interface :as ontology]

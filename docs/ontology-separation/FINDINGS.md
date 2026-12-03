@@ -1882,6 +1882,12 @@ Two probe scripts cover every experiment that had no live run, except sormo's (a
   - From this arc, latent: a mint with harvested provenance but no source class would record authored (validated) claims. The only producer always passes both; the command does not cross-check them.
 - **The first all-bricks run stopped at a load failure.** `separation_oracle_capture` (the tool that produced the frozen oracle, never run by the suite) called `emit-seed!`, which the node-type slice removed; poly loads every namespace in a test tree and stops the project at a load failure, so the aggregate project ran 244 namespaces and the other projects none. The capture now records each seed's whole body through the whole-body commands, as its neighbouring lines do; it is not re-run, since a run would replace the oracle. Every one of the 552 test-tree namespaces now loads.
 
+## The full all-bricks run
+- **Result:** with no model keys, the four projects that run tests (the aggregate project, evaluation, GEPA and orc-service) ran 772 namespaces: 4919 tests, 58762 assertions passed, 0 failures, 2 errors. The aggregate project, which holds every brick, is fully green.
+- **The two errors are one test run twice.** The sandbox-minted behaviour search test loads the ColBERT companion's native tokenizer. Poly runs every project in one JVM, each in its own classloader, and a JVM loads a native library into one classloader only. The test passes in the aggregate project and errors ("already loaded in another classloader") when the orc-service project runs it again. CI runs only the aggregate project, so CI does not see it.
+- **The fix:** the test sits with the ontology-service tests, which run once, in the aggregate project, by the rule the workspace already states for DJL tests. Poly discovers it there and not under orc-service; it passes alone (2 tests, 8 assertions); the orc-service project's other 162 namespaces passed in the run (7321 assertions).
+- **Noise, not failures:** lease-renewer threads log an interrupt when a test context stops (93 lines); that code is unchanged from main.
+
 ## Carried to the removals
 - `harvest-body` still assembles a whole body's knowledge fields, which a harvest mint no longer uses (it copies claims); a frozen golden and the RR-20 tests pin it.
 - The five `record-*-description` whole-body commands have no production caller. 56 test files use them to write pre-claim histories for conversion tests; the fence refuses them on any claim-backed target.
