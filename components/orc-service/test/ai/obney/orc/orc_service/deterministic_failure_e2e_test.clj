@@ -398,12 +398,14 @@
                          (sheet/blackboard {:slow-result :string})
                          (sheet/delegate "child" :target-sheet-id child-id
                            :reads [] :writes [:slow-result] :timeout-ms 500))
+            node-first-id (sheet/build-workflow! ctx node-first)
+            tick-first-id (sheet/build-workflow! ctx tick-first)
             node-start (System/nanoTime)
-            node-result (sheet/execute ctx (sheet/build-workflow! ctx node-first) {}
+            node-result (sheet/execute ctx node-first-id {}
                                        :timeout-ms 500)
             node-ms (/ (- (System/nanoTime) node-start) 1000000.0)
             tick-start (System/nanoTime)
-            tick-result (sheet/execute ctx (sheet/build-workflow! ctx tick-first) {}
+            tick-result (sheet/execute ctx tick-first-id {}
                                        :timeout-ms 35)
             tick-ms (/ (- (System/nanoTime) tick-start) 1000000.0)]
         (is (= :timeout (:status node-result)))

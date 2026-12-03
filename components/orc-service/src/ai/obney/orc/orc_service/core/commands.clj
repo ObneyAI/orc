@@ -3221,8 +3221,8 @@
                          (contains? #{:success :failure :timeout} status) :terminal
                          :else nil))
         effective-completion-kind (or completion-kind derived-kind)
-        exec-context (into {} (filter (fn [[k _]] (and (keyword? k) (namespace k))) inputs))
-        read-values (into {} (filter (fn [[k _]] (and (keyword? k) (nil? (namespace k)))) inputs))
+        exec-context (into {} (filter (comp logic/engine-key? key)) inputs)
+        read-values (into {} (filter (fn [[k _]] (and (keyword? k) (not (logic/engine-key? k))))) inputs)
         tick-scoped? (some? (rm/get-tick-execution-context ctx tick-id))
         externalize-writes? (and tick-scoped?
                                  (#{:success :tree-generated :blocked} status)
