@@ -833,8 +833,8 @@ enum ClaimOperation { add | support | contradict | edit }
 -- a campaign SUCCEEDED with, not merely something that was emitted often.
 -- observed_runs: runs of the target that no judge scored. They show what the
 -- target does, so they ground a descriptive claim (a capability or a
--- representative use) and nothing else: whether the target does it well needs a
--- judge. A claim on this basis is a candidate, counts toward support, and cannot
+-- representative use), whether the delta adds, supports, edits or contradicts
+-- it, and nothing else: whether the target does it well needs a judge. A claim on this basis is a candidate, counts toward support, and cannot
 -- by itself validate.
 enum EvidenceBasis {
     judged_occurrences | legacy_corpus | classification_signature
