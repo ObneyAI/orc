@@ -325,9 +325,13 @@
    Provider intent cannot depend on the code that the request has not produced
    yet.  Its content is the canonical module, inputs, stable transport options,
    and provider/model target.  Deadline and local idempotency metadata are not
-   request content and are excluded so replay time cannot change the identity."
+   request content and are excluded so replay time cannot change the identity.
+   A caller's request-mode preference (`:orc/preferred-request-mode`) sends
+   nothing itself, so it is excluded too; a mode that is sent (`:output-mode`,
+   `:use-function-calling?`) stays. The model-configuration identity
+   (`configuration-id`) follows the same rule."
   [{:keys [tick-id node-id iteration-index provider model module inputs options]}]
-  (let [stable-options (dissoc (or options {}) :timeout-ms :orc/idempotency-key)]
+  (let [stable-options (dissoc (or options {}) :timeout-ms :orc/idempotency-key :orc/preferred-request-mode)]
     (sha-256
      (researcher-effects-canonical-value [tick-id node-id iteration-index :provider provider model
                        module inputs stable-options]))))
@@ -11505,7 +11509,8 @@
   [node provider module options]
   (let [raw (candidate-plan node provider options)
         transient-keys #{:model :orc/explicit-provider? :validate? :with-metadata?
-                         :with-provider-evidence? :streaming? :orc/default-request-mode}
+                         :with-provider-evidence? :streaming? :orc/default-request-mode
+                         :orc/preferred-request-mode}
         _ (doseq [candidate raw]
             (when-not (model-call-journal-valid-retained-options?
                        (apply dissoc (:options candidate) transient-keys))
@@ -13383,6 +13388,119 @@
 
     :else nil)))
 
+(def ^:private reader-ctx
+  "The sandbox's reader, configured with defaults; it only reads, never evaluates."
+  (delay (sci/init {})))
+
+(def ^:private reader-opts
+  "Ask the reader to record line and column on every form that can carry
+   metadata (lists, vectors, maps, sets and symbols)."
+  {:location? (constantly true)})
+
+(defn- read-forms
+  "Read every form in `code` with the sandbox's reader. Returns {:forms [...]}
+   when the code reads, or {:error {:message _ :data _}} with the reader's own
+   ex-data when it does not. Nothing is evaluated."
+  [code]
+  (try
+    (let [reader (sci/reader (str code))]
+      (loop [forms []]
+        (let [form (sci/parse-next @reader-ctx reader reader-opts)]
+          (if (= :sci.core/eof form)
+            {:forms forms}
+            (recur (conj forms form))))))
+    (catch Exception e
+      {:error {:message (ex-message e)
+               :data (or (ex-data (ex-cause e)) (ex-data e))}})))
+
+(defn- line-column->offset
+  "Zero-based character offset of a one-based line and column in `code`."
+  [code line column]
+  (let [lines (str/split (str code) #"\n" -1)]
+    (+ (reduce + (map #(inc (count %)) (take (dec line) lines)))
+       (dec column))))
+
+(defn- offset->line-column
+  "One-based [line column] of a zero-based character offset in `code`."
+  [code offset]
+  (let [before (subs code 0 offset)
+        lines (str/split before #"\n" -1)]
+    [(count lines) (inc (count (peek lines)))]))
+
+(defn- closing-plan
+  "Ask the reader what `prefix` needs to read: append the closer it expects and
+   read again, until it reads. Returns {:open [{:delimiter :line :column}]
+   outermost first, :closing \"...\", :completes? bool}. Each unclosed form is
+   reported by the reader itself, innermost first; nothing is counted by hand.
+   A closer goes on its own line so a trailing line comment cannot swallow it."
+  [prefix]
+  (loop [closers [] opened [] attempts 0]
+    (let [text (if (seq closers) (str prefix "\n" (apply str closers)) prefix)
+          {:keys [error]} (read-forms text)
+          {:edamame/keys [expected-delimiter opened-delimiter opened-delimiter-loc]} (:data error)
+          at-end? (when-let [{:keys [line column]} (:data error)]
+                    (and line column
+                         (>= (line-column->offset text line column) (count text))))]
+      (cond
+        (nil? error)
+        {:open (vec (reverse opened)) :closing (apply str closers) :completes? true}
+
+        (and at-end? expected-delimiter opened-delimiter-loc (< attempts 256))
+        (recur (conj closers expected-delimiter)
+               (conj opened {:delimiter opened-delimiter
+                             :line (:row opened-delimiter-loc)
+                             :column (:col opened-delimiter-loc)})
+               (inc attempts))
+
+        :else
+        {:open (vec (reverse opened)) :closing (apply str closers) :completes? false}))))
+
+(defn reader-feedback
+  "Precise feedback for code the sandbox's reader refuses, built by reading the
+   code again. Returns nil when the code reads. Reports only; it never repairs
+   or rewrites the code.
+
+   Names the character the reader stopped at (line, column and zero-based
+   character offset; at the end of the code for a truncation), the delimiter it
+   expected and the form that delimiter closes, the open delimiters outermost
+   first with their positions, and the closing sequence the code before that
+   point needs. All of it comes from the reader's own answers."
+  [code]
+  (let [code (str code)
+        {:keys [error]} (read-forms code)
+        {:keys [line column] :edamame/keys [expected-delimiter opened-delimiter opened-delimiter-loc]} (:data error)]
+    (when (and error line column)
+      (let [offset (min (count code) (line-column->offset code line column))
+            at-end? (>= offset (count code))
+            [line column] (offset->line-column code offset)
+            {:keys [open closing completes?]} (closing-plan (subs code 0 offset))]
+        (str "Reader feedback (the code was read again; nothing was repaired):\n"
+             (if at-end?
+               (str "- The code ends at line " line ", column " column " (character offset " offset
+                    ") with delimiters still open.\n")
+               (let [character (subs code offset (inc offset))
+                     where (str "at line " line ", column " column " (character offset " offset ")")]
+                 (cond
+                   (and (not (str/blank? expected-delimiter)) (not (str/blank? opened-delimiter)))
+                   (str "- Unexpected `" character "` " where ". The reader expected `" expected-delimiter
+                        "` to close the `" opened-delimiter "` opened at line " (:row opened-delimiter-loc)
+                        ", column " (:col opened-delimiter-loc) ".\n")
+
+                   (some? expected-delimiter)
+                   (str "- Unexpected `" character "` " where ". No delimiter is open there, so the character is extra.\n")
+
+                   :else
+                   (str "- The reader stopped at `" character "` " where ".\n"))))
+             (if (seq open)
+               (str "- Open delimiters before that point, outermost first: "
+                    (str/join ", " (map #(str "`" (:delimiter %) "` at " (:line %) ":" (:column %)) open))
+                    " (line:column).\n")
+               "- No delimiter is open before that point.\n")
+             (when (and completes? (seq closing))
+               (str "- The code before that point needs this closing sequence: `" closing "`.\n"))
+             (when-not completes?
+               "- The code before that point cannot be completed by closing delimiters alone.\n"))))))
+
 (defn- format-error-with-context
   "R-6: For SCI parse errors with [line col] markers, append the offending
    line of code + a caret pointer pinning the column. This surfaces the
@@ -13415,6 +13533,74 @@
           (str "Error: " error hint-line)))
       (str "Error: " error hint-line)))))
 
+(def ^:private offending-value-max-chars
+  "A larger offending value is cut here; the code above it stays whole."
+  300)
+
+(defn- quoted-emit-tree-sources
+  "The quoted trees in every `(emit-tree! (quote tree))` call among `forms`
+   (`'tree` reads as `(quote tree)`), in reading order."
+  [forms]
+  (for [form (mapcat #(tree-seq coll? seq %) forms)
+        :when (and (seq? form)
+                   (= 'emit-tree! (first form))
+                   (seq? (second form))
+                   (= 'quote (first (second form))))]
+    (second (second form))))
+
+(defn- location-of
+  "The deepest line and column the reader recorded along `path` into `tree`,
+   with whether it belongs to the value at the end of the path itself."
+  [tree path]
+  (let [nodes (map #(get-in tree (take % path)) (range (inc (count path))))
+        located (keep-indexed (fn [i node]
+                                (when-let [{:keys [line column]} (meta node)]
+                                  (when line {:line line :column column :own? (= i (count path))})))
+                              nodes)]
+    (last located)))
+
+(defn tree-feedback
+  "Precise feedback about an emitted tree in `code` that the tree grammar
+   rejects, built by validating the quoted tree again with the grammar's own
+   validator. Returns nil when the code does not read or every quoted tree is
+   valid. Reports only; it never repairs or rewrites the code.
+
+   Names the validator's own message and path, the offending value and its type,
+   and the line and column the reader recorded for it (or, for a value that
+   carries no location, for the nearest enclosing form)."
+  [code]
+  (let [{:keys [forms]} (read-forms code)]
+    (some
+     (fn [tree]
+       (try (validate-emitted-tree! tree) nil
+         (catch clojure.lang.ExceptionInfo e
+           (when-let [path (:node-path (ex-data e))]
+             (let [value (get-in tree path)
+                   whole (pr-str value)
+                   shown (if (> (count whole) offending-value-max-chars)
+                           (str (subs whole 0 offending-value-max-chars)
+                                " ... (" (count whole) " characters in all; the whole of it is in the code above)")
+                           whole)
+                   {:keys [line column own?]} (location-of tree path)]
+               (str "Tree feedback (the quoted tree was validated again; nothing was repaired):\n"
+                    "- " (ex-message e) ". The offending value is `" shown
+                    "` (type " (if (nil? value) "nil" (.getName (class value))) ")"
+                    (cond
+                      (and line own?) (str ", at line " line ", column " column ".")
+                      line (str ". The reader recorded no location for it; the nearest enclosing form starts at line "
+                                line ", column " column ".")
+                      :else ".")
+                    "\n"))))))
+     (quoted-emit-tree-sources forms))))
+
+(defn- code-feedback
+  "Precise feedback about the stored `code` of a failed iteration, or nil when
+   re-reading it finds nothing to report. The reader's refusal comes first; code
+   that reads is checked for a rejected emitted tree."
+  [code]
+  (or (reader-feedback code)
+      (tree-feedback code)))
+
 (defn build-iteration-history
   "Format iteration history for LLM context.
 
@@ -13446,7 +13632,8 @@
                                       error-excerpt "\n"
                                       (when-let [hint (diagnose-parse-error
                                                         error-excerpt (:error-data entry))]
-                                        (str hint "\n"))))
+                                        (str hint "\n"))
+                                      (code-feedback code)))
                                (when-let [result-profile (:result-profile entry)]
                                  (str "Result profile: " (pr-str result-profile) "\n"))
                                (when-let [stdout-profile (:stdout-profile entry)]
@@ -13469,7 +13656,9 @@
                              "Code:\n```clojure\n" code "\n```\n"
                              (when (seq stdout) (str "Output:\n" stdout "\n"))
                              (cond
-                               error (format-error-with-context code error (:error-data entry))
+                               error (str (format-error-with-context code error (:error-data entry))
+                                          (when-let [feedback (code-feedback code)]
+                                            (str "\n" feedback)))
                                tree-outcome (str "Result: " tree-outcome)
                                :else (str "Result: " result))
                              (when (seq vars-created)
