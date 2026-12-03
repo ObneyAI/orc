@@ -4,6 +4,7 @@ This table is the authority for slice 22. Each row maps today's name to its new 
 
 - **New writes use the new names.** History recorded under the legacy names stays readable permanently: replay, counting and guards treat both names alike.
 - **Legacy command names stay registered** as aliases of the new commands, because orc-sessions still sends them.
+- **The whole-body description commands are removed under both names.** A target's knowledge is written only as claims, and a host authors a seed with `record-seed!`. Their events stay mapped, so a whole body an earlier ORC recorded replays and converts at the cutover.
 
 Inventory source: every `:ontology/` keyword in ORC source. The tables below list the renamed names. The last section lists the names that keep `:ontology/*`.
 
@@ -12,10 +13,6 @@ Inventory source: every `:ontology/` keyword in ORC source. The tables below lis
 | Kind | Legacy name | New name |
 |---|---|---|
 | command | `:ontology/record-claim-deltas` | `:living-description/record-claim-deltas` |
-| command | `:ontology/record-tree-class-description` | `:living-description/record-tree-class-description` |
-| command | `:ontology/record-tree-description` | `:living-description/record-tree-description` |
-| command | `:ontology/record-node-type-description` | `:living-description/record-node-type-description` |
-| command | `:ontology/record-node-instance-description` | `:living-description/record-node-instance-description` |
 | command | `:ontology/request-consolidation` | `:living-description/request-consolidation` |
 | command | `:ontology/record-consolidation-skip` | `:living-description/record-consolidation-skip` |
 | command | `:ontology/record-consolidation-failure` | `:living-description/record-consolidation-failure` |

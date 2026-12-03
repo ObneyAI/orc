@@ -551,6 +551,7 @@ contract CustomOntologyMutation {
 contract LearningOntology {
     learning_ontology: (consumer: OntologyConsumer) -> graph/Ontology
     living_description: (granularity: DescriptionGranularity, target_identifier: Any) -> LivingDescription
+    record_seed: (granularity: DescriptionGranularity, target_identifier: Any, body: DescriptionBody) -> LivingDescription
 
     @invariant OneLearningOntologyPerTenant
         -- Each tenant has exactly one learning ontology. It holds every
@@ -693,6 +694,14 @@ contract LearningOntology {
         -- change to its node's summary, so it counts toward no workflow. The
         -- first consolidation of a target's legacy body converts it by the
         -- same rule.
+
+    @invariant HostSeedsAreAuthoredClaims
+        -- A host authors a seed by recording it: the body's graph metadata,
+        -- name and summary are set, and its knowledge becomes authored claims,
+        -- which enforce at once. A target that already holds claims records
+        -- nothing, and a body that is not a description body is refused. No
+        -- command writes a whole body: a whole body exists only in a history an
+        -- earlier ORC recorded, which the cutover replays and converts.
 
     @invariant BehavioursLearnFromTheRunsThatUseThem
         -- A run that records an occurrence of its tree class counts toward each
@@ -1826,9 +1835,9 @@ surface SemanticMemory {
     @guarantee AuditableEvolution
         -- Learning-ontology changes and every Living Description version remain
         -- reconstructable from events. Description history is carried by ORC's
-        -- own decision events: a wholesale write records the body, and a claim
-        -- decision records its deltas, from which each assembled version is
-        -- re-derived.
+        -- own decision events: a whole body an earlier ORC recorded keeps its
+        -- event, and a claim decision records its deltas, from which each
+        -- assembled version is re-derived.
 
     @guarantee ConceptSearchIsTheLibrarys
         -- ORC stores no embedding on a concept and keeps no concept search of

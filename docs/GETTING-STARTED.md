@@ -1292,8 +1292,8 @@ task is novel/uncertain and accrues evidence rather than fabricating a
 durable behavior on the spot — durable creation is the evidence-grounded
 harvest path. If your workflow aligns with the shipped seed corpus, the
 loop is useful from day one. If your tasks fall far outside the corpus,
-you can still author your own seeds via `:living-description/record-tree-description`
-(structural), and the behavioral `mint-behavior!` primitive remains
+you can still author your own seeds with `ontology/record-seed!`
+(structural tree classes, or behaviors with `:scope :behavioral-subtree`), and the behavioral `mint-behavior!` primitive remains
 available for a model to contribute an adjacent behavior informed by the
 surfaced references (it *informs*, it does not gate).
 

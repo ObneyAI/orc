@@ -349,6 +349,14 @@
         (record-converted-claims! lctx granularity target-id
                                   (logic/legacy-body->claim-deltas body :authored))))))
 
+(defn record-seed!
+  "Record a seed a host authors, `{:target-id ... :body <description-body>}`, at `granularity`,
+   as `seed-target!` records a baseline seed. A body that is not a description body is
+   refused as `incorrect` and records nothing."
+  [ctx granularity seed]
+  (or (logic/seed-refusal granularity seed)
+      (seed-target! ctx granularity seed)))
+
 (def ^:private converted-event :living-description/whole-bodies-converted)
 
 (defn- convert-whole-body-resuming!
@@ -644,143 +652,6 @@
              {:command-result/events [decision]
               :command-result/data {:parent-tree-id parent-tree-id :child-tree-id child-tree-id
                                     :domain-label domain-label}}))))
-
-(defn- whole-body-refusal
-  "The refusal of a whole body for a target that holds claims, or nil when it holds none: its
-   claims are the only writer of its description, so the decision is refused as `incorrect`,
-   appending nothing. A target with no claims, one a tenant recorded before its knowledge
-   was claims, takes a whole body, which its cutover converts."
-  [ctx granularity target-id]
-  (when (read-models/learning-claim-backed? ctx granularity (logic/canonical-target-identifier granularity target-id))
-    {:cognitect.anomalies/category :cognitect.anomalies/incorrect
-     :cognitect.anomalies/message (str "A " (name granularity) " that holds claims takes no whole body: its claims are the only writer of its description")
-     :granularity granularity :target-identifier target-id}))
-
-(cp/defcommand :living-description record-node-type-description
-  "Record (or update) the description for a node-type — a cross-sheet
-   aggregation across every node of this :type. Emits the
-   :living-description/node-type-description-updated event.
-
-   Once a node type holds claims, no whole body is written to it: the claims are the only
-   writer of its description, and the decision is refused as `incorrect`, appending nothing."
-  [{{:keys [target-id body model-provenance request-id]} :command :as ctx}]
-  (or
-    (whole-body-refusal ctx :node-type target-id)
-    (learning-decision ctx
-     {:command-result/events
-      [(es/->event
-        {:type :living-description/node-type-description-updated
-         :tags #{[:description-target (logic/stable-uuid-from (str "node-type:" target-id))]}
-         :body (cond-> {:target-type :node-type
-                        :target-id target-id
-                        :body body
-                        :recorded-at (logic/now-str)
-                        :model-provenance model-provenance}
-                 (some? request-id) (assoc :request-id request-id))})]})))
-
-(cp/defcommand :living-description record-node-instance-description
-  "Record (or update) the description for a specific node instance —
-   keyed by [sheet-id node-id]. Emits the
-   :living-description/node-instance-description-updated event.
-
-   Once a node instance holds claims, no whole body is written to it: the decision is
-   refused as `incorrect`, appending nothing."
-  [{{:keys [target-id body model-provenance request-id]} :command :as ctx}]
-  (let [[sheet-id node-id] target-id]
-    (or
-      (whole-body-refusal ctx :node-instance target-id)
-      (learning-decision ctx
-       {:command-result/events
-        [(es/->event
-          {:type :living-description/node-instance-description-updated
-           :tags #{[:sheet sheet-id]
-                   [:node node-id]
-                   [:description-target (logic/stable-uuid-from
-                                          (str "node-instance:" sheet-id ":" node-id))]}
-           :body (cond-> {:target-type :node-instance
-                          :target-id target-id
-                          :body body
-                          :recorded-at (logic/now-str)
-                          :model-provenance model-provenance}
-                   (some? request-id) (assoc :request-id request-id))})]}))))
-
-(cp/defcommand :living-description record-tree-description
-  "Record (or update) the description for a tree-fingerprint —
-   identifying all trees with the same canonical structure. Emits the
-   :living-description/tree-description-updated event.
-
-   Once a tree fingerprint (a behavior included) holds claims, no whole body is written to
-   it: the decision is refused as `incorrect`, appending nothing. A mint records a behavior as
-   claims and writes no whole body."
-  [{{:keys [target-id body model-provenance request-id]} :command :as ctx}]
-  (or
-    (whole-body-refusal ctx :tree-fingerprint target-id)
-    (learning-decision ctx
-     {:command-result/events
-      [(es/->event
-        {:type :living-description/tree-description-updated
-         :tags #{[:description-target (logic/stable-uuid-from
-                                        (str "tree-fingerprint:" target-id))]}
-         :body (cond-> {:target-type :tree-fingerprint
-                        :target-id target-id
-                        :body body
-                        :recorded-at (logic/now-str)
-                        :model-provenance model-provenance}
-                 (some? request-id) (assoc :request-id request-id))})]})))
-
-(cp/defcommand :living-description record-tree-class-description
-  "C-Loop-1: record (or update) the description for a tree-class —
-   the substrate R-Inject's classifier reads via get-description.
-   Distinct from :tree-fingerprint, which keys on canonical-S-expr
-   SHAs of observed trees; :tree-class keys on the stable seed UUID
-   (or fresh-mint root UUID) the classifier assigns. Emits the same
-   :living-description/tree-description-updated event with :target-type :tree-class.
-
-   Once a tree class holds claims, no whole body is written to it: the claims are the
-   only writer of its description, and the decision is refused as `incorrect`,
-   appending nothing."
-  [{{:keys [target-id body model-provenance request-id]} :command :as ctx}]
-  (or
-    (whole-body-refusal ctx :tree-class target-id)
-    (learning-decision ctx
-     {:command-result/events
-      [(es/->event
-        {:type :living-description/tree-description-updated
-         :tags #{[:description-target (logic/stable-uuid-from
-                                        (str "tree-class:" target-id))]}
-         :body (cond-> {:target-type :tree-class
-                        :target-id target-id
-                        :body body
-                        :recorded-at (logic/now-str)
-                        :model-provenance model-provenance}
-                 (some? request-id) (assoc :request-id request-id))})]})))
-
-(cp/defcommand :living-description record-workflow-description
-  "LD-3: record (or update) the TREE SUMMARY of a tracked workflow — keyed by
-   the workflow's sheet id. Once a workflow holds claims, no whole body is written to it: the
-   decision is refused as `incorrect`, appending nothing. Emits :living-description/tree-description-updated
-   with :target-type :workflow, like a tree class's description, so the
-   descriptions read model, the re-index state and the consolidation ledger fold
-   it as they do every description. It commits, as the other record-*
-   commands do, with the learning-ontology writes of the decision (the
-   workflow's target, and the workflow class when the tenant's learning
-   ontology does not hold it yet)."
-  [{{:keys [target-id body model-provenance request-id]} :command :as ctx}]
-  (or
-    (whole-body-refusal ctx :workflow target-id)
-    (learning-decision ctx
-     {:command-result/events
-     [(es/->event
-       {:type :living-description/tree-description-updated
-        :tags #{[:sheet target-id]
-                [:description-target (logic/stable-uuid-from
-                                       (str "workflow:" target-id))]}
-        :body (cond-> {:target-type :workflow
-                       :target-id target-id
-                       :body body
-                       :recorded-at (logic/now-str)
-                       :model-provenance model-provenance}
-                (some? request-id) (assoc :request-id request-id))})]})))
 
 (cp/defcommand :living-description record-claim-deltas
   "CC-1: record a consolidation's proposed claim deltas against a target's

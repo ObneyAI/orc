@@ -23,8 +23,6 @@
      clojure -M:dev -m el1a-convergence-proto"
   (:require [runner]
             [ai.obney.orc.ontology.interface :as ont]
-            [ai.obney.grain.command-processor-v2.interface :as cp]
-            [ai.obney.grain.time.interface :as time]
             [ai.obney.orc.ontology.core.logic :as ontology-logic]
             [ai.obney.orc.ontology.core.queries :as ontology-queries]))
 
@@ -95,15 +93,10 @@
                  " conf=" (double (or (:confidence pt) 0.0))))
 
       (println "\n############ 2. RECORD :tree-class ############")
-      (let [res (cp/process-command
-                  (assoc ctx :command
-                         {:command/id (random-uuid)
-                          :command/timestamp (time/now)
-                          :command/name :living-description/record-tree-class-description
-                          :target-id recorded-class-id
-                          :body recorded-class-body}))]
-        (println "record command result events:" (count (:command-result/events res))
-                 " error?:" (pr-str (:command-result/error res))))
+      (let [res (ont/record-seed! ctx :tree-class {:target-id recorded-class-id
+                                                     :body recorded-class-body})]
+        (println "record-seed! result events:" (count (:command-result/events res))
+                 " anomaly?:" (pr-str (:cognitect.anomalies/category res))))
       (Thread/sleep 500)
       (let [desc (ont/get-description ctx :tree-class recorded-class-id)]
         (println "get-description :tree-class ->" (boolean desc)

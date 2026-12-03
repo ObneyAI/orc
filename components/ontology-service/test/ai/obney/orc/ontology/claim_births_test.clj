@@ -442,6 +442,35 @@
         (is (every? #(empty? (claims ctx (behavior-id %)))
                     ["harvested-from-nothing" "agent-from-a-class" "human-from-a-class" "harvest-for-an-action"]))))))
 
+(deftest a-seed-a-host-records-is-authored-claims-and-recording-it-again-records-nothing
+  (with-ctx [ctx]
+    (let [class-target (random-uuid)
+          behavior-target (random-uuid)
+          seed-body (dissoc body :composes-into :domain-label)
+          recorded (ontology/record-seed! ctx :tree-class {:target-id class-target :body seed-body})
+          seeded-claims (ontology/get-claims ctx :tree-class class-target)]
+      (testing "the knowledge is recorded as authored claims"
+        (is (not (:cognitect.anomalies/category recorded)))
+        (is (= 6 (count seeded-claims)))
+        (is (= #{:capability :strength :weakness :representative-use :guard} (set (map :kind seeded-claims))))
+        (is (every? #(= :authored (:evidence-basis %)) seeded-claims)))
+      (testing "the summary it was authored with is the description's summary"
+        (is (= (:summary seed-body) (:summary (ontology/get-description ctx :tree-class class-target)))))
+      (testing "recording it again records nothing"
+        (let [before (count (events ctx #{:living-description/claim-deltas-recorded
+                                          :living-description/target-metadata-set}))]
+          (is (nil? (ontology/record-seed! ctx :tree-class {:target-id class-target :body seed-body})))
+          (is (= before (count (events ctx #{:living-description/claim-deltas-recorded
+                                             :living-description/target-metadata-set}))))))
+      (testing "a body scoped as a behavioral subtree makes a tree-fingerprint target a behavior"
+        (ontology/record-seed! ctx :tree-fingerprint {:target-id behavior-target
+                                                      :body (assoc seed-body :scope :behavioral-subtree)})
+        (is (= :behavioral-subtree (:scope (ontology/get-description ctx :tree-fingerprint behavior-target))))
+        (is (= 6 (count (ontology/get-claims ctx :tree-fingerprint behavior-target)))))
+      (testing "a body that is not a description body is refused and records nothing"
+        (let [refused (ontology/record-seed! ctx :tree-class {:target-id (random-uuid) :body {:summary 7}})]
+          (is (= :cognitect.anomalies/incorrect (:cognitect.anomalies/category refused))))))))
+
 ;; --- The baseline corpus ---
 
 (def ^:private child-seeds (logic/read-seeds "seeds/behavioral-subtree-children.edn"))

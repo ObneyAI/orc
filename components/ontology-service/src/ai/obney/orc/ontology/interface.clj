@@ -125,9 +125,9 @@
    recorded for the (granularity, target-id) target. Each entry is
    {:body :recorded-at :event-id}. Empty vector if none recorded.
 
-   CC-3: append-only across BOTH write paths — a wholesale
-   `record-*-description` and a claim-set change each append one entry,
-   in the same shape, and nothing ever rewrites or removes one."
+   CC-3: append-only. Each claim-set change appends one entry, as each
+   whole body an earlier ORC recorded did, in the same shape, and nothing
+   ever rewrites or removes one."
   [ctx granularity target-id]
   (read-models/get-description-history ctx granularity target-id))
 
@@ -280,8 +280,8 @@
    Every seed but a child behavior is recorded as authored claims: its graph keys, the name
    R-Inject shows for it and its authored summary, then its knowledge. The 23 structural
    tree-class seeds are recorded under both :tree-fingerprint and :tree-class, so the prepend
-   assembler's body-fetch hits from bootstrap onward. The child behaviors are minted (a birth,
-   which writes a whole body) and convert to claims at the tenant's cutover.
+   assembler's body-fetch hits from bootstrap onward. The child behaviors are minted, which
+   records each as authored claims.
 
    Returns a vec of the results of the decisions it recorded.
 
@@ -289,6 +289,21 @@
    whole body converts, and a child that holds claims is not minted again."
   [ctx]
   (commands/seed-baseline-corpus! ctx))
+
+(defn record-seed!
+  "Record a seed the host authors: `seed` is `{:target-id ... :body <description-body>}` for a
+   target of `granularity` (`:tree-class`, `:tree-fingerprint`, `:node-type`, `:node-instance`
+   or `:workflow`). The body's graph keys, the name R-Inject shows for it and its summary are
+   recorded as the target's metadata, and its knowledge as authored claims, which enforce at
+   once. A body whose `:scope` is `:behavioral-subtree` makes a `:tree-fingerprint` target a
+   behavior. The summary stays the description's summary, and the text of the description
+   index, until learned claims accrue.
+
+   A target that already holds claims records nothing and returns nil. A body that is not a
+   description body is refused as `incorrect` and records nothing. Otherwise the result of the
+   claim decision."
+  [ctx granularity seed]
+  (commands/record-seed! ctx granularity seed))
 
 (defn baseline-seeds
   "Pure-data inspection: return the loaded baseline seed catalog as

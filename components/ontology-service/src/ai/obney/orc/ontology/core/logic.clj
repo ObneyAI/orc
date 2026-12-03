@@ -18,7 +18,8 @@
             [clojure.set :as set]
             [clojure.string :as str]
             [com.brunobonacci.mulog :as u]
-            [malli.core :as m]))
+            [malli.core :as m]
+            [malli.error :as me]))
 
 ;; --- Static ontology ---
 
@@ -2133,8 +2134,7 @@ whose grounding cannot be established must not become a durable claim.")
 
 (defn- effective-granularity
   "R05b: route per-document granularity by body :scope when set. R05a's
-   behavioral seeds emit via :living-description/record-tree-description (so their
-   record-model granularity is :tree-fingerprint) but their body carries
+   behavioral seeds are recorded at :tree-fingerprint, but their body carries
    :scope :behavioral-subtree. The indexer surfaces this as a distinct
    metadata granularity so search-descriptions :granularity
    :behavioral-subtree filters cleanly. Legacy descriptions without
@@ -7183,6 +7183,17 @@ per input candidate."))
   (cond-> (assoc body :scope :behavioral-subtree)
     parent-behavior (assoc :parent-behavior parent-behavior)))
 
+(defn seed-refusal
+  "The `incorrect` anomaly that refuses a seed whose body is not a description body, or nil.
+   The anomaly carries the schema's explanation."
+  [granularity {:keys [target-id body]}]
+  (when-let [explained (m/explain schemas/description-body body)]
+    {:cognitect.anomalies/category :cognitect.anomalies/incorrect
+     :cognitect.anomalies/message "A seed's body is a description body"
+     :granularity granularity
+     :target-identifier target-id
+     :error/explain (me/humanize explained)}))
+
 (defn mint-source-refusal
   "The `incorrect` anomaly that refuses a mint whose sources disagree, or nil when they agree. A
    harvested mint names the tree class it is harvested from, a mint that names a tree class is
@@ -8726,10 +8737,10 @@ per input candidate."))
   (stable-uuid-from (str "claims:" (name granularity) ":" target-identifier)))
 
 (defn description-target-uuid
-  "Tag value for a consolidation target, derived EXACTLY as the four
-   record-*-description commands derive theirs — same namespacing, same
-   stable-uuid — so a target's failure events land in the same
-   [:description-target …] tag stream as its successes."
+  "Tag value for a consolidation target, derived exactly as the description events an
+   earlier ORC recorded for a whole body were tagged (same namespacing, same stable-uuid), so
+   a target's failure events land in the same [:description-target …] tag stream as its
+   history."
   [granularity target-identifier]
   (case granularity
     :node-instance (let [[sheet-id node-id] target-identifier]
@@ -9513,7 +9524,7 @@ per input candidate."))
 
 (defn learning-target-tags
   "The event tags under which every learning event about a target is recorded: the
-   description tag the record-* commands give a wholesale body, the claim-set tag of its
+   description tag of a whole body an earlier ORC recorded, the claim-set tag of its
    claim deltas, and, for a target identified by a UUID, the raw description tag that a
    minted behavioral subtree's body carries."
   [granularity target-id]

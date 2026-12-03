@@ -324,27 +324,23 @@
   [ctx n]
   (dotimes [i n]
     (let [target-id [(random-uuid) (random-uuid)]]
-      (cp/process-command
-        (assoc ctx :command
-               {:command/name :living-description/record-node-instance-description
-                :command/id (random-uuid)
-                :command/timestamp (time/now)
-                :target-id target-id
-                :body {:capabilities ["generic placeholder"]
-                       :strengths [{:trait "synthetic padding entry"
-                                    :good-when "never used in production retrieval"
-                                    :recommended-pattern "[:noop {}]"
-                                    :confidence 0.1
-                                    :evidence-count 1
-                                    :first-observed-at "2026-05-28T00:00:00Z"
-                                    :last-reinforced-at "2026-05-28T00:00:00Z"}]
-                       :weaknesses []
-                       :representative-uses ["padding"]
-                       :avoid-when ["always"]
-                       :summary (str "Synthetic padding entry #" i
-                                     " — irrelevant filler to satisfy FAISS clustering floor.")
-                       :version 1
-                       :consolidated-from-event-count 0}})))))
+      (ontology/record-seed! ctx :node-instance
+        {:target-id target-id
+         :body {:capabilities ["generic placeholder"]
+                :strengths [{:trait "synthetic padding entry"
+                             :good-when "never used in production retrieval"
+                             :recommended-pattern "[:noop {}]"
+                             :confidence 0.1
+                             :evidence-count 1
+                             :first-observed-at "2026-05-28T00:00:00Z"
+                             :last-reinforced-at "2026-05-28T00:00:00Z"}]
+                :weaknesses []
+                :representative-uses ["padding"]
+                :avoid-when ["always"]
+                :summary (str "Synthetic padding entry #" i
+                              " — irrelevant filler to satisfy FAISS clustering floor.")
+                :version 1
+                :consolidated-from-event-count 0}}))))
 
 (defn- seed-corpus!
   "Seed the description corpus (R05a's 22 + 11 + 12 = 45 seeds + 80

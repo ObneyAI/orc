@@ -369,7 +369,7 @@ evidence-grounded loop** (ADR 0015):
 - If your workflow runs tasks that align with the shipped seed corpus,
   expect the loop to feel useful from day one.
 - If your workflow runs tasks far outside the shipped corpus, expect
-  to author your own corpus seeds via `:living-description/record-tree-description`
+  to author your own corpus seeds with `ontology/record-seed!`
   (and possibly `:classification/mint-behavioral-subtree` if your work needs
   new behavioral categories). The mint affordance is real and works;
   it just rarely fires from the agent side today without curator

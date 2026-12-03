@@ -40,22 +40,22 @@ The description index is derived data. A search catches it up to the learning on
 
 The companion uses DJL ONNX Runtime and a HuggingFace tokenizer in the JVM, with `answerdotai/answerai-colbert-small-v1`. Verify the actual loaded checkpoint and encoder. `orc-dev` reads `-Dcolbert.model.path` to select checkpoint files; the index snapshots live in the directory of the `:ontology/index-store` (`-Dontology.index.root` in `orc-dev` for a durable one). If other DJL engines are on the classpath, use the documented `-Dai.djl.default_engine=OnnxRuntime` choice when this deployment intends ONNX. Observe materialization/startup before debugging semantic retrieval.
 
-For a small frozen experiment, public description commands establish a known corpus. Mark authored seeds as authored fixtures. Record the index status and document hashes. Deliberately exclude corpus writers from that isolated runtime's processor topology if the corpus must remain fixed. Do not change processor registrations in a shared running application to obtain a control.
+For a small frozen experiment, the public `ontology/record-seed!` establishes a known corpus. Mark authored seeds as authored fixtures. Record the index status and document hashes. Deliberately exclude corpus writers from that isolated runtime's processor topology if the corpus must remain fixed. Do not change processor registrations in a shared running application to obtain a control.
 
 Distinguish a defined index from readiness. Verify a nonempty expected public search before spending model calls on classification. Empty retrieval is a setup finding until that boundary is checked.
 
 ### Register the full body on the axis the renderer reads
 
-For custom authored guidance, use a full ordinary Grain command envelope (`:command/name`, `:command/id`, `:command/timestamp`) with these public command bodies:
+For custom authored guidance, record each seed with `ontology/record-seed!` on the axis the renderer reads:
 
-| Advice axis | Public description command | Body and public readback |
+| Advice axis | Public call | Public readback |
 | --- | --- | --- |
-| Structural tree class | `:living-description/record-tree-class-description` | `{:target-id <uuid> :body <description-body>}`; verify `ontology/get-description` with target type `:tree-class`. |
-| Behavioral subtree | `:living-description/record-tree-description` | `{:target-id <uuid> :body (assoc description-body :scope :behavioral-subtree)}`; verify `ontology/get-description` with target type `:tree-fingerprint`. |
+| Structural tree class | `(ontology/record-seed! ctx :tree-class {:target-id <uuid> :body <description-body>})` | `ontology/get-description` with target type `:tree-class`. |
+| Behavioral subtree | `(ontology/record-seed! ctx :tree-fingerprint {:target-id <uuid> :body (assoc description-body :scope :behavioral-subtree)})` | `ontology/get-description` with target type `:tree-fingerprint`. |
 
-Use the installed description schema for the complete body. Preserve the authored source, stable target and body version in an experiment manifest; omit `:model-provenance` for human-authored material rather than inventing a model trace. When real model provenance exists, its event schema requires actual trace/model/usage metadata. Index document target IDs and granularities must match these bodies.
+Use the installed description schema for the complete body; a body that does not match it is refused. A seed's knowledge is recorded as authored claims, which enforce at once, so a seed carries no model provenance. A target that already holds claims records nothing, so a fixed corpus needs fresh targets or a fresh store. Preserve the authored source and stable target in an experiment manifest. Index document target IDs and granularities must match these seeds.
 
-A real trial indexed and selected a behavioral summary but wrote its full body through the structural command. Behavioral injection then had a nil body version: retrieval and classification succeeded, but the full conditional advice was not available. A separate public command/readback correction verifies the proper axis; it cannot retroactively establish exposure in the old trial. Require non-nil expected body/version before model spend, then prove the actual serialized request contains the intended conditional text. A correct index summary alone does not prove full-body registration or exposure.
+A real trial indexed and selected a behavioral summary but recorded its full body on the structural axis. Behavioral injection then had a nil body version: retrieval and classification succeeded, but the full conditional advice was not available. A separate public record/readback correction verifies the proper axis; it cannot retroactively establish exposure in the old trial. Require non-nil expected body/version before model spend, then prove the actual serialized request contains the intended conditional text. A correct index summary alone does not prove full-body registration or exposure.
 
 ## Classification is semantic selection and can write
 

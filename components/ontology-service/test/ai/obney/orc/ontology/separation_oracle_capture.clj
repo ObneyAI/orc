@@ -43,6 +43,7 @@
             [ai.obney.orc.ontology.core.queries]
             [ai.obney.orc.ontology.core.commands :as commands]
             [ai.obney.orc.ontology.interface :as ontology]
+            [ai.obney.orc.ontology.test-support.legacy-history :as legacy]
             [ai.obney.orc.ontology.interface.schemas]
             [ai.obney.orc.evaluation.interface.schemas]
             [ai.obney.orc.evaluation.core.commands]
@@ -124,6 +125,11 @@
                    :command/id (random-uuid)
                    :command/timestamp (time/now)}
                   params))))
+
+(defn- record-whole-body!
+  "Append a whole body as the pre-claim writer recorded it: the description event alone."
+  [ctx granularity {:keys [target-id body]}]
+  (legacy/append-whole-bodies! ctx [[granularity target-id body]]))
 
 (defn- observe!
   "One real occurrence for the tree-class plus a substantive judge score
@@ -290,7 +296,7 @@
   #{:consolidator/legacy-backfill :consolidator/add :wholesale/tree-class}
   [ctx]
   (let [target (random-uuid)]
-    (command! ctx :ontology/record-tree-class-description
+    (record-whole-body! ctx :tree-class
               {:target-id target :body legacy-body})
     (with-window! ctx target 2)
     (consolidate! ctx target [{:operation :add :kind :strength
@@ -448,25 +454,25 @@
          extra))
 
 (defscenario :f-wholesale-bodies-mints-and-seeds
-  "Steps: wholesale bodies, one per granularity, through the record-* commands / a second version at the same node-type target: history accumulates / a behavioural-subtree body: a tree-fingerprint write carrying :scope / behavioural-subtree MINT: the real command (audit event + body event) / domain-child MINT: the real command. No birth-description, so no / embedding model is invoked (no model download in this slice). / SEED SUBSET: the real private emitters seed-baseline-corpus! loops over, / applied to the first few seeds of each shipped seed file instead of all 68"
+  "Steps: wholesale bodies, one per granularity, as the pre-claim writer recorded them / a second version at the same node-type target: history accumulates / a behavioural-subtree body: a tree-fingerprint write carrying :scope / behavioural-subtree MINT: the real command (audit event + body event) / domain-child MINT: the real command. No birth-description, so no / embedding model is invoked (no model download in this slice). / SEED SUBSET: the real private emitters seed-baseline-corpus! loops over, / applied to the first few seeds of each shipped seed file instead of all 68"
   #{:wholesale/node-type :wholesale/node-instance :wholesale/tree-fingerprint
     :wholesale/behavioral-subtree :wholesale/tree-class
     :mint/behavioral-subtree :mint/domain-child :seed/baseline-subset}
   [ctx]
   (let [sheet (random-uuid) node (random-uuid)]
-    (command! ctx :ontology/record-node-type-description
+    (record-whole-body! ctx :node-type
               {:target-id :llm :body (wholesale-body "llm node type")})
-    (command! ctx :ontology/record-node-instance-description
+    (record-whole-body! ctx :node-instance
               {:target-id [sheet node] :body (wholesale-body "one llm node instance")})
-    (command! ctx :ontology/record-tree-description
+    (record-whole-body! ctx :tree-fingerprint
               {:target-id "sha-structural-1" :body (wholesale-body "a structural fingerprint")})
-    (command! ctx :ontology/record-node-type-description
+    (record-whole-body! ctx :node-type
               {:target-id :llm :body (wholesale-body "llm node type, revised" :version 2)})
-    (command! ctx :ontology/record-tree-description
+    (record-whole-body! ctx :tree-fingerprint
               {:target-id "behavioral-oracle-1"
                :body (wholesale-body "a behavioural subtree"
                                      :scope :behavioral-subtree)})
-    (command! ctx :ontology/record-tree-class-description
+    (record-whole-body! ctx :tree-class
               {:target-id (random-uuid) :body (wholesale-body "a tree-class")})
     (command! ctx :ontology/mint-behavioral-subtree
               {:name "oracle-minted-behavior"
@@ -481,12 +487,12 @@
           behaviorals (logic/read-seeds "seeds/behavioral-subtrees.edn")
           children (logic/read-seeds "seeds/behavioral-subtree-children.edn")]
       (doseq [seed (take 2 node-types)]
-        (command! ctx :ontology/record-node-type-description (select-keys seed [:target-id :body])))
+        (record-whole-body! ctx :node-type (select-keys seed [:target-id :body])))
       (doseq [seed (take 1 tree-classes)]
-        (command! ctx :ontology/record-tree-description (select-keys seed [:target-id :body]))
-        (command! ctx :ontology/record-tree-class-description (select-keys seed [:target-id :body])))
+        (record-whole-body! ctx :tree-fingerprint (select-keys seed [:target-id :body]))
+        (record-whole-body! ctx :tree-class (select-keys seed [:target-id :body])))
       (doseq [seed (take 1 behaviorals)]
-        (command! ctx :ontology/record-tree-description (select-keys seed [:target-id :body])))
+        (record-whole-body! ctx :tree-fingerprint (select-keys seed [:target-id :body])))
       (doseq [seed (take 1 children)] (#'commands/emit-behavioral-child! ctx seed)))))
 
 ;; --- Scenario G interleaved targets accumulating history ---
@@ -510,13 +516,13 @@
     (consolidate! ctx t2 [{:operation :edit :kind :strength
                            :target-claim (claim-id-of ctx t2 "t2 first capability")
                            :content "t2 capability reworded as a strength"}])
-    (command! ctx :ontology/record-tree-class-description
+    (record-whole-body! ctx :tree-class
               {:target-id t1 :body (wholesale-body "wholesale over a claim-backed body"
                                                    :version 9)})
     (with-window! ctx t1 1)
     (consolidate! ctx t1 [{:operation :support
                            :target-claim (claim-id-of ctx t1 "t1 first guard")}])
-    (command! ctx :ontology/record-tree-description
+    (record-whole-body! ctx :tree-fingerprint
               {:target-id "fp-mixed" :body (wholesale-body "fingerprint body")})
     (command! ctx :ontology/record-claim-deltas
               {:granularity :tree-fingerprint :target-identifier "fp-mixed"
@@ -527,5 +533,5 @@
                :evidence-event-count 0
                :claim-set-version (ontology/get-claim-set-version
                                     ctx :tree-fingerprint "fp-mixed")})
-    (command! ctx :ontology/record-tree-description
+    (record-whole-body! ctx :tree-fingerprint
               {:target-id "fp-mixed" :body (wholesale-body "fingerprint body v2" :version 2)})))

@@ -49,6 +49,7 @@
             [ai.obney.orc.ontology.interface :as ontology]
             [ai.obney.orc.ontology.interface.schemas]
             [ai.obney.orc.ontology.test-helpers :as th]
+            [ai.obney.orc.ontology.test-support.legacy-history :as legacy]
             [ai.obney.grain.command-processor-v2.interface :as cp]
             [ai.obney.grain.event-store-v3.interface :as es]
             [ai.obney.grain.time.interface :as time]
@@ -153,9 +154,18 @@
       (throw (ex-info "seed command rejected" {:command command :result result :category category})))
     result))
 
+(defn- record-whole-body!
+  "Append a whole body as an earlier ORC recorded it; the tenant's cutover replays it."
+  [ctx granularity target-id body]
+  (let [result (legacy/append-whole-bodies! ctx [[granularity target-id body]])]
+    (when-let [category (:cognitect.anomalies/category result)]
+      (throw (ex-info "seed history rejected" {:target-id target-id :result result :category category})))
+    result))
+
 (defn- apply-seed!
   "Apply one seed op to the store. Seed ops are the golden's 'seeded store
-   state as seed calls':
+   state as seed calls'. The whole-body ops record their body as an earlier ORC recorded it,
+   and every golden seeds them before any decision, so the tenant's cutover replays them:
 
      :mint-domain-child         the real CV mint command: creates the parent and
                                 child tree-class concepts, the skos:broader edge
@@ -193,29 +203,25 @@
                     :source-node-id (id 9103)})
 
     :ensure-narrower
-    (do (dispatch! ctx {:command/name :ontology/record-tree-description
-                        :target-id (:child seed)
-                        :body {:capabilities [] :strengths [] :weaknesses []
-                               :representative-uses [] :avoid-when []
-                               :summary (str "observed tree " (:child seed))
-                               :version 1 :consolidated-from-event-count 1
-                               :parent-tree-id (:parent seed)}}))
+    (record-whole-body! ctx :tree-fingerprint (:child seed)
+                        {:capabilities [] :strengths [] :weaknesses []
+                         :representative-uses [] :avoid-when []
+                         :summary (str "observed tree " (:child seed))
+                         :version 1 :consolidated-from-event-count 1
+                         :parent-tree-id (:parent seed)})
 
     :record-tree-class-description
-    (dispatch! ctx {:command/name :ontology/record-tree-class-description
-                    :target-id (:target-id seed)
-                    :body (:body seed)})
+    (record-whole-body! ctx :tree-class (:target-id seed) (:body seed))
 
     :record-behavioral-seed
-    (do (dispatch! ctx {:command/name :ontology/record-tree-description
-                        :target-id (:behavior-id seed)
-                        :body (cond-> {:capabilities ["x"] :strengths [] :weaknesses []
-                                       :representative-uses ["x"] :avoid-when ["x"]
-                                       :summary (or (:summary seed) "x")
-                                       :version 1 :consolidated-from-event-count 1
-                                       :scope :behavioral-subtree
-                                       :composes-into (vec (:composes-into seed))}
-                                (:parent-behavior seed) (assoc :parent-behavior (:parent-behavior seed)))}))
+    (record-whole-body! ctx :tree-fingerprint (:behavior-id seed)
+                        (cond-> {:capabilities ["x"] :strengths [] :weaknesses []
+                                 :representative-uses ["x"] :avoid-when ["x"]
+                                 :summary (or (:summary seed) "x")
+                                 :version 1 :consolidated-from-event-count 1
+                                 :scope :behavioral-subtree
+                                 :composes-into (vec (:composes-into seed))}
+                          (:parent-behavior seed) (assoc :parent-behavior (:parent-behavior seed))))
 
     :assign-task-class
     (dispatch! ctx {:command/name :ontology/assign-task-class
@@ -230,13 +236,12 @@
                     :behavioral-subtrees (vec (:behavioral-subtrees seed))})
 
     :seed-abstract-behavior
-    (dispatch! ctx {:command/name :ontology/record-tree-description
-                    :target-id (:behavior-id seed)
-                    :body {:capabilities ["abstract parent"] :strengths [] :weaknesses []
-                           :representative-uses [] :avoid-when []
-                           :summary "abstract behavioral parent"
-                           :version 1 :consolidated-from-event-count 1
-                           :scope :behavioral-subtree}})
+    (record-whole-body! ctx :tree-fingerprint (:behavior-id seed)
+                        {:capabilities ["abstract parent"] :strengths [] :weaknesses []
+                         :representative-uses [] :avoid-when []
+                         :summary "abstract behavioral parent"
+                         :version 1 :consolidated-from-event-count 1
+                         :scope :behavioral-subtree})
 
     :class-occurrence
     (let [n (:n seed)
@@ -351,6 +356,9 @@
 
                     logic/embedding-embed-text (fake-embedder vocabulary)]
         (doseq [s seed] (apply-seed! world s))
+        (let [cut (ontology/cut-over! world)]
+          (when-let [category (:cognitect.anomalies/category cut)]
+            (throw (ex-info "seed cutover failed" {:result cut :category category}))))
         (let [result (if fresh-uuid
                        (with-redefs [clojure.core/random-uuid (constantly fresh-uuid)]
                          (call-fn world))

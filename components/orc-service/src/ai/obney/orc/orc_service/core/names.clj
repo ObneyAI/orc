@@ -30,10 +30,6 @@
   {
    :commands
    {:ontology/record-claim-deltas                                :living-description/record-claim-deltas
-    :ontology/record-tree-class-description                      :living-description/record-tree-class-description
-    :ontology/record-tree-description                            :living-description/record-tree-description
-    :ontology/record-node-type-description                       :living-description/record-node-type-description
-    :ontology/record-node-instance-description                   :living-description/record-node-instance-description
     :ontology/request-consolidation                              :living-description/request-consolidation
     :ontology/record-consolidation-skip                          :living-description/record-consolidation-skip
     :ontology/record-consolidation-failure                       :living-description/record-consolidation-failure

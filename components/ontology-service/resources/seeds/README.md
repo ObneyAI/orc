@@ -62,21 +62,22 @@ shapes, hand-author seeds for them on top of the baseline:
 ```clojure
 (let [ctx (your-grain-ctx)]
   (ontology/seed-baseline-corpus! ctx)
-  ;; Then your app-specific seeds via the same command path:
-  (cp/process-command
-    (assoc ctx :command
-      {:command/name :living-description/record-tree-description
-       :command/id (random-uuid)
-       :command/timestamp (now)
-       :target-id your-task-class-uuid
-       :body {:capabilities [...]
-              :strengths [...]
-              :weaknesses [...]
-              :representative-uses [...]
-              :summary "..."
-              :version 1
-              :consolidated-from-event-count 0}})))
+  (ontology/record-seed! ctx :tree-class
+    {:target-id your-task-class-uuid
+     :body {:capabilities [...]
+            :strengths [...]
+            :weaknesses [...]
+            :representative-uses [...]
+            :avoid-when [...]
+            :summary "..."
+            :version 1
+            :consolidated-from-event-count 0}}))
 ```
+
+`record-seed!` records the body's knowledge as authored claims, as the baseline seeds are
+recorded, and sets its graph keys and summary. A behavior seed is a `:tree-fingerprint` seed
+whose body carries `:scope :behavioral-subtree`. Recording a seed that already holds claims
+records nothing, and a body that is not a description body is refused.
 
 ### Let the system mint behaviors at runtime
 

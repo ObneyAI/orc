@@ -99,13 +99,7 @@
 (defn cand-class-id [c] (target-id->uuid (-> c :document-metadata :target-id)))
 
 (defn record-class! [ctx id body]
-  (cp/process-command
-    (assoc ctx :command
-           {:command/id (random-uuid)
-            :command/timestamp (time/now)
-            :command/name :living-description/record-tree-class-description
-            :target-id id
-            :body body})))
+  (ont/record-seed! ctx :tree-class {:target-id id :body body}))
 
 (defn tick-class! [ctx id n]
   (dotimes [_ n]

@@ -1099,45 +1099,10 @@
    ;; C-2 Living Description Commands
    ;; -------------------------------------------------------------------------
 
-   :living-description/record-node-type-description
-   [:map
-    [:target-id :keyword]
-    [:body description-body]
-    [:model-provenance {:optional true} [:maybe :map]]
-    [:request-id {:optional true} :uuid]]
-
-   :living-description/record-node-instance-description
-   [:map
-    [:target-id node-instance-target]
-    [:body description-body]
-    [:model-provenance {:optional true} [:maybe :map]]
-    [:request-id {:optional true} :uuid]]
-
-   :living-description/record-tree-description
-   [:map
-    [:target-id [:or :string :uuid]]
-    [:body description-body]
-    [:model-provenance {:optional true} [:maybe :map]]
-    [:request-id {:optional true} :uuid]]
-
-   :living-description/record-workflow-description
-   [:map
-    [:target-id :uuid]
-    [:body description-body]
-    [:model-provenance {:optional true} [:maybe :map]]
-    [:request-id {:optional true} :uuid]]
-
    :living-description/set-tree-tracking
    [:map
     [:sheet-id :uuid]
     [:enabled? :boolean]]
-
-   :living-description/record-tree-class-description
-   [:map
-    [:target-id [:or :string :uuid]]
-    [:body description-body]
-    [:model-provenance {:optional true} [:maybe :map]]
-    [:request-id {:optional true} :uuid]]
 
    :living-description/record-claim-deltas
    [:map

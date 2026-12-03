@@ -40,9 +40,7 @@
 
    Either result is informative. Saved to
    `development/bench/ood-stress-results/<ts>-with-specialized/`."
-  (:require [ai.obney.grain.command-processor-v2.interface :as cp]
-            [ai.obney.grain.time.interface :as time]
-            [ai.obney.orc.ontology.interface]
+  (:require [ai.obney.orc.ontology.interface :as ontology]
             [c2d-ood-stress-live :as live]
             [ai.obney.orc.ontology.test-support.c2d-ood-stress-test :as ood]
             [runner]
@@ -169,16 +167,10 @@
 
 
 (defn- emit-experimental-seed!
-  "Dispatch :living-description/record-tree-description for one experimental seed.
-   The body's :scope :behavioral-subtree routes it to the behavioral-
-   subtree projector path."
-  [ctx {:keys [target-id body]}]
-  (cp/process-command
-    (assoc ctx :command {:command/name :living-description/record-tree-description
-                         :command/id (random-uuid)
-                         :command/timestamp (time/now)
-                         :target-id target-id
-                         :body body})))
+  "Record one experimental seed as authored claims at :tree-fingerprint. The body's
+   :scope :behavioral-subtree makes the target a behavior."
+  [ctx seed]
+  (ontology/record-seed! ctx :tree-fingerprint seed))
 
 (defn install-experimental-seeds!
   "Emit the 2 specialized behavioral seeds. A description search catches its
