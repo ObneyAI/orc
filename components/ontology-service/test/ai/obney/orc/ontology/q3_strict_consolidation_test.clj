@@ -126,14 +126,13 @@
           schema (get-in request [:response-format :json_schema :schema])
           operation-keys (set (keys (get-in schema [:properties "operations" :items :properties])))]
       (is (= #{"operation" "target-claim" "kind" "content" "context-guard" "recommendation"} operation-keys)
-          "an operation names no confidence, no episode, no timestamp and no evidence count: the system supplies them")
-      (is (= (set (map name logic/derived-principle-entry-keys))
-             #{"pattern-reads" "pattern-writes" "pattern-outputs" "verdict-corroborations"})))))
+          "an operation names no confidence, no episode, no timestamp and no evidence count: the system supplies them"))))
 
 (deftest the-reflection-instruction-describes-the-declared-fields-in-every-mode
-  (doseq [instruction [@#'logic/reflection-instruction @#'logic/workflow-reflection-instruction]]
-    (doseq [field [":capabilities" ":strengths" ":weaknesses" ":representative-uses" ":avoid-when" ":summary"]]
-      (is (str/includes? instruction field) field))
+  (doseq [kind [nil :node-type :node-instance :tree-fingerprint :behavior :workflow]
+          :let [instruction (@#'logic/claim-reflection-instruction-for kind)]]
+    (doseq [field [":operation" ":target-claim" ":kind" ":content" ":context-guard" ":recommendation"]]
+      (is (str/includes? instruction field) (str kind " " field)))
     (testing "no field the reply does not declare, and no EDN example"
       (is (not (str/includes? instruction ":version")))
       (is (not (str/includes? instruction ":consolidated-from-event-count")))

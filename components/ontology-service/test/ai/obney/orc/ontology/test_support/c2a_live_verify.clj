@@ -27,7 +27,9 @@
 
    Requires (for real-LLM runs):
      export OPENROUTER_API_KEY=\"sk-or-v1-...\""
-  (:require [ai.obney.orc.ontology.core.todo-processors :as processors]
+  (:require [ai.obney.orc.evaluation.interface.schemas]
+            [ai.obney.orc.evaluation.core.commands]
+            [ai.obney.orc.ontology.core.todo-processors :as processors]
             [ai.obney.orc.ontology.core.read-models :as read-models]
             [ai.obney.orc.ontology.core.commands :as commands]
             [clojure.walk]
@@ -137,7 +139,17 @@
                 :command/timestamp (time/now)
                 :sheet-id sheet-id :tick-id tick-id :node-id (random-uuid)
                 :node-type target-node-type :status :failure
-                :writes {} :duration-ms (+ 100 (rand-int 200))}))))
+                :writes {} :duration-ms (+ 100 (rand-int 200))})))
+    (cp/process-command
+      (assoc ctx :command
+             {:command/name :evaluation/record-judge-score
+              :command/id (random-uuid)
+              :command/timestamp (time/now)
+              :sheet-id sheet-id :node-id (random-uuid) :tick-id tick-id
+              :judge-name "c2a-outcome" :judge-config {} :score (if (pos? n-failure) 0.2 0.8)
+              :feedback (str "The phase's executions were judged against the recorded statuses "
+                             "and durations, so the assessment is grounded in the observed outcomes.")
+              :dimensions []})))
   (Thread/sleep 200))
 
 (defn- consolidate-on-demand! [ctx target-node-type]

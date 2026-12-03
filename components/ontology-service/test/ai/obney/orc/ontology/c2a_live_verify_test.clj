@@ -17,9 +17,9 @@
 
 
 (defn- with-faked-llm
-  "Run f with llm/predict stubbed to return a minimal well-formed
-   description body. The fake mirrors what the consolidator's structured
-   output expects (six writes keys)."
+  "Run f with llm/predict stubbed to return a minimal well-formed reply. The fake mirrors
+   what the consolidator's structured output expects of a claim reflection: one `:operations`
+   list (a strength and a weakness to add)."
   [f]
   (with-redefs [llm/predict
                 (fn [_provider module _inputs _options]
@@ -27,18 +27,10 @@
                         declared (set (map :name output-fields))
                         entities-spec (:spec (some #(when (= :entities (:name %)) %)
                                                    output-fields))
-                        description {:capabilities ["x"]
-                             :strengths [{:trait "fake-strength"
-                                          :good-when "ctx"
-                                          :recommended-pattern "[:llm {:reads [:x] :writes [:y]}]"
-                                          :confidence 0.8
-                                          :evidence-count 5
-                                          :first-observed-at "2026-05-26T00:00:00Z"
-                                          :last-reinforced-at "2026-05-26T00:00:00Z"}]
-                             :weaknesses []
-                             :representative-uses ["x"]
-                             :avoid-when ["x"]
-                             :summary "Fake summary."}
+                        description {:operations [{:operation :add :kind :strength
+                                                   :content "fake-strength: bounded fan-out over independent items"}
+                                                  {:operation :add :kind :weakness
+                                                   :content "fake-weakness: fails when the burst of inputs is malformed"}]}
                         entity-value (cond
                                        (= :string entities-spec) "FixtureEntity"
                                        (and (vector? entities-spec)
@@ -52,7 +44,7 @@
                         outputs (cond
                                   (contains? declared :entities)
                                   {:entities entity-value}
-                                  (contains? declared :capabilities) description
+                                  (contains? declared :operations) description
                                   :else (into {} (map (fn [k] [k "fixture"]) declared)))]
                   {:outputs outputs
                    :usage {:total-tokens 100}

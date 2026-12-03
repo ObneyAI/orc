@@ -68,24 +68,24 @@
 (defn- name-of [wf] (:workflow-name wf))
 
 (deftest distinct-reflection-definitions-have-distinct-workflow-names
-  (let [names [(name-of (logic/reflection-workflow nil))
-               (name-of (logic/reflection-workflow "model-a"))
-               (name-of (logic/reflection-workflow "model-b"))
-               (name-of (logic/claim-reflection-workflow nil))
-               (name-of (logic/claim-reflection-workflow "model-a"))]]
+  (let [names [(name-of (logic/claim-reflection-workflow nil))
+               (name-of (logic/claim-reflection-workflow "model-a"))
+               (name-of (logic/claim-reflection-workflow "model-b"))
+               (name-of (logic/claim-reflection-workflow "model-a" nil :workflow))
+               (name-of (logic/claim-reflection-workflow "model-a" nil :node-type))]]
     (is (= (count names) (count (set names))) (pr-str names))))
 
 (deftest the-same-reflection-definition-keeps-one-name
-  (is (= (name-of (logic/reflection-workflow "model-a"))
-         (name-of (logic/reflection-workflow "model-a"))))
+  (is (= (name-of (logic/claim-reflection-workflow "model-a" nil :workflow))
+         (name-of (logic/claim-reflection-workflow "model-a" nil :workflow))))
   (is (= (name-of (logic/claim-reflection-workflow "model-a"))
          (name-of (logic/claim-reflection-workflow "model-a")))))
 
 (deftest distinct-definitions-build-distinct-sheets-and-rebuilding-one-is-a-no-op
   (with-ctx [ctx]
-    (let [defs [(logic/reflection-workflow nil)
-                (logic/reflection-workflow "model-a")
-                (logic/claim-reflection-workflow "model-a")]
+    (let [defs [(logic/claim-reflection-workflow nil)
+                (logic/claim-reflection-workflow "model-a")
+                (logic/claim-reflection-workflow "model-a" nil :workflow)]
           sheets (mapv #(orc/build-workflow! ctx %) defs)
           events-after-first (count (all-events ctx nil))
           again (mapv #(orc/build-workflow! ctx %) defs)]

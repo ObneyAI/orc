@@ -397,13 +397,13 @@
 (def converted-granularities
   "The granularities whose whole bodies convert to claims, each once per tenant with a marker
    of its own."
-  [:tree-class :node-type :node-instance :tree-fingerprint])
+  [:tree-class :node-type :node-instance :tree-fingerprint :workflow])
 
 (defn cut-over-and-convert!
   "Bring the tenant's learning history up to date before a read of it: replay it into the
    learning ontology (`cut-over!`), then convert the whole bodies of its tree classes, node
-   types, node instances and tree fingerprints (behaviors included) to claims, each
-   granularity once (`convert-whole-bodies!`). Returns the replay's `{:batches n}`, or the
+   types, node instances, tree fingerprints (behaviors included) and workflows' tree
+   summaries to claims, each granularity once (`convert-whole-bodies!`). Returns the replay's `{:batches n}`, or the
    anomaly that stopped either step."
   [ctx]
   (let [category :cognitect.anomalies/category
@@ -731,7 +731,8 @@
 
 (cp/defcommand :living-description record-workflow-description
   "LD-3: record (or update) the TREE SUMMARY of a tracked workflow — keyed by
-   the workflow's sheet id. Emits :living-description/tree-description-updated
+   the workflow's sheet id. Once a workflow holds claims, no whole body is written to it: the
+   decision is refused as `incorrect`, appending nothing. Emits :living-description/tree-description-updated
    with :target-type :workflow, like a tree class's description, so the
    descriptions read model, the re-index state and the consolidation ledger fold
    it as they do every description. It commits, as the other record-*
@@ -739,19 +740,21 @@
    workflow's target, and the workflow class when the tenant's learning
    ontology does not hold it yet)."
   [{{:keys [target-id body model-provenance request-id]} :command :as ctx}]
-  (learning-decision ctx
-   {:command-result/events
-   [(es/->event
-     {:type :living-description/tree-description-updated
-      :tags #{[:sheet target-id]
-              [:description-target (logic/stable-uuid-from
-                                     (str "workflow:" target-id))]}
-      :body (cond-> {:target-type :workflow
-                     :target-id target-id
-                     :body body
-                     :recorded-at (logic/now-str)
-                     :model-provenance model-provenance}
-              (some? request-id) (assoc :request-id request-id))})]}))
+  (or
+    (whole-body-refusal ctx :workflow target-id)
+    (learning-decision ctx
+     {:command-result/events
+     [(es/->event
+       {:type :living-description/tree-description-updated
+        :tags #{[:sheet target-id]
+                [:description-target (logic/stable-uuid-from
+                                       (str "workflow:" target-id))]}
+        :body (cond-> {:target-type :workflow
+                       :target-id target-id
+                       :body body
+                       :recorded-at (logic/now-str)
+                       :model-provenance model-provenance}
+                (some? request-id) (assoc :request-id request-id))})]})))
 
 (cp/defcommand :living-description record-claim-deltas
   "CC-1: record a consolidation's proposed claim deltas against a target's
@@ -837,7 +840,7 @@
        :ontology/refused {:reason :stale-claim-set
                           :attempted-version claim-set-version
                           :current-version current-version}}
-      (let [verdicts (mapv #(queries/evidence-verdict ctx %) deltas)
+      (let [verdicts (mapv #(queries/evidence-verdict (assoc ctx :evidence-target [granularity target-identifier]) %) deltas)
             paired (mapv vector deltas verdicts)
             kept (mapv first (filterv (comp :grounded? second) paired))
             dropped (filterv (comp not :grounded? second) paired)
@@ -1027,8 +1030,8 @@
    :living-description/consolidation-failed.
 
    ONE command per terminal attempt-set; :attempts carries the count. The
-   consolidator dispatches it from BOTH reflection paths (claim and legacy
-   body). The recent-consolidations read-model folds the event so failures
+   consolidator dispatches it for every target, a workflow's tree summary
+   included. The recent-consolidations read-model folds the event so failures
    consume the same hourly budget successes do (FailuresConsumeBudget)."
   [{{:keys [granularity target-identifier reason error attempts request-id]} :command}]
   {:command-result/events

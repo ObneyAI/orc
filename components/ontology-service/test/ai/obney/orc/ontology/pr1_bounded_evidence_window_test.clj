@@ -223,22 +223,18 @@
       (is (= (min-density :node-type) (:tree-fingerprint table))))))
 
 (deftest prompt-assembly-drift-is-loud
-  (testing "the instruction texts the +9,000-char overhead was measured under are pinned EXACTLY at their CURRENT lengths — LD-2 grew both instructions (the :learning-runs input and the no-copy rule), and the growth is added to the predictor's overhead exactly (the text goes into the prompt verbatim); editing either again changes these numbers and must be re-pinned here, never silently absorbed"
-    (is (= 5251 @#'logic/banked-reflection-instruction-chars)
-        "the length CC-21 measured under — unchanged")
+  (testing "the instruction texts the +9,000-char overhead was measured under are pinned EXACTLY at their CURRENT lengths — LD-2 grew the instruction (the :learning-runs input and the no-copy rule), and the growth is added to the predictor's overhead exactly (the text goes into the prompt verbatim); editing it again changes these numbers and must be re-pinned here, never silently absorbed"
     (is (= 3920 @#'logic/banked-claim-reflection-instruction-chars)
         "the length CC-21 measured under — unchanged")
-    (is (= 4660 (count @#'logic/reflection-instruction))
-        "reflection-instruction length drifted: re-pin, and re-measure the CC-21 envelope")
     (is (= 4309 (count @#'logic/claim-reflection-instruction))
         "claim-reflection-instruction length drifted: re-pin, and re-measure the CC-21 envelope")
-    (is (= {:node-type 4632 :node-instance 4640 :tree-fingerprint 4623 :behavior 4661}
+    (is (= {:node-type 4632 :node-instance 4640 :tree-fingerprint 4623 :behavior 4661 :workflow 5937}
            (into {} (map (fn [kind] [kind (count (@#'logic/claim-reflection-instruction-for kind))]))
-                 [:node-type :node-instance :tree-fingerprint :behavior]))
-        "the framed claim instructions (a node type, a node instance, a tree fingerprint, a behavior) length drifted: re-pin, and re-measure the CC-21 envelope")
+                 [:node-type :node-instance :tree-fingerprint :behavior :workflow]))
+        "the framed claim instructions (a node type, a node instance, a tree fingerprint, a behavior, a workflow) length drifted: re-pin, and re-measure the CC-21 envelope")
     (is (= (+ 9000 (- 4661 3920))
            (:overhead-chars (logic/evidence-density-constants :node-type)))
-        "overhead = the banked 9,000 + the exact instruction growth (the larger of the two paths: the claim path now, its longest framed instruction, a behavior's, since the reflection instruction is shorter than the length CC-21 banked)")))
+        "overhead = the banked 9,000 + the exact instruction growth (the claim path's longest framed instruction, a behavior's)")))
 
 
 (deftest default-budget-is-derived-not-invented
