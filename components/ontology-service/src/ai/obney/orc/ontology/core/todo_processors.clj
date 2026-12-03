@@ -139,7 +139,9 @@
   (count-toward-targets! context))
 
 (defn on-node-summary-updated
-  "Threshold-trigger logic for :living-description/node-instance-description-updated.
+  "Threshold-trigger logic for :living-description/node-instance-description-updated and for
+   a claim decision on a node instance, which is how a node summary changes once its node
+   instance holds claims (the conversion of a whole body is not a change).
    A changed node summary of a tracked workflow counts toward the workflow's tree
    summary, once per change: the relevant learning event is fenced on the
    change's own event id, so a delivery repeated or handled concurrently
@@ -1577,15 +1579,37 @@
            :target-type target-type
            :target-id target-id)))
 
-(defn- consolidate-claims-once!
-  "One attempt of CC-5's claim consolidation: read the target's claims and
-   evidence, reflect over them, and write the proposed deltas. When the write of
-   the deltas loses the race to a concurrent claim decision
-   (`logic/claim-delta-write-lost-the-race?`) the result carries the metadata
-   key `::lost-the-race`, so `consolidate-claims!` can run the attempt once
-   more; every other outcome is returned as the write recorded it."
-  [context target-type target-id]
-  (maybe-backfill-legacy-body! context target-type target-id)
+(defn- state-graph-keys!
+  "A first consolidation of a tree fingerprint states its graph keys by a decision of their
+   own, `:living-description/set-target-metadata`, before the claim decision: the tree class it
+   belongs to and the behaviors it is composed of, as the classifier infers them from the body
+   the proposed `deltas` assemble. The claim decision carries them forward. When nothing is
+   inferred, no decision is recorded. A refused decision is logged and the claims go on."
+  [context target-type target-id deltas]
+  (let [proposed (logic/proposed-body target-type target-id deltas)]
+    (when (logic/legacy-knowledge? proposed)
+      (let [hydrated (->> proposed
+                          (maybe-hydrate-parent-tree-id context target-type target-id nil)
+                          (maybe-hydrate-behavioral-subtree-ids context target-type target-id nil))
+            metadata (select-keys hydrated [:parent-tree-id :behavioral-subtree-ids])]
+        (when (seq metadata)
+          (let [result (commands/run-command!
+                         context
+                         {:command/name :living-description/set-target-metadata
+                          :command/id (random-uuid)
+                          :command/timestamp (time/now)
+                          :granularity target-type
+                          :target-identifier target-id
+                          :metadata metadata})]
+            (when (:cognitect.anomalies/category result)
+              (u/log :ai.obney.orc.ontology.core.consolidator/graph-keys-decision-refused
+                     :target-type target-type :target-id target-id :anomaly result))
+            result))))))
+
+(defn- consolidate-claims-after-backfill!
+  "The claim consolidation proper, once a legacy whole body has been converted. `first-consolidation?`
+   is whether the target held no description before this attempt."
+  [context target-type target-id first-consolidation?]
   (let [claim-set-version (read-models/get-claim-set-version context target-type target-id)
         claims (read-models/learning-claims context target-type target-id)
         evidence (gather-learning-evidence context target-type target-id)
@@ -1597,7 +1621,9 @@
         model (or (:ontology-consolidator-model context)
                   (:model context))
         output-mode (logic/consolidator-output-mode context)
-        sheet-id (orc/build-workflow! context (logic/claim-reflection-workflow model output-mode))
+        kind (logic/claim-target-kind target-type
+                                      (read-models/learning-current-description context target-type target-id))
+        sheet-id (orc/build-workflow! context (logic/claim-reflection-workflow model output-mode kind))
         exec-result (logic/execute-reflection context sheet-id
                                         {:target-type target-type
                                          :target-id target-id
@@ -1654,7 +1680,9 @@
                :evidence-episode-count (count episodes))
         (cond
           (seq deltas)
-          (let [written (record-claim-deltas! context target-type target-id
+          (let [_ (when (and first-consolidation? (= :tree-fingerprint target-type))
+                    (state-graph-keys! context target-type target-id deltas))
+                written (record-claim-deltas! context target-type target-id
                                               claim-set-version deltas (count recent-events)
                                               model-provenance)]
             (if (and (logic/claim-delta-write-lost-the-race? written)
@@ -1686,6 +1714,18 @@
                          (some? (:consolidation-request-id context))
                          (assoc :request-id (:consolidation-request-id context)))))))))))
 
+(defn- consolidate-claims-once!
+  "One attempt of CC-5's claim consolidation: read the target's claims and
+   evidence, reflect over them, and write the proposed deltas. When the write of
+   the deltas loses the race to a concurrent claim decision
+   (`logic/claim-delta-write-lost-the-race?`) the result carries the metadata
+   key `::lost-the-race`, so `consolidate-claims!` can run the attempt once
+   more; every other outcome is returned as the write recorded it."
+  [context target-type target-id]
+  (let [first-consolidation? (nil? (read-models/learning-current-description context target-type target-id))]
+    (maybe-backfill-legacy-body! context target-type target-id)
+    (consolidate-claims-after-backfill! context target-type target-id first-consolidation?)))
+
 (defn- consolidate-claims!
   "CC-5: consolidate a target by proposing OPERATIONS over its claim set.
 
@@ -1711,8 +1751,8 @@
       first-attempt)))
 
 (defn- consolidate-body!
-  "The LEGACY whole-body path — see `claim-path-target-type?` for exactly which
-   granularities still take it and why.
+  "The whole-body path — see `claim-path-target-type?` for exactly which
+   granularities still take it: a workflow's tree summary, until it too is claim-backed.
 
    The anti-recency runtime validator that used to sit between the reflection
    and the emission is GONE. Nothing here rejects or clamps a consolidation.
@@ -1974,6 +2014,7 @@
 (tp/defprocessor :ontology on-execution-completed-check-threshold
   {:topics (-> (names/name-types :harvest/tree-class-occurrence-recorded)
                (into (names/name-types :living-description/node-instance-description-updated))
+               (into (names/name-types :living-description/claim-deltas-recorded))
                (into #{:sheet/node-execution-completed :sheet/rlm-tree-execution-completed
                        :judge/score-emitted}))}
   "C-2a-3a + RR-19: decide whether each source event counts toward a
@@ -1990,6 +2031,7 @@
     (on-tree-class-occurrence-recorded context)
     :judge/score-emitted (on-judge-score-emitted context)
     :living-description/node-instance-description-updated (on-node-summary-updated context)
+    :living-description/claim-deltas-recorded (on-node-summary-updated context)
     nil))
 
 (tp/defprocessor :ontology on-emit-enrich-tree-class

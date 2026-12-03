@@ -133,7 +133,7 @@
 
 (deftest a-tree-fingerprint-with-usage-keyed-by-node-paths-reaches-the-model
   (let [fingerprint "fp-bug3" node-id (random-uuid)]
-    (with-ctx [ctx provider (fn [_] body-reply)]
+    (with-ctx [ctx provider (fn [_] {:operations []})]
       (append-tree-completion! ctx fingerprint (by-node-usage node-id))
       (processors/consolidate! ctx :tree-fingerprint fingerprint)
       (is (empty? (failures ctx)) "the reflection ran: no input identity failure")

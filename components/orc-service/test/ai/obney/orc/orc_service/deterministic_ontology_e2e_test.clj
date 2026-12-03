@@ -151,13 +151,15 @@
           (is (broader-link? ctx id (:parent-behavior child))))
         (let [second-results (ontology/seed-baseline-corpus! ctx)
               representative (first tree-classes)]
-          (is (= expected (count second-results)))
-          (is (h/settle-until!
-               #(= 2 (count (ontology/get-description-history
-                             ctx :tree-class (:target-id representative))))))
-          (is (= (:body representative)
-                 (ontology/get-description ctx :tree-class
-                                           (:target-id representative))))
+          (is (= (count behavioral-subtree-children) (count second-results))
+              "a second run records only the mints of the children: every other seed holds claims")
+          (is (= 1 (count (ontology/get-description-history
+                           ctx :tree-class (:target-id representative)))))
+          (let [described (ontology/get-description ctx :tree-class (:target-id representative))]
+            (is (= (:summary (:body representative)) (:summary described)))
+            (is (= (:parent-tree-id (:body representative)) (:parent-tree-id described)))
+            (is (= (set (map :trait (:strengths (:body representative))))
+                   (set (map :trait (:strengths described))))))
           (doseq [[child id] (map vector behavioral-subtree-children child-ids)]
             (is (= 2 (count (ontology/get-description-history
                              ctx :tree-fingerprint id))))))))))
@@ -275,34 +277,42 @@
           (is (broader-link? ctx target-id parent)))))))
 
 (deftest det-e2e-088-description-consolidation-event-chain
-  (testing "deterministic reflection replaces current text, increments version, and receives the prior body"
+  (testing "a deterministic reflection adds its claim to the claims the prior body converted to, increments the version, and receives the prior claims"
     (h/with-async-test-context [ctx]
       (let [prior (assoc description-body :summary "prior description" :version 3)
-            reflected (assoc description-body :summary "reflected replacement")
-            captured (atom [])]
+            captured (atom [])
+            sheet-id (random-uuid)
+            tick-id (random-uuid)]
         (record-description! ctx :code prior)
         (is (h/settle-until! #(= prior (ontology/get-description ctx :node-type :code))))
+        (command! ctx :sheet/complete-node-execution
+                  {:sheet-id sheet-id :tick-id tick-id :node-id (random-uuid)
+                   :node-type :code :status :success :writes {} :duration-ms 100})
+        (command! ctx :evaluation/record-judge-score
+                  {:sheet-id sheet-id :node-id (random-uuid) :tick-id tick-id
+                   :judge-name "verified-work" :judge-config {} :score 0.8
+                   :feedback "The execution preserved the verified evidence and its supporting source."
+                   :dimensions []})
         (with-redefs [llm/predict
                       (fn [_ _ inputs _]
                         (swap! captured conj inputs)
-                        {:outputs (select-keys reflected
-                                              [:capabilities :strengths :weaknesses
-                                               :representative-uses :avoid-when :summary])
+                        {:outputs {:operations [{:operation :add :kind :capability :content "reflected addition"}]}
                          :usage {:total-tokens 1} :model "deterministic"})]
           (command! ctx :living-description/request-consolidation
                     {:target-type :node-type :target-id :code :on-demand? true})
           (is (h/settle-until!
-               #(= "reflected replacement"
-                   (:summary (ontology/get-description ctx :node-type :code)))))
+               #(some #{"reflected addition"}
+                      (:capabilities (ontology/get-description ctx :node-type :code)))))
           (let [current (ontology/get-description ctx :node-type :code)
                 history (ontology/get-description-history ctx :node-type :code)
                 input (first @captured)]
-            (is (= 4 (:version current)))
-            (is (= 2 (count history)))
-            (is (= ["prior description" "reflected replacement"]
-                   (mapv (comp :summary :body) history)))
-            (is (str/includes? (str (:current-description input))
-                               "prior description"))))))))
+            (is (= 5 (:version current))
+                "prior 3, its conversion to claims 4, the consolidation 5: the version is derived")
+            (is (= "prior description" (:summary (:body (first history)))))
+            (is (= ["deterministic capability" "reflected addition"]
+                   (vec (sort (:capabilities (:body (last history)))))))
+            (is (str/includes? (str (:claim-set input)) "deterministic capability")
+                "the reflection receives the claims the prior body converted to")))))))
 
 (deftest det-e2e-091-harvester-threshold-crossing
   (testing "real observations mint once at the gate and replay cannot harvest twice"

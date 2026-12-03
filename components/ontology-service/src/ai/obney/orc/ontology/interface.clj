@@ -268,24 +268,25 @@
   (read-models/get-claim-delta-refusals ctx granularity target-id))
 
 (defn seed-baseline-corpus!
-  "C-Baseline: emit the baseline seed corpus that ships with the ontology
+  "C-Baseline: record the baseline seed corpus that ships with the ontology
    component (~45 hand-authored descriptions covering common node-types,
    structural tree-classes, and behavioral subtrees).
 
    Consumers using ORC via git deps call this on first start to bootstrap
    the description corpus. Without it the R-Inject classifier path has
    nothing to retrieve against and the Living Description loop has no
-   starting bodies for the consolidator to refine.
+   starting knowledge for the consolidator to refine.
 
-   Returns a vec of command-results — one per dispatch. The 23 structural
-   tree-class seeds are dual-emitted (under :tree-fingerprint AND
-   :tree-class scopes) so the prepend assembler's body-fetch hits from
-   bootstrap onward; node-type and behavioral-subtree seeds are emitted
-   once each. Total dispatches: 68.
+   Every seed but a child behavior is recorded as authored claims: its graph keys, the name
+   R-Inject shows for it and its authored summary, then its knowledge. The 23 structural
+   tree-class seeds are recorded under both :tree-fingerprint and :tree-class, so the prepend
+   assembler's body-fetch hits from bootstrap onward. The child behaviors are minted (a birth,
+   which writes a whole body) and convert to claims at the tenant's cutover.
 
-   Idempotent: re-running appends new :tree-description-updated events
-   with the same body and the read-model projects the latest as `:current`
-   while preserving `:history` for audit."
+   Returns a vec of the results of the decisions it recorded.
+
+   Idempotent: a seed that already holds claims records nothing, a seed a tenant recorded as a
+   whole body converts, and a child that holds claims is not minted again."
   [ctx]
   (commands/seed-baseline-corpus! ctx))
 

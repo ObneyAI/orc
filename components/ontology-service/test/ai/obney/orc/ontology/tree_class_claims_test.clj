@@ -104,6 +104,11 @@
     (command! ctx :living-description/record-tree-class-description
               {:target-id target-id :body (if (and edit (= edit target-id)) (update body :version inc) body)})))
 
+(defn- tree-class-markers
+  "The markers of the tree classes' conversion: each granularity converts once, with a marker of its own."
+  [ctx]
+  (filterv #(= :tree-class (:granularity %)) (events ctx #{:living-description/whole-bodies-converted})))
+
 (deftest the-cutover-converts-the-whole-bodies-of-a-tenant-once
   (with-ctx [ctx]
     (seed-as-whole-bodies! ctx :edit (:target-id (second seeds)))
@@ -118,12 +123,12 @@
                   (mapcat #(ontology/get-claims ctx :tree-class (:target-id %)) (remove #(= edited (:target-id %)) seeds)))
           "an unchanged seed converts as authored knowledge")
       (is (zero? (count (ontology/get-enforcing-claims ctx :tree-class edited))))
-      (is (= 1 (count (events ctx #{:living-description/whole-bodies-converted}))))
+      (is (= 1 (count (tree-class-markers ctx))))
       (let [recorded (count (events ctx #{:living-description/claim-deltas-recorded}))]
         (ontology/bring-up-to-date! ctx)
         (is (= recorded (count (events ctx #{:living-description/claim-deltas-recorded})))
             "a second cutover converts nothing")
-        (is (= 1 (count (events ctx #{:living-description/whole-bodies-converted}))))
+        (is (= 1 (count (tree-class-markers ctx))))
         (is (= (count by-target) (count (all-claims ctx))))))))
 
 (deftest the-conversion-runs-once-per-tenant
@@ -135,7 +140,7 @@
     (command! ctx :living-description/set-target-metadata
               {:granularity :tree-class :target-identifier (random-uuid) :name "an unrelated class"})
     (ontology/bring-up-to-date! ctx)
-    (is (= 1 (count (events ctx #{:living-description/whole-bodies-converted}))))
+    (is (= 1 (count (tree-class-markers ctx))))
     (let [{:keys [target-id body]} (first seeds)]
       (command! ctx :living-description/record-tree-class-description {:target-id target-id :body body})
       (ontology/bring-up-to-date! ctx)

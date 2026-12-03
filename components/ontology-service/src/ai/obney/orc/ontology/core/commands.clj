@@ -312,7 +312,7 @@
         body (read-models/learning-current-description lctx granularity target-id)]
     (when (and (logic/legacy-knowledge? body)
                (not (read-models/learning-claim-backed? lctx granularity target-id)))
-      (let [seed (when (= :tree-class granularity) (logic/seed-body target-id))
+      (let [seed (logic/seed-body target-id)
             authored? (and (some? seed) (= seed body))
             deltas (logic/legacy-body->claim-deltas body (if authored? :authored :legacy-corpus))
             seed-name (when authored? (names/derive-seed-name (:summary body)))]
@@ -325,27 +325,27 @@
                                seed-name (assoc :name seed-name)))
           (record-converted-claims! lctx granularity target-id deltas))))))
 
-(defn seed-tree-class!
-  "Record one tree-class seed as authored claims: its graph keys and the name R-Inject shows
-   for it, and its authored summary, by `set-target-metadata`, then its knowledge by
-   `record-claim-deltas`. A seed that
-   already holds claims records nothing. A seed a tenant recorded as a whole body converts."
-  [ctx {:keys [target-id body]}]
+(defn seed-target!
+  "Record one seed as authored claims: its graph keys, the name R-Inject shows for it and its
+   authored summary, by `set-target-metadata`, then its knowledge by `record-claim-deltas`. A
+   seed that already holds claims records nothing. A seed a tenant recorded as a whole body
+   converts."
+  [ctx granularity {:keys [target-id body]}]
   (let [lctx (dissoc ctx :command)]
     (cond
-      (read-models/learning-claim-backed? lctx :tree-class target-id) nil
-      (logic/legacy-knowledge? (read-models/learning-current-description lctx :tree-class target-id))
-      (convert-whole-body! lctx :tree-class target-id)
+      (read-models/learning-claim-backed? lctx granularity target-id) nil
+      (logic/legacy-knowledge? (read-models/learning-current-description lctx granularity target-id))
+      (convert-whole-body! lctx granularity target-id)
       :else
       (let [metadata (assoc (select-keys body schemas/target-metadata-keys) :authored-summary (:summary body))
             seed-name (names/derive-seed-name (:summary body))]
         (run-command! lctx (cond-> {:command/name :living-description/set-target-metadata
                                     :command/id (random-uuid)
                                     :command/timestamp (time/now)
-                                    :granularity :tree-class :target-identifier target-id
+                                    :granularity granularity :target-identifier target-id
                                     :metadata metadata}
                              seed-name (assoc :name seed-name)))
-        (record-converted-claims! lctx :tree-class target-id
+        (record-converted-claims! lctx granularity target-id
                                   (logic/legacy-body->claim-deltas body :authored))))))
 
 (def ^:private converted-event :living-description/whole-bodies-converted)
@@ -394,83 +394,73 @@
                   {:converted (count targets)}
                   result))))))))))
 
+(def converted-granularities
+  "The granularities whose whole bodies convert to claims, each once per tenant with a marker
+   of its own."
+  [:tree-class :node-type :node-instance :tree-fingerprint])
+
 (defn cut-over-and-convert!
   "Bring the tenant's learning history up to date before a read of it: replay it into the
-   learning ontology (`cut-over!`), then convert the whole bodies of its tree classes to
-   claims (`convert-whole-bodies!`). Returns the replay's `{:batches n}`, or the anomaly that
-   stopped either step."
+   learning ontology (`cut-over!`), then convert the whole bodies of its tree classes, node
+   types, node instances and tree fingerprints (behaviors included) to claims, each
+   granularity once (`convert-whole-bodies!`). Returns the replay's `{:batches n}`, or the
+   anomaly that stopped either step."
   [ctx]
   (let [category :cognitect.anomalies/category
         cut (cut-over! ctx)]
     (if (category cut)
       cut
-      (let [converted (convert-whole-bodies! ctx)]
-        (if (category converted) converted cut)))))
+      (if-let [failed (some #(let [converted (convert-whole-bodies! ctx %)]
+                               (when (category converted) converted))
+                            converted-granularities)]
+        failed
+        cut))))
 
 ;; --- Seeds ---
-
-(defn- emit-seed!
-  "Dispatch the appropriate :ontology/record-*-description command for a
-   single whole-body seed at the given granularity. A tree-class seed is recorded as claims
-   (`seed-tree-class!`), not as a whole body."
-  [ctx granularity {:keys [target-id body]}]
-  (let [cmd-name (case granularity
-                   :node-type        :living-description/record-node-type-description
-                   :node-instance    :living-description/record-node-instance-description
-                   :tree-fingerprint :living-description/record-tree-description)]
-    (cp/process-command
-      (assoc ctx :command {:command/name cmd-name
-                           :command/id (random-uuid)
-                           :command/timestamp (time/now)
-                           :target-id target-id
-                           :body body}))))
 
 (defn- emit-behavioral-child!
   "E3 (ADR 0014): emit one DURABLE coding subbehavior via the
    :classification/mint-behavioral-subtree command. The command owns identity —
-   it derives the STABLE id nameUUIDFromBytes(\"mint:\" + name + \":\" +
-   parent-behavior), so callers pass :name + :parent-behavior + :body, NOT
-   a :target-id. Re-emitting the same (name, parent) lands at the same
-   concept (accrues, never scatters). :provenance is :human-authored —
-   these are curated bootstrap seeds, not runtime volitional mints."
+   it derives the STABLE id (`logic/minted-behavior-id`), so callers pass :name +
+   :parent-behavior + :body, NOT a :target-id. Re-emitting the same (name, parent) lands
+   at the same concept (accrues, never scatters), unless the behavior already holds claims,
+   which take no whole body: then nothing is emitted. :provenance is :human-authored —
+   these are curated bootstrap seeds, not runtime volitional mints. A child is a birth, and a
+   mint writes a whole body: births move to claims in their own slice."
   [ctx {:keys [name parent-behavior body]}]
-  (cp/process-command
-    (assoc ctx :command {:command/name :classification/mint-behavioral-subtree
-                         :command/id (random-uuid)
-                         :command/timestamp (time/now)
-                         :name name
-                         :parent-behavior parent-behavior
-                         :body body
-                         :provenance :human-authored})))
+  (when-not (read-models/learning-claim-backed? (dissoc ctx :command) :tree-fingerprint
+                                                (logic/minted-behavior-id name parent-behavior))
+    (cp/process-command
+      (assoc ctx :command {:command/name :classification/mint-behavioral-subtree
+                           :command/id (random-uuid)
+                           :command/timestamp (time/now)
+                           :name name
+                           :parent-behavior parent-behavior
+                           :body body
+                           :provenance :human-authored}))))
 
 (defn seed-baseline-corpus!
-  "Emit every baseline seed shipped with the ontology component into the
-   caller's event store. Returns a vec of command-results.
+  "Record every baseline seed shipped with the ontology component into the caller's event
+   store. Returns a vec of the results of the decisions it recorded.
 
-   Three granularities are emitted:
+   Every seed but a child behavior is recorded as authored claims (`seed-target!`): its graph
+   keys and the name R-Inject shows for it, then its knowledge. A seed that already holds
+   claims records nothing, and a seed a tenant recorded as a whole body converts.
      :node-type        — 10 entries from node-types.edn
      :tree-fingerprint — 23 structural seeds + 12 behavioral seeds
-                         (behavioral bodies carry :scope :behavioral-subtree
-                         which routes them to the behavioral-subtree
-                         reactive processor)
-     :tree-class       — the same 23 structural seeds, recorded as authored
-                         claims (`seed-tree-class!`): graph keys and the name
-                         R-Inject shows for the seed, then its knowledge, so
-                         the prepend assembler's read path (which keys by
-                         tree-class) finds them from bootstrap onward. A seed
-                         that already holds claims records nothing.
+                         (behavioral bodies carry :scope :behavioral-subtree,
+                         which makes the target a behavior)
+     :tree-class       — the same 23 structural seeds, so the prepend assembler's
+                         read path (which keys by tree-class) finds them from
+                         bootstrap onward.
 
    E3 (ADR 0014): the durable coding SUBBEHAVIORS (children) from
    behavioral-subtree-children.edn are then emitted via the
    :classification/mint-behavioral-subtree command (stable derived id +
    :parent-behavior -> skos:broader), AFTER the abstract behavioral
-   parents so the parent concepts exist when the broader edge is drawn.
-
-   Idempotent semantics for the whole-body seeds inherit from the underlying
-   :ontology/record-* commands — re-emitting the same target-id appends a new
-   :tree-description-updated event with the same body, and the read-model
-   projects the latest as `:current` while preserving `:history`. A tree-class
-   seed that holds claims records nothing."
+   parents so the parent concepts exist when the broader edge is drawn. A child is a birth
+   and a mint writes a whole body; the tenant's cutover converts it once to claims, and a
+   child that holds claims is not minted again."
   [ctx]
   (let [node-types (logic/read-seeds "seeds/node-types.edn")
         tree-classes (logic/read-seeds "seeds/tree-classes.edn")
@@ -478,11 +468,11 @@
         behavioral-children (logic/read-seeds "seeds/behavioral-subtree-children.edn")]
     (vec
       (concat
-        (mapv #(emit-seed! ctx :node-type %) node-types)
-        (mapv #(emit-seed! ctx :tree-fingerprint %) tree-classes)
-        (into [] (keep #(seed-tree-class! ctx %)) tree-classes)
-        (mapv #(emit-seed! ctx :tree-fingerprint %) behaviorals)
-        (mapv #(emit-behavioral-child! ctx %) behavioral-children)))))
+        (keep #(seed-target! ctx :node-type %) node-types)
+        (keep #(seed-target! ctx :tree-fingerprint %) tree-classes)
+        (keep #(seed-target! ctx :tree-class %) tree-classes)
+        (keep #(seed-target! ctx :tree-fingerprint %) behaviorals)
+        (keep #(emit-behavioral-child! ctx %) behavioral-children)))))
 
 (defn learning-ontology!
   "Return `{:ontology-id uuid}` of the tenant's learning ontology, creating it with its
@@ -630,61 +620,87 @@
               :command-result/data {:parent-tree-id parent-tree-id :child-tree-id child-tree-id
                                     :domain-label domain-label}}))))
 
+(defn- whole-body-refusal
+  "The refusal of a whole body for a target that holds claims, or nil when it holds none: its
+   claims are the only writer of its description, so the decision is refused as `incorrect`,
+   appending nothing. A target with no claims, a birth, takes a whole body."
+  [ctx granularity target-id]
+  (when (read-models/learning-claim-backed? ctx granularity (logic/canonical-target-identifier granularity target-id))
+    {:cognitect.anomalies/category :cognitect.anomalies/incorrect
+     :cognitect.anomalies/message (str "A " (name granularity) " that holds claims takes no whole body: its claims are the only writer of its description")
+     :granularity granularity :target-identifier target-id}))
+
 (cp/defcommand :living-description record-node-type-description
   "Record (or update) the description for a node-type — a cross-sheet
    aggregation across every node of this :type. Emits the
-   :living-description/node-type-description-updated event."
+   :living-description/node-type-description-updated event.
+
+   Once a node type holds claims, no whole body is written to it: the claims are the only
+   writer of its description, and the decision is refused as `incorrect`, appending nothing."
   [{{:keys [target-id body model-provenance request-id]} :command :as ctx}]
-  (learning-decision ctx
-   {:command-result/events
-   [(es/->event
-     {:type :living-description/node-type-description-updated
-      :tags #{[:description-target (logic/stable-uuid-from (str "node-type:" target-id))]}
-      :body (cond-> {:target-type :node-type
-                     :target-id target-id
-                     :body body
-                     :recorded-at (logic/now-str)
-                     :model-provenance model-provenance}
-              (some? request-id) (assoc :request-id request-id))})]}))
+  (or
+    (whole-body-refusal ctx :node-type target-id)
+    (learning-decision ctx
+     {:command-result/events
+      [(es/->event
+        {:type :living-description/node-type-description-updated
+         :tags #{[:description-target (logic/stable-uuid-from (str "node-type:" target-id))]}
+         :body (cond-> {:target-type :node-type
+                        :target-id target-id
+                        :body body
+                        :recorded-at (logic/now-str)
+                        :model-provenance model-provenance}
+                 (some? request-id) (assoc :request-id request-id))})]})))
 
 (cp/defcommand :living-description record-node-instance-description
   "Record (or update) the description for a specific node instance —
    keyed by [sheet-id node-id]. Emits the
-   :living-description/node-instance-description-updated event."
+   :living-description/node-instance-description-updated event.
+
+   Once a node instance holds claims, no whole body is written to it: the decision is
+   refused as `incorrect`, appending nothing."
   [{{:keys [target-id body model-provenance request-id]} :command :as ctx}]
   (let [[sheet-id node-id] target-id]
-    (learning-decision ctx
-     {:command-result/events
-     [(es/->event
-       {:type :living-description/node-instance-description-updated
-        :tags #{[:sheet sheet-id]
-                [:node node-id]
-                [:description-target (logic/stable-uuid-from
-                                       (str "node-instance:" sheet-id ":" node-id))]}
-        :body (cond-> {:target-type :node-instance
-                       :target-id target-id
-                       :body body
-                       :recorded-at (logic/now-str)
-                       :model-provenance model-provenance}
-                (some? request-id) (assoc :request-id request-id))})]})))
+    (or
+      (whole-body-refusal ctx :node-instance target-id)
+      (learning-decision ctx
+       {:command-result/events
+        [(es/->event
+          {:type :living-description/node-instance-description-updated
+           :tags #{[:sheet sheet-id]
+                   [:node node-id]
+                   [:description-target (logic/stable-uuid-from
+                                          (str "node-instance:" sheet-id ":" node-id))]}
+           :body (cond-> {:target-type :node-instance
+                          :target-id target-id
+                          :body body
+                          :recorded-at (logic/now-str)
+                          :model-provenance model-provenance}
+                   (some? request-id) (assoc :request-id request-id))})]}))))
 
 (cp/defcommand :living-description record-tree-description
   "Record (or update) the description for a tree-fingerprint —
    identifying all trees with the same canonical structure. Emits the
-   :living-description/tree-description-updated event."
+   :living-description/tree-description-updated event.
+
+   Once a tree fingerprint (a behavior included) holds claims, no whole body is written to
+   it: the decision is refused as `incorrect`, appending nothing. A mint, which creates a
+   behavior, is a birth and is not refused."
   [{{:keys [target-id body model-provenance request-id]} :command :as ctx}]
-  (learning-decision ctx
-   {:command-result/events
-   [(es/->event
-     {:type :living-description/tree-description-updated
-      :tags #{[:description-target (logic/stable-uuid-from
-                                     (str "tree-fingerprint:" target-id))]}
-      :body (cond-> {:target-type :tree-fingerprint
-                     :target-id target-id
-                     :body body
-                     :recorded-at (logic/now-str)
-                     :model-provenance model-provenance}
-              (some? request-id) (assoc :request-id request-id))})]}))
+  (or
+    (whole-body-refusal ctx :tree-fingerprint target-id)
+    (learning-decision ctx
+     {:command-result/events
+      [(es/->event
+        {:type :living-description/tree-description-updated
+         :tags #{[:description-target (logic/stable-uuid-from
+                                        (str "tree-fingerprint:" target-id))]}
+         :body (cond-> {:target-type :tree-fingerprint
+                        :target-id target-id
+                        :body body
+                        :recorded-at (logic/now-str)
+                        :model-provenance model-provenance}
+                 (some? request-id) (assoc :request-id request-id))})]})))
 
 (cp/defcommand :living-description record-tree-class-description
   "C-Loop-1: record (or update) the description for a tree-class —
@@ -698,10 +714,8 @@
    only writer of its description, and the decision is refused as `incorrect`,
    appending nothing."
   [{{:keys [target-id body model-provenance request-id]} :command :as ctx}]
-  (if (read-models/learning-claim-backed? ctx :tree-class (logic/canonical-target-identifier :tree-class target-id))
-    {:cognitect.anomalies/category :cognitect.anomalies/incorrect
-     :cognitect.anomalies/message "A tree class that holds claims takes no whole body: its claims are the only writer of its description"
-     :granularity :tree-class :target-identifier target-id}
+  (or
+    (whole-body-refusal ctx :tree-class target-id)
     (learning-decision ctx
      {:command-result/events
       [(es/->event
@@ -1537,11 +1551,9 @@
                     "; mint affordance only routes to :behavioral-subtree.")
                {:cognitect.anomalies/category :cognitect.anomalies/incorrect
                 :body-scope body-scope}))))
-  (let [identity-bytes (.getBytes (str "mint:" name ":" parent-behavior) "UTF-8")
-        target-id (java.util.UUID/nameUUIDFromBytes identity-bytes)
+  (let [target-id (logic/minted-behavior-id name parent-behavior)
         minted-at (logic/now-str)
-        stamped-body (cond-> (assoc body :scope :behavioral-subtree)
-                       parent-behavior (assoc :parent-behavior parent-behavior))
+        stamped-body (logic/minted-behavior-body body parent-behavior)
         harvest-crossing (when harvested-from-tree-class
                            (second (logic/harvested-tree-class-tag harvested-from-tree-class)))
         logical-action-tag

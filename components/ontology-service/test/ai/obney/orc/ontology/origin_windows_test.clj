@@ -97,7 +97,8 @@
                          (map (fn [m] (let [c (:content m)]
                                         (if (string? c) c (apply str (keep :text c)))))))))
        (map #(str/join "\n" %))
-       (filter #(str/includes? % "consolidating an evolving description"))
+       (filter #(or (str/includes? % "consolidating an evolving description")
+                    (str/includes? % "updating an accumulated set of CLAIMS")))
        (str/join "\n")))
 
 (deftest a-researcher-under-an-origin-is-not-in-its-node-type-or-node-instance-window

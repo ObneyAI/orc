@@ -62,7 +62,9 @@
 
 (defn echo [{:keys [inputs]}] {:answer (str "E " (:request inputs))})
 
-(defn node-judge [_] {:score 0.9 :feedback "NODE-FEEDBACK"})
+(defn node-judge [_]
+  {:score 0.9
+   :feedback "NODE-FEEDBACK: the node produced its expected answer from the draft and the check passed against the observed value."})
 
 (defn root-judge [{:keys [inputs]}]
   (let [request (str (get-in inputs [:host-inputs :request]))]
@@ -160,7 +162,8 @@
 ;; ---------------------------------------------------------------------------
 
 (def ^:private reply
-  {:answer "ok" :draft "DRAFT-FROM-LLM" :operations []
+  {:answer "ok" :draft "DRAFT-FROM-LLM"
+   :operations [{:operation :add :kind :capability :content "answers the request from the draft"}]
    :capabilities ["x"]
    :strengths [{:trait "x" :good-when "x" :recommended-pattern "x" :confidence 1.0
                 :evidence-count 1 :first-observed-at "2026-06-08T00:00:00Z"
@@ -185,6 +188,11 @@
 
 (defn- relevant-for [ctx target-type]
   (filterv #(= target-type (:target-type %)) (events-of ctx #{:living-description/relevant-learning-event-recorded})))
+
+(defn- node-summary-changes
+  "A node summary changes by a claim decision on its node instance."
+  [ctx]
+  (filterv #(= :node-instance (:granularity %)) (events-of ctx #{:living-description/claim-deltas-recorded})))
 
 (defn- requests-for [ctx target-type]
   (filterv #(= target-type (:target-type %)) (events-of ctx #{:living-description/consolidation-requested})))
@@ -321,10 +329,11 @@
       (is (h/settle-until! #(some? (ontology/get-description ctx :workflow sheet)) :timeout-ms 120000)
           "the tree summary follows the node summary")
       (quiesce!)
-      (let [[update] (events-of ctx #{:living-description/node-instance-description-updated})
+      (let [updates (node-summary-changes ctx)
+            [update] updates
             [relevant] (relevant-for ctx :workflow)]
-        (is (= 1 (count (events-of ctx #{:living-description/node-instance-description-updated}))))
-        (is (= [sheet finish-id] (:target-id update)))
+        (is (= 1 (count updates)))
+        (is (= [sheet finish-id] (:target-identifier update)))
         (is (= 1 (count (relevant-for ctx :workflow))) "one node summary change, one relevant learning event")
         (is (= (:event/id update) (:source-event-id relevant))
             "the relevant event names the node summary change it answers")
@@ -388,7 +397,7 @@
         (track! ctx sheet true)
         (dotimes [_ 3] (is (= :success (:status (execute! ctx sheet "origin request" :origin true)))))
         (quiesce!)
-        (is (empty? (events-of ctx #{:living-description/node-instance-description-updated})))
+        (is (empty? (node-summary-changes ctx)))
         (is (empty? (relevant-for ctx :workflow)))
         (is (empty? (requests-for ctx :workflow))))))
   (testing "origin runs are not in the window of a requested consolidation"

@@ -194,8 +194,8 @@
 
 (defn- drive-live-writes!
   "Claims that earn enforcement with tied support, a claim that is retired, a wholesale
-   body at every granularity, and a wholesale body over a claim-backed target. Returns
-   the targets it wrote."
+   body at every granularity, and a wholesale body over a claim-backed target, which is
+   refused. Returns the targets it wrote."
   [ctx]
   (let [a (random-uuid) r (random-uuid) g (random-uuid)
         sheet (random-uuid) node (random-uuid)
@@ -225,8 +225,12 @@
               {:granularity :tree-fingerprint :target-identifier g :evidence-event-count 0 :claim-set-version 0
                :deltas [{:operation :add :kind :strength :content "g first strength" :episodes []
                          :from-legacy-corpus false :evidence-basis :classification-signature}]})
-    (command! ctx :ontology/record-tree-description
-              {:target-id g :body (wholesale-body "wholesale over a claim-backed body" :version 9)})
+    (let [refused (cp/process-command
+                   (assoc ctx :command {:command/name :ontology/record-tree-description
+                                        :command/id (random-uuid) :command/timestamp (time/now)
+                                        :target-id g
+                                        :body (wholesale-body "wholesale over a claim-backed body" :version 9)}))]
+      (assert (= :cognitect.anomalies/incorrect (:cognitect.anomalies/category refused)) (pr-str refused)))
     {:enforcing a :retiring r :overwritten g
      :wholesale [[:node-type :llm] [:node-instance [sheet node]] [:tree-fingerprint "sha-structural-1"]]}))
 
@@ -240,8 +244,9 @@
       (testing "the drive reaches the cases that matter"
         (is (= 2 (count (ontology/get-enforcing-claims ctx :tree-class enforcing))))
         (is (seq (ontology/get-retired-claims ctx :tree-class retiring)))
-        (is (= "wholesale over a claim-backed body"
-               (:summary (ontology/get-description ctx :tree-fingerprint overwritten))))))))
+        (is (re-find #"g first strength"
+                     (:summary (ontology/get-description ctx :tree-fingerprint overwritten)))
+            "a whole body is refused over a claim-backed target: its claims stay its description")))))
 
 ;; --- Assembly parity ---
 
