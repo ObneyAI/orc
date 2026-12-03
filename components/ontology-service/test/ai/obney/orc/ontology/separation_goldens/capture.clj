@@ -404,21 +404,6 @@
                             [name (ontology/search-descriptions ctx opts)]))
                      (:searches inputs)))))
 
-(defmethod replay 'ai.obney.orc.ontology.core.logic/harvest-body
-  [_ inputs]
-  (run-world inputs
-             (fn [ctx]
-               (let [{:keys [description occurrences domain-family-id ordinary-class-id worked-pattern-cases]} inputs]
-                 {:two-arity-body (logic/harvest-body description occurrences)
-                  :domain-family-body (logic/harvest-body ctx description occurrences domain-family-id)
-                  :ordinary-class-body (logic/harvest-body ctx description occurrences ordinary-class-id)
-                  :no-description-body (logic/harvest-body ctx nil occurrences ordinary-class-id)
-                  :worked-pattern-choices
-                  (into {}
-                        (map (fn [{:keys [name description]}]
-                               [name (logic/best-recommended-pattern description)]))
-                        worked-pattern-cases)}))))
-
 (defmethod replay 'ai.obney.orc.ontology.core.queries/nearest-abstract-behavior
   [_ inputs]
   (run-world inputs
@@ -680,53 +665,6 @@
                          :opts {:query "extract fields" :granularity :behavioral-subtree :k 2}}
                         {:name :all-granularities-default
                          :opts {:query "llm node" :k 3}}]}}
-
-   :harvest/body-and-worked-pattern
-   {:seam 'ai.obney.orc.ontology.core.logic/harvest-body
-    :why "harvest-body: the consolidated tree-class description is transplanted (no second synthesis), the WORKED pattern is chosen by best-recommended-pattern (verdict-corroborated first, then support, then most recently reinforced; a failed-only class has none), :version 1 and :consolidated-from-event-count = occurrences are stamped, and the 4-arity stamps :domain-label only for a domain family."
-    :inputs {:vocabulary vocabulary
-             :seed [{:op :mint-domain-child :parent-tree-id (id 90) :child-tree-id (id 301)
-                     :domain-label "recipe-scaling"
-                     :birth-description "Domain family \"recipe-scaling\". Purpose: scale a tested baking recipe."}]
-             :occurrences 12
-             :domain-family-id (id 301)
-             :ordinary-class-id (id 100)
-             :description {:capabilities ["classify a document then extract fields per class"]
-                           :strengths [{:trait "route by class before extraction"
-                                        :good-when "documents fall into a few stable classes"
-                                        :recommended-pattern "[:llm {:reads [:doc] :writes [:class]}] [:map-each ...]"
-                                        :confidence 0.9 :evidence-count 12
-                                        :verdict-corroborations 0
-                                        :last-reinforced-at "2026-06-20T00:00:00Z"}
-                                       {:trait "emits the shape-B worked tree for tasks of this class"
-                                        :good-when "one real campaign verdict corroborated it"
-                                        :recommended-pattern "[:llm {:reads [:doc] :writes [:items]}] SHAPE-B"
-                                        :confidence 0.4 :evidence-count 2
-                                        :verdict-corroborations 1
-                                        :last-reinforced-at "2026-06-01T00:00:00Z"}
-                                       {:trait "a strength with no worked DSL"
-                                        :good-when "never offered as the worked pattern"
-                                        :confidence 0.99 :evidence-count 30}]
-                           :weaknesses [{:trait "emitted the shape-C tree for tasks of this class and it failed"
-                                         :avoid-when "single-class corpora"
-                                         :recommended-alternative "[:llm ...] SHAPE-C-FAILED"
-                                         :confidence 0.8 :evidence-count 3}]
-                           :representative-uses ["mixed-format intake pipelines"]
-                           :avoid-when ["single-class corpora -- routing is wasted overhead"]
-                           :summary "Classify-then-extract routing behavior for mixed document intake."
-                           :version 3
-                           :consolidated-from-event-count 12}
-             :worked-pattern-cases
-             [{:name :corroborated-beats-higher-support
-               :description {:strengths [{:trait "bare artefact, heavily repeated" :recommended-pattern "BARE" :confidence 0.95 :verdict-corroborations 0}
-                                         {:trait "verdict-corroborated once" :recommended-pattern "CORROBORATED" :confidence 0.3 :verdict-corroborations 1}]}}
-              {:name :support-then-most-recently-reinforced
-               :description {:strengths [{:trait "older, same support" :recommended-pattern "OLDER" :confidence 0.8 :last-reinforced-at "2026-05-01T00:00:00Z"}
-                                         {:trait "newer, same support" :recommended-pattern "NEWER" :confidence 0.8 :last-reinforced-at "2026-06-01T00:00:00Z"}
-                                         {:trait "lower support, newest" :recommended-pattern "LOWER" :confidence 0.5 :last-reinforced-at "2026-07-01T00:00:00Z"}]}}
-              {:name :failed-only-class-has-no-worked-pattern
-               :description {:strengths []
-                             :weaknesses [{:trait "failed shape" :recommended-alternative "FAILED-SHAPE" :confidence 0.9}]}}]}}
 
    :harvest/ancestor-walk
    {:seam 'ai.obney.orc.ontology.core.queries/nearest-abstract-behavior

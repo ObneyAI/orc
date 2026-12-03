@@ -446,13 +446,11 @@
    occurrence.
 
    This is what makes 'prefer success-backed shapes corroborated by verdict
-   occurrences over bare emitted artefacts' concrete WITHOUT touching
-   `harvest/best-recommended-pattern`'s signature or adding a field to the
-   assembled strength entry: a shape corroborated by BOTH its own bookend AND
+   occurrences over bare emitted artefacts' concrete without adding a field to
+   the assembled strength entry: a shape corroborated by BOTH its own bookend AND
    the campaign's terminal verdict accumulates strictly more earned support
-   (hence higher `:confidence`) than a bookend-only shape, so the selector's
-   existing confidence-ranked sort already prefers it. `harvest-body` stays
-   exactly `[desc occurrences]`, as the propagated RR-20 contract fixes it.
+   (hence higher `:confidence`) than a bookend-only shape, so the description's
+   strengths, ordered by earned support, list it first.
 
    Never creates a claim — `on-emit-enrich-tree-class` (the bookend processor)
    is the sole creator of a shape claim. If this fires before that write has

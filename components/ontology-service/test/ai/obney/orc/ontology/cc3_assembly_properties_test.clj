@@ -184,17 +184,20 @@
           (is (not (some #{(:content enriched)} pos))
               "the assembled summary is NOT a positive signal (ADR 0026)"))))))
 
-(deftest harvest-picks-the-best-supported-strengths-worked-dsl
+(deftest the-harvest-body-states-only-what-a-harvest-mint-reads
   (with-test-ctx [ctx]
     (let [target (seed-three-tier-target! ctx)
           body (ontology/get-description ctx :tree-class target)
           harvested (logic/harvest-body body 42)]
-      (is (= "[:llm {:top true}]" (:recommended-pattern harvested))
-          "harvest sorts strengths by :confidence — derived confidence must make
-           the best-supported claim win, or a harvested behavior ships the
-           weakest worked example it has")
-      (is (m/validate schemas/description-body (dissoc harvested :recommended-pattern))
-          "a body harvested FROM an assembled body still satisfies the shipped schema"))))
+      (is (= {:capabilities [] :strengths [] :weaknesses [] :representative-uses [] :avoid-when []
+              :summary "" :version 1 :consolidated-from-event-count 42}
+             harvested)
+          "a harvest copies the class's claims and takes its summary from the class, so the body
+           states no knowledge, only the occurrence count the copy records")
+      (is (m/validate schemas/description-body harvested)
+          "the body satisfies the mint command's schema")
+      (is (nil? (logic/harvest-body nil 42))
+          "a class with no description yet is not harvested"))))
 
 (deftest assembly-over-a-legacy-body-keeps-the-graph-metadata-and-the-version-line
   (with-test-ctx [ctx]

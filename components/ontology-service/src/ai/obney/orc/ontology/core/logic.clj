@@ -2060,8 +2060,7 @@ whose grounding cannot be established must not become a durable claim.")
    never creates or rewords one). Neither basis names an occurrence, so
    CC-7 can never validate the claim and CC-9's gate can never let it
    enforce from either alone; `:campaign-verdict` support is durable via
-   `read-models/reinforce-claim`'s `:verdict-corroborations` counter, which
-   `harvest/best-recommended-pattern` ranks on ahead of raw support."
+   `read-models/reinforce-claim`'s `:verdict-corroborations` counter."
   [existing kind trait source-text evidence-basis]
   (let [base {:kind kind
               :content trait
@@ -2468,51 +2467,6 @@ whose grounding cannot be established must not become a durable claim.")
       (if (and (seq truncated) (= upper-bound-event-id (:event/id (peek truncated))))
         truncated
         (vec events)))))
-
-(defn best-recommended-pattern
-  "RR-20 (exact behavioral change 4): the worked DSL for the class.
-
-   Only `:strengths` entries ever carry `:recommended-pattern` — a failed
-   shape is recorded as a `:weakness` (RR-20's writer, `todo-processors/
-   enrich-tree-class-with-emitted-dsl!`), so it surfaces under
-   `:recommended-alternative` in `:weaknesses`, never here. A failed-only
-   class therefore returns nil by construction: never a failed shape offered
-   as the worked pattern.
-
-   Ranked by `:verdict-corroborations` descending FIRST, then `:confidence`
-   (support) descending, then `:last-reinforced-at` descending (most
-   recently reinforced first). This IS 'prefer success-backed shapes
-   corroborated by verdict occurrences over bare emitted artefacts', made
-   an EXPLICIT primary sort key rather than left to support alone: a bare
-   artefact re-emitted repeatedly earns support too (CV-2's ordinary
-   `:support` reinforcement), so ranking on raw `:confidence` alone could
-   let enough bare repetition outrank a shape corroborated by only ONE real
-   campaign verdict — a class-of-evidence conflation the acceptance
-   criterion 'prefers... over' does not tolerate. `:verdict-corroborations`
-   (absent/nil treated as 0) is durable ONLY on the claims RR-19's
-   `todo-processors/corroborate-worked-patterns-from-occurrence!` reinforced
-   with `:evidence-basis :campaign-verdict` (`read-models/reinforce-claim`),
-   so ANY corroborated shape (>= 1) outranks EVERY merely-repeated one (= 0)
-   before support is ever compared. No cross-event query belongs here:
-   `harvest-body`'s signature (`desc` + `occurrences`) is the propagated
-   RR-20 contract and stays exactly that — the field is read straight off
-   the already-assembled `:strengths` entries."
-  [desc]
-  (->> (:strengths desc)
-       (filter :recommended-pattern)
-       (sort (fn [a b]
-               (let [by-corroboration (compare (or (:verdict-corroborations b) 0)
-                                               (or (:verdict-corroborations a) 0))]
-                 (if-not (zero? by-corroboration)
-                   by-corroboration
-                   (let [by-confidence (compare (or (:confidence b) 0.0)
-                                                (or (:confidence a) 0.0))]
-                     (if (zero? by-confidence)
-                       (compare (or (:last-reinforced-at b) "")
-                                (or (:last-reinforced-at a) ""))
-                       by-confidence))))))
-       first
-       :recommended-pattern))
 
 (defn harvest-name [class-id] (str "harvested-tree-class-" class-id))
 
@@ -7663,8 +7617,7 @@ per input candidate."))
    RR-20: when THIS delta declares `:evidence-basis :campaign-verdict`,
    `:verdict-corroborations` is incremented (defaulting an absent/nil prior
    value to 0) — the durable count of how many distinct RR-19 campaign
-   verdicts have corroborated this shape, which
-   `harvest/best-recommended-pattern` ranks on ahead of raw support. A
+   verdicts have corroborated this shape. A
    `:support` delta that declares any OTHER (or no) basis leaves this field
    untouched — an ordinary re-emit of the same bookend is not a campaign
    verdict."
@@ -9061,8 +9014,7 @@ per input candidate."))
   "RS-5 (gap B): the domain label lives on the class's target in the learning
    ontology — RS-3's `mint-domain-child` records the judged domain label on the
    family's target at birth (RS-P2: the command path, never a description body
-   write — CC-6) — never in the assembled description `harvest-body`
-   transplants. Returns nil (no ctx/class-id, no family target, a blank label,
+   write — CC-6) — never in the class's description. Returns nil (no ctx/class-id, no family target, a blank label,
    or a target marked undescribed) so an ordinary tree-class's harvest
    stays byte-shaped."
   [ctx class-id]
@@ -9070,31 +9022,22 @@ per input candidate."))
     (:label (learning-family-concept ctx class-id))))
 
 (defn harvest-body
-  "Assemble the harvested behavior's body by REUSING the consolidator's
-   already-synthesized tree-class description (no second synthesis LLM):
-   transplant :capabilities/:strengths/:weaknesses/:representative-uses/
-   :avoid-when/:summary, add the worked DSL as :recommended-pattern, and
-   stamp :version + :consolidated-from-event-count so anti-recency engages.
-   Returns nil when the class has no consolidated description yet.
-
-   RS-5 (gap B): the 4-arg arity additionally stamps :domain-label when the
-   class is a domain child (`domain-label-for`) — the label lives on the
-   CONCEPT, so the description alone can't carry it forward. The 2-arg
-   arity (desc + occurrences, the propagated RR-20 contract) is UNCHANGED —
-   every existing caller's body stays byte-identical."
+  "The body a harvest mints its behavior with. A harvest copies the class's claims that are not
+   retired and takes its summary from the class, so the body states no knowledge of its own:
+   only the occurrence count the copy records and, for a domain family (the 4-arity,
+   `domain-label-for`), the family's domain label, which lives on the family's target and not
+   in its description. Returns nil when the class has no description yet."
   ([desc occurrences] (harvest-body nil desc occurrences nil))
   ([ctx desc occurrences class-id]
    (when desc
-     (cond-> {:capabilities         (vec (:capabilities desc))
-              :strengths            (vec (:strengths desc))
-              :weaknesses           (vec (:weaknesses desc))
-              :representative-uses  (vec (:representative-uses desc))
-              :avoid-when           (vec (:avoid-when desc))
-              :summary              (or (:summary desc) "")
-              :version              1
+     (cond-> {:capabilities                  []
+              :strengths                     []
+              :weaknesses                    []
+              :representative-uses           []
+              :avoid-when                    []
+              :summary                       ""
+              :version                       1
               :consolidated-from-event-count occurrences}
-       (best-recommended-pattern desc)
-       (assoc :recommended-pattern (best-recommended-pattern desc))
        (domain-label-for ctx class-id)
        (assoc :domain-label (domain-label-for ctx class-id))))))
 

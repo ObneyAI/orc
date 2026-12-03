@@ -13,7 +13,7 @@
 
    Generated tests are contract: never weakened to pass. Real Grain: the real
    bookend command, the real registered enrichment processor; assertions read
-   the claim set, the assembled body and `harvest-body` back."
+   the claim set and the assembled body back."
   (:require [clojure.test :refer [deftest testing is use-fixtures]]
             [clojure.string :as str]
             [malli.core :as m]
@@ -34,8 +34,7 @@
             [ai.obney.grain.todo-processor-v2.interface :as tp]
             [ai.obney.grain.kv-store.interface :as kv]
             [ai.obney.grain.kv-store-lmdb.interface :as lmdb]
-            [ai.obney.grain.time.interface :as time]
-            [ai.obney.orc.ontology.core.logic :as ontology-logic]))
+            [ai.obney.grain.time.interface :as time]))
 
 (defn- stub-predict-fixture [f]
   (with-redefs [llm/predict (fn [_provider _module _inputs _options]
@@ -201,10 +200,6 @@
         (Thread/sleep 800)
         (is (empty? (pattern-strengths ctx class-id))
             "a failed shape is not offered as a worked pattern")
-        (is (nil? (:recommended-pattern
-                   (ontology-logic/harvest-body
-                    (ontology/get-description ctx :tree-class class-id) 12)))
-            "harvest offers nothing when nothing succeeded")
         (is (some #(and (= :weakness (:kind %))
                         (= source-a (:recommendation %)))
                   (ontology/get-claims ctx :tree-class class-id))
@@ -222,11 +217,6 @@
         (is (offered-pattern-count-settles-to ctx class-id 1))
         (is (= #{source-b} (offered-patterns ctx class-id))
             "the repaired, successful shape is the class's worked pattern, as exact source")
-        (is (= source-b
-               (:recommended-pattern
-                (ontology-logic/harvest-body
-                 (ontology/get-description ctx :tree-class class-id) 12)))
-            "harvest ships the proven shape")
         (is (some #(and (= :weakness (:kind %)) (= source-a (:recommendation %)))
                   (ontology/get-claims ctx :tree-class class-id))
             "the first attempt is recorded as failed")))))
@@ -245,10 +235,6 @@
           (Thread/sleep 800)
           (is (= #{source-a} (offered-patterns ctx class-id))
               "the later failure neither displaces nor joins the proven pattern")
-          (is (= source-a
-                 (:recommended-pattern
-                  (ontology-logic/harvest-body
-                   (ontology/get-description ctx :tree-class class-id) 12))))
           (is (some #(and (= :weakness (:kind %)) (= source-b (:recommendation %)))
                     (ontology/get-claims ctx :tree-class class-id))
               "the failed shape is recorded as failed"))))))

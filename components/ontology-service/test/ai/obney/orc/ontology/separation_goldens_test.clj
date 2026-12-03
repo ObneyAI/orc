@@ -26,7 +26,6 @@
    :classify/behaviors-composes-into       "behaviour classification with a composes-into reorder"
    :nearest/domain-families-ranking        "domain-family nearest: the ranking at the current settings"
    :search/descriptions-granularity-exclude "description search: granularity filter and exclusion"
-   :harvest/body-and-worked-pattern        "harvest: the harvest body and the worked-pattern choice"
    :harvest/ancestor-walk                  "harvest: the ancestor walk (BEHAVIOR-PRESERVATION's harvest row names it)"
    :harvest/harvested-mint                 "harvest: the harvested mint through maybe-harvest! (same row)"})
 

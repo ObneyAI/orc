@@ -30,7 +30,8 @@
             [ai.obney.grain.time.interface :as time]
             [clojure.set :as set]
             [clojure.string :as str]
-            [clojure.test :refer [deftest is testing]]))
+            [clojure.test :refer [deftest is testing]]
+            [clojure.walk :as walk]))
 
 (defn- fresh-ctx []
   (let [ps (pubsub/start {:type :core-async :topic-fn :event/type})
@@ -358,6 +359,66 @@
     (harvest! ctx "summary-kept")
     (is (= "Routes documents." (:summary (ontology/get-description ctx :tree-fingerprint (behavior-id "summary-kept")))))
     (is (= :behavioral-subtree (:scope (ontology/get-description ctx :tree-fingerprint (behavior-id "summary-kept")))))))
+
+(def ^:private fixed-at (time/now))
+
+(defn- undated
+  "`x` without the keys that name a date, at any depth."
+  [x]
+  (walk/postwalk #(if (map? %) (into {} (remove (fn [[k _]] (and (keyword? k) (str/ends-with? (name k) "-at")))) %) %)
+                 x))
+
+(defn- harvest-outcome
+  "A fresh tenant whose class holds the same claims, recorded by the same decision, harvested by
+   the same command with the body `body-of` makes from the class's description: the harvested
+   behavior's claims, description and metadata decision, without their dates."
+  [body-of]
+  (with-ctx [ctx]
+    (let [recorded (command! ctx :living-description/record-claim-deltas
+                             {:command/id (java.util.UUID. 0x31a0000000000001 1) :command/timestamp fixed-at
+                              :granularity :tree-class :target-identifier class-id
+                              :evidence-event-count 12 :claim-set-version 0
+                              :deltas [(add :capability "route documents" nil nil :legacy-corpus [])
+                                       (add :strength "route by class before extraction" "documents fall into a few classes"
+                                            "[:llm {:reads [:doc] :writes [:class]}]" :legacy-corpus [])
+                                       (add :weakness "one prompt for every class" "layouts differ" "split the prompt"
+                                            :legacy-corpus [])
+                                       (add :representative-use "mixed-format intake" nil nil :legacy-corpus [])
+                                       (add :guard "single-class corpora waste the routing" nil nil :authored [])]})
+          minted (command! ctx :classification/mint-behavioral-subtree
+                           {:command/id (java.util.UUID. 0x31a0000000000001 2) :command/timestamp fixed-at
+                            :name "parity" :parent-behavior parent-id :provenance :harvested
+                            :harvested-from-tree-class class-id
+                            :body (body-of (ontology/get-description ctx :tree-class class-id))})
+          id (behavior-id "parity")]
+      (is (not (:cognitect.anomalies/category recorded)))
+      (is (not (:cognitect.anomalies/category minted)))
+      (undated {:claims (claims ctx id)
+                :description (ontology/get-description ctx :tree-fingerprint id)
+                :metadata (into []
+                                (comp (filter #(= id (:target-identifier %)))
+                                      (map #(dissoc % :event/id :event/timestamp)))
+                                (events ctx #{:living-description/target-metadata-set}))}))))
+
+(deftest a-harvest-records-the-same-behavior-whatever-knowledge-its-body-states
+  (let [stating-all (harvest-outcome (fn [desc]
+                                       {:capabilities (vec (:capabilities desc))
+                                        :strengths (vec (:strengths desc))
+                                        :weaknesses (vec (:weaknesses desc))
+                                        :representative-uses (vec (:representative-uses desc))
+                                        :avoid-when (vec (:avoid-when desc))
+                                        :summary (or (:summary desc) "")
+                                        :version 1 :consolidated-from-event-count 12
+                                        :recommended-pattern "[:llm {:reads [:doc] :writes [:class]}]"}))
+        stating-none (harvest-outcome (fn [_]
+                                        {:capabilities [] :strengths [] :weaknesses [] :representative-uses []
+                                         :avoid-when [] :summary "" :version 1 :consolidated-from-event-count 12}))]
+    (testing "the harvest copied the class's five claims and recorded its metadata"
+      (is (= 5 (count (:claims stating-all))))
+      (is (= 1 (count (:metadata stating-all))))
+      (is (seq (:strengths (:description stating-all)))))
+    (testing "the claims, the description and its search text, and the metadata are the same"
+      (is (= stating-all stating-none)))))
 
 (deftest a-mint-whose-provenance-and-source-class-disagree-is-refused-and-records-nothing
   (with-ctx [ctx]

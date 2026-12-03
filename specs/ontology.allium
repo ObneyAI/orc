@@ -518,6 +518,11 @@ contract CustomOntologyMutation {
         -- a shape whose campaign reached a durable success verdict is
         -- preferred over one that was merely emitted and observed to run,
         -- however many times the latter was emitted.
+        -- TRACKED GAP: a campaign verdict adds support and is counted on the
+        -- shape's claim, but strengths are offered in earned-support order, so a
+        -- bare shape re-emitted more often still precedes a corroborated one.
+        -- The only ranking that put corroboration first chose a harvest body's
+        -- top-level pattern, which no consumer read; it is removed.
 
     @invariant OfferedPatternsAreUsable
         -- A pattern offered to a model as proven can actually be used: the code

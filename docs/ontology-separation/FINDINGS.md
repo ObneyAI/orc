@@ -1890,5 +1890,5 @@ Two probe scripts cover every experiment that had no live run, except sormo's (a
 - **The library gate** (its full verification, on the tended spec): the ledger maps 244 obligations; `allium check` and `analyse` report 0 errors and 0 findings; the core suite (543 tests, 3844 assertions), the ColBERT companion (32 tests, 474 assertions), embed-djl (15 tests, 33 assertions) and a 500-trial property campaign (10 properties) all pass; the mutation audit detects 29 of 29 mutants.
 
 ## Carried to the removals
-- `harvest-body` still assembles a whole body's knowledge fields, which a harvest mint no longer uses (it copies claims); a frozen golden and the RR-20 tests pin it.
+- `harvest-body` still assembles a whole body's knowledge fields, which a harvest mint no longer uses (it copies claims); a frozen golden and the RR-20 tests pin it. Decided with the user: trimmed to what the mint reads (DECISIONS, the end grill).
 - The five `record-*-description` whole-body commands have no production caller. 56 test files use them to write pre-claim histories for conversion tests; the fence refuses them on any claim-backed target.

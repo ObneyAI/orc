@@ -889,7 +889,7 @@ upstream PR is merged.
 
 DET-E2E-282 verifies RR-20 through the public default-checkpointed campaign,
 the bookend and verdict commands, the registered enrichment and corroboration
-processors, the claim set, the assembled description and `harvest-body`. A
+processors, the claim set and the assembled description. A
 class's pattern claims are keyed per tree shape and by outcome: a successful
 bookend records or reinforces a `:strength` carrying the exact recorded source,
 a failed bookend records a `:weakness` with the same exact source, neither
@@ -897,9 +897,19 @@ displaces the other, a class keeps every shape it succeeds with, and a class
 resolves its bookends by occurrence rather than by shared host sheet. Proof is
 graded: the campaign's durable success verdict corroborates its success-bookend
 shapes through a `:campaign-verdict` support delta counted as
-`:verdict-corroborations`, which the selector ranks ahead of earned support, so
-a corroborated shape beats a bare emitted artefact and a failed-only class
-offers nothing.
+`:verdict-corroborations`, which also adds earned support, and a failed-only
+class offers nothing.
+
+A harvest copies its class's claims, so the harvest body carries no worked
+pattern, and the selector that ranked `:verdict-corroborations` ahead of earned
+support is removed: its only output was that body's top-level pattern, which no
+consumer reads. Models see each strength's own pattern, with strengths ordered
+by earned support, so a corroborated shape does not rank ahead of a bare
+artefact re-emitted more often. That ranking is an open item against
+`WorkedPatternsAreProvenNotMerelyRecent`. The selector-ranking test is removed;
+the other RR-20 namespaces and the public lifecycle proof read the assembled
+strengths, and a cycle of the CV-2 namespace harvests a behaviour and reads the
+emitted pattern on its copied strength.
 
 Independent inspection found and returned two defects before closure (a
 swallowed reducible error in the corroboration writer and support-only ranking

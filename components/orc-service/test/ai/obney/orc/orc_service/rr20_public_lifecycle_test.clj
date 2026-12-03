@@ -47,8 +47,7 @@
             [ai.obney.orc.ontology.core.todo-processors]
             [ai.obney.grain.command-processor-v2.interface :as cp]
             [ai.obney.grain.event-store-v3.interface :as es]
-            [ai.obney.grain.time.interface :as time]
-            [ai.obney.orc.ontology.core.logic :as ontology-logic]))
+            [ai.obney.grain.time.interface :as time]))
 
 (def ^:private tree-a
   '[:sequence
@@ -119,7 +118,7 @@
             checkpointed researcher's Phase-2 tree FAILS then a repair SUCCEEDS
             and finalizes; the campaign's durable evidence — bookends,
             iteration records, the RR-19 occurrence, the claim set, and
-            harvest — all agree the REPAIRED shape is the class's proven
+            the assembled strengths — all agree the REPAIRED shape is the class's proven
             worked pattern and the failed shape is recorded as failed"
     (h/with-async-test-context [ctx {:context {:llm-provider :test}}]
       (let [class-id (random-uuid)
@@ -238,11 +237,10 @@
                     "distinct claims — neither displaced the other"))
 
               (let [desc (ontology/get-description ctx :tree-class class-id)
-                    body (ontology-logic/harvest-body desc 12)
                     b-entry (first (filter #(= (pr-str tree-b) (:recommended-pattern %))
                                            (:strengths desc)))]
-                (is (= (pr-str tree-b) (:recommended-pattern body))
-                    "harvest-body offers the repaired, proven shape — never the failed one")
                 (is (some? b-entry) "the assembled body carries B's strength entry")
+                (is (not-any? #(= (pr-str tree-a) (:recommended-pattern %)) (:strengths desc))
+                    "the failed shape is never offered as a worked pattern")
                 (is (= 1 (:verdict-corroborations b-entry))
                     "the assembled strength entry surfaces the verdict corroboration")))))))))

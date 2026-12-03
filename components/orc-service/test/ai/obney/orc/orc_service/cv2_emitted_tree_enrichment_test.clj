@@ -262,8 +262,8 @@
               "the strength's :recommended-pattern is the emitted worked-DSL"))))))
 
 
-(deftest cycle3-harvest-body-returns-emitted-dsl
-  (testing "harvest-body's best-recommended-pattern returns the emitted DSL for the enriched class (a harvested specialist ships the real worked pattern)"
+(deftest cycle3-a-harvested-behavior-carries-the-emitted-dsl
+  (testing "a behavior harvested from the enriched class holds the class's strength with the emitted DSL as its worked pattern (a harvested specialist ships the real worked pattern)"
     (with-test-ctx [ctx]
       (let [source-sheet-id (random-uuid)
             source-tick-id (random-uuid)
@@ -274,10 +274,19 @@
         (complete-emit! ctx source-sheet-id source-tick-id emitted-tree :success)
         (Thread/sleep 400)
         (let [desc (ontology/get-description ctx :tree-class class-id)
-              body (ontology-logic/harvest-body desc 12)]
-          (is (some? body) "harvest-body assembled from the enriched description")
-          (is (= (pr-str emitted-tree) (:recommended-pattern body))
-              "harvest ships the emitted worked-DSL, not just the summary"))))))
+              minted (cp/process-command
+                      (assoc ctx :command {:command/name :classification/mint-behavioral-subtree
+                                           :command/id (random-uuid)
+                                           :command/timestamp (time/now)
+                                           :name (str "harvested-tree-class-" class-id)
+                                           :provenance :harvested
+                                           :harvested-from-tree-class class-id
+                                           :body (ontology-logic/harvest-body desc 12)}))
+              behavior (ontology/get-description ctx :tree-fingerprint
+                                                 (:target-id (:command-result/data minted)))]
+          (is (not (:cognitect.anomalies/category minted)) "the harvest mint commits")
+          (is (some #(= (pr-str emitted-tree) (:recommended-pattern %)) (:strengths behavior))
+              "the harvested behavior's strength carries the emitted worked-DSL, not just the summary"))))))
 
 
 (deftest cycle4-timeout-no-emit-leaves-cv1-floor-intact

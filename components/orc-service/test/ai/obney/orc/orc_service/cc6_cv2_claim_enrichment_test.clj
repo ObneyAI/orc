@@ -36,8 +36,7 @@
             [ai.obney.grain.todo-processor-v2.interface :as tp]
             [ai.obney.grain.kv-store.interface :as kv]
             [ai.obney.grain.kv-store-lmdb.interface :as lmdb]
-            [ai.obney.grain.time.interface :as time]
-            [ai.obney.orc.ontology.core.logic :as ontology-logic]))
+            [ai.obney.grain.time.interface :as time]))
 
 (defn- stub-predict-fixture [f]
   (with-redefs [llm/predict
@@ -174,8 +173,8 @@
 (deftest emitted-dsl-lands-as-a-strength-claim
   (testing "after an emit the class gains a :strength claim whose
             :recommendation is the emitted worked-DSL; the assembled body
-            surfaces it as :recommended-pattern; harvest still ships it; and NO
-            whole-body tree-class write happened"
+            surfaces it as :recommended-pattern; and NO whole-body tree-class
+            write happened"
     (with-test-ctx [ctx]
       (let [source-sheet-id (random-uuid)
             source-tick-id (random-uuid)
@@ -198,9 +197,6 @@
           (is (= (pr-str emitted-tree)
                  (:recommended-pattern (first (body-pattern-strengths ctx class-id))))
               "with :recommended-pattern = the emitted DSL")
-          (is (= (pr-str emitted-tree)
-                 (:recommended-pattern (ontology-logic/harvest-body body 12)))
-              "harvest still ships the real worked pattern")
           (is (some? (some #(clojure.string/includes? % signature)
                            (:representative-uses body)))
               "CV-1's signature survives the enrichment — it is a separate claim
