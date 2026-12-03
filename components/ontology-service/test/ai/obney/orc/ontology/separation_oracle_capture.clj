@@ -480,11 +480,13 @@
           tree-classes (logic/read-seeds "seeds/tree-classes.edn")
           behaviorals (logic/read-seeds "seeds/behavioral-subtrees.edn")
           children (logic/read-seeds "seeds/behavioral-subtree-children.edn")]
-      (doseq [seed (take 2 node-types)] (#'commands/emit-seed! ctx :node-type seed))
+      (doseq [seed (take 2 node-types)]
+        (command! ctx :ontology/record-node-type-description (select-keys seed [:target-id :body])))
       (doseq [seed (take 1 tree-classes)]
-        (#'commands/emit-seed! ctx :tree-fingerprint seed)
-        (#'commands/emit-seed! ctx :tree-class seed))
-      (doseq [seed (take 1 behaviorals)] (#'commands/emit-seed! ctx :tree-fingerprint seed))
+        (command! ctx :ontology/record-tree-description (select-keys seed [:target-id :body]))
+        (command! ctx :ontology/record-tree-class-description (select-keys seed [:target-id :body])))
+      (doseq [seed (take 1 behaviorals)]
+        (command! ctx :ontology/record-tree-description (select-keys seed [:target-id :body])))
       (doseq [seed (take 1 children)] (#'commands/emit-behavioral-child! ctx seed)))))
 
 ;; --- Scenario G interleaved targets accumulating history ---
