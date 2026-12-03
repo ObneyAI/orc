@@ -654,7 +654,13 @@ contract LearningOntology {
         -- metadata it infers; a mint or a harvest records a behaviour's
         -- metadata and claims in one append. A human-authored mint records
         -- authored claims, an agent's mint records agent-minted claims, and a
-        -- mint of a name and parent that already exists records nothing.
+        -- mint of a name and parent that already exists records nothing. A
+        -- minted behaviour keeps the summary it was minted with (a harvested
+        -- one, its class's kept summary) as its description text until a
+        -- learned claim accrues, as a converted target does, and a mint, like
+        -- a conversion, counts toward no consolidation budget. A harvest
+        -- copies nothing from a class that holds no claims, and mints nothing
+        -- then.
 
     @invariant WholeBodiesConvertToClaimsOnce
         -- A target that holds only a whole body converts once per tenant: its
