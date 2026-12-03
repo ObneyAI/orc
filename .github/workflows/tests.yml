@@ -31,6 +31,13 @@ jobs:
           ORC_TEST_SHARD_INDEX: ${{ strategy.job-index }}
           ORC_TEST_SHARD_COUNT: ${{ strategy.job-total }}
         run: clojure -M:poly:ci-shard test project:orc :all-bricks with:ci-shard
+      - name: Keep JVM crash reports
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: jvm-crash-report-shard-${{ matrix.shard }}
+          path: hs_err_pid*.log
+          if-no-files-found: ignore
 
   isolated-tests:
     name: Development tests
