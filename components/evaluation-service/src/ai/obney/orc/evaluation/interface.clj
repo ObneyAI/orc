@@ -168,6 +168,19 @@
   "Coerce an evidence value into the value domain a judge workflow's blackboard accepts."
   logic/host-value)
 
+(def host-value-schema
+  "The schema of one host value, the value domain a judge workflow's blackboard
+   accepts for evidence: nil, string, integer, double, boolean, keyword, uuid,
+   or a vector or map of host values. A custom judge declares an evidence key
+   with it, or with `host-values`."
+  logic/host-value-schema)
+
+(def host-values
+  "`(host-values description)` is the schema of a map of host values (keyword or
+   string keys), carrying `description` for the model. The built-in judges
+   declare `:host-inputs`, `:host-outputs` and `:original-task` with it."
+  logic/host-values)
+
 (def build-judge-workflow!
   "Build (idempotently, by content) a built-in judge's workflow and return
    {:sheet-id :blackboard}. A host workflow runs it as a delegate step. Takes

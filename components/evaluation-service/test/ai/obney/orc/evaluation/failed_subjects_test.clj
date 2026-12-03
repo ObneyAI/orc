@@ -25,7 +25,7 @@
   (swap! judge-calls conj inputs)
   {:score 0.75 :feedback "recorded"})
 
-(def ^:private io [:map-of :keyword [:any {:description "any value"}]])
+(def ^:private io (evaluation/host-values "any value"))
 
 (defn- fq [n] (str "ai.obney.orc.evaluation.failed-subjects-test/" n))
 
@@ -229,7 +229,7 @@
     (sheet/blackboard {:host-inputs io :host-outputs io
                        :host-instruction [:string {:description "Host instruction"}]
                        :original-task io
-                       :child-assessments [:vector [:map-of :keyword [:any {:description "one child assessment"}]]]
+                       :child-assessments [:vector (evaluation/host-values "one child assessment")]
                        :score :double
                        :feedback [:string {:description "Feedback"}]})
     (sheet/code "record" :fn (fq "record-parent")

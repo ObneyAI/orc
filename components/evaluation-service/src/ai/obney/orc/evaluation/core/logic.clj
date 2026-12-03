@@ -977,7 +977,13 @@ Fill each of these fields with a value:
     [:vector [:ref :ai.obney.orc.evaluation.core.judge-behaviours/value]]
     [:map-of [:or :keyword :string] [:ref :ai.obney.orc.evaluation.core.judge-behaviours/value]]]})
 
-(defn- host-values
+(def host-value-schema
+  "The schema of one host value: nil, string, integer, double, boolean, keyword,
+   uuid, or a vector or map (keyword or string keys) of host values."
+  [:schema {:registry host-value-registry}
+   [:ref :ai.obney.orc.evaluation.core.judge-behaviours/value]])
+
+(defn host-values
   "A recursive map of host values, described for the model."
   [description]
   [:schema {:registry host-value-registry}

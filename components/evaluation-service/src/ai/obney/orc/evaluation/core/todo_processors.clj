@@ -70,17 +70,17 @@
             trace-entry (cond-> {} (:node-id evidence) (assoc :node-id (:node-id evidence)))
             host-trace (if (= :vector (first host-trace-schema)) [trace-entry] trace-entry)
             rubric (:rubric judge-config)
-            inputs (cond-> {:host-inputs (or (:inputs evidence) {})
-                            :host-outputs (or (:outputs evidence) {})
+            inputs (cond-> {:host-inputs (logic/host-value (or (:inputs evidence) {}))
+                            :host-outputs (logic/host-value (or (:outputs evidence) {}))
                             :host-instruction (or (:instruction evidence) "")
                             :host-trace host-trace}
                      rubric (assoc :rubric (logic/rubric-value rubric))
                      (contains? declared :original-task)
-                     (assoc :original-task (or (:original-task evidence) {}))
+                     (assoc :original-task (logic/host-value (or (:original-task evidence) {})))
                      (contains? declared :host-family)
-                     (assoc :host-family (logic/execution-family ctx evidence))
+                     (assoc :host-family (logic/host-value (logic/execution-family ctx evidence)))
                      (contains? declared :child-assessments)
-                     (assoc :child-assessments (or (:child-assessments evidence) [])))
+                     (assoc :child-assessments (logic/host-value (or (:child-assessments evidence) []))))
             result (logic/execute-workflow ctx eval-sheet-id inputs timeout-ms origin)]
         (finish ctx result {:judge-type :custom :rubric rubric
                             :timeout-ms timeout-ms :provider (:llm-provider ctx)})))))

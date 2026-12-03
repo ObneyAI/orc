@@ -177,7 +177,7 @@ A fifth type, `:heuristic-structural`, is deterministic and uses no model. It gr
 
 ## Custom judges
 
-A custom judge is a workflow named by `:sheet-id`. It reads the evidence by declaring blackboard keys. With a rubric it writes a `:band` (and `:feedback` when the rubric requires it). Without a rubric it writes a numeric `:score` in `[0,1]` and `:feedback`; a score outside `[0,1]` fails the assessment with `:invalid-result` and is never clamped.
+A custom judge is a workflow named by `:sheet-id`. It reads the evidence by declaring blackboard keys. With a rubric it writes a `:band` (and `:feedback` when the rubric requires it). Without a rubric it writes a numeric `:score` in `[0,1]` and `:feedback`; a score outside `[0,1]` fails the assessment with `:invalid-result` and is never clamped. Declare each evidence key with `evaluation/host-values` (a map of host values) or `evaluation/host-value-schema` (one host value): nil, string, integer, double, boolean, keyword, uuid, and vectors and maps of those. The runtime coerces the evidence into that domain, and `:any` schemas are refused.
 
 ```clojure
 ;; docs-example: custom-judge
@@ -192,8 +192,8 @@ A custom judge is a workflow named by `:sheet-id`. It reads the evidence by decl
 (def label-judge-workflow
   (sheet/workflow "docs-label-judge"
     (sheet/blackboard
-     {:host-inputs [:map-of :keyword [:any {:description "Values the assessed node read"}]]
-      :host-outputs [:map-of :keyword [:any {:description "Values the assessed node wrote"}]]
+     {:host-inputs (evaluation/host-values "Values the assessed node read")
+      :host-outputs (evaluation/host-values "Values the assessed node wrote")
       :host-instruction [:string {:description "The assessed node's instruction"}]
       :rubric [:map [:bands [:map-of :int :string]]
                [:criterion {:optional true} :string]
@@ -315,7 +315,7 @@ GEPA's `:judges` metric is separate: it runs the four built-in judge workflows o
     {:score (if (and (= #{"step" "finish"} (set executed)) (= [:scored] children)) 1.0 0.0)
      :feedback (str "Executed " (count executed) " nodes; child assessments: " children)}))
 
-(def any-map [:map-of :keyword [:any {:description "Any value"}]])
+(def any-map (evaluation/host-values "Any value"))
 
 (defn judge-workflow-with [workflow-name fn-name extra-keys]
   (sheet/workflow workflow-name

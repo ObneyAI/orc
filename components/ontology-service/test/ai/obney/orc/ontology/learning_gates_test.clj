@@ -28,6 +28,12 @@
 (defn judge-with-feedback [_] {:score 0.5 :feedback "fine"})
 (defn judge-without-feedback [_] {:score 0.5})
 
+(def ^:private seen-by-custom-judge (atom []))
+
+(defn record-host-outputs [{:keys [inputs]}]
+  (swap! seen-by-custom-judge conj (:host-outputs inputs))
+  {:score 0.5 :feedback "recorded"})
+
 (def ^:private io [:map-of :keyword [:string {:description "any value"}]])
 
 (def ^:private judge-inputs
@@ -437,3 +443,51 @@
             (is (empty? (relevant ctx)))
             (is (empty? (requests ctx)))
             (is (empty? (events-of ctx #{:living-description/claim-deltas-recorded})))))))))
+
+(deftest a-custom-judge-declared-with-the-public-schema-grades-a-researcher-answer-and-tree
+  (testing "learning off, a custom code judge whose :host-outputs uses the public host-values schema is attached to a researcher: it receives the answer and the generated tree and scores"
+    (with-ctx [ctx]
+      (reset! seen-by-custom-judge [])
+      (let [calls (atom 0)
+            judge-sheet (orc/build-workflow!
+                          ctx
+                          (orc/workflow (str "ld1-public-schema-judge-" (random-uuid))
+                            (orc/blackboard
+                              {:host-inputs (evaluation/host-values "Values the assessed node read")
+                               :host-outputs (evaluation/host-values "Values the assessed node wrote")
+                               :host-instruction [:string {:description "Host instruction"}]
+                               :score :double
+                               :feedback [:string {:description "Feedback"}]})
+                            (orc/code "judge-step"
+                              :fn "ai.obney.orc.ontology.learning-gates-test/record-host-outputs"
+                              :reads [:host-inputs :host-outputs :host-instruction]
+                              :writes [:score :feedback])))
+            sheet (orc/build-workflow!
+                    ctx
+                    (orc/workflow (str "ld1-researcher-custom-" (random-uuid))
+                      (orc/blackboard {:out [:string {:description "Output"}]})
+                      (orc/judges {:custom {:type :custom :sheet-id judge-sheet}})
+                      (orc/repl-researcher "researcher"
+                        :instruction "Produce the output"
+                        :writes [:out]
+                        :judges ["custom"]
+                        :rlm {:recursive? false})))]
+        (is (false? (evaluation/get-learning-judges-enabled? ctx)))
+        (with-redefs [llm/predict
+                      (fn [_provider _module _inputs _options]
+                        (if (= 1 (swap! calls inc))
+                          {:outputs {:code researcher-tree-code :out "x"}
+                           :usage {:prompt_tokens 1 :completion_tokens 1 :total_tokens 2}}
+                          {:outputs {:code "(final! {:out \"x\"})" :out "x"}
+                           :usage {:prompt_tokens 1 :completion_tokens 1 :total_tokens 2}}))]
+          (let [result (orc/execute ctx sheet {} :timeout-ms 30000)]
+            (is (= :success (:status result)) (pr-str result))
+            (is (seq (events-of ctx #{:rlm/tree-generated})) "the researcher emitted a tree")
+            (is (h/settle-until! #(seq (events-of ctx #{:evaluation/assessment-scored})) :timeout-ms 30000)
+                (pr-str (events-of ctx #{:evaluation/assessment-failed :evaluation/assessment-ungradable})))
+            (quiesce!)
+            (let [seen (first @seen-by-custom-judge)]
+              (is (= "x" (:out seen)) (pr-str seen))
+              (is (= :sequence (first (:generated-tree-raw seen))) (pr-str (keys seen)))
+              (is (vector? (:iterations seen)) (pr-str (keys seen))))
+            (is (empty? (relevant ctx)))))))))

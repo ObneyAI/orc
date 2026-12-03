@@ -291,6 +291,35 @@
         (is (= :string (get-in (sheet/get-blackboard-by-key ctx sheet-id)
                                [:existing :schema])))))))
 
+(deftest det-e2e-128-described-any-and-some-schemas-are-rejected-at-every-depth
+  (testing "the vector form of :any and :some with properties is as unconstrained as the bare keyword"
+    (let [thrown (try
+                   (sheet/blackboard
+                    {:described-any [:any {:description "d"}]
+                     :map-values [:map-of :keyword [:any {:description "d"}]]
+                     :described-some [:some {}]
+                     :maybe-any [:maybe [:any {:description "d"}]]
+                     :or-branch [:or :string [:any {:description "d"}]]
+                     :registered [:schema {:registry {::v [:any {:description "d"}]}} [:ref ::v]]
+                     :specific [:map-of :keyword :string]})
+                   nil
+                   (catch Throwable t t))
+          violations (:schema-violations (ex-data thrown))]
+      (is (some? thrown))
+      (is (= #{:described-any :map-values :described-some :maybe-any :or-branch :registered}
+             (set (:blackboard-keys (ex-data thrown)))))
+      (is (= #{[:described-any []] [:map-values [:values]] [:described-some []]
+               [:maybe-any []] [:or-branch [1]] [:registered [:registry ::v]]}
+             (set (map (juxt :key :path) violations))))
+      (is (every? #{:unconstrained-type} (map :reason violations)))))
+  (testing "a recursive value schema built from concrete types is accepted"
+    (let [value-schema [:schema {:registry {::value [:or :nil :string :int :double :boolean :keyword :uuid
+                                                      [:vector [:ref ::value]]
+                                                      [:map-of [:or :keyword :string] [:ref ::value]]]}}
+                        [:map-of [:or :keyword :string] [:ref ::value]]]]
+      (is (= {:blackboard-schema {:evidence value-schema}}
+             (sheet/blackboard {:evidence value-schema}))))))
+
 (deftest det-e2e-039-concurrent-identical-builds
   (testing "concurrent identical registrations converge on one coherent graph"
     (h/with-async-test-context [ctx]

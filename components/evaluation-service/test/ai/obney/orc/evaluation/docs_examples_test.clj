@@ -174,8 +174,8 @@
 (def label-judge-workflow
   (sheet/workflow "docs-label-judge"
     (sheet/blackboard
-     {:host-inputs [:map-of :keyword [:any {:description "Values the assessed node read"}]]
-      :host-outputs [:map-of :keyword [:any {:description "Values the assessed node wrote"}]]
+     {:host-inputs (evaluation/host-values "Values the assessed node read")
+      :host-outputs (evaluation/host-values "Values the assessed node wrote")
       :host-instruction [:string {:description "The assessed node's instruction"}]
       :rubric [:map [:bands [:map-of :int :string]]
                [:criterion {:optional true} :string]
@@ -282,7 +282,7 @@
     {:score (if (and (= #{"step" "finish"} (set executed)) (= [:scored] children)) 1.0 0.0)
      :feedback (str "Executed " (count executed) " nodes; child assessments: " children)}))
 
-(def any-map [:map-of :keyword [:any {:description "Any value"}]])
+(def any-map (evaluation/host-values "Any value"))
 
 (defn judge-workflow-with [workflow-name fn-name extra-keys]
   (sheet/workflow workflow-name

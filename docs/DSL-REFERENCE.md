@@ -125,7 +125,7 @@ The **blackboard** is shared state that nodes read from and write to. It's defin
 
 **Key rules:**
 - All node inputs/outputs must be declared in the blackboard
-- Unconstrained schemas are forbidden at every nesting depth: `:any`, `:some`,
+- Unconstrained schemas are forbidden at every nesting depth: `:any`, `:some` (bare or with properties),
   standalone or fieldless maps, and collections without a specific item/value
   schema. Use the most specific schema that expresses the value's intent.
 - Keys are keywords at runtime (matching schema definition)
@@ -1220,7 +1220,7 @@ The model chooses a band; the score is `(band - lowest) / (highest - lowest)`.
 
 #### Custom judge type
 
-A `:custom` judge is a workflow. It reads `:host-inputs`, `:host-outputs`, `:host-instruction` (and `:rubric`, `:original-task`, and the opt-in `:host-family` and `:child-assessments`) from its declared blackboard keys, and writes a `:band` with a rubric or a `:score` without one:
+A `:custom` judge is a workflow. It reads `:host-inputs`, `:host-outputs`, `:host-instruction` (and `:rubric`, `:original-task`, and the opt-in `:host-family` and `:child-assessments`) from its declared blackboard keys, and writes a `:band` with a rubric or a `:score` without one: Declare each evidence key with `evaluation/host-values` (a map of host values) or `evaluation/host-value-schema` (one host value): nil, string, integer, double, boolean, keyword, uuid, and vectors and maps of those. The runtime coerces the evidence into that domain, and `:any` schemas are refused.
 
 ```clojure
 ;; docs-example: custom-judge
@@ -1235,8 +1235,8 @@ A `:custom` judge is a workflow. It reads `:host-inputs`, `:host-outputs`, `:hos
 (def label-judge-workflow
   (sheet/workflow "docs-label-judge"
     (sheet/blackboard
-     {:host-inputs [:map-of :keyword [:any {:description "Values the assessed node read"}]]
-      :host-outputs [:map-of :keyword [:any {:description "Values the assessed node wrote"}]]
+     {:host-inputs (evaluation/host-values "Values the assessed node read")
+      :host-outputs (evaluation/host-values "Values the assessed node wrote")
       :host-instruction [:string {:description "The assessed node's instruction"}]
       :rubric [:map [:bands [:map-of :int :string]]
                [:criterion {:optional true} :string]

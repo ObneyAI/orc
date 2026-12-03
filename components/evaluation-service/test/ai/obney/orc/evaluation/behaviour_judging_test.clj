@@ -73,7 +73,7 @@
 
 (defn per-item [{:keys [inputs]}] {:result (str "r:" (:item inputs))})
 
-(def ^:private io [:map-of :keyword [:any {:description "any value"}]])
+(def ^:private io (evaluation/host-values "any value"))
 
 (defn- judge-workflow
   "A deterministic custom judge workflow calling `record-fn`. `extra` is a map of
@@ -174,7 +174,7 @@
     (reset! judge-calls {})
     (let [family-judge (sheet/build-workflow!
                         ctx (judge-workflow "record-family"
-                                            {:host-family [:vector [:map-of :keyword [:any {:description "one execution"}]]]}))
+                                            {:host-family [:vector (evaluation/host-values "one execution")]}))
           plain-judge (sheet/build-workflow! ctx (judge-workflow "record-plain"))
           child (sheet/build-workflow! ctx
                   (sheet/workflow "s9b-fam-child"
@@ -212,7 +212,7 @@
           "only the judge that declared :host-family caused a family read"))))
 
 (def ^:private child-assessments-schema
-  [:vector [:map-of :keyword [:any {:description "one child assessment"}]]])
+  [:vector (evaluation/host-values "one child assessment")])
 
 (defn- map-each-with-slow-children
   "Build a map-each of three items: each iteration's leaf has a slow child judge;

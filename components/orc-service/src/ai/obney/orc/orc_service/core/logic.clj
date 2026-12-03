@@ -174,6 +174,7 @@
      (vector? schema)
      (let [tag (first schema)]
        (cond
+         (contains? unconstrained-scalars tag) (violation path :unconstrained-type schema)
          (= :map tag) (map-violations violations schema path)
          (= :map-of tag) (map-of-violations violations schema path)
          (contains? collection-tags tag) (collection-violations violations schema path)

@@ -402,7 +402,7 @@ See [RLM-GUIDE.md](RLM-GUIDE.md) for the complete recursive-mode reference, dril
 **Unconstrained blackboard schemas are forbidden, including nested positions.**
 
 Workflow construction fails before creating authoring state when any blackboard
-key contains `:any`, `:some`, a standalone or fieldless map, or a collection
+key contains `:any` or `:some` (bare, or with properties such as `[:any {:description "..."}]`), a standalone or fieldless map, or a collection
 without a specific item/value schema. The error identifies the offending key
 and exact schema path, then directs the consumer to use the most specific schema
 possible for the value's intent.
@@ -994,7 +994,7 @@ When a node completes, the evaluation runtime requests one assessment per attach
 
 ### Building a custom judge
 
-A custom judge is a separate workflow that grades the subject. Its blackboard declares the evidence it wants. The runtime always has `:host-inputs`, `:host-outputs` and `:host-instruction` to give it, plus `:rubric` and `:original-task` when declared, and the opt-in `:host-family` (the execution family) and `:child-assessments` (the parent's assessment then waits until its children have ended). With a rubric on the judge it writes a `:band` (and `:feedback` when the rubric requires it); without one it writes a `:score` in `[0,1]` and `:feedback`. A `:code` node's `:fn` is a fully qualified name STRING, not a symbol.
+A custom judge is a separate workflow that grades the subject. Its blackboard declares the evidence it wants. The runtime always has `:host-inputs`, `:host-outputs` and `:host-instruction` to give it, plus `:rubric` and `:original-task` when declared, and the opt-in `:host-family` (the execution family) and `:child-assessments` (the parent's assessment then waits until its children have ended). With a rubric on the judge it writes a `:band` (and `:feedback` when the rubric requires it); without one it writes a `:score` in `[0,1]` and `:feedback`. A `:code` node's `:fn` is a fully qualified name STRING, not a symbol. Declare each evidence key with `evaluation/host-values` (a map of host values) or `evaluation/host-value-schema` (one host value): nil, string, integer, double, boolean, keyword, uuid, and vectors and maps of those. The runtime coerces the evidence into that domain, and `:any` schemas are refused.
 
 ```clojure
 ;; docs-example: custom-judge
@@ -1009,8 +1009,8 @@ A custom judge is a separate workflow that grades the subject. Its blackboard de
 (def label-judge-workflow
   (sheet/workflow "docs-label-judge"
     (sheet/blackboard
-     {:host-inputs [:map-of :keyword [:any {:description "Values the assessed node read"}]]
-      :host-outputs [:map-of :keyword [:any {:description "Values the assessed node wrote"}]]
+     {:host-inputs (evaluation/host-values "Values the assessed node read")
+      :host-outputs (evaluation/host-values "Values the assessed node wrote")
       :host-instruction [:string {:description "The assessed node's instruction"}]
       :rubric [:map [:bands [:map-of :int :string]]
                [:criterion {:optional true} :string]
@@ -1077,7 +1077,7 @@ A judge on a sequence, fallback, parallel, map-each or delegate reads its forwar
     {:score (if (and (= #{"step" "finish"} (set executed)) (= [:scored] children)) 1.0 0.0)
      :feedback (str "Executed " (count executed) " nodes; child assessments: " children)}))
 
-(def any-map [:map-of :keyword [:any {:description "Any value"}]])
+(def any-map (evaluation/host-values "Any value"))
 
 (defn judge-workflow-with [workflow-name fn-name extra-keys]
   (sheet/workflow workflow-name
