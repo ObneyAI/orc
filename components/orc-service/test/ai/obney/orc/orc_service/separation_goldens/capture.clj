@@ -358,7 +358,7 @@
              :descriptions standard-descriptions}}
 
    :r-inject/node-type-guidance-present
-   {:why "(g) A persisted node-type Living Description is rendered whole beneath the behavioural section."
+   {:why "(g) A persisted node-type Living Description's knowledge (summary, capabilities, uses, strengths, weaknesses, guards) is rendered beneath the behavioural section, without its bookkeeping."
     :inputs {:node (node 8 rfp-instruction (classifier-payload-with-behaviors))
              :ctx {}
              :descriptions (conj standard-descriptions

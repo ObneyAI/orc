@@ -10569,13 +10569,39 @@
            :body body}))
       (catch Throwable _ nil))))
 
+(def ^:private guidance-entry-keys
+  "The keys of a strength or weakness entry a researcher reads: the trait, its
+   context guard, its recommended action, and the evidence behind it. The dates,
+   the derived pattern bindings and the verdict tally are the description's
+   bookkeeping."
+  [:trait :good-when :avoid-when :recommended-pattern :recommended-alternative
+   :confidence :evidence-count])
+
+(defn node-type-knowledge
+  "The knowledge a node type's description holds, as an ordered EDN map: its
+   summary, capabilities, representative uses, strengths, weaknesses and guards.
+   A key with nothing in it is left out. The description's bookkeeping (a kept
+   authored summary, derived pattern keys, dates, version, graph keys) is never
+   part of it. Pure."
+  [body]
+  (let [entries (fn [coll] (mapv #(select-keys % guidance-entry-keys) coll))]
+    (->> [[:summary (:summary body)]
+          [:capabilities (:capabilities body)]
+          [:representative-uses (:representative-uses body)]
+          [:strengths (entries (:strengths body))]
+          [:weaknesses (entries (:weaknesses body))]
+          [:avoid-when (:avoid-when body)]]
+         (remove (fn [[_ v]] (or (nil? v) (and (coll? v) (empty? v)))))
+         (apply concat)
+         (apply array-map))))
+
 (defn format-node-type-guidance [guidance]
   (when guidance
     (str "### Current learned guidance for node type `"
          (:target-id guidance) "` (version " (:version guidance) ")\n"
          "This is the current persisted Living Description for the executor "
          "you are using. Apply it alongside the retrieved corpus examples.\n"
-         (pr-str (:body guidance)) "\n")))
+         (pr-str (node-type-knowledge (:body guidance))) "\n")))
 
 (defn sha256-hex
   "SHA-256 of a string, lowercase hex. Lets the record IDENTIFY the rendered
@@ -10649,7 +10675,8 @@
    the only thing that makes the contrast attributable to the claim.
 
    NOT suppressed, deliberately: a node-type Living Description
-   (format-node-type-guidance) is rendered whole and untouched. It is not a
+   (format-node-type-guidance) shows the type's knowledge, never its
+   bookkeeping, and shows it the same on both arms. It is not a
    corpus candidate's claim, and it is IDENTICAL on both arms, so it cannot
    confound the contrast.
 
