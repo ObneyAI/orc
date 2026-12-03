@@ -75,6 +75,8 @@
 
 (def ^:private node-instance-id [(random-uuid) (random-uuid)])
 
+(def ^:private workflow-id (random-uuid))
+
 (def ^:private targets
   {:node-type :llm
    :node-instance node-instance-id
@@ -92,13 +94,15 @@
         (is (empty? (events ctx #{:living-description/consolidation-failed}))
             "the whole-body reflection did not run")))))
 
-(deftest a-workflows-tree-summary-still-consolidates-as-a-whole-body
-  (is (false? (logic/claim-path-target-type? :workflow)))
+(deftest a-workflows-tree-summary-consolidates-as-claim-operations
   (with-ctx [ctx]
     (with-silent-reflection
       (processors/consolidate! ctx :workflow (random-uuid)))
-    (is (empty? (events ctx #{:living-description/consolidation-skipped}))
-        "the claim reflection did not run")))
+    (is (= [:no-operations-proposed]
+           (mapv :reason (events ctx #{:living-description/consolidation-skipped})))
+        "the claim reflection ran and proposed nothing")
+    (is (empty? (events ctx #{:living-description/consolidation-failed}))
+        "the whole-body reflection did not run")))
 
 ;; --- The baseline corpus ---
 
@@ -201,7 +205,8 @@
 (defn- record-whole-bodies! [ctx]
   (command! ctx :living-description/record-node-type-description {:target-id :custom-node :body whole-body})
   (command! ctx :living-description/record-node-instance-description {:target-id node-instance-id :body whole-body})
-  (command! ctx :living-description/record-tree-description {:target-id "fingerprint-A" :body whole-body}))
+  (command! ctx :living-description/record-tree-description {:target-id "fingerprint-A" :body whole-body})
+  (command! ctx :living-description/record-workflow-description {:target-id workflow-id :body whole-body}))
 
 (defn- markers [ctx]
   (into #{} (map :granularity) (events ctx #{:living-description/whole-bodies-converted})))
@@ -211,7 +216,7 @@
     (record-whole-bodies! ctx)
     (is (not (:cognitect.anomalies/category (ontology/bring-up-to-date! ctx))))
     (doseq [[granularity target-id] [[:node-type :custom-node] [:node-instance node-instance-id]
-                                     [:tree-fingerprint "fingerprint-A"]]]
+                                     [:tree-fingerprint "fingerprint-A"] [:workflow workflow-id]]]
       (testing (str granularity)
         (let [claims (ontology/get-claims ctx granularity target-id)]
           (is (= 5 (count claims)))
@@ -220,13 +225,13 @@
               "the authored summary stays until a learned claim accrues")
           (is (= "2026-05-26T00:00:00Z" (:created-at (first (filter #(= :strength (:kind %)) claims))))
               "claims keep the body's dates"))))
-    (is (= #{:tree-class :node-type :node-instance :tree-fingerprint} (markers ctx))
+    (is (= #{:tree-class :node-type :node-instance :tree-fingerprint :workflow} (markers ctx))
         "each granularity converts once, with its own marker")
     (let [recorded (count (events ctx #{:living-description/claim-deltas-recorded}))]
       (ontology/bring-up-to-date! ctx)
       (is (= recorded (count (events ctx #{:living-description/claim-deltas-recorded})))
           "a second cutover converts nothing")
-      (is (= 4 (count (events ctx #{:living-description/whole-bodies-converted})))))))
+      (is (= 5 (count (events ctx #{:living-description/whole-bodies-converted})))))))
 
 (deftest an-unchanged-seed-converts-as-authored-and-an-edited-one-as-the-legacy-corpus
   (with-ctx [ctx]
@@ -257,7 +262,8 @@
 (deftest a-target-that-holds-claims-takes-no-whole-body
   (doseq [[granularity command target-id] [[:node-type :living-description/record-node-type-description :llm]
                                            [:node-instance :living-description/record-node-instance-description node-instance-id]
-                                           [:tree-fingerprint :living-description/record-tree-description "fingerprint-A"]]]
+                                           [:tree-fingerprint :living-description/record-tree-description "fingerprint-A"]
+                                           [:workflow :living-description/record-workflow-description workflow-id]]]
     (testing (str granularity)
       (with-ctx [ctx]
         (testing "a target with no claims takes a whole body"
@@ -377,7 +383,6 @@
 
 ;; --- A node summary change counts toward its workflow ---
 
-(def ^:private workflow-id (random-uuid))
 
 (defn- claim-event [granularity target-id basis episodes]
   {:event/type :living-description/claim-deltas-recorded
@@ -428,19 +433,40 @@
       (is (re-find #"NODE TYPE" (instruction :node-type)))
       (is (re-find #"NODE INSTANCE" (instruction :node-instance)))
       (is (re-find #"OBSERVED TREE" (instruction :tree-fingerprint)))
-      (is (re-find #"BEHAVIOR" (instruction :behavior))))
+      (is (re-find #"BEHAVIOR" (instruction :behavior)))
+      (is (re-find #"WORKFLOW" (instruction :workflow))))
     (testing "only its own"
       (is (not (re-find #"NODE INSTANCE|OBSERVED TREE|BEHAVIOR\b" (instruction :node-type))))
       (is (not (re-find #"NODE TYPE|OBSERVED TREE|BEHAVIOR\b" (instruction :node-instance))))
       (is (not (re-find #"NODE TYPE|NODE INSTANCE|BEHAVIOR\b" (instruction :tree-fingerprint))))
-      (is (not (re-find #"NODE TYPE|NODE INSTANCE|OBSERVED TREE" (instruction :behavior)))))
+      (is (not (re-find #"NODE TYPE|NODE INSTANCE|OBSERVED TREE" (instruction :behavior))))
+      (is (not (re-find #"NODE TYPE|NODE INSTANCE|OBSERVED TREE|BEHAVIOR\b" (instruction :workflow))))
+      (is (not-any? #(re-find #"WORKFLOW" (instruction %)) [:node-type :node-instance :tree-fingerprint :behavior nil])))
     (testing "the reply contract is the same for every kind"
-      (let [contract (fn [kind] (re-find #"OPERATIONS — the permitted keys.*" (instruction kind)))]
+      (let [contract (fn [kind] (re-find #"OPERATIONS — the permitted keys.*Emit an empty operation list[^\"]*" (instruction kind)))]
         (is (some? (contract :node-type)))
-        (is (apply = (map contract [:node-type :node-instance :tree-fingerprint :behavior :tree-class])))))
+        (is (apply = (map contract [:node-type :node-instance :tree-fingerprint :behavior :workflow :tree-class])))))
     (testing "a tree class and no kind keep the generic instruction"
       (is (= (instruction nil) (instruction :tree-class)))
       (is (= (pr-str (logic/claim-reflection-workflow nil nil)) (instruction nil))))))
+
+(deftest a-failed-consolidation-of-a-workflow-records-its-failure
+  (with-ctx [ctx]
+    (with-redefs [llm/predict (fn [& _] (throw (ex-info "connection reset by peer" {})))]
+      (processors/consolidate! ctx :workflow workflow-id))
+    (let [[failure :as failures] (events ctx #{:living-description/consolidation-failed})]
+      (is (= 1 (count failures)) "one terminal failure record, as for every other target")
+      (is (= :workflow (:granularity failure)))
+      (is (= workflow-id (:target-identifier failure)))
+      (is (= :retries-exhausted (:reason failure))))))
+
+(deftest a-workflows-claim-reflection-reads-its-node-and-delegated-summaries
+  (let [reads-in (fn [kind] (let [text (pr-str (logic/claim-reflection-workflow nil nil kind))]
+                              (into #{} (filter #(re-find (re-pattern (str ":reads \\[[^\\]]*" %)) text))
+                                    [":node-summaries" ":delegated-summaries"])))]
+    (is (= #{":node-summaries" ":delegated-summaries"} (reads-in :workflow)))
+    (testing "no other kind is given them"
+      (is (every? empty? (map reads-in [:node-type :node-instance :tree-fingerprint :behavior :tree-class nil]))))))
 
 (deftest a-behavior-is-a-tree-fingerprint-that-states-its-scope
   (is (= :behavior (logic/claim-target-kind :tree-fingerprint {:scope :behavioral-subtree})))
@@ -481,7 +507,7 @@
     (ontology/seed-baseline-corpus! ctx)
     (record-whole-bodies! ctx)
     (let [counts (fn [] (into {} (map (fn [g] [g (read-models/get-recent-consolidation-count ctx g)]))
-                              [:tree-class :node-type :node-instance :tree-fingerprint]))
+                              [:tree-class :node-type :node-instance :tree-fingerprint :workflow]))
           before (counts)
           claim-decisions (count (events ctx #{:living-description/claim-deltas-recorded}))]
       (ontology/bring-up-to-date! ctx)

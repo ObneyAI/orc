@@ -1,18 +1,18 @@
 {:live
  {:concepts
   #{{:uri
-     "learning-target:tree-class:00000000-0000-4000-8000-000000000006",
-     :entity-type "learning:DomainFamily",
-     :label "marathon training plan",
-     :description "Plans marathon training from a runner's history.",
+     "learning-target:tree-class:00000000-0000-4000-8000-000000000005",
+     :entity-type "learning:TreeClass",
+     :label "00000000-0000-4000-8000-000000000005",
+     :description "tree-class 00000000-0000-4000-8000-000000000005",
      :attributes
      {:living-description
-      {:capabilities ["Plans a marathon block."],
+      {:capabilities ["A claim of the target decided again."],
        :representative-uses [],
        :avoid-when [],
        :strengths [],
        :weaknesses [],
-       :summary "Capabilities: Plans a marathon block..",
+       :summary "Capabilities: A claim of the target decided again.",
        :version 1,
        :consolidated-from-event-count 0},
       :claim-backed? true,
@@ -98,51 +98,6 @@
        [#uuid "00000000-0000-4000-8000-000000000013"],
        :version 3,
        :consolidated-from-event-count 0}}}
-    {:uri
-     "learning-target:tree-class:00000000-0000-4000-8000-000000000001",
-     :entity-type "learning:TreeClass",
-     :label "00000000-0000-4000-8000-000000000001",
-     :description "tree-class 00000000-0000-4000-8000-000000000001",
-     :attributes
-     {:living-description
-      {:capabilities ["Posts supplier invoices."],
-       :representative-uses [],
-       :avoid-when [],
-       :strengths
-       [{:trait "Reads a spreadsheet.",
-         :confidence 0.625,
-         :evidence-count 3,
-         :first-observed-at "<instant>",
-         :last-reinforced-at "<instant>"}],
-       :weaknesses
-       [{:trait "Struggles with scanned pages.",
-         :confidence 0.4,
-         :evidence-count 0,
-         :first-observed-at "<instant>",
-         :last-reinforced-at "<instant>"}],
-       :summary
-       "Capabilities: Posts supplier invoices.. Strengths: Reads a spreadsheet.. Known weaknesses: Struggles with scanned pages..",
-       :version 10,
-       :consolidated-from-event-count 0},
-      :claim-backed? true,
-      :description-updated-at "<instant>"}}
-    {:uri
-     "learning-target:tree-class:00000000-0000-4000-8000-000000000005",
-     :entity-type "learning:TreeClass",
-     :label "00000000-0000-4000-8000-000000000005",
-     :description "tree-class 00000000-0000-4000-8000-000000000005",
-     :attributes
-     {:living-description
-      {:capabilities ["A claim of the target decided again."],
-       :representative-uses [],
-       :avoid-when [],
-       :strengths [],
-       :weaknesses [],
-       :summary "Capabilities: A claim of the target decided again..",
-       :version 1,
-       :consolidated-from-event-count 0},
-      :claim-backed? true,
-      :description-updated-at "<instant>"}}
     {:uri "claim:claim-6",
      :entity-type "learning:DescriptionClaim",
      :label "claim-6",
@@ -215,6 +170,35 @@
        :summary "llm node type",
        :version 1,
        :consolidated-from-event-count 0}}}
+    {:uri
+     "learning-target:tree-class:00000000-0000-4000-8000-000000000004",
+     :entity-type "learning:TreeClass",
+     :label "00000000-0000-4000-8000-000000000004",
+     :description "tree-class 00000000-0000-4000-8000-000000000004",
+     :attributes
+     {:living-description
+      {:capabilities
+       ["Reconciles payments." "Posts supplier invoices."],
+       :representative-uses [],
+       :avoid-when [],
+       :strengths
+       [{:trait "Flags duplicate payments.",
+         :confidence 0.4,
+         :evidence-count 0,
+         :first-observed-at "<instant>",
+         :last-reinforced-at "<instant>"}],
+       :weaknesses
+       [{:trait "Misses partial payments.",
+         :confidence 0.4,
+         :evidence-count 0,
+         :first-observed-at "<instant>",
+         :last-reinforced-at "<instant>"}],
+       :summary
+       "Capabilities: Reconciles payments; Posts supplier invoices. Strengths: Flags duplicate payments. Known weaknesses: Misses partial payments.",
+       :version 4,
+       :consolidated-from-event-count 0},
+      :claim-backed? true,
+      :description-updated-at "<instant>"}}
     {:uri "learning-target:tree-fingerprint:<minted-behavior>",
      :entity-type "learning:BehavioralSubtree",
      :label "<minted-behavior>",
@@ -310,31 +294,30 @@
       :legacy-provenance false,
       :evidence-basis :classification-signature}}
     {:uri
-     "learning-target:tree-class:00000000-0000-4000-8000-000000000004",
+     "learning-target:tree-class:00000000-0000-4000-8000-000000000001",
      :entity-type "learning:TreeClass",
-     :label "00000000-0000-4000-8000-000000000004",
-     :description "tree-class 00000000-0000-4000-8000-000000000004",
+     :label "00000000-0000-4000-8000-000000000001",
+     :description "tree-class 00000000-0000-4000-8000-000000000001",
      :attributes
      {:living-description
-      {:capabilities
-       ["Reconciles payments." "Posts supplier invoices."],
+      {:capabilities ["Posts supplier invoices."],
        :representative-uses [],
        :avoid-when [],
        :strengths
-       [{:trait "Flags duplicate payments.",
-         :confidence 0.4,
-         :evidence-count 0,
+       [{:trait "Reads a spreadsheet.",
+         :confidence 0.625,
+         :evidence-count 3,
          :first-observed-at "<instant>",
          :last-reinforced-at "<instant>"}],
        :weaknesses
-       [{:trait "Misses partial payments.",
+       [{:trait "Struggles with scanned pages.",
          :confidence 0.4,
          :evidence-count 0,
          :first-observed-at "<instant>",
          :last-reinforced-at "<instant>"}],
        :summary
-       "Capabilities: Reconciles payments.; Posts supplier invoices.. Strengths: Flags duplicate payments.. Known weaknesses: Misses partial payments..",
-       :version 4,
+       "Capabilities: Posts supplier invoices. Strengths: Reads a spreadsheet. Known weaknesses: Struggles with scanned pages.",
+       :version 10,
        :consolidated-from-event-count 0},
       :claim-backed? true,
       :description-updated-at "<instant>"}}
@@ -362,6 +345,23 @@
      :label "00000000-0000-4000-8000-000000000015",
      :description "tree-class 00000000-0000-4000-8000-000000000015",
      :attributes {:described? false}}
+    {:uri
+     "learning-target:tree-class:00000000-0000-4000-8000-000000000006",
+     :entity-type "learning:DomainFamily",
+     :label "marathon training plan",
+     :description "Plans marathon training from a runner's history.",
+     :attributes
+     {:living-description
+      {:capabilities ["Plans a marathon block."],
+       :representative-uses [],
+       :avoid-when [],
+       :strengths [],
+       :weaknesses [],
+       :summary "Capabilities: Plans a marathon block.",
+       :version 1,
+       :consolidated-from-event-count 0},
+      :claim-backed? true,
+      :description-updated-at "<instant>"}}
     {:uri "claim:claim-0",
      :entity-type "learning:DescriptionClaim",
      :label "claim-0",

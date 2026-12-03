@@ -166,7 +166,7 @@
 (def description-granularity
   "The granularities a Living Description (and therefore its claim set)
    can be keyed at. Mirrors the spec's DescriptionGranularity enum."
-  [:enum :node-type :node-instance :tree-fingerprint :tree-class
+  [:enum :node-type :node-instance :tree-fingerprint :tree-class :workflow
    :behavioral-subtree])
 
 (def claim-kind
@@ -296,6 +296,14 @@
      :authored                  designer-written corpus knowledge (CC-9d).
                                 Asserts AUTHORSHIP — a true, auditable statement
                                 about provenance.
+     :observed-runs             runs of the target that no judge scored. They
+                                show what the target does, so they ground a
+                                DESCRIPTIVE claim (a capability or a
+                                representative use) and nothing else: whether
+                                the target does it well needs a judge. The delta
+                                names the runs, and each must be a run of the
+                                target. A claim on this basis counts toward
+                                support and cannot by itself validate.
 
    WHAT A DECLARATION BUYS: admission past the guard, and — for `:authored`
    alone — enforcement. The MECHANICAL bases buy admission and nothing
@@ -321,7 +329,7 @@
    the reflection LLM cannot reach it: the consolidator STAMPS
    `:judged-occurrences` on every model-proposed operation in code."
   [:enum :judged-occurrences :legacy-corpus :classification-signature
-   :emitted-artifact :emitted-artifact-outcome :campaign-verdict :authored])
+   :emitted-artifact :emitted-artifact-outcome :campaign-verdict :authored :observed-runs])
 
 (def claim-operation
   "The complete set of operations a consolidation may express over a claim
@@ -403,6 +411,7 @@
    [:legacy-provenance      :boolean]
    [:evidence-basis         {:optional true} [:maybe evidence-basis]]
    [:verdict-corroborations {:optional true} :int]
+   [:observed-episodes      {:optional true} :int]
    [:created-at             :string]
    [:updated-at             :string]])
 

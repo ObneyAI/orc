@@ -5618,16 +5618,11 @@ per input candidate."))
    the banked '±1.6%, all 10')."
   0.016)
 
-(def ^:private banked-reflection-instruction-chars
-  "The length of `reflection-instruction` at the time the CC-21 envelope was
-   banked against production prompts. Pinned EXACTLY by test: any edit to the
-   instruction changes the +9,000-char overhead, so the envelope must be
-   re-measured and this constant re-banked — never silently absorbed."
-  5251)
-
 (def ^:private banked-claim-reflection-instruction-chars
-  "As `banked-reflection-instruction-chars`, for the claim path's
-   the generic `claim-reflection-instruction-for` (kind nil)."
+  "The length of the generic claim reflection instruction (`claim-reflection-instruction-for`,
+   kind nil) at the time the CC-21 envelope was banked against production prompts. Pinned
+   EXACTLY by test: any edit to an instruction changes the +9,000-char overhead, so the
+   envelope must be re-measured and this constant re-banked, never silently absorbed."
   3920)
 
 (def ^:private evidence-density-chars-per-token
@@ -5753,76 +5748,6 @@ per input candidate."))
             (recur (rest remaining) (cons fact selected) sum' n')
             (result selected fact sum-chars n)))
         (result selected nil sum-chars n)))))
-
-(def ^:private reflection-instruction
-  "Instruction text for the reflection LLM. The model is asked to
-   synthesize a principle-shaped description body from the inputs."
-  (str "You are consolidating an evolving description of a behavior-tree component "
-       "from observed execution evidence. Your job is to produce a principle-shaped "
-       "description body that captures the component's strengths, weaknesses, and "
-       "actionable usage guidance.\n\n"
-       "ANTI-RECENCY DISCIPLINE — read this carefully:\n"
-       "  :aggregate-metrics is the STABLE BASELINE accumulated across the target's lifetime.\n"
-       "  :recent-events is a LEADING INDICATOR slice (most recent events only).\n"
-       "  :recent-vs-historical-delta is the computed gap between recent and historical.\n"
-       "  Update strength/weakness confidences GRADUALLY — large recent swings against a strong\n"
-       "  historical baseline should produce SMALL confidence changes, not big ones. Erasing a\n"
-       "  prior strong principle because of one bad burst is the failure mode to avoid.\n"
-       "  A consistent + substantial recent shift (delta of >0.20 sustained, OR aggregate\n"
-       "  evidence-count high but recent counter-evidence consistent) warrants larger changes.\n\n"
-       "INPUTS PROVIDED:\n"
-       "- :target-type — the granularity: :node-type, :node-instance, :tree-fingerprint, or :tree-class\n"
-       "  (:tree-class is the substrate the model's prompt-injection reads from —\n"
-       "  per-class descriptions evolve across runs of tasks assigned to the same class)\n"
-       "- :target-id — the identity within that granularity (keyword, [sheet node] tuple, or string/UUID)\n"
-       "- :current-description — the latest existing description body, or nil if this is the first consolidation\n"
-       "- :recent-events — the last W events involving this target (status, duration, etc.).\n"
-       "  Each observation MAY also carry :judge-scores, a vector of per-event evaluator outputs from "
-       "judges attached to the host node — each entry has :judge-name, :score (0.0-1.0), and :feedback.\n"
-       "- :learning-runs — a few CHOSEN runs from the window (the failed, the lowest scored, the highest scored), "
-       "each with every recorded input and output of its nodes, verbatim and complete, and the judge's "
-       "score and feedback. Use them to see WHY a run went the way it did.\n"
-       "  DESCRIBE PATTERNS AND CAUSES. NEVER COPY recorded data — names, numbers or quotes from inputs or "
-       "outputs — into the description; state what kind of input leads to what kind of result.\n"
-       "- :aggregate-metrics — accumulated rolling metrics across this target's lifetime.\n"
-       "  May include :judge-averages — a map of {judge-name -> mean-score} computed across all "
-       "observations of this target's lifetime. This is the STABLE BASELINE for judge signal.\n"
-       "- :recent-vs-historical-delta — {:recent-success-rate :historical-success-rate :delta}, or nil on first consolidation\n"
-       "  JUDGE WEIGHTING: when a recent observation's :judge-scores diverge from "
-       ":judge-averages, treat that the same way you treat success-rate deltas — a single bad "
-       "judge score against a long-stable :judge-averages baseline is NOT grounds to invert a "
-       "strength; consistent + substantial divergence across multiple recent observations IS.\n"
-       "- :structural-context — for trees: the canonical tree-raw S-expression; "
-       "for instances: the node config; for node-types: the keyword alone\n\n"
-       "OUTPUT — you write ALL of these six fields:\n"
-       "  :capabilities         — vector of short strings, what the component CAN do\n"
-       "  :strengths            — vector of principle-entry maps (see below)\n"
-       "  :weaknesses           — vector of principle-entry maps (see below)\n"
-       "  :representative-uses  — vector of short strings, concrete situations the component is good for\n"
-       "  :avoid-when           — vector of short strings, contexts to AVOID using the component\n"
-       "  :summary              — one-paragraph free-text synthesis (self-contained — NO file paths, NO internal slice names)\n"
-       "\n"
-       "EVERY one of those 6 fields MUST be present in your output. Empty vectors are acceptable for\n"
-       ":capabilities, :strengths, :weaknesses, :representative-uses, :avoid-when when truly nothing applies,\n"
-       "but you must include the key with an empty vector ([]) — DO NOT OMIT THE KEY.\n\n"
-       "PRINCIPLE-ENTRY shape — every map in :strengths or :weaknesses must contain:\n"
-       "  :trait                   — a concrete observable pattern (NOT a status like 'investigate')\n"
-       "  :good-when               — context guard (strengths only)\n"
-       "  :avoid-when              — context guard (weaknesses only)\n"
-       "  :recommended-pattern     — actionable advice (strengths only)\n"
-       "  :recommended-alternative — actionable advice (weaknesses only)\n"
-       "  :confidence              — 0.0–1.0 weight signal\n"
-       "  :evidence-count          — integer count of supporting observations\n"
-       "  :first-observed-at       — ISO timestamp string\n"
-       "  :last-reinforced-at      — ISO timestamp string\n\n"
-       "NEVER produce status-shaped entries (avoid words like 'investigate', 'observed', "
-       "'unclear'). Every entry, even at low confidence, must carry concrete actionable guidance."))
-
-(def ^:private current-description-schema
-  [:map
-   [:summary {:optional true} :string]
-   [:capabilities {:optional true} [:vector :string]]
-   [:version {:optional true} :int]])
 
 (def ^:private recent-event-schema
   [:map
@@ -6111,110 +6036,6 @@ per input candidate."))
                              :value (:ontology-consolidator-output-mode context)})))
   (:ontology-consolidator-output-mode context))
 
-(def derived-principle-entry-keys
-  "The principle-entry fields assembly DERIVES, so a model never authors them:
-   the pattern key bindings, read from a strength's exact pattern source
-   (`pattern-key-bindings`, RR-22), and the verdict corroboration count, which
-   `reinforce-claim` increments."
-  #{:pattern-reads :pattern-writes :pattern-outputs :verdict-corroborations})
-
-(def reflection-principle-entry
-  "A strengths/weaknesses entry as the whole-body reflection may ANSWER it:
-   `schemas/principle-entry` without the derived fields, so the reply
-   contract neither offers them to the model nor lets a model-authored value
-   reach a stored body. The full `schemas/principle-entry` still describes an
-   assembled entry."
-  (into [:map]
-        (comp (remove (comp derived-principle-entry-keys first))
-              (map (fn [[k props schema]] (if props [k props schema] [k schema]))))
-        (m/children (m/schema schemas/principle-entry))))
-
-(defn- reflection-workflow*
-  "The whole-body reflection workflow, named by its content, with the target types
-   its blackboard accepts, the instruction it is given and the extra evidence
-   blackboard keys (`extra-schema`, a map of key -> schema) it reads beside the
-   common ones. `output-mode` is the consolidator's configured request mode."
-  [model output-mode target-types instruction extra-schema]
-  (named-by-content "ontology-consolidator-reflection"
-   (orc/workflow "ontology-consolidator-reflection"
-    (orc/blackboard
-      (merge
-        {:target-type (into [:enum] target-types)
-         :target-id target-identity-schema
-         :current-description [:maybe current-description-schema]
-         :recent-events [:vector recent-event-schema]
-         :learning-runs [:vector learning-run-schema]
-         :aggregate-metrics [:maybe aggregate-metrics-schema]
-         :recent-vs-historical-delta [:maybe history-delta-schema]
-         :structural-context [:maybe target-identity-schema]
-         :capabilities [:vector :string]
-         :strengths [:vector reflection-principle-entry]
-         :weaknesses [:vector reflection-principle-entry]
-         :representative-uses [:vector :string]
-         :avoid-when [:vector :string]
-         :summary :string}
-        extra-schema))
-
-    (cond->
-      (orc/llm "reflect"
-        :instruction instruction
-        :reads (into [:target-type :target-id :current-description
-                      :recent-events :learning-runs :aggregate-metrics
-                      :recent-vs-historical-delta :structural-context]
-                     (keys extra-schema))
-        :writes [:capabilities :strengths :weaknesses
-                 :representative-uses :avoid-when :summary]
-        :options (reflection-options output-mode))
-      model (assoc :model model)))))
-
-(def ^:private reflection-target-types
-  "The target types the whole-body reflection workflow accepts."
-  [:node-type :node-instance :tree-fingerprint :tree-class])
-
-(defn reflection-workflow
-  "Single-:llm-node ORC workflow for the consolidator's reflection call.
-
-   The blackboard schemas for each :writes key drive llm's structured-
-   output spec — that's how the LLM is told the per-field types. Each of
-   the six top-level description-body fields is its own :writes slot with
-   a precise schema; in particular :strengths/:weaknesses use the rich
-   principle-entry schema so the LLM is told to produce maps with
-   :trait/:good-when/:recommended-pattern/:confidence/:evidence-count/...
-   fields, not just `:map`.
-
-   `output-mode` is the consolidator's configured request mode (nil: the
-   reflection asks the way any model step does)."
-  ([model]
-   (reflection-workflow model nil))
-  ([model output-mode]
-   (reflection-workflow* model output-mode reflection-target-types reflection-instruction {})))
-
-(def workflow-instruction-addition
-  "What a tree summary's reflection is told beyond the whole-body reflection's
-   instruction."
-  (str "\n\nTHIS TARGET IS A WORKFLOW — you are writing its TREE SUMMARY, the description of how the "
-       "whole workflow performs. :target-id is the workflow; there is no :aggregate-metrics baseline.\n"
-       "  :node-summaries — the current summaries of the workflow's judged nodes, each with its :node-name: "
-       "what each does well and badly. Roll them up; do not repeat them.\n"
-       "  :delegated-summaries — the tree summaries of tracked workflows this one delegates to. They stand "
-       "for those workflows' runs, which are NOT shown: treat what they say as given.\n"
-       "  :recent-events — one entry per run of the workflow: a line of facts (:nodes) for EVERY node that "
-       "ran, judged or not — status, duration, fallback branch, failure message, key names and value "
-       "shapes — plus :judge-scores, each with the :node-id it judged. A score whose :node-id is the run's "
-       ":root-node-id is feedback on the WHOLE run. The run's score is the root judge's when there is one, "
-       "else the mean of its judges' scores.\n"
-       "  :learning-runs — chosen complete runs (failed, lowest scored, highest scored) with every node's "
-       "recorded inputs and outputs in order. A run marked :narrowed? lists only the nodes whose values it "
-       "keeps — the judged nodes, the nodes that produce what they read and the failed nodes; the facts "
-       "of its other nodes are in :recent-events under the same :tick-id.\n"
-       "WHAT TO WRITE: how the workflow performs and where it is weak, CONNECTING CAUSES ACROSS NODES — "
-       "for example an unjudged node whose failures, odd output shapes or slowness precede a judged "
-       "node's low scores. Name nodes by their :node-name. State patterns and causes, never recorded "
-       "data: what kind of input leads to what kind of result.\n"))
-
-(def workflow-reflection-instruction
-  (str reflection-instruction workflow-instruction-addition))
-
 (def ^:private workflow-summary-entry-schema
   [:map {:closed false}
    [:node-id {:optional true} :uuid]
@@ -6222,18 +6043,6 @@ per input candidate."))
    [:node-name {:optional true} :string]
    [:node-type {:optional true} :keyword]
    [:body schemas/description-body]])
-
-(defn workflow-reflection-workflow
-  "The whole-body reflection workflow of a tree summary: the common evidence
-   plus the workflow's node summaries and its tracked delegates' tree summaries.
-   Like the other reflection workflows it takes the consolidator's request mode
-   and is named by its content."
-  ([model]
-   (workflow-reflection-workflow model nil))
-  ([model output-mode]
-   (reflection-workflow* model output-mode [:workflow] workflow-reflection-instruction
-                         {:node-summaries [:vector workflow-summary-entry-schema]
-                          :delegated-summaries [:vector workflow-summary-entry-schema]})))
 
 (def ^:private claim-operation-proposal
   "What ONE reflection operation may look like ON THE WIRE.
@@ -6259,6 +6068,14 @@ per input candidate."))
    [:context-guard  {:optional true} [:maybe :string]]
    [:recommendation {:optional true} [:maybe :string]]])
 
+(def ^:private descriptive-only-instruction
+  (str "\n\nNO RUN IN THIS WINDOW WAS SCORED BY A JUDGE. The runs show what the target "
+       "does, not whether it does it well, so propose only DESCRIPTIVE claims: a :capability "
+       "(what it does) or a :representative-use (when to reach for it). :kind can only be "
+       ":capability or :representative-use; a strength, a weakness or a guard needs a "
+       "judge's score and cannot be proposed. :support, :edit and :contradict apply to "
+       "descriptive claims only."))
+
 (def ^:private claim-target-framings
   "How a claim reflection is told what its target IS, by the kind of the target, for the
    kinds that have a framing of their own. A tree class, and a target with no kind, are told
@@ -6281,6 +6098,29 @@ per input candidate."))
         ":structural-context is the tree itself). A claim states what this structure "
         "achieves, when it works, where it fails and what to change, as a whole tree and "
         "not as one of its nodes.")
+   :workflow
+   (str "The target is a WORKFLOW: the whole workflow whose tree summary these claims make up "
+        "(the :target-id is the workflow). A claim states how the workflow as a whole "
+        "performs, where it is weak and why, CONNECTING CAUSES ACROSS NODES, for example an "
+        "unjudged node whose failures, odd output shapes or slowness precede a judged node's "
+        "low scores. Name nodes by their :node-name. State patterns and causes, never "
+        "recorded data: what kind of input leads to what kind of result. A claim is about "
+        "the workflow, not about one node on its own.\n"
+        "Beside the inputs below, a workflow is given:\n"
+        "  :node-summaries — the current summaries of the workflow's nodes, each with its "
+        ":node-name: what each does well and badly. Roll them up; do not repeat them.\n"
+        "  :delegated-summaries — the tree summaries of tracked workflows this one delegates "
+        "to. They stand for those workflows' runs, which are NOT shown: treat what they say "
+        "as given.\n"
+        "Here :recent-events has one entry per run of the workflow: a line of facts (:nodes) "
+        "for EVERY node that ran, judged or not — status, duration, fallback branch, failure "
+        "message, key names and value shapes — plus :judge-scores, each with the :node-id it "
+        "judged. A score whose :node-id is the run's :root-node-id is feedback on the WHOLE "
+        "run. The run's score is the root judge's when there is one, else the mean of its "
+        "judges' scores. A run in :learning-runs marked :narrowed? lists only the nodes whose "
+        "values it keeps — the judged nodes, the nodes that produce what they read and the "
+        "failed nodes; the facts of its other nodes are in :recent-events under the same "
+        ":tick-id. There is no :aggregate-metrics baseline for a workflow.")
    :behavior
    (str "The target is a BEHAVIOR: an accomplishment-shaped competency, such as researching, "
         "extracting or validating, which trees of different structures are composed from "
@@ -6368,8 +6208,9 @@ per input candidate."))
 
 (defn claim-target-kind
   "What a claim reflection is told its target is: a node type, a node instance, a tree
-   fingerprint, or a behavior (a tree fingerprint whose `description` states the scope
-   `:behavioral-subtree`). Nil for a tree class, which keeps the generic instruction."
+   fingerprint, a behavior (a tree fingerprint whose `description` states the scope
+   `:behavioral-subtree`) or a workflow (its tree summary). Nil for a tree class, which keeps
+   the generic instruction."
   [target-type description]
   (case target-type
     :tree-class nil
@@ -6378,13 +6219,15 @@ per input candidate."))
 
 (defn- claim-reflection-instruction-for
   "The instruction of the claim reflection for a target of `kind` (see `claim-target-kind`):
-   the same procedure and reply contract for every kind, opened by what the target is."
-  [kind]
+   the same procedure and reply contract for every kind, opened by what the target is. When
+   `descriptive-only?` it ends by asking for descriptive claims only."
+  [kind & [descriptive-only?]]
   (str "You are updating an accumulated set of CLAIMS about "
        (if (contains? claim-target-framings kind) "one target" "a behavior-tree component")
        " from newly observed execution evidence.\n\n"
        (when-let [framing (get claim-target-framings kind)] (str framing "\n\n"))
-       claim-reflection-instruction-body))
+       claim-reflection-instruction-body
+       (when descriptive-only? descriptive-only-instruction)))
 
 (def ^:private claim-reflection-instruction
   "The generic claim reflection instruction: a target of no kind of its own (a tree class)."
@@ -6398,12 +6241,12 @@ per input candidate."))
    OPEN malli map — which is exactly why `prepare-operations` has to reject
    unknown keys itself: a drifted key VALIDATES here and would vanish silently.
 
-   The input schemas mirror `reflection-workflow`'s: both workflows are fed by
+   The input schemas are those of the evidence the gatherers produce: every kind is fed by
    the same gatherers (`gather-recent-events`, `gather-aggregate-metrics`,
    `compute-delta`, `gather-structural-context`), and the DSL layer rejects
    unconstrained schemas (`:any` / bare `:map`) outright.
 
-   CC-31: parameterized by `model` exactly as `reflection-workflow` is — the
+   CC-31: parameterized by `model` — the
    node's `:model` is what the engine stamps onto the completion event, and
    that stamp is what makes the recorded deltas' provenance extractable. A
    nil model leaves the node unpinned (ambient provider default), which is
@@ -6411,36 +6254,50 @@ per input candidate."))
 
    `output-mode` is the consolidator's configured request mode (nil: the
    reflection asks the way any model step does). `kind` is what the target is
-   (`claim-target-kind`); a node type, a node instance, a tree fingerprint and a behavior are
-   each described as what they are, and any other kind keeps the generic instruction. The
-   procedure and the reply contract are the same for every kind."
+   (`claim-target-kind`); a node type, a node instance, a tree fingerprint, a behavior and a
+   workflow are each described as what they are, and any other kind keeps the generic
+   instruction. With `descriptive-only?` (a window that holds no judged run) the instruction asks for a
+   capability or a representative use only. The reply contract is the same: a model's slip
+   then loses one operation, which the evidence guard refuses and records, not the whole
+   reply and its retries. A workflow is also given its node summaries and its tracked delegates' tree
+   summaries (`:node-summaries`, `:delegated-summaries`). The procedure and the reply contract
+   are the same for every kind."
   ([model]
    (claim-reflection-workflow model nil nil))
   ([model output-mode]
    (claim-reflection-workflow model output-mode nil))
   ([model output-mode kind]
+   (claim-reflection-workflow model output-mode kind false))
+  ([model output-mode kind descriptive-only?]
+  (let [workflow? (= :workflow kind)
+        summary-keys (when workflow?
+                       {:node-summaries [:vector workflow-summary-entry-schema]
+                        :delegated-summaries [:vector workflow-summary-entry-schema]})]
   (named-by-content "ontology-consolidator-claim-reflection"
    (orc/workflow "ontology-consolidator-claim-reflection"
     (orc/blackboard
-      {:target-type [:enum :node-type :node-instance :tree-fingerprint :tree-class]
-       :target-id target-identity-schema
-       :claim-set :string
-       :recent-events [:vector recent-event-schema]
-       :learning-runs [:vector learning-run-schema]
-       :aggregate-metrics [:maybe aggregate-metrics-schema]
-       :recent-vs-historical-delta [:maybe history-delta-schema]
-       :structural-context [:maybe target-identity-schema]
-       :operations [:vector claim-operation-proposal]})
+      (merge
+        {:target-type [:enum :node-type :node-instance :tree-fingerprint :tree-class :workflow]
+         :target-id target-identity-schema
+         :claim-set :string
+         :recent-events [:vector recent-event-schema]
+         :learning-runs [:vector learning-run-schema]
+         :aggregate-metrics [:maybe aggregate-metrics-schema]
+         :recent-vs-historical-delta [:maybe history-delta-schema]
+         :structural-context [:maybe target-identity-schema]
+         :operations [:vector claim-operation-proposal]}
+        summary-keys))
 
     (cond->
       (orc/llm "propose-claim-operations"
-        :instruction (claim-reflection-instruction-for kind)
-        :reads [:target-type :target-id :claim-set
-                :recent-events :learning-runs :aggregate-metrics
-                :recent-vs-historical-delta :structural-context]
+        :instruction (claim-reflection-instruction-for kind descriptive-only?)
+        :reads (into [:target-type :target-id :claim-set
+                      :recent-events :learning-runs :aggregate-metrics
+                      :recent-vs-historical-delta :structural-context]
+                     (keys summary-keys))
         :writes [:operations]
         :options (reflection-options output-mode))
-      model (assoc :model model))))))
+      model (assoc :model model)))))))
 
 (defn unrepresentable-learning-run
   "Why the model call cannot carry this chosen run as it was recorded, or nil
@@ -6769,18 +6626,25 @@ per input candidate."))
                            (:excluded narrow))]
         (result selected excluded (fit-learning-runs selected candidates constants budget) cap)))))
 
-(def ^:private evidence-instruction-growth-chars
-  "How many chars the reflection instructions have grown since CC-21 banked the
-   +9,000-char overhead: the instruction text goes into the prompt verbatim, so
-   the growth is added EXACTLY (the larger of the two paths, and of the claim path's
-   instructions the longest, a framed one; the conservative
-   direction) and the banked envelope stays a statement about the rest of the
-   prompt."
+(defn- instruction-growth-chars
+  "How many chars the claim reflection instructions of `kinds` (see `claim-target-kind`) have
+   grown since CC-21 banked the +9,000-char overhead: the instruction text goes into the
+   prompt verbatim, so the growth is added EXACTLY (of the kinds, the longest, a framed one;
+   the conservative direction) and the banked envelope stays a statement about the rest of
+   the prompt."
+  [kinds]
   (max 0
-       (- (count reflection-instruction) banked-reflection-instruction-chars)
-       (- (apply max (map #(count (claim-reflection-instruction-for %))
-                          [nil :node-type :node-instance :tree-fingerprint :behavior]))
+       (- (apply max (map #(count (claim-reflection-instruction-for %)) kinds))
           banked-claim-reflection-instruction-chars)))
+
+(def ^:private evidence-instruction-growth-chars
+  "The growth of the instruction of every target but a workflow's tree summary."
+  (instruction-growth-chars [nil :node-type :node-instance :tree-fingerprint :behavior]))
+
+(def ^:private workflow-evidence-instruction-growth-chars
+  "The growth of the instruction of a workflow's tree summary: its framing tells the model
+   what the two summary inputs are and how a run's facts read."
+  (instruction-growth-chars [:workflow]))
 
 (def ^:private workflow-summary-schema-chars
   "What the rendered prompt of a tree summary's reflection spends describing the
@@ -6802,10 +6666,10 @@ per input candidate."))
   [target-type]
   {:chars-per-token (get evidence-density-chars-per-token target-type
                          evidence-density-fallback-chars-per-token)
-   :overhead-chars (+ evidence-prompt-overhead-chars evidence-instruction-growth-chars
+   :overhead-chars (+ evidence-prompt-overhead-chars
                       (if (= :workflow target-type)
-                        (+ (count workflow-instruction-addition) workflow-summary-schema-chars)
-                        0))})
+                        (+ workflow-evidence-instruction-growth-chars workflow-summary-schema-chars)
+                        evidence-instruction-growth-chars))})
 
 (defn source-event-type-for-target
   "Which source event-type carries observations for a given target-type?"
@@ -6915,32 +6779,6 @@ per input candidate."))
   [_ctx _target-type target-id]
   target-id)
 
-(defn record-description-command
-  "PR-2: `request-id` (optional, may be nil) is the consolidation request
-   this description answers — omitted from the command when nil so direct
-   callers' commands stay byte-shaped."
-  ([target-type target-id body model-provenance]
-   (record-description-command target-type target-id body model-provenance nil))
-  ([target-type target-id body model-provenance request-id]
-   (let [cmd-name (case target-type
-                    :node-type        :living-description/record-node-type-description
-                    :node-instance    :living-description/record-node-instance-description
-                    :tree-fingerprint :living-description/record-tree-description
-                    :tree-class       :living-description/record-tree-class-description
-                    :workflow         :living-description/record-workflow-description)]
-     (cond-> {:command/name cmd-name
-              :command/id (random-uuid)
-              :command/timestamp (time/now)
-              :target-id target-id
-              :body body
-              :model-provenance model-provenance}
-       (some? request-id) (assoc :request-id request-id)))))
-
-(defn next-version [current-description]
-  (if current-description
-    (inc (or (:version current-description) 0))
-    1))
-
 (def parent-inference-threshold
   "Confidence threshold used when asking classify-task to identify the
    abstract parent of a brand-new tree-fingerprint. Mirrors the
@@ -6994,6 +6832,17 @@ per input candidate."))
    tie-break keeps a rebuild from the log byte-identical."
   @#'read-models-by-earned-support)
 
+(defn- section-text
+  "One section of a summary: `label`, then the contents joined by \"; \". An entry that ends in
+   terminal punctuation is not given a second mark: the entries before the last drop theirs
+   (the separator marks the boundary), and the last keeps its own or is closed with a period.
+   The claim's stored content is not altered."
+  [label items]
+  (let [terminal #"[.!?]+\s*$"
+        items (vec items)
+        body (str/join "; " (conj (mapv #(str/replace % terminal "") (pop items)) (peek items)))]
+    (str label ": " body (when-not (re-find terminal body) "."))))
+
 (defn- claim-query-render
   "One-pass render of a claim seq for the parent-inference query: the
    assemble-summary section order (Capabilities, Representative uses,
@@ -7009,8 +6858,7 @@ per input candidate."))
                                   (distinct))
                          claims))
         section (fn [label items]
-                  (when (seq items)
-                    (str label ": " (str/join "; " items) ".")))
+                  (when (seq items) (section-text label items)))
         parts (remove nil?
                       [(section "Capabilities" (contents :capability))
                        (section "Representative uses" (contents :representative-use))
@@ -7103,24 +6951,6 @@ per input candidate."))
    downstream display compact while giving the RLM researcher enough
    examples to triangulate."
   3)
-
-(def ^:private claim-path-target-types
-  "The granularities whose knowledge is kept as claims: every learning target but a workflow's
-   tree summary."
-  #{:tree-class :node-type :node-instance :tree-fingerprint})
-
-(defn claim-path-target-type?
-  "Which granularities consolidate as CLAIM DELTAS rather than as a whole body: tree classes,
-   node types, node instances and tree fingerprints (behaviors included, which are tree
-   fingerprints that state their scope). A workflow's tree summary still consolidates as a
-   whole body.
-
-   The split is TOTAL: a target that has a claim path never takes the body path, and a target
-   that takes the body path can never have claims. No `:current` slot has two writers. A
-   target's graph keys are stated by a decision of their own (`:living-description/set-target-metadata`),
-   never carried in a claim, and a claim assembly carries them forward."
-  [target-type]
-  (contains? claim-path-target-types target-type))
 
 (def ^:private permitted-delta-keys
   "The key set an operation may carry, DERIVED from `claim-delta` rather than
@@ -7224,8 +7054,13 @@ per input candidate."))
    at zero. An operation that arrived carrying its own episodes (a mechanical
    writer rather than the reflection LLM) keeps them.
 
+   `basis` is what the deltas rest on: `:judged-occurrences` (the default) when the window
+   holds a judged run, `:observed-runs` when it holds none.
+
    Returns `{:deltas [...] :rejected [{:operation .. :reason ..} ...]}`."
-  [operations claims episodes]
+  ([operations claims episodes]
+   (prepare-operations operations claims episodes :judged-occurrences))
+  ([operations claims episodes basis]
   (let [by-id (into {} (map (juxt :claim-id identity)) claims)
         rejected (volatile! [])
         reject! (fn [op reason] (vswap! rejected conj {:operation op :reason reason}) nil)
@@ -7271,9 +7106,9 @@ per input candidate."))
                      (assoc op
                             :episodes (vec (or (seq (:episodes op)) episodes))
                             :from-legacy-corpus (boolean (:from-legacy-corpus op))
-                            :evidence-basis :judged-occurrences))
+                            :evidence-basis basis))
                    (collapse-operations normalized))
-     :rejected @rejected}))
+     :rejected @rejected})))
 
 (def ^:private max-episodes-per-delta
   "How many of the evidence window's occurrences ride on one delta.
@@ -7637,6 +7472,12 @@ per input candidate."))
    coincidence is how the exemption would half-disappear under a rename."
   :authored)
 
+(def ^:private observed-runs-basis
+  "The evidence basis of a delta resting on runs no judge scored. Its episodes are counted on
+   the claim apart (`:observed-episodes`) and never as post-guard evidence, so such a claim
+   gains support and cannot validate by itself."
+  :observed-runs)
+
 (defn- authored?
   "CC-9d: does this claim rest on AUTHORSHIP rather than on accrual?
 
@@ -7673,7 +7514,7 @@ per input candidate."))
   [claims delta claim-id recorded-at]
   (let [basis (:evidence-basis delta)]
     (conj (or claims [])
-          {:claim-id               claim-id
+          (cond-> {:claim-id               claim-id
            :kind                   (:kind delta)
            :content                (:content delta)
            :context-guard          (:context-guard delta)
@@ -7685,7 +7526,9 @@ per input candidate."))
            :legacy-provenance      (boolean (:from-legacy-corpus delta))
            :evidence-basis         basis
            :created-at             (or (:created-at delta) recorded-at)
-           :updated-at             (or (:created-at delta) recorded-at)})))
+           :updated-at             (or (:created-at delta) recorded-at)}
+            (= observed-runs-basis basis)
+            (assoc :observed-episodes (count (:episodes delta)))))))
 
 (defn- post-guard-episode-count
   "The spec's `post_guard_episode_count(claim)` — how many of this claim's
@@ -7707,7 +7550,8 @@ per input candidate."))
    well-supported and sorted high, and still must not be able to suppress a
    behavior on the strength of evidence nobody can re-examine."
   [claim]
-  (count (remove nil? (:supporting-episodes claim))))
+  (max 0 (- (count (remove nil? (:supporting-episodes claim)))
+            (or (:observed-episodes claim) 0))))
 
 (defn- earned-status
   "The spec's `ValidateWellSupportedClaim` rule AND its `validated ->
@@ -7795,6 +7639,8 @@ per input candidate."))
   (cond-> (-> claim
               (update :support inc)
               (update :supporting-episodes (fnil into []) (:episodes delta))
+              (cond-> (= observed-runs-basis (:evidence-basis delta))
+                (update :observed-episodes (fnil + 0) (count (:episodes delta))))
               (assoc :updated-at recorded-at)
               (with-earned-status))
     (= campaign-verdict-basis (:evidence-basis delta))
@@ -8138,7 +7984,7 @@ per input candidate."))
    keeps the assembly mechanical."
   [{:keys [capabilities representative-uses strengths weaknesses avoid-when]}]
   (let [section (fn [label items]
-                  (when (seq items) (str label ": " (str/join "; " items) ".")))
+                  (when (seq items) (section-text label items)))
         parts (remove nil?
                       [(section "Capabilities" capabilities)
                        (section "Representative uses" representative-uses)

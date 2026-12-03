@@ -1565,7 +1565,7 @@
 
    Runs once per target by construction: after it, the target has claims.
 
-   The tenant's cutover converts every tree class's whole body once
+   The tenant's cutover converts every target's whole body once
    (`commands/convert-whole-bodies!`); this is the just-in-time case at the
    consolidation boundary, and it is the SAME function and basis rule
    (`commands/convert-whole-body!`): a seed nobody has changed converts as
@@ -1623,16 +1623,21 @@
         output-mode (logic/consolidator-output-mode context)
         kind (logic/claim-target-kind target-type
                                       (read-models/learning-current-description context target-type target-id))
-        sheet-id (orc/build-workflow! context (logic/claim-reflection-workflow model output-mode kind))
+        judged-window? (boolean (some #(seq (queries/judge-evidence-for-occurrence context %)) episodes))
+        sheet-id (orc/build-workflow! context (logic/claim-reflection-workflow model output-mode kind
+                                                                               (not judged-window?)))
         exec-result (logic/execute-reflection context sheet-id
-                                        {:target-type target-type
+                                        (cond-> {:target-type target-type
                                          :target-id target-id
                                          :claim-set (logic/render-claim-set claims)
                                          :recent-events recent-events
                                          :learning-runs learning-runs
                                          :aggregate-metrics aggregate-metrics
                                          :recent-vs-historical-delta recent-vs-historical-delta
-                                         :structural-context structural-context})
+                                         :structural-context structural-context}
+                                          (= :workflow target-type)
+                                          (merge (select-keys evidence [:node-summaries
+                                                                        :delegated-summaries]))))
         model-completion (some #(when (and (= (:trace-id exec-result) (:tick-id %))
                                            (:model %))
                                   %)
@@ -1662,7 +1667,8 @@
              :request-id (:consolidation-request-id context)}))
 
       :else
-      (let [{:keys [deltas rejected]} (logic/prepare-operations operations claims episodes)
+      (let [{:keys [deltas rejected]} (logic/prepare-operations operations claims episodes
+                                                           (if judged-window? :judged-occurrences :observed-runs))
             touched (into #{} (keep :target-claim) deltas)]
         (when (seq rejected)
           (u/log :ai.obney.orc.ontology.core.consolidator/claim-operations-rejected
@@ -1750,96 +1756,6 @@
           (consolidate-claims-once! context target-type target-id))
       first-attempt)))
 
-(defn- consolidate-body!
-  "The whole-body path — see `claim-path-target-type?` for exactly which
-   granularities still take it: a workflow's tree summary, until it too is claim-backed.
-
-   The anti-recency runtime validator that used to sit between the reflection
-   and the emission is GONE. Nothing here rejects or clamps a consolidation.
-   The prompt still asks for gradual movement against the stable baseline,
-   because on this path a consolidation really does rewrite the whole body and
-   that instruction is still the right one — but the ask is no longer backed by
-   a string-matching valve that read every rephrasing as an erasure."
-  [context target-type target-id]
-  (let [current-description (read-models/learning-current-description context target-type target-id)
-        evidence (gather-learning-evidence context target-type target-id)
-        {recent-events :recent-events learning-runs :learning-runs} evidence
-        aggregate-metrics (gather-aggregate-metrics context target-type target-id)
-        recent-vs-historical-delta (logic/compute-delta aggregate-metrics recent-events)
-        structural-context (logic/gather-structural-context context target-type target-id)
-        model (or (:ontology-consolidator-model context)
-                  (:model context))
-        output-mode (logic/consolidator-output-mode context)
-        workflow? (= :workflow target-type)
-        sheet-id (orc/build-workflow! context (if workflow?
-                                                (logic/workflow-reflection-workflow model output-mode)
-                                                (logic/reflection-workflow model output-mode)))
-        exec-result (logic/execute-reflection context sheet-id
-                                        (cond-> {:target-type target-type
-                                                 :target-id target-id
-                                                 :current-description current-description
-                                                 :recent-events recent-events
-                                                 :learning-runs learning-runs
-                                                 :aggregate-metrics aggregate-metrics
-                                                 :recent-vs-historical-delta recent-vs-historical-delta
-                                                 :structural-context structural-context}
-                                          workflow? (merge (select-keys evidence [:node-summaries
-                                                                                  :delegated-summaries]))))
-        model-completion (some #(when (and (= (:trace-id exec-result) (:tick-id %))
-                                           (:model %))
-                                  %)
-                               (into [] (es/read (:event-store context)
-                                                {:tenant-id (:tenant-id context)
-                                                 :types #{:sheet/node-execution-completed}
-                                                 :tags #{[:tick (:trace-id exec-result)]}})))
-        model-provenance (when model-completion
-                           {:trace-id (:trace-id exec-result)
-                            :model (or (:requested-model model-completion)
-                                       (:model model-completion))
-                            :usage (:usage model-completion)})
-        outputs (:outputs exec-result)
-        raw-body (when (and outputs
-                            (every? #(contains? outputs %)
-                                    [:capabilities :strengths :weaknesses
-                                     :representative-uses :avoid-when :summary]))
-                   {:capabilities                  (:capabilities outputs)
-                    :strengths                     (:strengths outputs)
-                    :weaknesses                    (:weaknesses outputs)
-                    :representative-uses           (:representative-uses outputs)
-                    :avoid-when                    (:avoid-when outputs)
-                    :summary                       (:summary outputs)
-                    :version                       (logic/next-version current-description)
-                    :consolidated-from-event-count (count recent-events)})
-        body (when raw-body
-               (maybe-hydrate-parent-tree-id context target-type target-id
-                                              current-description raw-body))
-        body (when body
-               (maybe-hydrate-behavioral-subtree-ids context target-type target-id
-                                                      current-description body))]
-    (cond
-      (not= :success (:status exec-result))
-      (record-consolidation-failure! context target-type target-id exec-result evidence)
-
-      (not (m/validate schemas/description-body body))
-      (let [explain (me/humanize (m/explain schemas/description-body body))]
-        (u/log :ai.obney.orc.ontology.core.consolidator/consolidate-validation-failed
-               :target-type target-type
-               :target-id target-id
-               :explain explain)
-        (record-consolidation-failure-fact!
-          context target-type target-id
-          {:reason :unparseable
-           :attempts 1
-           :error (str "reflection body failed description-body validation: "
-                       (pr-str explain))
-           :request-id (:consolidation-request-id context)}))
-
-      :else
-      (cp/process-command
-        (assoc context :command (logic/record-description-command target-type target-id body
-                                                            model-provenance
-                                                            (:consolidation-request-id context)))))))
-
 (defn consolidate!
   "Run the consolidation for a single (target-type, target-id) target.
 
@@ -1872,10 +1788,8 @@
    `:history-not-cut-over`, through the path the budget skip uses; no reflection
    runs and no failure is recorded, since no reflection call was made.
 
-   Then the target takes ONE of the two write paths — claim deltas or a
-   whole body, never both, see `claim-path-target-type?` — and neither path
-   rejects a consolidation for its wording: the anti-recency validator is
-   deleted."
+   Then every target, a workflow's tree summary included, consolidates as claim deltas
+   (`consolidate-claims!`); no consolidation is rejected for its wording."
   [context target-type target-id]
   (u/log :ai.obney.orc.ontology.core.consolidator/consolidate-start :target-type target-type :target-id target-id)
   (let [budget (read-models/get-consolidation-budget context target-type)
@@ -1927,11 +1841,8 @@
                          (some? (:consolidation-request-id context))
                          (assoc :request-id (:consolidation-request-id context))))))
 
-          (logic/claim-path-target-type? target-type)
-          (consolidate-claims! context target-type target-id)
-
           :else
-          (consolidate-body! context target-type target-id))))))
+          (consolidate-claims! context target-type target-id))))))
 
 (defn sweep-orphaned-consolidation-requests!
   "PR-2, the CLOSED half of EveryConsolidationRequestYieldsAnOutcome: find

@@ -198,10 +198,21 @@
   (filterv #(= target-type (:target-type %)) (events-of ctx #{:living-description/consolidation-requested})))
 
 (defn- workflow-descriptions
+  "A tree summary changes by a claim decision on its workflow."
   ([ctx]
-   (filterv #(= :workflow (:target-type %)) (events-of ctx #{:living-description/tree-description-updated})))
+   (filterv #(= :workflow (:granularity %)) (events-of ctx #{:living-description/claim-deltas-recorded})))
   ([ctx sheet-id]
-   (filterv #(= sheet-id (:target-id %)) (workflow-descriptions ctx))))
+   (filterv #(= sheet-id (:target-identifier %)) (workflow-descriptions ctx))))
+
+(defn- workflow-answers
+  "Every durable answer to a consolidation of the workflow: a claim decision, a claim the
+   evidence guard excluded, a skip or a failure."
+  [ctx sheet-id]
+  (filterv #(= sheet-id (or (:target-identifier %) (:target-id %)))
+           (events-of ctx #{:living-description/claim-deltas-recorded
+                            :living-description/promotion-evidence-excluded
+                            :living-description/consolidation-skipped
+                            :living-description/consolidation-failed})))
 
 (defn- quiesce! [] (Thread/sleep 2000))
 
@@ -241,21 +252,22 @@
   (str marker " " (apply str (repeat (quot n 12) "alpha-bravo-1 ")) marker "-END"))
 
 (defn- reflection-text
-  "The text of every reflection request the scripted provider received (the
-   workflows' own llm nodes are not reflections)."
+  "The text of every reflection request about a workflow the scripted provider received (the
+   workflows' own llm nodes are not reflections, and a node's reflection is not a tree
+   summary's)."
   [provider]
   (->> (orc/scripted-provider-requests provider)
        (map (fn [r] (->> (:messages r)
                          (map (fn [m] (let [c (:content m)]
                                         (if (string? c) c (apply str (keep :text c)))))))))
        (map #(str/join "\n" %))
-       (filter #(str/includes? % "consolidating an evolving description"))
+       (filter #(str/includes? % "The target is a WORKFLOW"))
        (str/join "\n")))
 
 (defn- consolidate-on-demand! [ctx provider sheet-id]
   (command! ctx {:command/name :living-description/request-consolidation
                  :target-type :workflow :target-id sheet-id :on-demand? true})
-  (is (h/settle-until! #(seq (workflow-descriptions ctx sheet-id)) :timeout-ms 90000) "the tree summary landed")
+  (is (h/settle-until! #(seq (workflow-answers ctx sheet-id)) :timeout-ms 90000) "the consolidation was answered")
   (reflection-text provider))
 
 (defn- await-scores! [ctx n]
@@ -329,6 +341,10 @@
       (is (h/settle-until! #(some? (ontology/get-description ctx :workflow sheet)) :timeout-ms 120000)
           "the tree summary follows the node summary")
       (quiesce!)
+      (is (seq (ontology/get-claims ctx :workflow sheet)) "the tree summary is kept as claims")
+      (is (every? #(not= :workflow (:target-type %))
+                  (events-of ctx #{:living-description/tree-description-updated}))
+          "no whole body is written to a workflow")
       (let [updates (node-summary-changes ctx)
             [update] updates
             [relevant] (relevant-for ctx :workflow)]
@@ -369,7 +385,7 @@
       (is (empty? (relevant-for ctx :workflow)) "a node summary change counts only while the setting is on")
       (is (empty? (requests-for ctx :workflow)))
       (let [text (consolidate-on-demand! ctx provider sheet)]
-        (is (seq (workflow-descriptions ctx)) "an on-demand request consolidates whatever the setting")
+        (is (seq (workflow-answers ctx sheet)) "an on-demand request consolidates whatever the setting")
         (is (str/includes? text "NODE-SUMMARY-WHILE-OFF"))))))
 
 (deftest an-on-demand-request-consolidates-an-untracked-workflow-with-no-node-summaries
@@ -385,7 +401,14 @@
         (is (= ["prep" "draft" "side" "finish"]
                (mapv :node-name (:nodes (first (:recent-events ev)))))
             "every node that completed, in order (a composite no judge is attached to records no completion)")
-        (is (str/includes? text "ASK-WITH-NO-JUDGES") "an unscored run is still a chosen, complete run on demand")))))
+        (is (str/includes? text "ASK-WITH-NO-JUDGES") "an unscored run is still a chosen, complete run on demand")
+        (testing "no judged run: the runs ground a descriptive claim, as an unproven candidate"
+          (is (= [:observed-runs]
+                 (mapv :evidence-basis (mapcat :deltas (workflow-descriptions ctx sheet)))))
+          (is (= [:candidate] (mapv :status (ontology/get-claims ctx :workflow sheet))))
+          (is (some? (ontology/get-description ctx :workflow sheet)))
+          (is (empty? (filter #(= sheet (:target-identifier %))
+                              (events-of ctx #{:living-description/promotion-evidence-excluded})))))))))
 
 (deftest runs-under-an-optimization-origin-never-count-or-enter-the-window
   (testing "origin runs never count toward a tree summary"
@@ -560,6 +583,9 @@
         (is (= [child] (mapv :sheet-id (:delegated-summaries ev))))
         (is (= "CHILD-TREE-SUMMARY" (get-in (first (:delegated-summaries ev)) [:body :summary])))
         (is (str/includes? text "CHILD-TREE-SUMMARY"))
+        (testing "the child's whole body converts at the consolidation and its tree summary reads as it did"
+          (is (seq (ontology/get-claims ctx :workflow child)))
+          (is (= "CHILD-TREE-SUMMARY" (:summary (ontology/get-description ctx :workflow child)))))
         (is (not-any? #(= child (:sheet-id %)) nodes) "the child's nodes are not in the parent's runs")
         (is (not (str/includes? text "CHILD-INNER-ONLY")) "nor are the child's recorded values")
         (is (= child (:delegated-to-tracked (first (filter #(= "delegate-child" (:node-name %)) nodes))))

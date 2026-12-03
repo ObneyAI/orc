@@ -94,12 +94,11 @@
 
 (deftest with-no-request-mode-the-reflection-workflows-are-the-ones-built-without-the-setting
   (doseq [model [nil "model-a"]]
-    (is (= (logic/reflection-workflow model) (logic/reflection-workflow model nil)))
-    (is (= (logic/claim-reflection-workflow model) (logic/claim-reflection-workflow model nil))))
-  (let [names [(:workflow-name (logic/reflection-workflow nil nil))
-               (:workflow-name (logic/reflection-workflow nil :marker))
-               (:workflow-name (logic/reflection-workflow nil :function-calling))
-               (:workflow-name (logic/claim-reflection-workflow nil :marker))]]
+    (is (= (logic/claim-reflection-workflow model) (logic/claim-reflection-workflow model nil)))
+    (is (= (logic/claim-reflection-workflow model nil) (logic/claim-reflection-workflow model nil nil))))
+  (let [names [(:workflow-name (logic/claim-reflection-workflow nil nil))
+               (:workflow-name (logic/claim-reflection-workflow nil :marker))
+               (:workflow-name (logic/claim-reflection-workflow nil :function-calling))]]
     (is (= (count names) (count (set names))) "each request mode owns its own workflow name")))
 
 (defn- request-consolidation! [ctx target-type target-id]

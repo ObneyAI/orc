@@ -100,6 +100,26 @@
         (is (= [(str workflow)] (mapv #(-> % :document-metadata :target-id) rows))
             "the row names the tree summary's sheet")))))
 
+(deftest a-converted-tree-summary-is-found-as-the-whole-body-was
+  (with-ctx [ctx]
+    (let [workflows (mapv #(parity/id (+ 400 %)) (range 3))
+          texts ["Translates a spreadsheet of supplier invoices into ledger entries."
+                 "Classifies incoming support tickets by urgency and product area."
+                 "Extracts the parties and dates from a signed contract."]
+          search (fn [q] (mapv #(-> % :document-metadata :target-id)
+                               (ontology/search-descriptions ctx {:query q :k 5 :granularity :workflow})))
+          queries ["translate supplier invoices into ledger entries" "classify support tickets by urgency"
+                   "extract parties and dates from a contract"]]
+      (doseq [[id text] (map vector workflows texts)]
+        (record! ctx :living-description/record-workflow-description id text))
+      (let [before (mapv search queries)]
+        (is (every? seq before))
+        (is (not (:cognitect.anomalies/category (ontology/bring-up-to-date! ctx))))
+        (is (every? #(seq (ontology/get-claims ctx :workflow %)) workflows) "each tree summary is converted to claims")
+        (is (= before (mapv search queries))
+            "the same members in the same order: a converted tree summary reads as its whole body did")
+        (is (= (mapv str workflows) (mapv (comp first search) queries)) "and each query's top result is its own summary")))))
+
 (defn- stub-reranker
   "A deterministic stand-in for the LLM reranker: each candidate's fitness follows from its
    document id, in the candidates' order."

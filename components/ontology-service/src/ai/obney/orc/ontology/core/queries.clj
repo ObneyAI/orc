@@ -586,8 +586,52 @@
        :evidence-count (count evidence)
        :evidence evidence})))
 
+(def ^:private descriptive-kinds
+  "The claim kinds a run no judge scored can ground: what a target does says nothing of how
+   well."
+  #{:capability :representative-use})
+
+(defn- run-of-target?
+  "Whether the `[sheet-id tick-id]` occurrence is a recorded run of the target: an event of the
+   target's source type, tagged with the tick, that names this occurrence and is about the
+   target."
+  [{:keys [event-store tenant-id]} [granularity target-id] [sheet-id tick-id]]
+  (and (some? event-store) (some? tenant-id) (some? granularity) (some? tick-id)
+       (let [source-type (logic/source-event-type-for-target granularity)]
+         (boolean
+           (some (fn [tag]
+                   (some (fn [event]
+                           (and (= [sheet-id tick-id]
+                                   [(or (:source-sheet-id event) (:sheet-id event))
+                                    (or (:source-tick-id event) (:tick-id event))])
+                                (logic/event-matches-target? granularity target-id event)))
+                         (into [] (es/read event-store {:types #{source-type} :tags #{tag}
+                                                        :tenant-id tenant-id}))))
+                 [[:tick tick-id] [:source-tick tick-id]])))))
+
+(defn- observed-runs-verdict
+  "The verdict for a delta that rests on `:observed-runs`: a descriptive claim whose every
+   episode is a run of the target stands; any other kind is refused for the reason an
+   unjudged run always gave."
+  [ctx {:keys [episodes kind]} target]
+  (let [episodes (vec episodes)]
+    (cond
+      (not (contains? descriptive-kinds kind))
+      {:grounded? false :reason :no-judge-evidence :settled-by :deterministic :episodes episodes}
+
+      (empty? episodes)
+      {:grounded? false :reason :no-episodes :settled-by :deterministic :episodes episodes}
+
+      (every? #(run-of-target? ctx target %) episodes)
+      {:grounded? true :settled-by :deterministic :episodes episodes}
+
+      :else
+      {:grounded? false :reason :no-judge-evidence :settled-by :deterministic :episodes episodes})))
+
 (defn evidence-verdict
-  "The guard's verdict for ONE delta.
+  "The guard's verdict for ONE delta. A delta resting on `:observed-runs` is decided against
+   the `[granularity target-id]` target the context names as `:evidence-target`: see
+   `observed-runs-verdict`.
 
    Returns `{:grounded? bool :reason <keyword or nil>
              :settled-by :deterministic|:verifier|:declared-provenance
@@ -612,6 +656,9 @@
   (let [episodes (vec episodes)
         basis (logic/declared-basis delta)]
     (cond
+      (= :observed-runs basis)
+      (observed-runs-verdict ctx delta (:evidence-target ctx))
+
       (and (empty? episodes) (contains? logic/declared-bases-admitted basis))
       {:grounded? true :settled-by :declared-provenance :basis basis
        :episodes episodes}

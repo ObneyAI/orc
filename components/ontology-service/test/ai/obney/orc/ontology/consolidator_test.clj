@@ -421,8 +421,9 @@
 
 (deftest reflection-prompt-forbids-status-shaped-entries
   (testing "Reflection prompt explicitly forbids status-shaped output with concrete examples"
-    (let [instr @#'logic/reflection-instruction
-          lower (str/lower-case instr)]
+    (doseq [kind [nil :workflow]
+            :let [instr (@#'logic/claim-reflection-instruction-for kind)
+                  lower (str/lower-case instr)]]
       (is (str/includes? lower "investigate")
           "Prompt mentions 'investigate' as a forbidden status-word example")
       (is (str/includes? lower "observed")
@@ -463,8 +464,9 @@
                      " The 3rd is blocked by the budget cap."))))))))
 
 (deftest reflection-prompt-includes-anti-recency-framing
-  (testing "The reflection-instruction explicitly frames aggregate as stable baseline and recent as leading indicator"
-    (let [instr (str/lower-case @#'logic/reflection-instruction)]
+  (testing "The claim reflection instruction explicitly frames aggregate as stable baseline and recent as leading indicator"
+    (doseq [kind [nil :node-type :workflow]
+            :let [instr (str/lower-case (@#'logic/claim-reflection-instruction-for kind))]]
       (is (or (str/includes? instr "stable baseline")
               (str/includes? instr "leading indicator"))
           "Prompt must include explicit anti-recency framing — phrase 'stable baseline' or 'leading indicator'")
@@ -1080,10 +1082,11 @@
 
 
 (deftest consolidator-reflection-instruction-explains-judge-scores
-  (testing "Gap-3 RED#3: reflection-instruction text describes :judge-scores per-event and :judge-averages in aggregate, with explicit guidance to weight judge feedback alongside execution evidence"
-    (let [instruction @#'logic/reflection-instruction]
+  (testing "Gap-3 RED#3: the claim reflection instruction text describes :judge-scores per-event and :judge-averages in aggregate, with explicit guidance to weight judge feedback alongside execution evidence"
+    (doseq [kind [nil :workflow]
+            :let [instruction (@#'logic/claim-reflection-instruction-for kind)]]
       (is (string? instruction)
-          "reflection-instruction is the private string driving the LLM")
+          "the claim reflection instruction is the string driving the LLM")
       (is (str/includes? instruction "judge-scores")
           "Instruction must mention :judge-scores so the LLM treats per-event judge entries as input")
       (is (str/includes? instruction "judge-averages")

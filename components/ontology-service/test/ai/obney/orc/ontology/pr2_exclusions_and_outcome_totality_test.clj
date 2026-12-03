@@ -332,11 +332,7 @@
                              :target-id :llm :body body :request-id rid}))
       (let [outcome (ontology/get-consolidation-outcome ctx rid)]
         (is (= :description-updated (:status outcome)))
-        (is (= 1 (count (:events outcome)))))
-      (testing "the consolidator's body path threads the SAME request id into this command"
-        (let [cmd (#'logic/record-description-command
-                    :node-type :llm body nil rid)]
-          (is (= rid (:request-id cmd))))))))
+        (is (= 1 (count (:events outcome))))))))
 
 
 (def ^:private outcome-commands
