@@ -892,3 +892,4 @@ Two adversarial reviews of the consolidated plan, checked against the code, refi
   6. Behaviours receive learning signals, so they learn like other targets.
   7. Harvest copies the class's claims with their support and evidence.
   8. Tree summaries become claims too, and searchable as their own kind.
+- **Unjudged runs ground descriptive claims only (decided).** A consolidation whose window holds no judged run asks only for capabilities and representative uses and records them on the new `observed_runs` basis, as candidates that count toward support and cannot validate alone. Strengths, weaknesses and guards still need judged evidence. Before, the model was called for every kind and every proposal was excluded as `no-judge-evidence`, so a workflow no judge scored got no tree summary at all; whole-body consolidation used to write one. One rule for every target kind.
