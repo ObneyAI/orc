@@ -650,8 +650,11 @@ contract LearningOntology {
         -- its parent, the behaviours it composes, the behaviour it refines, its
         -- domain label) is set by a decision of its own, never carried in a
         -- claim, and a target's name is its label. A first consolidation of a
-        -- target with no claims adds them; a mint or a harvest records a
-        -- behaviour's metadata and claims in one append.
+        -- target with no claims adds them, in the same append as any graph
+        -- metadata it infers; a mint or a harvest records a behaviour's
+        -- metadata and claims in one append. A human-authored mint records
+        -- authored claims, an agent's mint records agent-minted claims, and a
+        -- mint of a name and parent that already exists records nothing.
 
     @invariant WholeBodiesConvertToClaimsOnce
         -- A target that holds only a whole body converts once per tenant: its
@@ -836,10 +839,13 @@ enum ClaimOperation { add | support | contradict | edit }
 -- representative use), whether the delta adds, supports, edits or contradicts
 -- it, and nothing else: whether the target does it well needs a judge. A claim on this basis is a candidate, counts toward support, and cannot
 -- by itself validate.
+-- agent_minted: a behaviour the researcher mints from its own reasoning. Its
+-- claims are candidates, count toward support, and cannot by themselves
+-- validate, so a minted guard enforces only once evidence validates it.
 enum EvidenceBasis {
     judged_occurrences | legacy_corpus | classification_signature
     | emitted_artifact | emitted_artifact_outcome | campaign_verdict
-    | authored | observed_runs
+    | authored | observed_runs | agent_minted
 }
 
 -- Why a proposed delta was refused before it could become a claim. The guard
