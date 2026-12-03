@@ -13,12 +13,15 @@
             [ai.obney.orc.orc-service.interface :as sheet]
             [ai.obney.orc.orc-service.interface.schemas]
             [ai.obney.orc.llm.interface :as llm]
+            [ai.obney.orc.evaluation.interface]
+            [ai.obney.orc.evaluation.core.commands]
             [ai.obney.orc.ontology.interface :as ontology]
             [ai.obney.orc.ontology.interface.schemas]
             [ai.obney.orc.ontology.core.commands]
             [ai.obney.orc.ontology.core.read-models]
             [ai.obney.orc.ontology.core.todo-processors :as ontology-processors]
             [ai.obney.grain.command-processor-v2.interface :as cp]
+            [ai.obney.grain.event-store-v3.interface :as es]
             [ai.obney.grain.time.interface :as time]
             [com.brunobonacci.mulog.core :as mulog-core]))
 
@@ -82,11 +85,19 @@
     (Thread/sleep enrichment-delay-ms)
     (original context)))
 
+(defn- set-learning! [ctx on?]
+  (h/run-and-apply! ctx {:command/name :evaluation/set-learning-judges-enabled
+                         :command/id (random-uuid)
+                         :command/timestamp (time/now)
+                         :enabled? on?}))
+
 (defn- run-researcher!
   "Run a two-iteration researcher whose first iteration emits `emitted-tree`,
    with the enrichment decision held back. Returns the prompts of the two
    provider calls and the mulog entries written meanwhile."
-  [ctx rlm-timeouts]
+  ([ctx rlm-timeouts] (run-researcher! ctx rlm-timeouts true))
+  ([ctx rlm-timeouts learning-on?]
+  (set-learning! ctx learning-on?)
   (let [class-id (random-uuid)
         logs (atom [])
         prompts (atom [])
@@ -132,8 +143,9 @@
         (let [result (sheet/execute ctx sheet-id {} :tick-id tick-id :timeout-ms 30000)]
           {:result result
            :class-id class-id
+           :sheet-id sheet-id
            :prompts @prompts
-           :logs @logs})))))
+           :logs @logs}))))))
 
 (deftest the-next-iteration-sees-what-its-own-tree-taught
   (testing "the enrichment decision lands long after the researcher would have read;
@@ -161,3 +173,39 @@
                   logs)
             "the miss is logged")
         (Thread/sleep (+ enrichment-delay-ms 300))))))
+
+(defn- events-of [ctx type]
+  (into [] (es/read (:event-store ctx) {:types #{type} :tenant-id (:tenant-id ctx)})))
+
+(defn- emitted-pattern-claims [ctx]
+  (filter #(= :emitted-artifact-outcome (:evidence-basis %))
+          (mapcat :deltas (events-of ctx :living-description/claim-deltas-recorded))))
+
+(deftest learning-off-a-classified-run-records-occurrence-and-classification-but-learns-nothing
+  (testing "with the learning setting off, a classified researcher run that emits a tree records its
+            occurrence and its classification, and writes no emitted-pattern claim, no corroboration,
+            no shape-coherence report, no harvested behaviour, and does not wait for enrichment"
+    (h/with-async-test-context [ctx {:context {:llm-provider :test}}]
+      (let [{:keys [result prompts logs class-id]} (run-researcher! ctx {} false)]
+        (is (= :success (:status result)) (pr-str result))
+        (is (h/settle-until! #(seq (events-of ctx :harvest/tree-class-occurrence-recorded)))
+            "the occurrence is recorded whatever the setting")
+        (Thread/sleep 1000)
+        (is (= [class-id] (mapv :assigned-tree-id (events-of ctx :harvest/tree-class-occurrence-recorded))))
+        (is (= [class-id] (mapv :assigned-tree-id (events-of ctx :classification/task-classified)))
+            "the classification is recorded")
+        (is (empty? (emitted-pattern-claims ctx)) "no emitted-pattern claim")
+        (is (empty? (events-of ctx :harvest/shape-coherence-reported)) "no shape-coherence report")
+        (is (empty? (events-of ctx :classification/behavioral-subtree-minted)) "no harvested behaviour")
+        (is (not-any? #(= :ai.obney.orc.ontology.core.todo-processors/enrichment-wait-missed (:event %)) logs)
+            "the researcher did not wait for an enrichment that is never written")
+        (is (not (str/includes? (second prompts) emitted-source)))))))
+
+(deftest learning-on-a-classified-run-records-the-emitted-pattern
+  (testing "with the learning setting on, the same run records the emitted pattern as a claim and a coherence report"
+    (h/with-async-test-context [ctx {:context {:llm-provider :test}}]
+      (let [{:keys [result]} (run-researcher! ctx {} true)]
+        (is (= :success (:status result)) (pr-str result))
+        (is (h/settle-until! #(seq (events-of ctx :harvest/shape-coherence-reported)))
+            "the coherence report is written")
+        (is (seq (emitted-pattern-claims ctx)) "the emitted pattern is a claim")))))

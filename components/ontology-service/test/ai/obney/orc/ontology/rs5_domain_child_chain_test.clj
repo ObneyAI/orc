@@ -26,6 +26,7 @@
             [ai.obney.orc.ontology.interface.schemas]
             [ai.obney.orc.evaluation.interface.schemas]
             [ai.obney.orc.evaluation.core.commands]
+            [ai.obney.orc.evaluation.interface]
             [ai.obney.orc.ontology.test-helpers :as th]
             [ai.obney.grain.command-processor-v2.interface :as cp]
             [ai.obney.grain.event-store-v3.interface :as es]
@@ -91,6 +92,13 @@
    :source-sheet-id (random-uuid)
    :source-tick-id (random-uuid)
    :source-node-id (random-uuid)})
+
+(defn- set-learning-on! [ctx]
+  (cp/process-command
+    (assoc ctx :command {:command/name :evaluation/set-learning-judges-enabled
+                         :command/id (random-uuid)
+                         :command/timestamp (time/now)
+                         :enabled? true})))
 
 (defn- dispatch!
   "Dispatch through the real command processor, which APPENDS the result's
@@ -409,6 +417,7 @@
             good domain-child class from real events, end-to-end (no direct
             maybe-harvest! call), with the label carried through"
     (with-harvest-processor-ctx [ctx]
+      (set-learning-on! ctx)
       (let [parent-tree-id (random-uuid)
             child-id (random-uuid)
             parent-behavior-id (random-uuid)

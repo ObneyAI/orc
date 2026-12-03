@@ -21,6 +21,7 @@
             [ai.obney.orc.ontology.core.logic :as logic]
             [ai.obney.orc.ontology.core.todo-processors]
             [ai.obney.grain.event-store-v3.interface :as es]
+            [ai.obney.orc.llm.interface :as llm]
             [ai.obney.grain.time.interface :as time]))
 
 (defn leaf [{:keys [inputs]}] {:answer (str "leaf:" (:request inputs))})
@@ -380,3 +381,59 @@
           (is (= 2 (count node-type-requests)) "exactly one new request")
           (is (not= old-identity (crossing-tag new-request))
               "the new counter's crossing has its own identity"))))))
+
+(def ^:private researcher-tree-code
+  "(emit-tree! [:sequence [:llm {:instruction \"Answer\" :writes [:out]}] [:final {:keys [:out]}]])")
+
+(defn- fake-judge-reply [module]
+  {:outputs (into {}
+                  (map (fn [{:keys [name spec]}]
+                         [name (cond
+                                 (= :band name) 4
+                                 (= :feedback name) "fine"
+                                 (and (vector? spec) (= :vector (first spec))) []
+                                 :else "ok")]))
+                  (:outputs module))
+   :usage {:total-tokens 1}
+   :model "fake-judge-model"})
+
+(deftest an-attached-judge-grades-answer-and-tree-with-learning-off-and-nothing-is-learned
+  (testing "learning off, a judge attached to a researcher: the answer and the emitted tree are graded and scored, and no learning event follows"
+    (with-ctx [ctx]
+      (let [calls (atom 0)
+            sheet (orc/build-workflow!
+                    ctx
+                    (orc/workflow (str "ld1-researcher-" (random-uuid))
+                      (orc/blackboard {:out [:string {:description "Output"}]})
+                      (orc/judges {:answer {:type :completeness :criteria "The output is present."}
+                                   :shape {:type :heuristic-structural}})
+                      (orc/repl-researcher "researcher"
+                        :instruction "Produce the output"
+                        :writes [:out]
+                        :judges ["answer" "shape"]
+                        :rlm {:recursive? false})))]
+        (is (false? (evaluation/get-learning-judges-enabled? ctx)))
+        (with-redefs [llm/predict
+                      (fn [_provider module _inputs _options]
+                        (cond
+                          (some #(= :band (:name %)) (:outputs module))
+                          (fake-judge-reply module)
+                          (= 1 (swap! calls inc))
+                          {:outputs {:code researcher-tree-code :out "x"}
+                           :usage {:prompt_tokens 1 :completion_tokens 1 :total_tokens 2}}
+                          :else
+                          {:outputs {:code "(final! {:out \"x\"})" :out "x"}
+                           :usage {:prompt_tokens 1 :completion_tokens 1 :total_tokens 2}}))]
+          (let [result (orc/execute ctx sheet {} :timeout-ms 30000)]
+            (is (= :success (:status result)) (pr-str result))
+            (is (seq (events-of ctx #{:rlm/tree-generated})) "the researcher emitted a tree")
+            (is (h/settle-until! #(= #{"answer" "shape"}
+                                     (into #{} (map :judge-name) (events-of ctx #{:evaluation/assessment-scored})))
+                                 :timeout-ms 30000))
+            (quiesce!)
+            (is (= #{"answer" "shape"}
+                   (into #{} (map :judge-name) (events-of ctx #{:evaluation/assessment-scored})))
+                (pr-str (events-of ctx #{:evaluation/assessment-failed :evaluation/assessment-ungradable})))
+            (is (empty? (relevant ctx)))
+            (is (empty? (requests ctx)))
+            (is (empty? (events-of ctx #{:living-description/claim-deltas-recorded})))))))))

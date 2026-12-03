@@ -15,6 +15,7 @@
             [ai.obney.orc.ontology.interface.schemas]
             [ai.obney.orc.evaluation.interface.schemas]
             [ai.obney.orc.evaluation.core.commands]
+            [ai.obney.orc.evaluation.interface]
             [ai.obney.orc.orc-service.core.commands]
             [ai.obney.orc.llm.interface :as llm]
             [ai.obney.orc.ontology.core.logic :as logic]
@@ -75,6 +76,13 @@
   (cp/process-command (assoc ctx :command (merge {:command/id (random-uuid)
                                                   :command/timestamp (time/now)}
                                                  command))))
+
+(defn- set-learning-on! [ctx]
+  (cp/process-command
+    (assoc ctx :command {:command/name :evaluation/set-learning-judges-enabled
+                         :command/id (random-uuid)
+                         :command/timestamp (time/now)
+                         :enabled? true})))
 
 (defn- classify! [ctx class-id sheet-id tick-id node-id behavioral-subtrees]
   (dispatch! ctx (cond-> {:command/name :classification/assign-task-class
@@ -206,6 +214,7 @@
   (testing "the occurrence reaches harvest before any corroboration processor: the
             harvested behaviour still copies the corroborated strength"
     (with-test-ctx [ctx]
+      (set-learning-on! ctx)
       (let [{:keys [class-id occurrence]} (ready-to-harvest! ctx)
             before (strength-confidence (ontology/get-description ctx :tree-class class-id))]
         (is (some? before) "the emitted tree's strength exists before corroboration")
@@ -249,6 +258,7 @@
 (deftest the-wait-ends-when-the-decision-lands-and-the-description-has-the-strength
   (testing "the decision lands only after the first poll found nothing"
     (with-test-ctx [ctx]
+      (set-learning-on! ctx)
       (let [{:keys [class-id phase2-tick bookend]} (phase2-bookend! ctx)
             sleeps (atom 0)
             sleep-fn (fn [_]
@@ -282,6 +292,7 @@
 (deftest a-bound-that-elapses-ends-the-wait-and-logs-the-miss
   (testing "the decision never lands; a fake clock passes the bound"
     (with-test-ctx [ctx]
+      (set-learning-on! ctx)
       (let [{:keys [phase2-tick]} (phase2-bookend! ctx)
             now (atom 0)
             logs (atom [])]

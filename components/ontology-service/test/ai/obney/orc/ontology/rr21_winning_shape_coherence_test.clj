@@ -28,6 +28,9 @@
             [ai.obney.orc.ontology.core.queries :as queries]
             [ai.obney.orc.ontology.core.logic :as ontology-logic]
             [ai.obney.orc.ontology.core.commands :as commands]
+            [ai.obney.orc.evaluation.interface]
+            [ai.obney.orc.evaluation.interface.schemas]
+            [ai.obney.orc.evaluation.core.commands]
             [clojure.test :refer [deftest is testing]]
             [ai.obney.orc.ontology.interface.schemas]
             [ai.obney.orc.orc-service.interface.schemas]
@@ -89,6 +92,13 @@
       (when (.exists f)
         (doseq [c (.listFiles f)] (.delete c))
         (.delete f)))))
+
+(defn- set-learning-on! [ctx]
+  (cp/process-command
+    (assoc ctx :command {:command/name :evaluation/set-learning-judges-enabled
+                         :command/id (random-uuid)
+                         :command/timestamp (time/now)
+                         :enabled? true})))
 
 (defmacro with-ctx [[b procs] & body]
   `(let [~b (create-context ~procs)] (try ~@body (finally (stop-context ~b)))))
@@ -260,6 +270,7 @@
 (deftest the-observed-distribution-is-recorded-durably-on-every-verdict-occurrence
   (testing "rule ReportSuccessfulShapeCoherence: each TreeClassOccurrenceRecorded yields one ShapeCoherenceReported"
     (with-ctx [ctx #{:ontology/on-tree-class-check-harvest}]
+      (set-learning-on! ctx)
       (let [class (random-uuid)]
         (campaign! ctx class [[shape-x :failure] [shape-a :success]] :success)
         (campaign! ctx class [[shape-a :success]] :failure)

@@ -1244,6 +1244,65 @@
                 (str "Opt-in OFF must produce ZERO new judge events. "
                      "Before: " before ", After: " after))))))))
 
+(defn- tree-scores-for-tick [ctx tick-id]
+  (filterv #(= tick-id (:tick-id %))
+           (into [] (es/read (:event-store ctx)
+                             {:types #{:judge/score-emitted}
+                              :tenant-id (:tenant-id ctx)}))))
+
+(deftest item3-attached-tree-judge-grades-the-tree-with-learning-off
+  (testing "learning off and a tree-shape judge attached: the generated tree is graded and its score stored"
+    (with-test-ctx [ctx]
+      (set-learning-judges-enabled! ctx false)
+      (let [sheet-id (create-bare-sheet! ctx)
+            node-id (create-repl-researcher-node! ctx sheet-id)
+            tick-id (random-uuid)
+            _ (cp/process-command
+                (assoc ctx :command
+                       {:command/name :sheet/declare-judge
+                        :command/id (random-uuid)
+                        :command/timestamp (time/now)
+                        :sheet-id sheet-id
+                        :judge-name "shape"
+                        :judge-config {:type :heuristic-structural}}))
+            _ (cp/process-command
+                (assoc ctx :command
+                       {:command/name :sheet/set-node-judges
+                        :command/id (random-uuid)
+                        :command/timestamp (time/now)
+                        :sheet-id sheet-id
+                        :node-id node-id
+                        :judges ["shape"]}))
+            _ (Thread/sleep 100)]
+        (is (false? (evaluation/get-learning-judges-enabled? ctx)))
+        (emit-node-execution-started! ctx sheet-id tick-id node-id {:doc "x"})
+        (Thread/sleep 100)
+        (emit-rlm-tree-generated! ctx sheet-id tick-id
+                                  [:sequence
+                                   [:chunk-document {:from :doc :into :chunks}]
+                                   [:final {:keys [:chunks]}]])
+        (let [events (wait-for-score-events ctx 1 tick-id)]
+          (is (= ["shape"] (mapv :judge-name events))
+              (str "the attached judge graded the tree. Got " (pr-str events)))
+          (is (every? #(number? (:score %)) events)))))))
+
+(deftest item3-learning-on-nothing-attached-default-judges-grade-the-tree
+  (testing "learning on and nothing attached: the default judges grade the tree"
+    (with-test-ctx [ctx]
+      (set-learning-judges-enabled! ctx true)
+      (let [sheet-id (create-bare-sheet! ctx)
+            node-id (create-repl-researcher-node! ctx sheet-id)
+            tick-id (random-uuid)]
+        (emit-node-execution-started! ctx sheet-id tick-id node-id {:doc "x"})
+        (Thread/sleep 100)
+        (emit-rlm-tree-generated! ctx sheet-id tick-id
+                                  [:sequence
+                                   [:chunk-document {:from :doc :into :chunks}]
+                                   [:final {:keys [:chunks]}]])
+        (let [events (wait-for-score-events ctx 1 tick-id)]
+          (is (= ["heuristic-structural"] (mapv :judge-name events))
+              (str "the default tree-shape judge graded the tree. Got " (pr-str events))))))))
+
 (deftest s13w-tree-shape-path-honours-judge-purposes
   (testing "a tree-shape judge whose purposes exclude :learning emits no legacy :judge/score-emitted; learning and default-purposes judges on the same tree emit exactly one each (EvaluationFeedsLearningOnlyByPurpose)"
     (with-test-ctx [ctx]

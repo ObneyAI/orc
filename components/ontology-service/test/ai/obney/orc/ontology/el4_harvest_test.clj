@@ -26,6 +26,7 @@
             [ai.obney.orc.ontology.interface.schemas]
             [ai.obney.orc.evaluation.interface.schemas]
             [ai.obney.orc.evaluation.core.commands]
+            [ai.obney.orc.evaluation.interface :as evaluation]
             [ai.obney.grain.command-processor-v2.interface :as cp]
             [ai.obney.grain.event-store-v3.interface :as es]
             [ai.obney.grain.query-processor.interface :as qp]
@@ -120,6 +121,17 @@
   `(let [~sym (create-context
                 {:processor-names #{:ontology/on-tree-class-check-harvest}})]
      (try ~@body (finally (stop-context ~sym)))))
+
+(defn- set-learning! [ctx on?]
+  (cp/process-command
+    (assoc ctx :command {:command/name :evaluation/set-learning-judges-enabled
+                         :command/id (random-uuid)
+                         :command/timestamp (time/now)
+                         :enabled? on?}))
+  (is (= on? (evaluation/get-learning-judges-enabled? ctx))))
+
+(defn- events-of [ctx type]
+  (into [] (es/read (:event-store ctx) {:types #{type} :tenant-id (:tenant-id ctx)})))
 
 (defn- classify!
   ([ctx sheet-id tree-class-id] (classify! ctx sheet-id tree-class-id (random-uuid)))
@@ -608,12 +620,34 @@
 (deftest slice3-processor-drives-harvest-end-to-end
   (testing "the registered on-tree-class-check-harvest processor mints the good class from real events (no direct call)"
     (with-harvest-processor-ctx [ctx]
+      (set-learning! ctx true)
       (let [{:keys [class-id]} (setup-good-class! ctx)]
         (occurrence! ctx class-id (random-uuid) "shape-A" 0.85 nil)
         (Thread/sleep 500)
         (is (= 1 (count (minted-harvest-events ctx class-id)))
             "the processor auto-harvested the good class end-to-end")))))
 
+
+(deftest learning-off-the-harvest-processor-records-the-occurrence-and-writes-nothing-else
+  (testing "with the learning setting off, a recurring well-scored class records its occurrence but is neither harvested nor reported on"
+    (with-harvest-processor-ctx [ctx]
+      (set-learning! ctx false)
+      (let [{:keys [class-id]} (setup-good-class! ctx)]
+        (occurrence! ctx class-id (random-uuid) "shape-A" 0.85 nil)
+        (Thread/sleep 500)
+        (is (pos? (count (events-of ctx :harvest/tree-class-occurrence-recorded))))
+        (is (empty? (minted-harvest-events ctx class-id)) "nothing is harvested")
+        (is (empty? (events-of ctx :harvest/shape-coherence-reported)) "no coherence report")))))
+
+(deftest learning-on-the-harvest-processor-reports-coherence-and-harvests
+  (testing "with the learning setting on, the same recurring well-scored class is reported on and harvested"
+    (with-harvest-processor-ctx [ctx]
+      (set-learning! ctx true)
+      (let [{:keys [class-id]} (setup-good-class! ctx)]
+        (occurrence! ctx class-id (random-uuid) "shape-A" 0.85 nil)
+        (Thread/sleep 500)
+        (is (= 1 (count (minted-harvest-events ctx class-id))))
+        (is (seq (events-of ctx :harvest/shape-coherence-reported)))))))
 
 (def ^:private one-judge "quality")
 
@@ -876,6 +910,7 @@
              recent occurrences are catastrophic is not minted, while a healthy class in the SAME
              context is — so the negative result is the gate, not a dead processor"
     (with-harvest-processor-ctx [ctx]
+      (set-learning! ctx true)
       (let [failing (seed-scored-class!
                       ctx (single-judge-occurrences
                             (concat (repeat 6 1.0) (repeat 14 0.0))))
@@ -1489,6 +1524,7 @@
              directly, once per occurrence, in durable order — exactly a processor that only starts
              consuming after the backlog already exists, with no async/pubsub timing involved"
     (with-test-ctx [ctx]
+      (set-learning! ctx true)
       (let [class-id (random-uuid)
             handler-fn (:handler-fn (get @tp/processor-registry* :ontology/on-tree-class-check-harvest))]
         (land-campaign! ctx class-id [["shape-x" :failure] ["shape-a" :success]] :success)

@@ -368,17 +368,19 @@
    `Thread/sleep`) and `:now-ms-fn` (default `System/currentTimeMillis`).
 
    Returns `:nothing-to-record` at once when enrichment has nothing to
-   record for that tree, `:considered` once the decision is recorded, and
+   record for that tree or the learning setting is off (enrichment then
+   writes nothing, so there is no decision to wait for), `:considered` once the decision is recorded, and
    `:timed-out` past the bound (logged as `enrichment-wait-missed`; the caller
    goes on). It never waits longer than the bound."
   [context tick-id {:keys [timeout-ms sleep-fn now-ms-fn]
                     :or {timeout-ms default-enrichment-wait-ms
                          sleep-fn #(Thread/sleep (long %))
                          now-ms-fn #(System/currentTimeMillis)}}]
-  (let [bookend (first (into [] (es/read (:event-store context)
-                                         {:tenant-id (:tenant-id context)
-                                          :types #{:sheet/rlm-tree-execution-completed}
-                                          :tags #{[:tick tick-id]}})))
+  (let [bookend (when (logic/learning-setting-on? context)
+                  (first (into [] (es/read (:event-store context)
+                                           {:tenant-id (:tenant-id context)
+                                            :types #{:sheet/rlm-tree-execution-completed}
+                                            :tags #{[:tick tick-id]}}))))
         plan (when bookend (enrichment-plan context bookend))]
     (if (or (nil? plan) (:skip plan))
       :nothing-to-record
@@ -2013,9 +2015,11 @@
   "CV-2/RR-20: after an RLM emits its tree, record the emitted worked-DSL as
    a shape claim in the section its outcome earns (additive over CV-1's
    floor). Separate processor from the threshold-check above so each concern
-   stays independent; both subscribe to the same bookend topic."
+   stays independent; both subscribe to the same bookend topic. Writes nothing
+   while the learning setting is off."
   [context]
-  (enrich-tree-class-with-emitted-dsl! context))
+  (when (logic/learning-setting-on? context)
+    (enrich-tree-class-with-emitted-dsl! context)))
 
 (tp/defprocessor :ontology on-learning-change-catch-up-indexes
   {:topics ontology-lib/graph-event-types}
@@ -2054,9 +2058,15 @@
    guarantee. The old processor's name was its checkpoint identity; it is
    removed rather than renamed, and this processor keeps its own name and
    checkpoint, so no occurrence this processor has already handled is handled
-   again."
+   again.
+
+   While the learning setting is off this processor writes nothing: no
+   corroboration, no coherence report, no harvest. The occurrence record itself
+   (the classifier's retrieval gate reads it) is written elsewhere and is not
+   gated."
   [{:keys [event] :as context}]
-  (when (names/same-name? :harvest/tree-class-occurrence-recorded (:event/type event))
+  (when (and (names/same-name? :harvest/tree-class-occurrence-recorded (:event/type event))
+             (logic/learning-setting-on? context))
     (when-let [class-id (:assigned-tree-id event)]
       (try
         (corroborate-worked-patterns-from-occurrence! context)

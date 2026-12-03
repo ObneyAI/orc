@@ -20,6 +20,8 @@
             [ai.obney.orc.orc-service.interface.schemas]
             [ai.obney.orc.orc-service.core.commands]
             [ai.obney.orc.orc-service.core.read-models]
+            [ai.obney.orc.evaluation.interface]
+            [ai.obney.orc.evaluation.core.commands]
             [ai.obney.orc.ontology.interface :as ontology]
             [ai.obney.orc.ontology.interface.schemas]
             [ai.obney.orc.ontology.core.commands]
@@ -117,6 +119,13 @@
            :evidence-event-count 0
            :claim-set-version (ontology/get-claim-set-version ctx :tree-class class-id)})))
 
+(defn- set-learning-on! [ctx]
+  (cp/process-command
+    (assoc ctx :command {:command/name :evaluation/set-learning-judges-enabled
+                         :command/id (random-uuid)
+                         :command/timestamp (time/now)
+                         :enabled? true})))
+
 (defn- emit! [ctx source-sheet-id source-tick-id tree source]
   (cp/process-command
    (assoc ctx :command
@@ -146,6 +155,7 @@
             ONLY the class its own occurrence was classified to — never the
             sibling class the shared sheet was more recently reclassified to"
     (with-test-ctx [ctx]
+      (set-learning-on! ctx)
       (let [static-sheet-id (random-uuid)
             tick-1 (random-uuid)
             tick-2 (random-uuid)

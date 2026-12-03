@@ -642,8 +642,10 @@
        :result/effect (fn [] (doseq [request waiting] (start-judging! context request)))})))
 
 (defn- on-rlm-tree-generated
-  "Handler for :rlm/tree-generated. Gated on the Living Description
-   opt-in flag.
+  "Handler for :rlm/tree-generated. Grades the tree with the tree-shape judges
+   among the node's effective judges: the explicitly attached ones whatever the
+   learning setting, plus the defaults when the learning setting is on. With
+   nothing effective, no judge runs.
 
    The event body carries :execution-id (= tick-id) + :raw-dsl. As of
    Gap-7b's producer-side change, it also carries :sheet-id + :node-id
@@ -658,8 +660,7 @@
    async discipline as on-node-execution-completed. NO deref in the
    handler, NO :result/events."
   [{:keys [event] :as context}]
-  (when (and (queries/learning-judges-enabled? context)
-             (not (orc/assessment-origin context (:execution-id event)))
+  (when (and (not (orc/assessment-origin context (:execution-id event)))
              (not (orc/optimization-origin context (:execution-id event))))
     (let [tick-id (:execution-id event)
           raw-dsl (:raw-dsl event)
