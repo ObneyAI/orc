@@ -9,6 +9,7 @@
   (:require [ai.obney.ontology.interface]
             [ai.obney.orc.orc-service.interface :as names]
             [malli.core :as m]
+            [malli.util :as mu]
             [ai.obney.grain.schema-util.interface :refer [defschemas]]))
 
 ;; =============================================================================
@@ -140,6 +141,12 @@
    [:behavioral-subtree-ids    {:optional true} [:vector [:or :uuid :string]]]
    [:domain-label              {:optional true} :string]
    [:authored-summary          {:optional true} :string]])
+
+(def target-current-value
+  "A target's current description as it stands, every key of `description-body` optional: an
+   assembled or whole body, or only the graph keys and authored summary a target holds before
+   its claims accrue."
+  (mu/optional-keys description-body))
 
 (def target-metadata-keys
   "The keys of a description body that claims cannot derive: a target's place in the graph
@@ -867,7 +874,7 @@
     [:source-identifier     consolidation-target-identifier]
     [:survivor-identifier   consolidation-target-identifier]
     [:source-value          [:map
-                             [:current        {:optional true} :any]
+                             [:current        {:optional true} target-current-value]
                              [:claims         {:optional true} [:vector :map]]
                              [:retired-claims {:optional true} [:vector :map]]
                              [:updated-at     {:optional true} :string]]]
