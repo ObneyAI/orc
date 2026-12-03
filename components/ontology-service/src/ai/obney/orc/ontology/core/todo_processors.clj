@@ -481,7 +481,12 @@
   "The harvest decision for one :tree-class. Cheap pre-gate first (recurring
    volume + not-already-harvested), then the full conservative gate + mint.
    Idempotent: fires ONCE per class (the class-id guard). No-op below the
-   gate — the conservative bar IS the safety."
+   gate — the conservative bar IS the safety.
+
+   A harvest copies the class's claims into the behavior it mints, so a class a tenant
+   recorded as a whole body is converted to claims first, as a consolidation converts it
+   (`maybe-backfill-legacy-body!`). A class that holds no claims then is not harvested: nothing is
+   minted and the crossing stays open, so a later occurrence evaluates it again."
   ([ctx class-id] (maybe-harvest! ctx class-id logic/default-harvest-config))
   ([ctx class-id config]
    (let [occurrences (read-models/get-tree-class-occurrence-total ctx class-id)]
@@ -517,12 +522,18 @@
                 :lifetime-judge-averages judge-avgs
                 :candidate? (:candidate? report))
          (when (:candidate? report)
+           (commands/convert-whole-body! ctx :tree-class class-id)
            (let [desc (read-models/learning-current-description ctx :tree-class class-id)
                  parent (queries/nearest-abstract-behavior ctx class-id)
                  body (logic/harvest-body ctx desc occurrences class-id)]
              (cond
                (nil? body)
                (u/log :ai.obney.orc.ontology.core.harvest/harvest-skipped-no-description :class-id class-id)
+
+               (empty? (read-models/learning-claims ctx :tree-class class-id))
+               (u/log :ai.obney.orc.ontology.core.harvest/harvest-skipped-no-claims
+                      :class-id class-id
+                      :note "the class holds no claims to copy: nothing is minted and the crossing stays open")
 
                (nil? parent)
                (u/log :ai.obney.orc.ontology.core.harvest/harvest-skipped-no-parent
@@ -1520,8 +1531,12 @@
    (trace-id / model / usage), threaded exactly as the retained description
    path threads it. Nil for writers with no model — the legacy-body backfill
    converts authored prose, no LLM proposed it — and the command omits the
-   field rather than sending nil."
-  [context target-type target-id claim-set-version deltas evidence-event-count model-provenance]
+   field rather than sending nil.
+
+   `metadata` is the graph keys a first consolidation infers (nil otherwise): they commit
+   with the claim decision, in one append under its guard, so a refused decision leaves no
+   keys behind."
+  [context target-type target-id claim-set-version deltas evidence-event-count model-provenance metadata]
   (cp/process-command
     (assoc context :command
            (cond-> {:command/name :living-description/record-claim-deltas
@@ -1534,6 +1549,8 @@
                     :claim-set-version claim-set-version}
              (some? model-provenance)
              (assoc :model-provenance model-provenance)
+             (seq metadata)
+             (assoc :metadata metadata)
              (some? (:consolidation-request-id context))
              (assoc :request-id (:consolidation-request-id context))))))
 
@@ -1579,32 +1596,19 @@
            :target-type target-type
            :target-id target-id)))
 
-(defn- state-graph-keys!
-  "A first consolidation of a tree fingerprint states its graph keys by a decision of their
-   own, `:living-description/set-target-metadata`, before the claim decision: the tree class it
-   belongs to and the behaviors it is composed of, as the classifier infers them from the body
-   the proposed `deltas` assemble. The claim decision carries them forward. When nothing is
-   inferred, no decision is recorded. A refused decision is logged and the claims go on."
+(defn- inferred-graph-keys
+  "The graph keys a first consolidation of a tree fingerprint states: the tree class it belongs
+   to and the behaviors it is composed of, as the classifier infers them from the body the
+   proposed `deltas` assemble. They commit with the claim decision, in one append (see
+   `record-claim-deltas!`), and the decision carries them forward. Nil when nothing is
+   inferred."
   [context target-type target-id deltas]
   (let [proposed (logic/proposed-body target-type target-id deltas)]
     (when (logic/legacy-knowledge? proposed)
       (let [hydrated (->> proposed
                           (maybe-hydrate-parent-tree-id context target-type target-id nil)
-                          (maybe-hydrate-behavioral-subtree-ids context target-type target-id nil))
-            metadata (select-keys hydrated [:parent-tree-id :behavioral-subtree-ids])]
-        (when (seq metadata)
-          (let [result (commands/run-command!
-                         context
-                         {:command/name :living-description/set-target-metadata
-                          :command/id (random-uuid)
-                          :command/timestamp (time/now)
-                          :granularity target-type
-                          :target-identifier target-id
-                          :metadata metadata})]
-            (when (:cognitect.anomalies/category result)
-              (u/log :ai.obney.orc.ontology.core.consolidator/graph-keys-decision-refused
-                     :target-type target-type :target-id target-id :anomaly result))
-            result))))))
+                          (maybe-hydrate-behavioral-subtree-ids context target-type target-id nil))]
+        (not-empty (select-keys hydrated [:parent-tree-id :behavioral-subtree-ids]))))))
 
 (defn- consolidate-claims-after-backfill!
   "The claim consolidation proper, once a legacy whole body has been converted. `first-consolidation?`
@@ -1686,11 +1690,11 @@
                :evidence-episode-count (count episodes))
         (cond
           (seq deltas)
-          (let [_ (when (and first-consolidation? (= :tree-fingerprint target-type))
-                    (state-graph-keys! context target-type target-id deltas))
+          (let [graph-keys (when (and first-consolidation? (= :tree-fingerprint target-type))
+                             (inferred-graph-keys context target-type target-id deltas))
                 written (record-claim-deltas! context target-type target-id
                                               claim-set-version deltas (count recent-events)
-                                              model-provenance)]
+                                              model-provenance graph-keys)]
             (if (and (logic/claim-delta-write-lost-the-race? written)
                      (instance? clojure.lang.IObj written))
               (vary-meta written assoc ::lost-the-race true)

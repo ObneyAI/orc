@@ -150,7 +150,7 @@
   "Today's fold of the learning events the store actually holds: each target's value."
   [ctx]
   (let [state (logic/descriptions
-               {} (filter #(contains? (set/union logic/description-events logic/claim-events)
+               {} (filter #(contains? (set/union logic/description-events logic/claim-events logic/metadata-events)
                                       (:event/type %))
                           (store-events ctx)))]
     (into {} (for [[granularity by-id] state

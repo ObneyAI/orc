@@ -111,7 +111,9 @@
 (deftest the-fold-gives-a-claim-the-date-of-its-delta
   (let [claims (fold-claims "t" (logic/legacy-body->claim-deltas dated-body :authored))]
     (is (= ["2026-05-26T00:00:00Z" "2026-05-26T00:00:00Z"] (mapv :created-at (take 2 claims))))
-    (is (= (mapv :created-at claims) (mapv :updated-at claims)))
+    (is (= ["2026-05-26T00:00:00Z" "2026-05-26T00:00:00Z" "2026-05-26T00:00:00Z" "2026-06-01T00:00:00Z" "2026-06-02T00:00:00Z"]
+           (mapv :updated-at claims))
+        "an entry the body last reinforced keeps that date as its last update; any other keeps its creation date")
     (is (= "2026-05-27T00:00:00Z" (:created-at (first (filter #(= :weakness (:kind %)) claims)))))))
 
 (defn- enforcing-count [ctx target]

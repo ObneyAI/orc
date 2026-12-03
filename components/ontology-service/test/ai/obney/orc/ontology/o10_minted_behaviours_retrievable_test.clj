@@ -62,8 +62,16 @@
 
 (deftest a-harvested-behaviour-is-found-at-the-behavioral-subtree-granularity
   (with-ctx [ctx (indexed-ctx)]
-    (mint! ctx "harvest-bank-reconciliation"
-           {:provenance :harvested :harvested-from-tree-class (random-uuid)})
+    (let [class-id (random-uuid)]
+      (cp/process-command
+       (assoc ctx :command {:command/name :living-description/record-claim-deltas
+                            :command/id (random-uuid) :command/timestamp (time/now)
+                            :granularity :tree-class :target-identifier class-id
+                            :evidence-event-count 0 :claim-set-version 0
+                            :deltas [{:operation :add :kind :capability :content summary :episodes []
+                                      :from-legacy-corpus true :evidence-basis :legacy-corpus}]}))
+      (mint! ctx "harvest-bank-reconciliation"
+             {:provenance :harvested :harvested-from-tree-class class-id}))
     (let [rows (found ctx)]
       (is (= 1 (count rows)))
       (is (= :behavioral-subtree (-> rows first :document-metadata :granularity))))))

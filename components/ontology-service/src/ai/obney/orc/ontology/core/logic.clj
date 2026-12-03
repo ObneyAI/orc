@@ -7,6 +7,7 @@
             [ai.obney.ontology.interface :as ontology-lib]
             [ai.obney.ontology.late-interaction :as li]
             [ai.obney.ontology.reranker :as ontology-reranker]
+            [ai.obney.grain.event-store-v3.interface :as es]
             [ai.obney.grain.time.interface :as time]
             [ai.obney.orc.integrations.interface :as integrations]
             [ai.obney.orc.ontology.interface.schemas :as schemas]
@@ -6961,7 +6962,7 @@ per input candidate."))
    operations — VALIDATES, rides through the command, lands on the event, and
    its data is then never read by anything. Silent. Rejecting the operation
    here is the only place that failure is visible at all."
-  (into #{} (comp (map first) (remove #{:created-at})) (m/children (m/schema schemas/claim-delta))))
+  (into #{} (comp (map first) (remove #{:created-at :last-reinforced-at})) (m/children (m/schema schemas/claim-delta))))
 
 (def ^:private operation-precedence
   "Which operation wins when a consolidation names the same claim twice.
@@ -7178,15 +7179,17 @@ per input candidate."))
    `basis` is what the knowledge rests on: `:authored` for a seed the baseline corpus
    recorded and nobody has changed, which is born validated and enforces as the whole body
    did, and `:legacy-corpus` (the default) for any other body, which is visible and does
-   not enforce until it is reinforced by judged occurrences.
+   not enforce until it is reinforced by judged occurrences. A mint records a body it was
+   given on the basis its provenance gives: `:authored` for a human, `:agent-minted` for the
+   researcher, whose claims are candidates that cannot validate by themselves.
 
-   Each delta is dated: a strength or a weakness by its `:first-observed-at`, and every
+   Each delta is dated: a strength or a weakness by its `:first-observed-at` (and its `:last-reinforced-at`, when the body states one), and every
    other entry by the earliest date the body holds. A confidence is never carried, because
    a claim's confidence is derived from its support."
   ([body] (legacy-body->claim-deltas body :legacy-corpus))
   ([body basis]
    (let [earliest (first (sort (keep :first-observed-at (concat (:strengths body) (:weaknesses body)))))
-         add (fn [kind content guard recommendation observed]
+         add (fn [kind content guard recommendation observed reinforced]
                (when-not (str/blank? (str content))
                  (let [created (or observed earliest)]
                    (cond-> {:operation :add
@@ -7195,16 +7198,17 @@ per input candidate."))
                             :context-guard guard
                             :recommendation recommendation
                             :episodes []
-                            :from-legacy-corpus (not= :authored basis)
+                            :from-legacy-corpus (= :legacy-corpus basis)
                             :evidence-basis basis}
-                     created (assoc :created-at created)))))]
+                     created (assoc :created-at created)
+                     (and created reinforced) (assoc :last-reinforced-at reinforced)))))]
      (vec (concat
-            (keep #(add :capability % nil nil nil) (:capabilities body))
-            (keep #(add :representative-use % nil nil nil) (:representative-uses body))
-            (keep #(add :guard % nil nil nil) (:avoid-when body))
-            (keep #(add :strength (:trait %) (:good-when %) (:recommended-pattern %) (:first-observed-at %))
+            (keep #(add :capability % nil nil nil nil) (:capabilities body))
+            (keep #(add :representative-use % nil nil nil nil) (:representative-uses body))
+            (keep #(add :guard % nil nil nil nil) (:avoid-when body))
+            (keep #(add :strength (:trait %) (:good-when %) (:recommended-pattern %) (:first-observed-at %) (:last-reinforced-at %))
                   (:strengths body))
-            (keep #(add :weakness (:trait %) (:avoid-when %) (:recommended-alternative %) (:first-observed-at %))
+            (keep #(add :weakness (:trait %) (:avoid-when %) (:recommended-alternative %) (:first-observed-at %) (:last-reinforced-at %))
                   (:weaknesses body)))))))
 
 (defn minted-behavior-id
@@ -7295,7 +7299,8 @@ per input candidate."))
    spec's `LivingDescription.claims` relationship. Keeping them in one
    projection means one rebuild, and means a target's claim set and its
    assembled body can never drift into separate cache generations."
-  (names/name-types :living-description/claim-deltas-recorded))
+  (names/name-types :living-description/claim-deltas-recorded
+                    :living-description/claims-copied))
 
 (def lifecycle-events
   "ORC's own lifecycle decisions about description targets: the merge of one target into
@@ -7472,11 +7477,12 @@ per input candidate."))
    coincidence is how the exemption would half-disappear under a rename."
   :authored)
 
-(def ^:private observed-runs-basis
-  "The evidence basis of a delta resting on runs no judge scored. Its episodes are counted on
-   the claim apart (`:observed-episodes`) and never as post-guard evidence, so such a claim
-   gains support and cannot validate by itself."
-  :observed-runs)
+(def ^:private unjudged-bases
+  "The evidence bases of a delta that rests on nothing a judge scored: runs no judge scored
+   (`:observed-runs`) and a behavior the researcher minted from its own reasoning
+   (`:agent-minted`). Their episodes are counted on the claim apart (`:observed-episodes`) and
+   never as post-guard evidence, so such a claim gains support and cannot validate by itself."
+  #{:observed-runs :agent-minted})
 
 (defn- authored?
   "CC-9d: does this claim rest on AUTHORSHIP rather than on accrual?
@@ -7526,8 +7532,8 @@ per input candidate."))
            :legacy-provenance      (boolean (:from-legacy-corpus delta))
            :evidence-basis         basis
            :created-at             (or (:created-at delta) recorded-at)
-           :updated-at             (or (:created-at delta) recorded-at)}
-            (= observed-runs-basis basis)
+           :updated-at             (or (:last-reinforced-at delta) (:created-at delta) recorded-at)}
+            (contains? unjudged-bases basis)
             (assoc :observed-episodes (count (:episodes delta)))))))
 
 (defn- post-guard-episode-count
@@ -7639,7 +7645,7 @@ per input candidate."))
   (cond-> (-> claim
               (update :support inc)
               (update :supporting-episodes (fnil into []) (:episodes delta))
-              (cond-> (= observed-runs-basis (:evidence-basis delta))
+              (cond-> (contains? unjudged-bases (:evidence-basis delta))
                 (update :observed-episodes (fnil + 0) (count (:episodes delta))))
               (assoc :updated-at recorded-at)
               (with-earned-status))
@@ -7993,6 +7999,13 @@ per input candidate."))
                        (section "Avoid when" avoid-when)])]
     (if (seq parts) (str/join " " parts) empty-body-summary)))
 
+(def ^:private asserted-bases
+  "The evidence bases of claims that state what a body or a mint asserted, not something
+   learned: the claims a whole body converts to (`:authored`, `:legacy-corpus`) and those a
+   researcher's mint records (`:agent-minted`). Recording them is no consolidation and leaves
+   the summary a target was authored with as its description text."
+  #{:authored :legacy-corpus :agent-minted})
+
 (def ^:private carried-body-keys
   "Body fields that are NOT derivable from claims and must survive an
    assembly, because they are graph/identity metadata rather than knowledge:
@@ -8023,7 +8036,7 @@ per input candidate."))
                                                (of-kind :weakness))}
         prev-version (:version prev-body)
         carried (select-keys (or prev-body {}) carried-body-keys)
-        learned? (some #(not (contains? #{:authored :legacy-corpus} (:evidence-basis %))) claims)]
+        learned? (some #(not (contains? asserted-bases (:evidence-basis %))) claims)]
     (merge carried
            sections
            {:summary (if (and (:authored-summary carried) (not learned?))
@@ -8049,6 +8062,23 @@ per input candidate."))
     (-> state
         (assoc-in (conj path :claims) (:claims node))
         (assoc-in (conj path :retired-claims) (:retired-claims node))
+        (assoc-in (conj path :current) assembled)
+        (assoc-in (conj path :updated-at) recorded-at)
+        (update-in (conj path :history) (fnil conj [])
+                   {:body assembled :recorded-at recorded-at :event-id (:event/id event)})
+        (update-in (conj path :claim-set-version) (fnil inc 0)))))
+
+(defmethod descriptions* :living-description/claims-copied
+  [state event]
+  (let [path        [(:granularity event) (:target-identifier event)]
+        recorded-at (:recorded-at event)
+        claims      (into (vec (get-in state (conj path :claims))) (:claims event))
+        assembled   (assemble-body claims
+                                   (get-in state (conj path :current))
+                                   (:evidence-event-count event))]
+    (-> state
+        (assoc-in (conj path :claims) claims)
+        (update-in (conj path :retired-claims) #(or % []))
         (assoc-in (conj path :current) assembled)
         (assoc-in (conj path :updated-at) recorded-at)
         (update-in (conj path :history) (fnil conj [])
@@ -8305,11 +8335,6 @@ per input candidate."))
   [initial-state events]
   (reduce reflection-evidence-exclusions* initial-state events))
 
-(def ^:private whole-body-conversion-bases
-  "The evidence bases of the claims a whole body converts to: knowledge a body asserted, not
-   something learned, so recording it does not change what a node's summary says."
-  #{:authored :legacy-corpus})
-
 (defmulti recent-consolidations*
   (fn [_state event] (names/canonical-name (:event/type event))))
 
@@ -8330,7 +8355,7 @@ per input candidate."))
   (record-consolidation-timestamp state event))
 
 (defmethod recent-consolidations* :living-description/claim-deltas-recorded [state event]
-  (if (every? #(contains? whole-body-conversion-bases (:evidence-basis %)) (:deltas event))
+  (if (every? #(contains? asserted-bases (:evidence-basis %)) (:deltas event))
     state
     (record-consolidation-timestamp state (assoc event :target-type (:granularity event)))))
 
@@ -8465,7 +8490,7 @@ per input candidate."))
 
     :living-description/claim-deltas-recorded
     (if (and (= :node-instance (:granularity event))
-             (some #(not (contains? whole-body-conversion-bases (:evidence-basis %))) (:deltas event)))
+             (some #(not (contains? asserted-bases (:evidence-basis %))) (:deltas event)))
       [[:workflow (first (:target-identifier event))]]
       [])
 
@@ -9518,6 +9543,63 @@ per input candidate."))
            [:claim-target (claim-target-uuid granularity target-id)]]
     (uuid? target-id) (conj [:description-target target-id])))
 
+(defn claim-set-guard
+  "The guard of a decision that changes a target's claim set: no claim-set event for the target
+   after `head`, the tenant's latest event as the decision read it BEFORE it read the claim-set
+   version it rests on (see `record-claim-deltas`)."
+  [target-uuid head]
+  (cond-> {:types claim-set-events
+           :tags #{[:claim-target target-uuid]}
+           :predicate-fn no-events?}
+    head (assoc :after head)))
+
+(defn claim-deltas-recorded-event
+  "The `claim-deltas-recorded` decision event for `deltas` against a target's claim set at
+   `claim-set-version`. The identities of the claims its `:add` deltas create are derived from
+   `command-id` and `command-timestamp` before the decision commits."
+  [{:keys [granularity target-identifier deltas evidence-event-count claim-set-version
+           model-provenance request-id command-id command-timestamp recorded-at]}]
+  (es/->event
+    {:type :living-description/claim-deltas-recorded
+     :tags #{[:claim-target (claim-target-uuid granularity target-identifier)]}
+     :body (cond-> {:granularity granularity
+                    :target-identifier target-identifier
+                    :deltas deltas
+                    :evidence-event-count (or evidence-event-count 0)
+                    :claim-set-version claim-set-version
+                    :claim-ids (derived-claim-ids granularity target-identifier
+                                                  command-id command-timestamp deltas)
+                    :recorded-at (or recorded-at (now-str))}
+             (some? model-provenance) (assoc :model-provenance model-provenance)
+             (some? request-id) (assoc :request-id request-id))}))
+
+(defn target-metadata-set-event
+  "The `target-metadata-set` decision event: the graph keys `metadata` states, when it states
+   any, and the label `name` gives the target's concept, when it is given."
+  ([granularity target-identifier metadata name]
+   (target-metadata-set-event granularity target-identifier metadata name (now-str)))
+  ([granularity target-identifier metadata name recorded-at]
+   (es/->event
+    {:type :living-description/target-metadata-set
+     :tags (set (learning-target-tags granularity target-identifier))
+     :body (cond-> {:granularity granularity
+                    :target-identifier target-identifier
+                    :recorded-at recorded-at}
+             (seq metadata) (assoc :metadata metadata)
+             (some? name) (assoc :name name))})))
+
+(defn birth-claim-deltas
+  "The claim deltas a mint records for the knowledge its `body` states: its capabilities,
+   representative uses, guards, strengths and weaknesses, each an `:add` on the basis its
+   provenance gives: `:authored` for a human, `:agent-minted` for the researcher. A confidence
+   and an evidence count the body states are not carried: a claim's confidence is derived from
+   its support. The dates an agent's body states are not carried either, since only a
+   conversion of a whole body dates a claim; a claim an agent mints is dated by the mint."
+  [body provenance]
+  (let [basis (case provenance :agent-minted :agent-minted :authored)
+        deltas (legacy-body->claim-deltas body basis)]
+    (if (= :agent-minted basis) (mapv #(dissoc % :created-at :last-reinforced-at) deltas) deltas)))
+
 (defn decision-values
   "The fold values the learning decision `events` leave their targets with. `prior` is
    the learning events already recorded, in order; only those about the touched targets
@@ -9883,7 +9965,7 @@ per input candidate."))
                                 (let [{stored :links ids :link-ids} (or (get acc (:uri s)) (links-of s))
                                       kept (if (= p instance-of)
                                              (into #{} (remove (fn [[sp st]] (and (= sp instance-of) (not= st (:uri t))))) stored)
-                                             stored)]
+                                             (set stored))]
                                   (assoc acc (:uri s)
                                          {:links (conj kept [p (:uri t)])
                                           :link-ids (assoc (select-keys ids kept) [p (:uri t)]

@@ -2701,11 +2701,15 @@
                             events)
               target-id (:target-id (first mints))
               descriptions
-              (filter #(and (= :living-description/tree-description-updated
+              (filter #(and (= :living-description/claim-deltas-recorded
                                 (:event/type %))
-                            (= target-id (:target-id %)))
+                            (= target-id (:target-identifier %)))
                       events)]
-          (is (= ::anom/conflict (::anom/category retry)) (pr-str retry))
+          (is (nil? (::anom/category retry)) (pr-str retry))
+          (is (empty? (:command-result/events retry))
+              "the retry of a behavior that exists records nothing")
+          (is (= target-id (get-in retry [:command-result/data :target-id]))
+              "…and still names the one target")
           (is (= [attempt-1 attempt-2]
                  (mapv :attempt-identity claims))
               "both physical attempts remain in the durable claim history")
@@ -2813,9 +2817,9 @@
                          events-before-release)
                 target-id (:target-id (first mints))
                 descriptions
-                (filterv #(and (= :living-description/tree-description-updated
+                (filterv #(and (= :living-description/claim-deltas-recorded
                                    (:event/type %))
-                               (= target-id (:target-id %)))
+                               (= target-id (:target-identifier %)))
                          events-before-release)
                 mint-claims
                 (filterv #(= :behavior-mint (:kind %))

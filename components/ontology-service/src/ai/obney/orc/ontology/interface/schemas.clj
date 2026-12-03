@@ -304,6 +304,12 @@
                                 names the runs, and each must be a run of the
                                 target. A claim on this basis counts toward
                                 support and cannot by itself validate.
+     :agent-minted              a behavior the researcher mints from its own
+                                reasoning. Its claims are candidates, count toward
+                                support, and cannot by themselves validate, so a
+                                minted guard enforces only once evidence validates
+                                it. A mint records them directly; a consolidation
+                                does not declare this basis.
 
    WHAT A DECLARATION BUYS: admission past the guard, and — for `:authored`
    alone — enforcement. The MECHANICAL bases buy admission and nothing
@@ -329,7 +335,8 @@
    the reflection LLM cannot reach it: the consolidator STAMPS
    `:judged-occurrences` on every model-proposed operation in code."
   [:enum :judged-occurrences :legacy-corpus :classification-signature
-   :emitted-artifact :emitted-artifact-outcome :campaign-verdict :authored :observed-runs])
+   :emitted-artifact :emitted-artifact-outcome :campaign-verdict :authored :observed-runs
+   :agent-minted])
 
 (def claim-operation
   "The complete set of operations a consolidation may express over a claim
@@ -366,7 +373,8 @@
 
    `:created-at` dates the claim an `:add` creates, in place of the time the delta is
    recorded: the date the knowledge a whole body held was first observed. Only a
-   conversion of a whole body sets it. A model-proposed operation cannot."
+   conversion of a whole body sets it, and so `:last-reinforced-at`, the date the body last
+   reinforced the entry, which dates the claim's last update. A model-proposed operation cannot."
   [:map
    [:operation          claim-operation]
    [:target-claim       {:optional true} [:maybe :string]]
@@ -377,7 +385,8 @@
    [:episodes           [:vector episode-ref]]
    [:from-legacy-corpus :boolean]
    [:evidence-basis     {:optional true} [:maybe evidence-basis]]
-   [:created-at         {:optional true} :string]])
+   [:created-at         {:optional true} :string]
+   [:last-reinforced-at {:optional true} :string]])
 
 (def claim
   "One accumulated claim — the shape `get-claims` returns.
@@ -806,6 +815,16 @@
     [:claim-ids            {:optional true} [:vector [:maybe :string]]]
     [:recorded-at          :string]]
 
+   :living-description/claims-copied
+   [:map
+    [:granularity          description-granularity]
+    [:target-identifier    consolidation-target-identifier]
+    [:source-granularity   description-granularity]
+    [:source-identifier    consolidation-target-identifier]
+    [:claims               [:vector claim]]
+    [:evidence-event-count :int]
+    [:recorded-at          :string]]
+
    :living-description/tree-enrichment-considered
    [:map
     [:tick-id       :uuid]
@@ -1127,6 +1146,7 @@
     [:deltas               [:vector claim-delta]]
     [:evidence-event-count {:optional true} :int]
     [:claim-set-version    :int]
+    [:metadata             {:optional true} target-metadata]
     [:model-provenance     {:optional true} [:maybe :map]]
     [:request-id           {:optional true} :uuid]]
 

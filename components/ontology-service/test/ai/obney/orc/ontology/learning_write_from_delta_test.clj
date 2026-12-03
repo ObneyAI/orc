@@ -84,8 +84,8 @@
   "Drive every write path of a learning decision through the real commands, in a fixed
    order with fixed identifiers: claims added, supported, edited (its kind changed, and
    changed back), contradicted to retirement; wholesale bodies; an observed tree moved
-   between tree classes and back; a behavior and a domain family minted, the family with a
-   birth claim; a target merged into another after a kind change and edited again; a target
+   between tree classes and back; a behavior and a domain family minted, the behavior with
+   its claims and then the shells it composes into, the family with a birth claim; a target merged into another after a kind change and edited again; a target
    deleted and decided again (those two only when `lifecycle?`, which a replay of the log
    does not reproduce). Returns the identifier the minted behavior was given."
   ([ctx] (live-scenario! ctx {:lifecycle? true}))
@@ -156,9 +156,9 @@
                         :body (body "a minted behavior" :composes-into [shell]) :provenance :agent-minted})
           behavior (some #(when (= :classification/behavioral-subtree-minted (:event/type %)) (:target-id %))
                          (:command-result/events minted))]
-      (cmd! :living-description/record-tree-description
-            {:target-id behavior :body (body "a minted behavior" :scope :behavioral-subtree
-                                             :composes-into [shell second-shell] :version 2)})
+      (cmd! :living-description/set-target-metadata
+            {:granularity :tree-fingerprint :target-identifier behavior
+             :metadata {:composes-into [shell second-shell]}})
       (cmd! :classification/mint-domain-child
             {:parent-tree-id t2 :child-tree-id family :domain-label "marathon training plan"
              :birth-description "Plans marathon training from a runner's history."})

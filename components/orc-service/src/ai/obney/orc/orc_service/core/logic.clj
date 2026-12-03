@@ -10102,13 +10102,12 @@
 
    E3 Part-1 (scope fix): behavioral seed bodies — and minted children —
    land in the Living-Description read-model under the :tree-fingerprint
-   granularity, NOT :tree-class. Both emission paths stamp
-   :target-type :tree-fingerprint on the description-updated event:
-     - seed-baseline-corpus! emits behavioral seeds via
-       :living-description/record-tree-description (commands.clj record-tree-
-       description → :target-type :tree-fingerprint)
-     - :classification/mint-behavioral-subtree emits the same event with
-       :target-type :tree-fingerprint, keyed by the derived stable id.
+   granularity, NOT :tree-class. Both paths record their knowledge as
+   claims of a :tree-fingerprint target:
+     - seed-baseline-corpus! records the behavioral seeds as authored claims
+       (commands.clj seed-target!)
+     - :classification/mint-behavioral-subtree records the minted behavior as
+       claims, keyed by the derived stable id.
    (Structural tree-class seeds are DUAL-emitted under :tree-class for the
    structural read path — behavioral ones are not, so a behavioral id read
    against :tree-class misses → rich body nil → no strengths rendered.)

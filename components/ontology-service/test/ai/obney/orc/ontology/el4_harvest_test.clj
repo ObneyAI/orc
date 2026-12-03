@@ -542,9 +542,28 @@
             (is (= :behavioral-subtree (:scope desc)) "stamped :scope :behavioral-subtree")
             (is (= (:avoid-when good-body) (:avoid-when desc))
                 "consolidated :avoid-when transplanted")
-            (is (string? (:recommended-pattern desc)) "worked DSL recorded as :recommended-pattern")
+            (is (= (-> good-body :strengths first :recommended-pattern)
+                   (-> desc :strengths first :recommended-pattern))
+                "the worked DSL is the recommendation of the copied strength claim")
             (is (>= (:consolidated-from-event-count desc) 10)
                 "stamped :consolidated-from-event-count (>= gate floor) so anti-recency engages")))))))
+
+(deftest slice3-a-class-that-holds-no-claims-mints-nothing-and-its-crossing-stays-open
+  (testing "a harvest copies nothing from a class with no claims, and mints nothing then; a later occurrence re-evaluates"
+    (with-test-ctx [ctx]
+      (let [class-id (random-uuid)
+            parent-id (random-uuid)]
+        (seed-parent-behavior! ctx parent-id)
+        (record-tree-class-desc! ctx class-id (assoc good-body :capabilities [] :strengths []
+                                                     :representative-uses [] :avoid-when []))
+        (dotimes [i 12]
+          (occurrence! ctx class-id (random-uuid) "shape-A" 0.85
+                       (when (zero? i) [{:behavior-id parent-id :confidence 0.9 :reasoning "x"}])))
+        (Thread/sleep 300)
+        (processors/maybe-harvest! ctx class-id)
+        (Thread/sleep 150)
+        (is (empty? (minted-harvest-events ctx class-id)) "nothing is minted")
+        (is (false? (queries/already-harvested? ctx class-id)) "the crossing is not used up")))))
 
 (deftest slice3-fires-once-per-crossing
   (testing "a second maybe-harvest! after harvesting does NOT mint again (fire-once via class-id guard)"

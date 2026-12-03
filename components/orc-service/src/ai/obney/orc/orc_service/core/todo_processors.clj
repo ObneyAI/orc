@@ -2146,8 +2146,12 @@
                                        (:event/type %)))
                            first)
                       recovered-minted-event))
+                existing-target-id
+                (when-not completed-effect
+                  (get-in cmd-result [:command-result/data :target-id]))
                 _ (when (and (nil? completed-effect)
-                             (nil? minted-event))
+                             (nil? minted-event)
+                             (nil? existing-target-id))
                     (throw (ex-info
                              (str "mint-behavior! command rejected: "
                                   (or (:cognitect.anomalies/message cmd-result)
@@ -2157,9 +2161,10 @@
                              {:cmd-result cmd-result
                               :mint-name name
                               :mint-body body})))
-                target-id (if completed-effect
-                            (:result completed-effect)
-                            (:target-id minted-event))
+                target-id (cond
+                            completed-effect (:result completed-effect)
+                            minted-event (:target-id minted-event)
+                            :else existing-target-id)
                 completion-result
                 (when (and logical-action-identity (nil? completed-effect))
                   (complete-researcher-effect!

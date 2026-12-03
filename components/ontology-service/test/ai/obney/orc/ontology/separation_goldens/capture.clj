@@ -746,7 +746,7 @@
 
    :harvest/harvested-mint
    {:seam 'ai.obney.orc.ontology.core.todo-processors/maybe-harvest!
-    :why "The harvested mint, end to end through maybe-harvest! with the DEFAULT conservative gate: 12 recurring, coherent (one shape), well-scored occurrences of class 100 pass; a class with 2 occurrences is below the gate. The mint is named for the class, parented under the nearest abstract behaviour, fires ONCE (a second call mints nothing), and the stored behaviour carries the transplanted description plus the worked pattern."
+    :why "The harvested mint, end to end through maybe-harvest! with the DEFAULT conservative gate: 12 recurring, coherent (one shape), well-scored occurrences of class 100 pass; a class with 2 occurrences is below the gate. The mint is named for the class, parented under the nearest abstract behaviour, fires ONCE (a second call mints nothing), and the stored behaviour holds a copy of the class's claims that are not retired, with their support, evidence and status. Its strengths show the confidence derived from that support, and each strength keeps its own worked pattern; the behaviour has no top-level recommended pattern."
     :inputs {:vocabulary vocabulary
              :class-id (id 100)
              :below-gate-class-id (id 101)

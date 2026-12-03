@@ -17,6 +17,28 @@
        :consolidated-from-event-count 0},
       :claim-backed? true,
       :description-updated-at "<instant>"}}
+    {:uri "learning-target:tree-fingerprint:<minted-behavior>",
+     :entity-type "learning:BehavioralSubtree",
+     :label "reads a spreadsheet",
+     :description "tree-fingerprint <minted-behavior>",
+     :attributes
+     {:living-description
+      {:capabilities ["a capability"],
+       :strengths [],
+       :avoid-when ["a guard"],
+       :composes-into
+       [#uuid "00000000-0000-4000-8000-000000000014"
+        #uuid "00000000-0000-4000-8000-000000000015"],
+       :weaknesses [],
+       :scope :behavioral-subtree,
+       :summary "a minted behavior",
+       :authored-summary "a minted behavior",
+       :representative-uses ["a use"],
+       :parent-behavior "parent-behavior-fixed",
+       :version 1,
+       :consolidated-from-event-count 0},
+      :claim-backed? true,
+      :description-updated-at "<instant>"}}
     {:uri "claim:claim-3",
      :entity-type "learning:DescriptionClaim",
      :label "claim-3",
@@ -123,6 +145,25 @@
      :description
      "tree-fingerprint 00000000-0000-4000-8000-000000000013",
      :attributes {:described? false}}
+    {:uri "claim:claim-10",
+     :entity-type "learning:DescriptionClaim",
+     :label "claim-10",
+     :description "a capability",
+     :attributes
+     {:updated-at "<instant>",
+      :claim-id "claim-10",
+      :content "a capability",
+      :support 2,
+      :recommendation nil,
+      :context-guard nil,
+      :status :candidate,
+      :supporting-episodes [],
+      :position 0,
+      :observed-episodes 0,
+      :created-at "<instant>",
+      :contradicting-episodes [],
+      :legacy-provenance false,
+      :evidence-basis :agent-minted}}
     {:uri
      "learning-target:tree-class:00000000-0000-4000-8000-000000000002",
      :entity-type "learning:TreeClass",
@@ -199,24 +240,6 @@
        :consolidated-from-event-count 0},
       :claim-backed? true,
       :description-updated-at "<instant>"}}
-    {:uri "learning-target:tree-fingerprint:<minted-behavior>",
-     :entity-type "learning:BehavioralSubtree",
-     :label "<minted-behavior>",
-     :description "tree-fingerprint <minted-behavior>",
-     :attributes
-     {:living-description
-      {:capabilities ["a capability"],
-       :strengths [],
-       :avoid-when ["a guard"],
-       :composes-into
-       [#uuid "00000000-0000-4000-8000-000000000014"
-        #uuid "00000000-0000-4000-8000-000000000015"],
-       :weaknesses [],
-       :scope :behavioral-subtree,
-       :summary "a minted behavior",
-       :representative-uses ["a use"],
-       :version 2,
-       :consolidated-from-event-count 0}}}
     {:uri "claim:claim-1",
      :entity-type "learning:DescriptionClaim",
      :label "claim-1",
@@ -237,12 +260,50 @@
       :contradicting-episodes [],
       :legacy-provenance false,
       :evidence-basis :classification-signature}}
+    {:uri "claim:claim-12",
+     :entity-type "learning:DescriptionClaim",
+     :label "claim-12",
+     :description "a guard",
+     :attributes
+     {:updated-at "<instant>",
+      :claim-id "claim-12",
+      :content "a guard",
+      :support 2,
+      :recommendation nil,
+      :context-guard nil,
+      :status :candidate,
+      :supporting-episodes [],
+      :position 2,
+      :observed-episodes 0,
+      :created-at "<instant>",
+      :contradicting-episodes [],
+      :legacy-provenance false,
+      :evidence-basis :agent-minted}}
     {:uri
      "learning-target:tree-class:00000000-0000-4000-8000-000000000014",
      :entity-type "learning:TreeClass",
      :label "00000000-0000-4000-8000-000000000014",
      :description "tree-class 00000000-0000-4000-8000-000000000014",
      :attributes {:described? false}}
+    {:uri "claim:claim-11",
+     :entity-type "learning:DescriptionClaim",
+     :label "claim-11",
+     :description "a use",
+     :attributes
+     {:updated-at "<instant>",
+      :claim-id "claim-11",
+      :content "a use",
+      :support 2,
+      :recommendation nil,
+      :context-guard nil,
+      :status :candidate,
+      :supporting-episodes [],
+      :position 1,
+      :observed-episodes 0,
+      :created-at "<instant>",
+      :contradicting-episodes [],
+      :legacy-provenance false,
+      :evidence-basis :agent-minted}}
     {:uri "claim:claim-4",
      :entity-type "learning:DescriptionClaim",
      :label "claim-4",
@@ -434,6 +495,9 @@
     ["learning-target:tree-class:00000000-0000-4000-8000-000000000001"
      "learning:hasCapability"
      "claim:claim-1"]
+    ["learning-target:tree-fingerprint:<minted-behavior>"
+     "learning:hasRepresentativeUse"
+     "claim:claim-11"]
     ["learning-target:tree-class:00000000-0000-4000-8000-000000000011"
      "learning:hasInstance"
      "learning-target:tree-fingerprint:sha-fixed"]
@@ -447,6 +511,9 @@
      "learning:hasCapability"
      "claim:claim-5"]
     ["learning-target:tree-fingerprint:<minted-behavior>"
+     "learning:hasCapability"
+     "claim:claim-10"]
+    ["learning-target:tree-fingerprint:<minted-behavior>"
      "learning:composesInto"
      "learning-target:tree-class:00000000-0000-4000-8000-000000000014"]
     ["learning-target:tree-class:00000000-0000-4000-8000-000000000015"
@@ -457,7 +524,10 @@
      "claim:claim-0"]
     ["learning-target:tree-class:00000000-0000-4000-8000-000000000006"
      "skos:broader"
-     "learning-target:tree-class:00000000-0000-4000-8000-000000000002"]}},
+     "learning-target:tree-class:00000000-0000-4000-8000-000000000002"]
+    ["learning-target:tree-fingerprint:<minted-behavior>"
+     "learning:hasGuard"
+     "claim:claim-12"]}}
  :cut-over
  {"a-consolidator-claim-path.edn"
   {:concepts

@@ -151,8 +151,8 @@
           (is (broader-link? ctx id (:parent-behavior child))))
         (let [second-results (ontology/seed-baseline-corpus! ctx)
               representative (first tree-classes)]
-          (is (= (count behavioral-subtree-children) (count second-results))
-              "a second run records only the mints of the children: every other seed holds claims")
+          (is (zero? (count second-results))
+              "a second run records nothing: every seed, a child included, holds claims")
           (is (= 1 (count (ontology/get-description-history
                            ctx :tree-class (:target-id representative)))))
           (let [described (ontology/get-description ctx :tree-class (:target-id representative))]
@@ -161,8 +161,9 @@
             (is (= (set (map :trait (:strengths (:body representative))))
                    (set (map :trait (:strengths described))))))
           (doseq [[child id] (map vector behavioral-subtree-children child-ids)]
-            (is (= 2 (count (ontology/get-description-history
-                             ctx :tree-fingerprint id))))))))))
+            (is (= 1 (count (ontology/get-description-history
+                             ctx :tree-fingerprint id)))
+                "a child's claims are recorded once")))))))
 
 (deftest det-e2e-084-ontology-isolation
   (testing "the same concept URI remains independently queryable in two ontologies"
@@ -255,21 +256,24 @@
             parent (random-uuid)
             target-id (derived-mint-id name parent)
             body (assoc description-body :parent-behavior parent)]
-        (dotimes [_ 2]
+        (doseq [expected [[:classification/behavioral-subtree-minted
+                           :living-description/target-metadata-set
+                           :living-description/claim-deltas-recorded]
+                          []]]
           (let [result (command! ctx :classification/mint-behavioral-subtree
                                  {:name name :parent-behavior parent
                                   :body body :provenance :human-authored})]
             (is (not (h/is-anomaly? result)))
-            (is (= [:classification/behavioral-subtree-minted
-                    :living-description/tree-description-updated]
-                   (mapv :event/type (remove learning-ontology-event? (:command-result/events result)))))))
+            (is (= expected
+                   (mapv :event/type (remove learning-ontology-event? (:command-result/events result))))
+                "the first mint records the mint, its metadata and its claims; the same name and parent again records nothing")))
         (is (h/settle-until!
-             #(and (= 2 (count (ontology/get-description-history
+             #(and (= 1 (count (ontology/get-description-history
                                 ctx :tree-fingerprint target-id)))
                    (broader-link? ctx target-id parent))))
         (let [audits (filterv #(= target-id (:target-id %))
                               (events-of-type ctx :classification/behavioral-subtree-minted))]
-          (is (= 2 (count audits)))
+          (is (= 1 (count audits)))
           (is (= #{:human-authored} (set (map :provenance audits))))
           (is (= #{target-id} (set (map :target-id audits))))
           (is (= :behavioral-subtree

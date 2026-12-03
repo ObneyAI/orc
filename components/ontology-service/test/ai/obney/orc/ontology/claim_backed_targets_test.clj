@@ -155,21 +155,27 @@
              (ontology/learning-target-label ctx granularity target-id))
           (str granularity " " target-id)))))
 
-(deftest a-behavior-seed-is-a-behavior-and-its-children-are-born-wholesale
+(deftest a-behavior-seed-is-a-behavior-and-its-children-are-born-as-claims
   (with-ctx [ctx]
     (ontology/seed-baseline-corpus! ctx)
     (is (= 5 (count child-seeds)))
-    (is (= 5 (count (filter #(and (= :tree-fingerprint (:target-type %))
-                                  (= :behavioral-subtree (:scope (:body %)))
-                                  (:parent-behavior (:body %)))
-                            (events ctx #{:living-description/tree-description-updated}))))
-        "a child is born as a whole body, by a mint: the births slice moves it to claims")
+    (is (empty? (filter #(and (= :tree-fingerprint (:target-type %))
+                              (= :behavioral-subtree (:scope (:body %)))
+                              (:parent-behavior (:body %)))
+                        (events ctx #{:living-description/tree-description-updated})))
+        "a child is born as claims, by a mint, and holds no whole body")
     (is (= 5 (count (events ctx #{:classification/behavioral-subtree-minted}))))))
 
-(deftest a-child-behavior-is-born-whole-and-converts-as-authored-at-the-cutover
+(deftest a-child-behavior-is-born-as-authored-claims-and-the-cutover-converts-nothing
   (with-ctx [ctx]
     (ontology/seed-baseline-corpus! ctx)
-    (ontology/bring-up-to-date! ctx)
+    (let [claim-counts (fn [] (into {} (map (fn [{:keys [name parent-behavior]}]
+                                              (let [id (logic/minted-behavior-id name parent-behavior)]
+                                                [id (count (ontology/get-claims ctx :tree-fingerprint id))])))
+                                    child-seeds))
+          born (claim-counts)]
+      (ontology/bring-up-to-date! ctx)
+      (is (= born (claim-counts)) "a child born as claims is not converted again"))
     (doseq [{:keys [name parent-behavior body]} child-seeds
             :let [id (logic/minted-behavior-id name parent-behavior)
                   claims (ontology/get-claims ctx :tree-fingerprint id)]]

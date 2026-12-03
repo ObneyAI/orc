@@ -140,22 +140,23 @@
 
 (deftest links-are-added-and-never-removed-as-the-managed-graphs-do
   (with-ctx [ctx]
-    (let [b (random-uuid) first-shell (random-uuid) second-shell (random-uuid)
+    (let [first-shell (random-uuid) second-shell (random-uuid)
           link-events #(count (filter (fn [e] (= :ontology/relationship-created (:event/type e)))
                                       (into [] (es/read (:event-store ctx) {:tenant-id (:tenant-id ctx)}))))
           behavior (minted-id (command! ctx :classification/mint-behavioral-subtree
-                                        {:name "sticky links" :body (body "b" :composes-into [first-shell]) :provenance :agent-minted}))]
-      (command! ctx :living-description/record-tree-description
-                {:target-id behavior :body (body "b" :scope :behavioral-subtree :composes-into [first-shell] :version 2)})
+                                        {:name "sticky links" :body (body "b" :composes-into [first-shell]) :provenance :agent-minted}))
+          state-shells! (fn [shells]
+                          (command! ctx :living-description/set-target-metadata
+                                    {:granularity :tree-fingerprint :target-identifier behavior
+                                     :metadata {:composes-into shells}}))]
+      (state-shells! [first-shell])
       (let [after-restating (link-events)]
-        (command! ctx :living-description/record-tree-description
-                  {:target-id behavior :body (body "b" :scope :behavioral-subtree :composes-into [first-shell] :version 3)})
+        (state-shells! [first-shell])
         (is (= after-restating (link-events)) "restating a link writes nothing"))
-      (command! ctx :living-description/record-tree-description
-                {:target-id behavior :body (body "b" :scope :behavioral-subtree :composes-into [second-shell] :version 4)})
+      (state-shells! [second-shell])
       (is (= #{[composes (target :tree-class first-shell)] [composes (target :tree-class second-shell)]}
              (links ctx (target :tree-fingerprint behavior)))
-          "a later body that omits a shell leaves its link"))))
+          "a later decision that omits a shell leaves its link"))))
 
 (deftest an-observed-tree-moved-to-another-tree-class-is-an-instance-of-the-new-one-only
   (with-ctx [ctx]

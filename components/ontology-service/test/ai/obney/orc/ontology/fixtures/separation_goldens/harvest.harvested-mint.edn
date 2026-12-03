@@ -1,7 +1,7 @@
 {:golden :harvest/harvested-mint,
  :seam ai.obney.orc.ontology.core.todo-processors/maybe-harvest!,
  :why
- "The harvested mint, end to end through maybe-harvest! with the DEFAULT conservative gate: 12 recurring, coherent (one shape), well-scored occurrences of class 100 pass; a class with 2 occurrences is below the gate. The mint is named for the class, parented under the nearest abstract behaviour, fires ONCE (a second call mints nothing), and the stored behaviour carries the transplanted description plus the worked pattern.",
+ "The harvested mint, end to end through maybe-harvest! with the DEFAULT conservative gate: 12 recurring, coherent (one shape), well-scored occurrences of class 100 pass; a class with 2 occurrences is below the gate. The mint is named for the class, parented under the nearest abstract behaviour, fires ONCE (a second call mints nothing), and the stored behaviour holds a copy of the class's claims that are not retired, with their support, evidence and status. Its strengths show the confidence derived from that support, and each strength keeps its own worked pattern; the behaviour has no top-level recommended pattern.",
  :inputs
  {:vocabulary
   ["recipe"
@@ -151,12 +151,14 @@
    :stored-description
    {:capabilities ["classify a document then extract fields per class"],
     :strengths
-    [{:trait "route by class before extraction",
+    [{:evidence-count 0,
       :good-when "documents fall into a few stable classes",
-      :recommended-pattern "[:llm {:reads [:doc] :writes [:class]}] [:map-each ...]",
-      :confidence 0.9,
-      :evidence-count 12,
       :first-observed-at "2026-06-01T00:00:00Z",
+      :trait "route by class before extraction",
+      :pattern-writes [:class],
+      :recommended-pattern "[:llm {:reads [:doc] :writes [:class]}] [:map-each ...]",
+      :confidence 0.4,
+      :pattern-reads [:doc],
       :last-reinforced-at "2026-06-20T00:00:00Z"}],
     :avoid-when ["single-class corpora -- routing is wasted overhead"],
     :weaknesses [],
@@ -164,6 +166,5 @@
     :summary "Classify-then-extract routing behavior for mixed document intake.",
     :representative-uses ["mixed-format intake pipelines"],
     :parent-behavior #uuid "00000000-0000-4000-8000-000000000210",
-    :recommended-pattern "[:llm {:reads [:doc] :writes [:class]}] [:map-each ...]",
     :consolidated-from-event-count 12}},
   :calls {:colbert [], :reranker [], :merge-judge []}}}

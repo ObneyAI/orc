@@ -9,7 +9,7 @@
    - Defcommand emits BOTH events (audit-trail + description-updated)
    - Both events carry the same target-id (audit trail joins to description)
    - Defcommand stamps :minted-at ISO timestamp
-   - Defcommand stamps :scope :behavioral-subtree on the description body
+   - Defcommand stamps :scope :behavioral-subtree on the behavior's metadata
    - Defcommand rejects a body whose :scope is not :behavioral-subtree
    - Minted concept appears in :ontology/concepts after R05a processor runs
    - Skos:broader link projected when :parent-behavior provided
@@ -168,7 +168,7 @@
   (last (read-events ctx event-type)))
 
 
-(deftest mint-defcommand-emits-both-events
+(deftest mint-defcommand-records-the-mint-its-metadata-and-its-claims
   (with-test-ctx [ctx]
     (cp/process-command
       (assoc ctx :command
@@ -182,22 +182,27 @@
               :minted-by-tick-id (random-uuid)}))
 
     (let [audit-event (last-event ctx :classification/behavioral-subtree-minted)
-          desc-event (last-event ctx :living-description/tree-description-updated)]
+          metadata-event (last-event ctx :living-description/target-metadata-set)
+          claims-event (last-event ctx :living-description/claim-deltas-recorded)]
 
       (testing "audit-trail :classification/behavioral-subtree-minted event landed"
         (is (some? audit-event)
             "behavioral-subtree-minted event landed"))
 
-      (testing "description-updated :living-description/tree-description-updated event landed"
-        (is (some? desc-event)
-            "tree-description-updated event landed alongside the audit-trail event"))
+      (testing "the behavior's graph metadata is stated by a decision of its own"
+        (is (some? metadata-event)
+            "target-metadata-set event landed alongside the audit-trail event"))
 
-      (testing "both events share the same target-id"
-        (is (= (:target-id audit-event) (:target-id desc-event))
-            "Audit-trail UUID matches description target-id — they join via :target-id"))
+      (testing "its knowledge is recorded as claims, and no whole body is written"
+        (is (some? claims-event) "claim-deltas-recorded event landed alongside the audit-trail event")
+        (is (empty? (read-events ctx :living-description/tree-description-updated))))
 
-      (testing "description-updated body has :scope :behavioral-subtree (stamped by handler)"
-        (is (= :behavioral-subtree (-> desc-event :body :scope))
+      (testing "the three events share the same target-id"
+        (is (= (:target-id audit-event) (:target-identifier metadata-event) (:target-identifier claims-event))
+            "Audit-trail UUID matches the metadata and claim target — they join via the target"))
+
+      (testing "the metadata states :scope :behavioral-subtree (stamped by handler)"
+        (is (= :behavioral-subtree (-> metadata-event :metadata :scope))
             "Defcommand stamps :scope :behavioral-subtree so R05a processor picks it up"))
 
       (testing "audit-trail carries :name + :provenance"
@@ -252,8 +257,8 @@
                   :name "no-scope-on-body"
                   :body body
                   :provenance :human-authored}))
-        (let [desc-event (last-event ctx :living-description/tree-description-updated)]
-          (is (= :behavioral-subtree (-> desc-event :body :scope))
+        (let [metadata-event (last-event ctx :living-description/target-metadata-set)]
+          (is (= :behavioral-subtree (-> metadata-event :metadata :scope))
               "Handler stamps :scope :behavioral-subtree even when caller omits it"))))))
 
 

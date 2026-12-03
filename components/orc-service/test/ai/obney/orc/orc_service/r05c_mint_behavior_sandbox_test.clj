@@ -132,6 +132,33 @@
             "Sandbox return value identifies the minted concept end-to-end")))))
 
 
+(deftest sandbox-primitive-returns-the-existing-id-when-the-name-and-parent-exist
+  (with-ctx [ctx]
+    (let [rlm-ctx (service-processors/build-rlm-context
+                    {:provider :openrouter
+                     :blackboard {}
+                     :declared-writes [:result]
+                     :event-store (:event-store ctx)
+                     :tenant-id (:tenant-id ctx)
+                     :cache (:cache ctx)
+                     :command-registry (:command-registry ctx)
+                     :sheet-id (random-uuid)
+                     :tick-id (random-uuid)})
+          code (str "(mint-behavior! \"minted-twice\" " (pr-str (mint-body-template)) ")")
+          first-exec (service-logic/execute-rlm-code rlm-ctx code)
+          claim-events #(count (into [] (es/read (:event-store ctx)
+                                                 {:tenant-id (:tenant-id ctx)
+                                                  :types #{:living-description/claim-deltas-recorded
+                                                           :classification/behavioral-subtree-minted}})))
+          recorded (claim-events)
+          second-exec (service-logic/execute-rlm-code rlm-ctx code)]
+      (is (nil? (:error first-exec)))
+      (is (nil? (:error second-exec)) (str "a mint of a behavior that exists does not fail: " (:error second-exec)))
+      (is (= (:raw-result first-exec) (:raw-result second-exec))
+          "the second mint returns the id of the behavior that exists")
+      (is (= recorded (claim-events)) "and records nothing"))))
+
+
 (deftest sandbox-primitive-forwards-parent-kwarg
   (with-ctx [ctx]
     (let [parent-id (random-uuid)

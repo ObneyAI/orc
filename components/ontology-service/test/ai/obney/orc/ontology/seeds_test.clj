@@ -139,13 +139,13 @@
                 (str "Child " (pr-str name) " body :summary round-trips verbatim"))))))))
 
 (deftest seed-baseline-corpus-is-idempotent
-  (testing "C-Baseline: re-running seed-baseline-corpus! is safe — a seed that holds claims records nothing, and a child behavior, born as a whole body, is minted again until the cutover converts it"
+  (testing "C-Baseline: re-running seed-baseline-corpus! is safe — a seed that holds claims records nothing, and a child behavior, born as claims by its mint, is not minted again"
     (with-test-ctx [ctx]
       (let [first-results (ontology/seed-baseline-corpus! ctx)
             second-results (ontology/seed-baseline-corpus! ctx)
             {:keys [tree-classes behavioral-subtree-children]} (ontology/baseline-seeds)]
-        (is (= (count behavioral-subtree-children) (count second-results))
-            "A second run records only the mints of the children: every other seed holds claims and records nothing")
+        (is (zero? (count second-results))
+            "A second run records nothing: every seed, a child included, holds claims")
         (is (= (+ 10 23 23 12 (count behavioral-subtree-children)) (count first-results)))
         (Thread/sleep 200)
         (let [{:keys [target-id body]} (first tree-classes)]
@@ -172,10 +172,10 @@
                 history (ontology/get-description-history ctx :tree-fingerprint derived-id)]
             (is (some? landed)
                 (str "Child " (pr-str name) " present at its derived stable id " derived-id))
-            (is (= 2 (count history))
-                (str "Child " (pr-str name) " accrues at ONE stable id across two runs "
-                     "(2 history entries at " derived-id "), not scattered to random ids; got "
-                     (count history)))))))))
+            (is (= 1 (count history))
+                (str "Child " (pr-str name) " lands at ONE stable id across two runs "
+                     "(1 history entry at " derived-id ": the second run records nothing), not "
+                     "scattered to random ids; got " (count history)))))))))
 
 (deftest e3-children-link-to-parent-via-skos-broader
   (testing "E3: each child is wired to its abstract parent behavior with a skos:broader link in the learning ontology"

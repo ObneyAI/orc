@@ -1,6 +1,7 @@
 (ns ai.obney.orc.ontology.core.commands
   "Commands for the event-sourced ontology."
   (:require [clojure.set :as set]
+            [clojure.string :as str]
             [ai.obney.orc.orc-service.interface :as names]
             [ai.obney.ontology.grain :as grain]
             [ai.obney.ontology.interface :as lib]
@@ -419,25 +420,24 @@
 ;; --- Seeds ---
 
 (defn- emit-behavioral-child!
-  "E3 (ADR 0014): emit one DURABLE coding subbehavior via the
-   :classification/mint-behavioral-subtree command. The command owns identity —
-   it derives the STABLE id (`logic/minted-behavior-id`), so callers pass :name +
-   :parent-behavior + :body, NOT a :target-id. Re-emitting the same (name, parent) lands
-   at the same concept (accrues, never scatters), unless the behavior already holds claims,
-   which take no whole body: then nothing is emitted. :provenance is :human-authored —
-   these are curated bootstrap seeds, not runtime volitional mints. A child is a birth, and a
-   mint writes a whole body: births move to claims in their own slice."
+  "E3 (ADR 0014): record one DURABLE coding subbehavior through the
+   :classification/mint-behavioral-subtree command, which records it as authored claims, its
+   graph metadata and its name in one append. The command owns identity: it derives the STABLE
+   id (`logic/minted-behavior-id`), so callers pass :name + :parent-behavior + :body, NOT a
+   :target-id. Seeding it again lands at the same concept and records nothing, whether the
+   behavior holds claims or a whole body its cutover converts. :provenance is :human-authored:
+   these are curated bootstrap seeds, not runtime volitional mints."
   [ctx {:keys [name parent-behavior body]}]
-  (when-not (read-models/learning-claim-backed? (dissoc ctx :command) :tree-fingerprint
-                                                (logic/minted-behavior-id name parent-behavior))
-    (cp/process-command
-      (assoc ctx :command {:command/name :classification/mint-behavioral-subtree
-                           :command/id (random-uuid)
-                           :command/timestamp (time/now)
-                           :name name
-                           :parent-behavior parent-behavior
-                           :body body
-                           :provenance :human-authored}))))
+  (let [result (cp/process-command
+                 (assoc ctx :command {:command/name :classification/mint-behavioral-subtree
+                                      :command/id (random-uuid)
+                                      :command/timestamp (time/now)
+                                      :name name
+                                      :parent-behavior parent-behavior
+                                      :body body
+                                      :provenance :human-authored}))]
+    (when (or (:cognitect.anomalies/category result) (seq (:command-result/events result)))
+      result)))
 
 (defn seed-baseline-corpus!
   "Record every baseline seed shipped with the ontology component into the caller's event
@@ -445,7 +445,8 @@
 
    Every seed but a child behavior is recorded as authored claims (`seed-target!`): its graph
    keys and the name R-Inject shows for it, then its knowledge. A seed that already holds
-   claims records nothing, and a seed a tenant recorded as a whole body converts.
+   claims records nothing, and a seed a tenant recorded as a whole body converts. A child
+   behavior is recorded as authored claims by its mint.
      :node-type        — 10 entries from node-types.edn
      :tree-fingerprint — 23 structural seeds + 12 behavioral seeds
                          (behavioral bodies carry :scope :behavioral-subtree,
@@ -455,12 +456,12 @@
                          bootstrap onward.
 
    E3 (ADR 0014): the durable coding SUBBEHAVIORS (children) from
-   behavioral-subtree-children.edn are then emitted via the
+   behavioral-subtree-children.edn are then minted via the
    :classification/mint-behavioral-subtree command (stable derived id +
    :parent-behavior -> skos:broader), AFTER the abstract behavioral
-   parents so the parent concepts exist when the broader edge is drawn. A child is a birth
-   and a mint writes a whole body; the tenant's cutover converts it once to claims, and a
-   child that holds claims is not minted again."
+   parents so the parent concepts exist when the broader edge is drawn. A mint records a
+   child as authored claims with its graph metadata and name, and a child that exists, whether
+   it holds claims or a whole body its cutover converts, is not minted again."
   [ctx]
   (let [node-types (logic/read-seeds "seeds/node-types.edn")
         tree-classes (logic/read-seeds "seeds/tree-classes.edn")
@@ -590,6 +591,13 @@
                            (merge-anchored-guards ctx own (:command-result/cas prepared))
                            (:command-result/cas prepared))))))))
 
+(defn- all-guards
+  "`guards` as one guard: the guard itself when there is one, those that are given merged, each
+   bounded to the events after the tenant's head as it is now, when there are several."
+  [ctx & guards]
+  (let [given (remove nil? guards)]
+    (if (next given) (apply merge-anchored-guards ctx given) (first given))))
+
 (cp/defcommand :classification mint-domain-child
   "Mint one domain family: its decision event, and the family's target, kind, label, birth
    description and parent link in the learning ontology, born together. The learning
@@ -623,7 +631,8 @@
 (defn- whole-body-refusal
   "The refusal of a whole body for a target that holds claims, or nil when it holds none: its
    claims are the only writer of its description, so the decision is refused as `incorrect`,
-   appending nothing. A target with no claims, a birth, takes a whole body."
+   appending nothing. A target with no claims, one a tenant recorded before its knowledge
+   was claims, takes a whole body, which its cutover converts."
   [ctx granularity target-id]
   (when (read-models/learning-claim-backed? ctx granularity (logic/canonical-target-identifier granularity target-id))
     {:cognitect.anomalies/category :cognitect.anomalies/incorrect
@@ -684,8 +693,8 @@
    :living-description/tree-description-updated event.
 
    Once a tree fingerprint (a behavior included) holds claims, no whole body is written to
-   it: the decision is refused as `incorrect`, appending nothing. A mint, which creates a
-   behavior, is a birth and is not refused."
+   it: the decision is refused as `incorrect`, appending nothing. A mint records a behavior as
+   claims and writes no whole body."
   [{{:keys [target-id body model-provenance request-id]} :command :as ctx}]
   (or
     (whole-body-refusal ctx :tree-fingerprint target-id)
@@ -782,6 +791,10 @@
    event at or before the head, a stale decision would pass the version check
    and the guard would not see that event either.
 
+   `:metadata` states graph keys (`schemas/target-metadata-keys`) a first consolidation infers.
+   They are a `target-metadata-set` decision recorded first, in the same append as the claim
+   decision, under its guard: a refused or fully excluded decision leaves no keys behind.
+
    CC-4 adds the two things that make a REJECTED write observable, since
    both are the same concern and both live on this seam:
 
@@ -818,7 +831,7 @@
    claim-set version) are enforced here, where they belong."
   [{{:keys [granularity target-identifier deltas
             evidence-event-count claim-set-version model-provenance
-            request-id]} :command
+            request-id metadata]} :command
     :as ctx}]
   (let [target-identifier (logic/canonical-target-identifier granularity target-identifier)
         target-uuid (logic/claim-target-uuid granularity target-identifier)
@@ -864,29 +877,16 @@
           {:command-result/events exclusion-events}
           (learning-decision ctx
           {:command-result/events
-           (into [(es/->event
-                    {:type :living-description/claim-deltas-recorded
-                     :tags #{[:claim-target target-uuid]}
-                     :body (cond-> {:granularity granularity
-                                    :target-identifier target-identifier
-                                    :deltas kept
-                                    :evidence-event-count (or evidence-event-count 0)
-                                    :claim-set-version claim-set-version
-                                    :claim-ids (logic/derived-claim-ids
-                                                granularity target-identifier
-                                                (get-in ctx [:command :command/id])
-                                                (get-in ctx [:command :command/timestamp]) kept)
-                                    :recorded-at (logic/now-str)}
-                             (some? model-provenance)
-                             (assoc :model-provenance model-provenance)
-                             (some? request-id)
-                             (assoc :request-id request-id))})]
-                 exclusion-events)
-           :command-result/cas
-           (cond-> {:types logic/claim-set-events
-                    :tags #{[:claim-target target-uuid]}
-                    :predicate-fn logic/no-events?}
-             head (assoc :after head))}))))))
+           (into (cond-> []
+                   (seq metadata) (conj (logic/target-metadata-set-event granularity target-identifier metadata nil)))
+                 (into [(logic/claim-deltas-recorded-event
+                          {:granularity granularity :target-identifier target-identifier :deltas kept
+                           :evidence-event-count evidence-event-count :claim-set-version claim-set-version
+                           :model-provenance model-provenance :request-id request-id
+                           :command-id (get-in ctx [:command :command/id])
+                           :command-timestamp (get-in ctx [:command :command/timestamp])})]
+                       exclusion-events))
+           :command-result/cas (logic/claim-set-guard target-uuid head)}))))))
 
 (cp/defcommand :living-description record-tree-enrichment-considered
   "O8: record that the enrichment of a tree class from one Phase-2 tree has
@@ -1014,14 +1014,7 @@
        :granularity granularity :target-identifier target-identifier}
       (learning-decision ctx
        {:command-result/events
-        [(es/->event
-           {:type :living-description/target-metadata-set
-            :tags (set (logic/learning-target-tags granularity target-identifier))
-            :body (cond-> {:granularity granularity
-                           :target-identifier target-identifier
-                           :recorded-at (logic/now-str)}
-                    (seq metadata) (assoc :metadata metadata)
-                    (some? name) (assoc :name name))})]}))))
+        [(logic/target-metadata-set-event granularity target-identifier metadata name)]}))))
 
 (cp/defcommand :living-description record-consolidation-failure
   "CC-28, the spec's FailureIsVisible: record a reflection call that never
@@ -1527,18 +1520,40 @@
           (logic/active-researcher-classification-cas
            source-tick-id source-node-id researcher-ownership-epoch)))))
 
+(defn- copied-claims
+  "The claims a harvest copies from the tree class `class-id` into the behavior `target-id`:
+   every claim of the class that is not retired, as it stands, under an identity derived from
+   the decision, `command-id` and `command-timestamp`."
+  [ctx class-id target-id command-id command-timestamp]
+  (into []
+        (map-indexed (fn [idx claim]
+                       (assoc claim :claim-id (logic/derived-claim-id :tree-fingerprint target-id
+                                                                      command-id command-timestamp idx))))
+        (read-models/learning-claims ctx :tree-class class-id)))
+
 (cp/defcommand :classification mint-behavioral-subtree
-  "R05c: mint a new behavioral-subtree concept. Returns two events:
-   the provenance-tagged audit-trail event and the standard
-   tree-description-updated event the R05a processor projects into the
-   concept graph. :provenance is MANDATORY — never default; mixing
-   agent-minted and human-authored entries breaks the audit trail for
-   future C-3 review queues."
+  "R05c: mint a new behavioral-subtree concept, born as claims. One decision records, in one
+   append: the audit-trail event (:provenance is MANDATORY, never defaulted: mixing
+   agent-minted and human-authored entries breaks the audit trail for future C-3 review
+   queues), the behavior's graph metadata and name by `target-metadata-set` (its scope, parent,
+   the shells it composes into, its domain label, and the summary it was minted with, which is
+   its description text until learned claims accrue), and its knowledge as claims: authored for
+   a human, agent-minted (candidates that count toward support and never validate alone) for
+   the researcher's mint, and, for a harvest, a copy of the claims of the tree class it
+   is harvested from that are not retired (`claims-copied`). The body is the input shape the
+   sandbox teaches; a confidence or an evidence count it states is accepted and ignored, and a
+   behavior never holds a whole body.
+
+   A harvest of a class that holds no claims records nothing. A mint of a name and parent that already exists records nothing, whether the behavior holds
+   claims or a whole body its cutover converts: the result carries its `:target-id`. The
+   decision is guarded by the claim set of the behavior, by the mint of its target (which covers the existence it read), and by the harvest crossing or the
+   researcher's logical action it is made for."
   [{{:keys [name body parent-behavior provenance
             minted-by-sheet-id minted-by-tick-id
             harvested-from-tree-class logical-action-identity
             attempt-identity researcher-iteration
-            attempt-ordinal ownership-epoch]} :command
+            attempt-ordinal ownership-epoch]
+     command-id :command/id command-timestamp :command/timestamp} :command
     :as ctx}]
   (when (and harvested-from-tree-class logical-action-identity)
     (throw (ex-info
@@ -1554,55 +1569,97 @@
                     "; mint affordance only routes to :behavioral-subtree.")
                {:cognitect.anomalies/category :cognitect.anomalies/incorrect
                 :body-scope body-scope}))))
-  (let [target-id (logic/minted-behavior-id name parent-behavior)
-        minted-at (logic/now-str)
-        stamped-body (logic/minted-behavior-body body parent-behavior)
-        harvest-crossing (when harvested-from-tree-class
-                           (second (logic/harvested-tree-class-tag harvested-from-tree-class)))
-        logical-action-tag
-        (when logical-action-identity
-          (logic/researcher-logical-action-tag logical-action-identity))]
-    (learning-decision ctx
-     (cond->
-     {:command-result/events
-       [(es/->event
-          {:type :classification/behavioral-subtree-minted
-           :tags (cond-> #{[:behavioral-subtree-minted target-id]}
-                   harvest-crossing (conj [:harvested-tree-class harvest-crossing])
-                   logical-action-tag (conj logical-action-tag))
-           :body (cond-> {:target-id target-id
-                          :name name
-                          :provenance provenance
-                          :minted-at minted-at}
-                   parent-behavior   (assoc :parent-behavior parent-behavior)
-                   minted-by-sheet-id (assoc :minted-by-sheet-id minted-by-sheet-id)
-                   minted-by-tick-id  (assoc :minted-by-tick-id minted-by-tick-id)
-                   logical-action-identity
-                   (assoc :logical-action-identity logical-action-identity
-                          :attempt-identity attempt-identity
-                          :researcher-iteration researcher-iteration)
-                   (some? attempt-ordinal) (assoc :attempt-ordinal attempt-ordinal)
-                   (some? ownership-epoch) (assoc :ownership-epoch ownership-epoch)
-                   harvested-from-tree-class (assoc :harvested-from-tree-class
-                                                    harvested-from-tree-class))})
-        (es/->event
-          {:type :living-description/tree-description-updated
-           :tags #{[:description-target target-id]}
-           :body {:target-type :tree-fingerprint
-                  :target-id target-id
-                  :body stamped-body
-                  :recorded-at minted-at}})]}
-     harvest-crossing
-     (assoc :command-result/cas
-            {:types (names/name-types :classification/behavioral-subtree-minted)
-             :tags #{[:harvested-tree-class harvest-crossing]}
-             :predicate-fn logic/no-events?})
+  (let [category :cognitect.anomalies/category
+        lctx (dissoc ctx :command)
+        target-id (logic/minted-behavior-id name parent-behavior)
+        data {:target-id target-id}
+        ensured (learning-ontology! lctx)
+        head (when-not (category ensured) (tenant-head lctx))]
+    (cond
+      (category ensured) ensured
 
-     logical-action-tag
-     (assoc :command-result/cas
-            {:types (names/name-types :classification/behavioral-subtree-minted)
-             :tags #{logical-action-tag}
-             :predicate-fn logic/no-events?})))))
+      (some? (read-models/learning-current-description lctx :tree-fingerprint target-id))
+      {:command-result/events [] :command-result/data data}
+
+      (and harvested-from-tree-class
+           (empty? (read-models/learning-claims lctx :tree-class harvested-from-tree-class)))
+      {:command-result/events [] :command-result/data data}
+
+      :else
+      (let [minted-at (logic/now-str)
+            stamped-body (logic/minted-behavior-body body parent-behavior)
+            harvest-crossing (when harvested-from-tree-class
+                               (second (logic/harvested-tree-class-tag harvested-from-tree-class)))
+            logical-action-tag (when logical-action-identity
+                                 (logic/researcher-logical-action-tag logical-action-identity))
+            class-current (when harvested-from-tree-class
+                            (read-models/learning-current-description lctx :tree-class harvested-from-tree-class))
+            copied (when harvested-from-tree-class
+                     (copied-claims lctx harvested-from-tree-class target-id command-id command-timestamp))
+            deltas (when-not harvested-from-tree-class (logic/birth-claim-deltas stamped-body provenance))
+            minted-summary (or (:authored-summary class-current) (when-not harvested-from-tree-class (:summary body)))
+            metadata (cond-> (select-keys stamped-body schemas/target-metadata-keys)
+                       (not (str/blank? minted-summary)) (assoc :authored-summary minted-summary))
+            decision (es/->event
+                       {:type :classification/behavioral-subtree-minted
+                        :tags (cond-> #{[:behavioral-subtree-minted target-id]}
+                                harvest-crossing (conj [:harvested-tree-class harvest-crossing])
+                                logical-action-tag (conj logical-action-tag))
+                        :body (cond-> {:target-id target-id
+                                       :name name
+                                       :provenance provenance
+                                       :minted-at minted-at}
+                                parent-behavior   (assoc :parent-behavior parent-behavior)
+                                minted-by-sheet-id (assoc :minted-by-sheet-id minted-by-sheet-id)
+                                minted-by-tick-id  (assoc :minted-by-tick-id minted-by-tick-id)
+                                logical-action-identity
+                                (assoc :logical-action-identity logical-action-identity
+                                       :attempt-identity attempt-identity
+                                       :researcher-iteration researcher-iteration)
+                                (some? attempt-ordinal) (assoc :attempt-ordinal attempt-ordinal)
+                                (some? ownership-epoch) (assoc :ownership-epoch ownership-epoch)
+                                harvested-from-tree-class (assoc :harvested-from-tree-class
+                                                                 harvested-from-tree-class))})
+            claims-event (cond
+                           (seq copied)
+                           (es/->event
+                             {:type :living-description/claims-copied
+                              :tags #{[:claim-target (logic/claim-target-uuid :tree-fingerprint target-id)]}
+                              :body {:granularity :tree-fingerprint
+                                     :target-identifier target-id
+                                     :source-granularity :tree-class
+                                     :source-identifier harvested-from-tree-class
+                                     :claims copied
+                                     :evidence-event-count (or (:consolidated-from-event-count body) 0)
+                                     :recorded-at minted-at}})
+
+                           (seq deltas)
+                           (logic/claim-deltas-recorded-event
+                             {:granularity :tree-fingerprint :target-identifier target-id :deltas deltas
+                              :evidence-event-count 0 :claim-set-version 0
+                              :command-id command-id :command-timestamp command-timestamp
+                              :recorded-at minted-at}))]
+        (learning-decision
+          ctx
+          {:command-result/events
+           (cond-> [decision (logic/target-metadata-set-event :tree-fingerprint target-id metadata name minted-at)]
+             claims-event (conj claims-event))
+           :command-result/data data
+           :command-result/cas
+           (all-guards ctx
+                       (logic/claim-set-guard (logic/claim-target-uuid :tree-fingerprint target-id) head)
+                       (cond-> {:types (names/name-types :classification/behavioral-subtree-minted)
+                                :tags #{[:behavioral-subtree-minted target-id]}
+                                :predicate-fn logic/no-events?}
+                         head (assoc :after head))
+                       (when harvest-crossing
+                         {:types (names/name-types :classification/behavioral-subtree-minted)
+                          :tags #{[:harvested-tree-class harvest-crossing]}
+                          :predicate-fn logic/no-events?})
+                       (when logical-action-tag
+                         {:types (names/name-types :classification/behavioral-subtree-minted)
+                          :tags #{logical-action-tag}
+                          :predicate-fn logic/no-events?}))})))))
 
 ;; --- Legacy command names ---
 

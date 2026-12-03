@@ -115,7 +115,7 @@
                (prov "rr24-fallback")))))))
 
 (deftest a-replayed-iteration-neither-re-mints-nor-records-a-second-description
-  (testing "the same logical action minted twice (a replayed iteration) yields one minted event, one description and one derived id"
+  (testing "the same logical action minted twice (a replayed iteration) yields one minted event, one set of claims and one derived id"
     (with-ctx [ctx #{}]
       (let [claims (atom [])
             sheet (random-uuid) tick (random-uuid) node (random-uuid)
@@ -125,8 +125,11 @@
             replay-result (mint-via-sandbox! ctx (assoc args :attempt 1 :epoch 2))]
         (is (= 1 (count (minted-events ctx))) "a replayed iteration does not re-mint")
         (is (= 1 (count (into [] (es/read (:event-store ctx) {:tenant-id (:tenant-id ctx)
-                                                              :types #{:living-description/tree-description-updated}}))))
-            "…and records no second description")
+                                                              :types #{:living-description/claim-deltas-recorded}}))))
+            "…and records no second set of claims")
+        (is (empty? (into [] (es/read (:event-store ctx) {:tenant-id (:tenant-id ctx)
+                                                          :types #{:living-description/tree-description-updated}})))
+            "…and no whole body")
         (is (= (str (:target-id (first (minted-events ctx)))) (str (:raw-result first-result)) (str (:raw-result replay-result)))
             "both dispatches resolve to the one minted concept")))))
 
