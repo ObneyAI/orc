@@ -43,8 +43,7 @@ runs:
         prepare() {
           clojure -Sthreads 4 -P -M:dev:test &&
             clojure -Sthreads 4 -P -M:poly &&
-            (cd projects/orc && clojure -Sthreads 4 -P -M:test) &&
-            (cd projects/orc-colbert && clojure -Sthreads 4 -P -M:test)
+            (cd projects/orc && clojure -Sthreads 4 -P -M:test)
         }
         for delay in 30 90; do
           if prepare; then
