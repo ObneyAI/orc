@@ -13,7 +13,8 @@ PARITY.md explains the method, the rules and the results. This folder holds the 
 | `compare.clj` | Compares two observation files. `PARITY_BRANCH_COMPARE=1` adds the classified differences. |
 | `until_clean.sh` | Reruns the driver until a run is clean. |
 | `rate.sh` | Runs N replays and classifies their misses. |
-| `scenario-t1.edn`, `scenario-t2a.edn`, `scenario-t2b.edn` | The three scenarios. |
+| `scenario-t1.edn`, `scenario-t2a.edn`, `scenario-t2b.edn` | The three parity scenarios. Tier 2b never switches learning on, so it shows that nothing counts while learning is off. |
+| `scenario-guidance.edn` | A behaviour scenario (not a parity one): the researcher's own node type learns from one run, and the next run's prompt carries its guidance. |
 | `equiv.edn` | Branch-only matching rules (empty). |
 
 **Diagnostics:**

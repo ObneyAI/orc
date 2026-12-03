@@ -270,7 +270,7 @@
                        ;; a sorted map with non-keyword keys throws on a keyword lookup
                        (when (and (map? v) (not (sorted? v)))
                          (let [g (or (:granularity v) (:target-type v) (:scope v))
-                               t (:target-id v)]
+                               t (or (:target-id v) (:target-identifier v))]
                            (when (and (keyword? g) (some? t)) (swap! pairs conj [g t])))
                          (when-let [t (:assigned-tree-id v)] (swap! pairs conj [:tree-class t])))
                        v)
