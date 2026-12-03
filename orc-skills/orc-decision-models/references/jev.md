@@ -5,10 +5,9 @@ The integrated adapter at ORC `1851212396cced2fc4533fda30b824bd4b691390` support
 ## Register and select
 
 ```clojure
-(require '[ai.obney.orc.llm.interface :as llm]
-         '[ai.obney.orc.orc-service.interface :as orc])
+(require '[ai.obney.orc.orc-service.interface :as orc])
 
-(llm/register-provider! :fast-decisions
+(orc/register-provider! :fast-decisions
   {:provider :openrouter
    :protocol :decision
    :model "typesafe/jev-1.13"
@@ -45,7 +44,7 @@ Choice selection within one reporting step of the rounded maximum can be consist
 
 ## Multiple questions and custom clients
 
-The lower-level `llm/predict` registered path maps each boolean/enum output to one question. `llm-decision` deliberately writes one answer, so use independent leaves for inspectable BT checks or call the lower-level API deliberately. Questions do not observe sibling answers. A source selection followed by reading and judging that source needs a new state and a sequence.
+The engine's registered native path maps each boolean/enum output of a step to one question. `llm-decision` deliberately writes one answer, so use independent leaves for inspectable BT checks. Questions do not observe sibling answers. A source selection followed by reading and judging that source needs a new state and a sequence.
 
 An explicit application client is still appropriate for unsupported native primitives or a different endpoint/contract. Inject real and fake transport capabilities, validate the actual surface, and own its retry/deadline/accounting seam. Such calls do not acquire registered-provider accounting simply because their code node is in ORC.
 

@@ -13,7 +13,7 @@
             [ai.obney.grain.kv-store.interface :as kv]
             [ai.obney.grain.kv-store-lmdb.interface :as lmdb]
             [ai.obney.grain.time.interface :as time]
-            [ai.obney.orc.mcp-sheet-builder.interface :as mcp]
+            [ai.obney.orc.mcp-client.interface :as mcp]
             [ai.obney.orc.llm.interface :as llm]
             [ai.obney.orc.orc-service.core.logic :as service-logic]))
 

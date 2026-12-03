@@ -19,7 +19,7 @@ On a revision containing the structured-contract repairs, conversational OpenRou
 
 The declared, described blackboard remains the contract. ORC builds the SIO signature; SIO derives the strict JSON schema and its matching decoder together. SIO also renders an output guide from that same compiled schema into the model-visible message. ORC sends the identical schema in JSON-schema response format through the OpenRouter adapter and parses the returned content using the paired contract. The guide and response format are generated views of one contract, not independently maintained schemas. Do not duplicate field lists or manually maintain a second provider schema in task instructions. Verify field names, descriptions and null/absence meaning in both the model-visible message and serialized response format, then verify actual returned values and durable node output. A schema supplied for response enforcement does not by itself prove its descriptions appear in the model-visible messages.
 
-With no `:output-mode` on the node or the provider profile, an OpenRouter request uses this mode when its reply contract compiles to a strict schema, and marker mode otherwise. The choice is made before the call and never retried in the other mode (`resolve-request-mode`). An explicit `:output-mode :marker` on the node or provider selects marker mode, and explicit function mode remains available. A direct `llm/predict` caller that names no mode chooses strict mode by the same rule, and otherwise uses function calling when the provider supports it and marker mode when it does not. Do not invent `:output-mode :markers` or `:strict?` flags; the selector accepts `:marker`, `:json-schema` and `:function-calling`, or no mode. A nil node setting inherits the provider profile's mode rather than cancelling it. An endpoint that refuses a strict request fails visibly with a message stating the provider's own reason and the remedy: use a model that accepts the reply contract, or set `:output-mode :marker` on the node or provider.
+With no `:output-mode` on the node or the provider profile, an OpenRouter request uses this mode when its reply contract compiles to a strict schema, and marker mode otherwise. The choice is made before the call and never retried in the other mode (`resolve-request-mode`). An explicit `:output-mode :marker` on the node or provider selects marker mode, and explicit function mode remains available. Do not invent `:output-mode :markers` or `:strict?` flags; the selector accepts `:marker`, `:json-schema` and `:function-calling`, or no mode. A nil node setting inherits the provider profile's mode rather than cancelling it. An endpoint that refuses a strict request fails visibly with a message stating the provider's own reason and the remedy: use a model that accepts the reply contract, or set `:output-mode :marker` on the node or provider.
 
 Strict mode owns its response schema and response channel. Do not combine it with manually supplied tools, forced tool choice or a competing response-format/stream override. Provider routing must honor required parameters. The repair rejects conflicting controls instead of silently sending one protocol and parsing another. The current ORC strict path is implemented for the OpenRouter adapter; do not infer equivalent support from another adapter accepting a similarly named option.
 
@@ -60,10 +60,9 @@ A completion marker alone is not an empty answer. An explicit empty string marke
 Start a tenant-scoped runtime using [runtime bootstrap](../../orc-runtime-bootstrap/SKILL.md), with the same provider alias in execution and processor contexts. This example assumes that `ctx` already contains those runtime capabilities. Choose a supported model and endpoint; the tested endpoint is an example, not a universal routing default.
 
 ```clojure
-(require '[ai.obney.orc.llm.interface :as llm]
-         '[ai.obney.orc.orc-service.interface :as bt])
+(require '[ai.obney.orc.orc-service.interface :as bt])
 
-(llm/register-provider! :extractor
+(bt/register-provider! :extractor
   {:provider :openrouter
    :model "deepseek/deepseek-v4.1-flash"
    :output-mode :json-schema

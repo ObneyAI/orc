@@ -33,9 +33,9 @@ After a backup succeeds, later calls in that researcher run/role/effective confi
 
 ## Policy, retries and streams
 
-Temporary transport is the default. Reliable timeout/connection/rate-limit categories and noncontradictory HTTP 5xx/408 can qualify. Bare429 is ambiguous between rate-limit and quota. Unknown, contradictory, auth/quota and configuration failures do not qualify. Explicit `:all-transport` accepts broader transport failures; it never converts schema failure, semantic negative, abstention, cancellation or exhausted limits into an outage.
+Temporary transport is the default. Reliable timeout/connection/rate-limit categories and noncontradictory HTTP 5xx/408 can qualify, and so does a reply the provider itself finished with an error (`:provider-finish-error`), which keeps its own failure kind. Bare429 is ambiguous between rate-limit and quota. Unknown, contradictory, auth/quota and configuration failures do not qualify. Explicit `:all-transport` accepts broader transport failures; it never converts schema failure, semantic negative, abstention, cancellation or exhausted limits into an outage.
 
-With backups configured, the default is one physical request per candidate. Explicit bounded same-model retries precede switching. Only a temporary transport failure is retried; a permanent refusal (invalid request, authentication, unknown model, exhausted quota, content filter) is never retried on the same model. An exhausted chain must not restart through outer implicit node retries. Every physical request uses the original family call budget and absolute deadline.
+With backups configured, the default is one physical request per candidate. Explicit bounded same-model retries precede switching. Only a temporary transport failure or a provider finish error is retried; a permanent refusal (invalid request, authentication, unknown model, exhausted quota, content filter) is never retried on the same model. An exhausted chain must not restart through outer implicit node retries. Every physical request uses the original family call budget and absolute deadline.
 
 A stream may switch before visible output only. Once raw text or field output is exposed, preserve the failure instead of replacing the partial answer. The durable first-output marker also constrains recovery. An interrupted model request with no recorded outcome can require another counted request; this is not permission to repeat completed external actions.
 
@@ -56,7 +56,7 @@ For candidate history use the normal authenticated Grain query envelope:
 
 `qp` is `ai.obney.grain.query-processor.interface`. `time` is `ai.obney.grain.time.interface`. For full trace use `:sheet/get-trace` with `:trace-id`; its node entries are at `[:query/result :trace :node-traces]`. Delegated child ticks have their own histories; obtain them from `orc/get-execution-family` rather than assuming the parent contains every request.
 
-Compare serialized HTTP bodies with exact canonical node inputs, effective options, output schemas and returned values. For researchers inspect prime, inline and emitted requests separately. Do not infer working propagation from DSL declarations or simulated `llm/predict` responses. Never persist raw exception data/causes that can contain credentials.
+Compare serialized HTTP bodies with exact canonical node inputs, effective options, output schemas and returned values. For researchers inspect prime, inline and emitted requests separately. Do not infer working propagation from DSL declarations or scripted-provider replies. Never persist raw exception data/causes that can contain credentials.
 
 ## Evidence
 

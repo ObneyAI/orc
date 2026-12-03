@@ -1,11 +1,10 @@
 (ns ai.obney.orc.gepa.wired-judge-e2e
   "WIRED end-to-end proof (REAL OpenRouter, NO mocks): run gepa/optimize! with
    :judges {tier-1 weights} (NOT a custom metric-fn) on a sheet seeded with a
-   deliberately BAD instruction. The tier-1 judges score the candidate, their
-   RICH feedback flows into the reflective dataset, and the gemini-3 reflection
-   proposer rewrites the instruction. Best-score must RISE from ~0 to a sane
-   high and the winner must be coherent — the thing the old score-only loop
-   could NOT do.
+   deliberately BAD instruction. The built-in judge workflows score the
+   candidate, their feedback reaches the proposal step, and the gemini-3
+   reflection model rewrites the instruction. Best-score must RISE from ~0 to
+   a sane high and the winner must be coherent.
 
    Run:
      clojure -M:dev:test -m ai.obney.orc.gepa.wired-judge-e2e"
@@ -14,9 +13,6 @@
             [ai.obney.orc.orc-service.interface.schemas]
             [ai.obney.orc.gepa.interface :as gepa]
             [ai.obney.orc.gepa.interface.schemas]
-            [ai.obney.orc.gepa.core.read-models :as rm]
-            [ai.obney.orc.gepa.core.todo-processors :as tp]
-            [ai.obney.grain.event-store-v3.interface :as es]
             [ai.obney.grain.control-plane.interface :as control-plane]
             [ai.obney.orc.orc-service.core.logic :as service-logic]))
 
@@ -71,53 +67,26 @@
                         :block? true
                         :timeout-ms 600000})
               opt-id (:optimization-id result)
-              all (into [] (es/read (:event-store ctx) {:tenant-id (:tenant-id ctx)}))
-              gepa-evts (->> all
-                             (filter #(and (keyword? (:event/type %))
-                                           (= "gepa" (namespace (:event/type %)))
-                                           (= opt-id (:optimization-id %))))
-                             (sort-by (comp str :event/timestamp)))
-              _ (do (println "\n--- gepa event trace ---")
-                    (doseq [e gepa-evts]
-                      (println " " (:event/type e)
-                               (select-keys e [:candidate-id :parent-id :accepted?
-                                               :aggregate-score :parent-sum :proposed-sum
-                                               :metric-calls]))))
-              evaluated (->> all
-                             (filter #(and (= :gepa/candidate-evaluated (:event/type %))
-                                           (= opt-id (:optimization-id %))))
-                             (sort-by (comp str :evaluated-at)))
-              pop-state (rm/get-population-state ctx opt-id)
-              best (rm/get-best-candidate ctx opt-id)]
-          (println "\n--- candidate score spread (in eval order) ---")
-          (doseq [e evaluated]
+              population (:query/result (gepa/get-population ctx opt-id))
+              progress (:query/result (gepa/get-progress ctx opt-id))
+              evaluated (filter #(= :evaluated (:status %)) (:candidates population))
+              best (gepa/get-best-candidate ctx opt-id)]
+          (println "\n--- candidate score spread (in creation order) ---")
+          (doseq [c evaluated]
             (println (format "  cand %s  agg=%.3f  scores=%s"
-                             (subs (str (:candidate-id e)) 0 8)
-                             (double (:aggregate-score e))
-                             (pr-str (mapv #(format "%.2f" (double %)) (:scores e))))))
-          (println "\n--- seed rich feedback (instance 0) ---")
-          (let [seed (first evaluated)]
-            (println "  " (subs (str (get (:feedbacks seed) 0)) 0
-                                (min 400 (count (str (get (:feedbacks seed) 0)))))))
-          (println "\n--- seed per-instance generated OUTPUTS (instance 0) ---")
-          (let [seed (first evaluated)]
-            (println "  " (pr-str (get (:outputs seed) 0))))
-          (println "\n--- reflective example shown to the proposer (seed, ex 0) ---")
-          (let [call (first (filter #(= opt-id (:optimization-id %))
-                                    (filter #(= :gepa/proposer-call-completed (:event/type %)) all)))
-                prompt (str (:prompt call))]
-            (println "  proposer prompt (first 600):"
-                     (subs prompt 0 (min 600 (count prompt))))
-            (println "  PROOF prompt-has-triplets?:"
-                     (boolean (and (re-find #"Generated Outputs|Inputs" prompt)
-                                   (re-find #"Feedback" prompt)))))
-          (let [aggs (keep :aggregate-score (vals (:candidates pop-state)))
-                seed-score (double (:aggregate-score (first evaluated)))
+                             (subs (str (:candidate-id c)) 0 8)
+                             (double (:aggregate-score c))
+                             (pr-str (mapv #(format "%.2f" (double %))
+                                           (map val (sort-by key (:scores c))))))))
+          (println "\n--- reflection tokens ---")
+          (println "  " (pr-str (:reflection-tokens progress)))
+          (let [seed (first evaluated)
+                seed-score (double (:aggregate-score seed))
                 best-score (double (or (:aggregate-score best) (:best-score result) 0.0))]
             (println "\n--- summary ---")
             (println "  seed score      :" (format "%.3f" seed-score))
             (println "  best score      :" (format "%.3f" best-score))
-            (println "  #candidates     :" (count (:candidates pop-state)))
+            (println "  #candidates     :" (count (:candidates population)))
             (println "\n--- WINNING instruction ---")
             (println (pr-str (:instructions best)))
             (println "\nVERDICT:"

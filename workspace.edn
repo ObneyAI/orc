@@ -17,7 +17,6 @@
             "orc-service" {:test {:include ["orc-service"]}}
             "orc-evaluation" {:test {:include ["evaluation-service"]}}
             "orc-gepa" {:test {:include ["gepa-service"]}}
-            "orc-mcp-sheet-builder" {:test {:include ["mcp-sheet-builder"]}}
             ;; ontology-service's tests load DJL's native tokenizer (the library's
             ;; companions). poly runs every project in one JVM, each in its own
             ;; classloader, and a native library loads into one classloader only, so

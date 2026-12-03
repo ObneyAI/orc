@@ -440,15 +440,27 @@ contract LeafExecutor {
     @invariant ModelAlternativeAdmissionUsesOwnedFailure
         -- The default model-alternative policy advances only after a final
         -- failed candidate attempt has typed, consistent temporary transport
-        -- evidence. Unknown evidence, authentication, quota, configuration and
-        -- output-schema failures are not temporary outages. An explicitly
-        -- selected all-transport policy may admit permanent transport failures.
+        -- evidence, or after the provider itself finished the candidate's
+        -- reply with an error. Unknown evidence, authentication, quota,
+        -- configuration and output-schema failures are not temporary outages.
+        -- An explicitly selected all-transport policy may admit permanent
+        -- transport failures and admits everything the default policy admits.
         -- Neither policy treats a valid negative answer, cancellation, a
         -- permission block or exhausted execution limits as an outage.
         -- Admission belongs to the exact tenant, tick, candidate and execution
         -- context, including mapped item and iteration. Duplicate or stale
         -- completion delivery cannot advance the chain again or borrow another
         -- execution's failure. Candidate retries finish before advancement.
+
+    @invariant ProviderFinishErrorIsTemporary
+        -- A reply the provider itself finished with an error is a temporary
+        -- failure, like a dropped connection or a temporary server error.
+        -- Another attempt at the same request can succeed, so every model
+        -- call retries it within its configured retries, and the
+        -- model-alternative policies may advance after it. It keeps its own
+        -- failure kind and the provider's finish evidence; it is never
+        -- recorded as a transport failure. The recorded admission reason
+        -- names a provider finish error, distinct from eligible transport.
 
     @invariant ModelAlternativesRetainLimitsAndEvidence
         -- Every candidate consumes the existing family call budget and original
@@ -459,6 +471,14 @@ contract LeafExecutor {
         -- A failed request never invents a resolved model identity. Ordinary
         -- and streaming alternatives may advance only before visible model output.
         -- Once output is exposed, a failed stream terminates without replacement.
+
+    @invariant DuplicateDeliveryStandsAsideForItsOwnStart
+        -- Two deliveries of one node start can run at the same time. A delivery
+        -- whose own node start already claimed or already finished the
+        -- candidate it is about to claim is behind that start's other delivery.
+        -- It sends no request, records no candidate outcome and leaves the
+        -- node's outcome to the delivery that is ahead; it never reports the
+        -- refused claim as the node's failure.
 
     @invariant ResearcherModelFallbackPreservesProgress
         -- Prime and specialist roles have separate defaults. Inline and emitted
@@ -605,7 +625,11 @@ contract LeafExecutor {
     @invariant RequestModeFollowsCapability
         -- A model leaf or researcher request that names no request mode uses
         -- strict mode when its provider is OpenRouter and its declared reply
-        -- contract compiles to a strict schema, and marker mode otherwise. A
+        -- contract compiles to a strict schema, and marker mode otherwise. The
+        -- one exception is the researcher's own code reply (its reasoning and
+        -- its code, both text): it prefers marker mode, because measured strict
+        -- replies corrupted the end of the code; that preference yields to a
+        -- mode configured on the node or on its provider. A
         -- caller that streams the reply uses the same mode a non-streaming
         -- caller would. The mode is chosen before the request is sent and
         -- recorded with it; a failed request is never retried in another mode.
@@ -614,6 +638,16 @@ contract LeafExecutor {
         -- request mode always applies. The request's instructions describe
         -- field values and never prescribe a framing that contradicts its
         -- request mode.
+
+    @invariant ResearcherSeesWhereItsCodeBroke
+        -- When a researcher's code fails to read, its next request shows where:
+        -- the unexpected character's line, column and offset, the delimiter
+        -- expected and the form it would close, the forms still open outermost
+        -- first, and the closing sequence the code read so far needs. When its
+        -- emitted tree fails validation, the request names the offending value,
+        -- its type and its position. All of it is derived by reading the stored
+        -- code, never by matching patterns, and never changes the code: the
+        -- researcher repairs it. Valid code gets no such feedback.
 
     @invariant ReplyMapsAdmitOnlyDeclaredKeys
         -- Every map in a model's reply contract admits exactly its declared
@@ -675,8 +709,16 @@ contract ProviderAttemptObservation {
         -- Available provider observations retain exact presence, choice ordering,
         -- opaque details and reported usage. Absent observations remain absent.
         -- These records neither populate authored blackboard writes nor increment
-        -- existing token accounting. Invalid task output does not erase a received
-        -- observation. No credentials, request dumps or exception dumps are stored.
+        -- existing token accounting. Researcher request receipts and accumulated
+        -- usage keep numeric accounting separate from nested usage details and
+        -- nonnumeric provider observations. A valid received response must not be
+        -- rejected because those observations contain detail maps or a false flag.
+        -- Complete receipts retain the original observations through recovery,
+        -- without another provider call or an extra accounting increment.
+        -- Invalid task output does not erase a received observation. If receipt
+        -- persistence fails, the execution records observation_persistence_failed;
+        -- reporting that failure must itself satisfy the completion contract.
+        -- No credentials, request dumps or exception dumps are stored.
     @invariant InspectableAfterReplay
         -- Authorized tenant-scoped inspection reconstructs the same attempts and
         -- observations from events, including failed attempts before a later
@@ -711,6 +753,77 @@ contract ModelBackedCondition {
         -- resolved model and the provider usage, retrievable through the same
         -- trace-detail surfaces as a model leaf. A failed one records
         -- structured provider failure evidence instead of only an error text.
+}
+
+contract DeterministicCondition {
+    check: (configuration: NodeConfiguration, inputs: Any) -> Any
+
+    @invariant ConditionFailureResultIsDeclared
+        -- A condition compares one top-level blackboard value with its declared
+        -- check and succeeds when the check holds. When it does not, the node
+        -- returns the author's declared failure result: failure by default, or
+        -- running to request another bounded root iteration. A declared result
+        -- outside those two is refused when the workflow is built; an authored
+        -- failure result is never ignored.
+
+    @invariant FailedCheckIsExplained
+        -- A failed check records the key it read, the comparison, the expected
+        -- value and a profile of the value it found, retrievable through the
+        -- same trace-detail surfaces as any node failure. The found value
+        -- itself stays in the value store.
+}
+
+contract ProviderSetup {
+    register_provider: (name: String, configuration: Any) -> Any
+    setup_environment_providers: () -> Any
+    list_providers: () -> Any
+    preflight_provider: (provider: Any, specification: Any, options: Any) -> Any
+
+    @invariant ProvidersAreConfiguredThroughTheWorkflowInterface
+        -- An application names, lists and checks its model providers through
+        -- the workflow interface. A provider registered here is the provider
+        -- model steps resolve. Preflight reports the request mode and options
+        -- a model step would use, without invoking the provider.
+
+    @invariant ScriptedProviderAnswersFromItsScript
+        -- A provider registered with a script answers each model step without a
+        -- network call and keeps the request it received for inspection. The
+        -- script is an ordered sequence of replies, answered in order, or a
+        -- function of the request that returns the reply. Each reply is checked
+        -- against the step's reply contract exactly as a provider reply is. A
+        -- step that asks after the sequence is used up, or whose reply function
+        -- fails or returns something other than a reply, fails as a provider
+        -- failure.
+}
+
+contract RunInstructionMap {
+    run_with_instructions: (workflow: Any, inputs: Any, instructions: Any) -> Any
+
+    @invariant InstructionMapReplacesAuthoredInstructionsForOneRun
+        -- A run may carry an instruction map from model node name to
+        -- instruction text. Each named model step, model decision and
+        -- model-backed condition runs with the mapped instruction in place of
+        -- its authored one, for that run only. The stored workflow and its
+        -- versions are unchanged. A researcher's instruction is not part of the
+        -- map. Authoring a model node is the same whether or not a run maps it.
+
+    @invariant InstructionMapIsRecorded
+        -- A run records its instruction map when it starts, and each node's
+        -- trace records the instruction it ran with and whether that came from
+        -- the map. A run resumed after a crash applies its recorded map.
+
+    @invariant UnknownInstructionTargetsAreRefused
+        -- A map entry that names no model step, model decision or model-backed
+        -- condition of the workflow, or whose instruction is not text, refuses
+        -- the run before any node executes.
+
+    @invariant DelegatedInstructionMap
+        -- A delegate may hand its child the instruction map held in a named
+        -- blackboard value of the parent; the child applies it as a run does.
+        -- A map applies only to the workflow of the run that receives it, and
+        -- reaches a deeper child only when that child's delegate hands it on.
+        -- A delegate whose named value is absent or is not a map fails, naming
+        -- the key, and its child does not run.
 }
 
 contract RunOrigin {
@@ -1353,7 +1466,8 @@ enum EffectClaimStatus { claimed | completed | indeterminate }
 enum StructuredFailureKind {
     transport_failure | missing_forced_tool_call | tool_call_parsing_failed |
     schema_validation_failed | empty_provider_response | provider_finish_error |
-    provider_not_configured | budget_history_unavailable | undecided
+    provider_not_configured | budget_history_unavailable | undecided |
+    observation_persistence_failed
 }
 
 ------------------------------------------------------------
@@ -2577,6 +2691,17 @@ surface WorkflowAuthoring {
         fulfils WorkflowDefinitionConstruction
 }
 
+surface ModelProviderConfiguration {
+    facing consumer: WorkflowConsumer
+
+    contracts:
+        fulfils ProviderSetup
+
+    @guarantee ModelCallsAreWorkflowSteps
+        -- An application reaches a model through a model step in a workflow.
+        -- The workflow interface offers no direct model call.
+}
+
 -- Internal boundary used by the native executor's injected provider-admission
 -- callbacks. The caller is an actual node execution, not an application user;
 -- exposing this boundary does not add a consumer-facing workflow command.
@@ -2629,6 +2754,8 @@ surface WorkflowExecutionAccess {
         fulfils ExecutionRecovery
         fulfils CheckpointedResearcherExecution
         fulfils ModelBackedCondition
+        fulfils DeterministicCondition
+        fulfils RunInstructionMap
         fulfils RunOrigin
         fulfils ModelDecision
         fulfils DelegationBoundary

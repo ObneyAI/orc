@@ -1,6 +1,6 @@
 # ORC Component Map
 
-Use `projects/orc-service` for workflow execution. The other packages add judges, optimization, ontology, retrieval, or MCP sheet generation. Package identifiers appear under `projects/`. Physical brick names such as `evaluation-service` appear under `components/` and in Polylith test selectors. Consumers continue to require public namespaces such as `ai.obney.orc.evaluation.interface`. [Installation and package coordinates](PACKAGES.md)
+Use `projects/orc-service` for workflow execution. The other packages add judges, optimization, ontology, or retrieval. The `mcp-client` component adds MCP server connections. Package identifiers appear under `projects/`. Physical brick names such as `evaluation-service` appear under `components/` and in Polylith test selectors. Consumers continue to require public namespaces such as `ai.obney.orc.evaluation.interface`. [Installation and package coordinates](PACKAGES.md)
 
 ## Opt-in layer table
 
@@ -10,12 +10,12 @@ Use `projects/orc-service` for workflow execution. The other packages add judges
 | 0a | Store canonical execution values outside events | `file-store` plus `file-store-local` or `file-store-s3` | None. The umbrella includes both backends. |
 | 1 | LLM judges for grounding, reasoning, completeness and instruction-following | `evaluation-service` | Judges run with the engine and a configured model provider. Explicitly attached judges also work when ontology is absent. |
 | 2 | Forward traces to Langfuse | `langfuse` | None. The engine owns bounded queuing, retries, acknowledgements and shutdown. The adapter uses clj-http and data.json. |
-| 3 | GEPA Pareto-frontier instruction optimization | `gepa-service`, `evaluation-service` | Uses the LLM adapter and judges. No DJL. |
+| 3 | GEPA Pareto-frontier instruction optimization | `gepa-service`, `evaluation-service` | Runs as workflows and uses the judges. No DJL. |
 | 4 | Dense embeddings for the library's vector indexes and the classifier's `:embedding` penalty backend | `ontology-service` with the library's `embed-djl` companion | DJL PyTorch and Hugging Face tokenizers. |
 | 5 | ColBERT late-interaction retrieval and reranking | The ontology library's `colbert` companion, added by the host. No ORC brick. | DJL OnnxRuntime and Hugging Face tokenizers run the `answerai-colbert-small-v1` checkpoint on the JVM. [ColBERT integration](COLBERT-INTEGRATION.md) |
 | 6 | Graph contributions and revision snapshots | `ontology-service` uses the standalone `ai.obney/ontology` library | The graph library validates, persists and exports contributions without DJL. ORC holds no extraction workflows. |
 | 7 | Self-improving loop, including execution classification, pattern evolution and behavior minting | `orc-service`, `evaluation-service` and `ontology-service`, with the library's `colbert` companion for the late-interaction signal | The ontology library's embedding and ColBERT signals supply the model-backed retrieval. [Self-improving loop](SELF-IMPROVING-LOOP.md) |
-| 8 | Generate behavior trees from MCP tool schemas | `mcp-sheet-builder` | Uses the engine and LLM adapter. No DJL. |
+| 8 | Connect behavior trees to MCP tool servers over stdio or Streamable HTTP | `mcp-client` | Runs next to the engine. No DJL. |
 
 ## Pull in only what you need
 
@@ -25,7 +25,6 @@ Use `projects/orc-service` for workflow execution. The other packages add judges
 | `projects/orc-evaluation` | Engine and judges |
 | `projects/orc-gepa` | Engine, judges and GEPA optimization |
 | `projects/orc-ontology` | Engine, the standalone graph library with its `embed-djl` companion, the learning ontology and the self-improving write side. The host adds the library's `colbert` companion for the late-interaction signal. |
-| `projects/orc-mcp-sheet-builder` | Engine and MCP sheet generation |
 | `projects/orc` | All of the standalone packages above, including local and S3 file-store backends |
 
 For example, to add judges to an application, pin the evaluation package in its `deps.edn`.
@@ -46,9 +45,9 @@ The table lists the direct, runtime ORC dependencies of the package bricks. The 
 | `file-store-local`, `file-store-s3` | `file-store`. The S3 adapter also declares the Cognitect AWS API, endpoints and S3 libraries. |
 | `orc-service` | `file-store`, `integrations`, `langfuse`, `llm` |
 | `evaluation-service` | `integrations`, `llm`, `orc-service` |
-| `gepa-service` | `evaluation-service`, `integrations`, `llm`, `orc-service` |
+| `gepa-service` | `evaluation-service`, `integrations`, `orc-service` |
 | `ontology-service` | `integrations`, `orc-service`. The brick also depends on the external graph library `ai.obney/ontology` and its `embed-djl` companion. [Dependency declaration](../components/ontology-service/deps.edn) |
-| `mcp-sheet-builder` | `llm`, `orc-service` |
+| `mcp-client` | None. The engine supplies logging at run time. |
 
 ### Optional integrations
 

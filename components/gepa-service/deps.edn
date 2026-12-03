@@ -5,9 +5,9 @@
  ;; ORC brick here would resolve that brick twice
  ;; (scripts/lint_package_disjointness.bb). At run time the engine supplies the
  ;; bricks this component calls; the :test alias lists them for brick tests.
- ;; gepa requires the evaluation add-on at run time: make-judge-metric runs the
- ;; tier-1 evaluation judges (grounding/instruction-following/reasoning/
- ;; completeness) as the real GEPA metric. It also executes workflows through
+ ;; gepa requires the evaluation add-on at run time: the :judges option grades
+ ;; with the built-in judge workflows (grounding/instruction-following/reasoning/
+ ;; completeness). It also executes workflows through
  ;; the orc-service interface (optimization runs the sheet under test).
  :deps {com.brunobonacci/mulog {:mvn/version "0.9.0"}}
  :aliases {:test {:extra-paths ["test"]

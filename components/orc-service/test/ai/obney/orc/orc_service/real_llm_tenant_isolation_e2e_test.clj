@@ -131,8 +131,11 @@
             (is (= tenant-b-sheet (sheet/get-sheet ctx-b sheet-a)))
             (is (empty? (gepa/get-optimization-summary ctx-a opt-b)))
             (is (empty? (gepa/get-optimization-summary ctx-b opt-a)))
-            (is (some? (gepa/get-population-state ctx-a opt-a)))
-            (is (some? (gepa/get-population-state ctx-b opt-b)))
+            (is (some? (:query/result (gepa/get-population ctx-a opt-a))))
+            (is (some? (:query/result (gepa/get-population ctx-b opt-b))))
+            (is (= :cognitect.anomalies/not-found
+                   (:cognitect.anomalies/category (gepa/get-population ctx-a opt-b)))
+                "a run of another tenant is not found")
             (is (str/includes? (:summary (ontology/get-description
                                           ctx-a :tree-fingerprint behavior-a))
                                sentinel-a))

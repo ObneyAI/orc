@@ -83,6 +83,18 @@
   `(let [~sym (create-context)]
      (try ~@body (finally (stop-context ~sym)))))
 
+(defn- eventually
+  "The value of `f` once it equals `expected`, or its last value when ten
+   seconds pass first. Processors run asynchronously, so a fixed wait fails
+   on a loaded machine."
+  [expected f]
+  (let [deadline (+ (System/currentTimeMillis) 10000)]
+    (loop []
+      (let [value (f)]
+        (if (or (= expected value) (> (System/currentTimeMillis) deadline))
+          value
+          (do (Thread/sleep 25) (recur)))))))
+
 (defn- enable-learning!
   "Switch the tenant's learning setting on: nothing counts toward a
    consolidation while it is off."
@@ -193,8 +205,7 @@
         (complete-node! ctx sheet-id tick-id (random-uuid) :repl-researcher :success)
         (complete-node! ctx sheet-id tick-id (random-uuid) :repl-researcher :success)
         (complete-node! ctx sheet-id tick-id (random-uuid) :repl-researcher :failure)
-        (Thread/sleep 300)
-        (is (= 3 (ontology/get-consolidation-delta ctx :node-type :repl-researcher))
+        (is (= 3 (eventually 3 #(ontology/get-consolidation-delta ctx :node-type :repl-researcher)))
             "Counter ticks once per researcher completion")))))
 
 (deftest delta-counter-ignores-completions-of-other-node-types
@@ -216,8 +227,7 @@
             fp "fp-abc-shape"]
         (complete-tree! ctx sheet-id (random-uuid) fp :success)
         (complete-tree! ctx sheet-id (random-uuid) fp :success)
-        (Thread/sleep 100)
-        (is (= 2 (ontology/get-consolidation-delta ctx :tree-fingerprint fp))
+        (is (= 2 (eventually 2 #(ontology/get-consolidation-delta ctx :tree-fingerprint fp)))
             "Counter ticks once per rlm-tree-execution-completed with matching fingerprint")))))
 
 (deftest delta-counter-resets-on-consolidation-requested
@@ -229,8 +239,7 @@
         (complete-node! ctx sheet-id tick-id (random-uuid) :repl-researcher :success)
         (complete-node! ctx sheet-id tick-id (random-uuid) :repl-researcher :success)
         (complete-node! ctx sheet-id tick-id (random-uuid) :repl-researcher :success)
-        (Thread/sleep 300)
-        (is (= 3 (ontology/get-consolidation-delta ctx :node-type :repl-researcher))
+        (is (= 3 (eventually 3 #(ontology/get-consolidation-delta ctx :node-type :repl-researcher)))
             "Pre-reset counter is 3")
         (cp/process-command
           (assoc ctx :command
@@ -240,8 +249,7 @@
                   :target-type :node-type
                   :target-id :repl-researcher
                   :on-demand? true}))
-        (Thread/sleep 100)
-        (is (= 0 (ontology/get-consolidation-delta ctx :node-type :repl-researcher))
+        (is (= 0 (eventually 0 #(ontology/get-consolidation-delta ctx :node-type :repl-researcher)))
             "Counter resets to 0 after consolidation-requested for that target")))))
 
 
@@ -261,10 +269,9 @@
             tick-id  (random-uuid)]
         (dotimes [_ 10]
           (complete-node! ctx sheet-id tick-id (random-uuid) :repl-researcher :success))
-        (Thread/sleep 600)
-        (is (= 1 (count-consolidation-requested-events ctx :node-type :repl-researcher))
+        (is (= 1 (eventually 1 #(count-consolidation-requested-events ctx :node-type :repl-researcher)))
             "Exactly one consolidation-requested fires after the 10th event")
-        (is (= 0 (ontology/get-consolidation-delta ctx :node-type :repl-researcher))
+        (is (= 0 (eventually 0 #(ontology/get-consolidation-delta ctx :node-type :repl-researcher)))
             "After the trigger fires, the counter is reset to 0")))))
 
 
@@ -285,8 +292,7 @@
             sheet-id (random-uuid)]
         (dotimes [_ 5]
           (complete-tree! ctx sheet-id (random-uuid) fp :success))
-        (Thread/sleep 300)
-        (is (= 1 (count-consolidation-requested-events ctx :tree-fingerprint fp))
+        (is (= 1 (eventually 1 #(count-consolidation-requested-events ctx :tree-fingerprint fp)))
             "Tree consolidation-requested fires after the 5th tree completion (override active)"))
 
       (let [sheet-id (random-uuid)
@@ -307,8 +313,7 @@
         (complete-node! ctx sheet-id tick-id (random-uuid) :repl-researcher :success)
         (complete-node! ctx sheet-id tick-id (random-uuid) :repl-researcher :success)
         (complete-node! ctx sheet-id tick-id (random-uuid) :repl-researcher :success)
-        (Thread/sleep 400)
-        (is (= 3 (ontology/get-consolidation-delta ctx :node-type :repl-researcher))
+        (is (= 3 (eventually 3 #(ontology/get-consolidation-delta ctx :node-type :repl-researcher)))
             "Pre-request delta is 3, well below default 10")
         (is (= 0 (count-consolidation-requested-events ctx :node-type :repl-researcher))
             "No threshold-driven fire yet at delta 3")
@@ -321,10 +326,9 @@
                   :target-type :node-type
                   :target-id :repl-researcher
                   :on-demand? true}))
-        (Thread/sleep 200)
-        (is (= 1 (count-consolidation-requested-events ctx :node-type :repl-researcher))
+        (is (= 1 (eventually 1 #(count-consolidation-requested-events ctx :node-type :repl-researcher)))
             "On-demand request emits consolidation-requested regardless of delta")
-        (is (= 0 (ontology/get-consolidation-delta ctx :node-type :repl-researcher))
+        (is (= 0 (eventually 0 #(ontology/get-consolidation-delta ctx :node-type :repl-researcher)))
             "After the on-demand fire, the counter is reset to 0")))))
 
 
@@ -369,8 +373,7 @@
         (record-tree-class-occurrence! ctx tree-class-id :success)
         (record-tree-class-occurrence! ctx tree-class-id :failure)
         (record-tree-class-occurrence! ctx tree-class-id :timeout)
-        (Thread/sleep 100)
-        (is (= 3 (ontology/get-consolidation-delta ctx :tree-class tree-class-id))
+        (is (= 3 (eventually 3 #(ontology/get-consolidation-delta ctx :tree-class tree-class-id)))
             "Counter ticks once per verdict occurrence, not classification intent")))))
 
 
@@ -393,8 +396,7 @@
         (record-tree-class-occurrence! ctx tree-class-id :success)
         (record-tree-class-occurrence! ctx tree-class-id :failure)
         (record-tree-class-occurrence! ctx tree-class-id :timeout)
-        (Thread/sleep 400)
-        (is (= 1 (count-consolidation-requested-events ctx :tree-class tree-class-id))
+        (is (= 1 (eventually 1 #(count-consolidation-requested-events ctx :tree-class tree-class-id)))
             "Exactly one consolidation-requested fires after threshold is crossed")
-        (is (= 0 (ontology/get-consolidation-delta ctx :tree-class tree-class-id))
+        (is (= 0 (eventually 0 #(ontology/get-consolidation-delta ctx :tree-class tree-class-id)))
             "Counter resets to 0 after the trigger fires")))))

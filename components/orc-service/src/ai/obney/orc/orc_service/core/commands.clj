@@ -454,6 +454,8 @@
     (cond
       (not (owns? ctx owner)) (logic/model-call-journal-rejected "Model candidate does not own the current node start")
       incompatible-plan? (logic/model-call-journal-rejected "Retained model plan already owns this operation")
+      (and (= :sheet/model-candidate-recorded (:event/type same))
+           (= (:node-start-id owner) (:node-start-id same))) (assoc (logic/model-call-journal-rejected "Model candidate already completed by this node start") :model-call-in-flight? true)
       (= :sheet/model-candidate-recorded (:event/type same)) (logic/model-call-journal-rejected "Model candidate already completed")
       (= (:node-start-id owner) (:node-start-id same)) (assoc (logic/model-call-journal-rejected "Model candidate already claimed by this node start") :model-call-in-flight? true)
       :else (cond-> (append ctx owner :sheet/model-candidate-claimed {:candidate-index index}
@@ -647,7 +649,7 @@
    workflows live in a system tenant but executions run in user tenants.
 
    Or returns an anomaly map if the sheet/version is not found."
-  [context sheet-id & {:keys [use-version force-draft instruction-overrides sheet-tenant-id]}]
+  [context sheet-id & {:keys [use-version force-draft sheet-tenant-id]}]
   (let [read-ctx (if sheet-tenant-id
                    (assoc context :tenant-id sheet-tenant-id)
                    context)
@@ -683,14 +685,12 @@
         (if-not root-id
           {:cognitect.anomalies/category :cognitect.anomalies/not-found
            :cognitect.anomalies/message "Sheet has no root node"}
-          (cond-> {:sheet-id sheet-id
-                   :sheet-name (:name sheet)
-                   :nodes-by-id nodes-by-id
-                   :root-node-id root-id
-                   :blackboard-entries blackboard-entries
-                   :version-number version-number}
-            (seq instruction-overrides)
-            (assoc :instruction-overrides instruction-overrides)))))))
+          {:sheet-id sheet-id
+           :sheet-name (:name sheet)
+           :nodes-by-id nodes-by-id
+           :root-node-id root-id
+           :blackboard-entries blackboard-entries
+           :version-number version-number})))))
 
 (defn tick-written-keys
   "The set of blackboard keys this tick actually wrote, read from its
@@ -1064,6 +1064,8 @@
                               parent-started (assoc :parent-trace-instance-id (:event/id parent-started))
                               (some? node-duration) (assoc :duration-ms node-duration)
                               (:error completed) (assoc :error (:error completed))
+                              (:check-failure completed)
+                              (assoc :check-failure (:check-failure completed))
                               (:completion-id completed)
                               (assoc :delegate-child-tick-id (:completion-id completed)
                                      :delegate-child-status (:status completed)
@@ -1091,6 +1093,8 @@
                                   :started-at (str (:event/timestamp summary))
                                   :completed-at (str (:event/timestamp summary))
                                   :ephemeral? true}
+                           (:error step) (assoc :error (:error step))
+                           (:check-failure step) (assoc :check-failure (:check-failure step))
                            (:parent-id node) (assoc :parent-id (:parent-id node)))))
                      ephemeral-events))
             all-node-traces (concat durable-node-traces ephemeral-node-traces)
@@ -1403,6 +1407,17 @@
                             `optimization-origin`).
      :durability-mode - Internal comparison mode; :legacy restores per-node
                         routing lifecycle events (default uses summarized routing)
+     :instructions - Optional map from model node name (text, as authored) to
+                     instruction text. Each named model step, model decision
+                     and model-backed condition runs with the mapped
+                     instruction in place of its authored one, for this run
+                     only; other nodes keep their authored instruction. A
+                     name that is not a model step, model decision or
+                     model-backed condition of the workflow, or a blank or
+                     non-text instruction, refuses the run before any node
+                     runs. The map is recorded on the run's start event and
+                     each model node's trace records the instruction it ran
+                     with.
 
    Returns:
      {:status :success | :failure | :timeout
@@ -1421,7 +1436,7 @@
                                       correlation-id input-sources return-references?
                                       durability-mode checkpointed-campaign?
                                       llm-budget-root-sheet-id llm-budget-root-tick-id
-                                      assessment-origin optimization-origin]
+                                      assessment-origin optimization-origin instructions]
                                :or {timeout-ms 300000
                                     result-grace-ms logic/default-result-grace-ms
                                     store-trace? true}}]
@@ -1479,6 +1494,7 @@
                               parent-tick-id (assoc :parent-tick-id parent-tick-id)
                               correlation-id (assoc :correlation-id correlation-id)
                               (seq input-sources) (assoc :input-sources input-sources)
+                              (some? instructions) (assoc :instructions instructions)
                               use-version (assoc :use-version use-version)
                               force-draft (assoc :force-draft force-draft)
                               (:tool-context context)
@@ -1803,28 +1819,6 @@
                   (seq (:reads node)) (assoc :previous-reads (:reads node))
                   (seq (:writes node)) (assoc :previous-writes (:writes node)))})]})))
 
-(defcommand :sheet set-node-decorators
-  {:authorized? logic/commands-authenticated?}
-  "Set decorators for a node."
-  [{{:keys [sheet-id node-id decorators]} :command
-    :as ctx}]
-  (let [node (rm/get-node ctx sheet-id node-id)]
-    (cond
-      (not node)
-      {:cognitect.anomalies/category :cognitect.anomalies/not-found
-       :cognitect.anomalies/message "Node not found"}
-
-      :else
-      {:command-result/events
-       [(->event
-         {:type :sheet/node-decorators-set
-          :tags #{[:sheet sheet-id]
-                  [:node node-id]}
-          :body (cond-> {:sheet-id sheet-id
-                         :node-id node-id
-                         :decorators (vec decorators)}
-                  (seq (:decorators node)) (assoc :previous-decorators (:decorators node)))})]})))
-
 (defcommand :sheet set-node-check
   {:authorized? logic/commands-authenticated?}
   "Set the condition check for a condition node."
@@ -2131,7 +2125,7 @@
   "Set configuration for a delegate node.
    Delegate nodes execute another sheet with isolated blackboard,
    mapping inputs from parent and outputs back to parent."
-  [{{:keys [sheet-id node-id target-sheet-id reads writes timeout-ms max-ticks inherit-ontology?]} :command
+  [{{:keys [sheet-id node-id target-sheet-id reads writes timeout-ms max-ticks inherit-ontology? instructions-from]} :command
     :as ctx}]
   (let [node (rm/get-node ctx sheet-id node-id)
         target-sheet (when target-sheet-id
@@ -2169,6 +2163,11 @@
       {:cognitect.anomalies/category :cognitect.anomalies/incorrect
        :cognitect.anomalies/message "Delegate max-ticks must be a positive integer"}
 
+      (and instructions-from (not (contains? all-keys instructions-from)))
+      {:cognitect.anomalies/category :cognitect.anomalies/incorrect
+       :cognitect.anomalies/message (str "Unknown blackboard key in instructions-from: "
+                                         (pr-str instructions-from))}
+
       :else
       {:command-result/events
        [(->event
@@ -2182,12 +2181,14 @@
                          :writes (vec writes)}
                   timeout-ms (assoc :timeout-ms timeout-ms)
                   max-ticks (assoc :max-ticks max-ticks)
+                  instructions-from (assoc :instructions-from instructions-from)
                   (some? inherit-ontology?) (assoc :inherit-ontology? inherit-ontology?)
                   (:target-sheet-id node) (assoc :previous-target-sheet-id (:target-sheet-id node))
                   (seq (:reads node)) (assoc :previous-reads (:reads node))
                   (seq (:writes node)) (assoc :previous-writes (:writes node))
                   (:delegate-timeout-ms node) (assoc :previous-timeout-ms (:delegate-timeout-ms node))
                   (:delegate-max-ticks node) (assoc :previous-max-ticks (:delegate-max-ticks node))
+                  (:instructions-from node) (assoc :previous-instructions-from (:instructions-from node))
                   (some? (:inherit-ontology? node)) (assoc :previous-inherit-ontology? (:inherit-ontology? node)))})]})))
 
 (defcommand :sheet declare-key
@@ -2438,9 +2439,15 @@
   {:authorized? logic/commands-authenticated?}
   "Start a tree tick (execute from root).
    When inputs are provided, stores a structure-only execution snapshot and
-   canonical seed writes/references for isolated async execution."
+   canonical seed writes/references for isolated async execution.
+
+   An optional :instructions map (model node name -> instruction text) replaces
+   the authored instruction of the named model steps, model decisions and
+   model-backed conditions for this run only. The run is refused, before any
+   node runs, when an entry names no such node of the workflow or carries no
+   text. The map is recorded on the run's start event."
   [{{:keys [sheet-id tick-id parent-tick-id correlation-id inputs input-sources use-version force-draft options
-            tool-context]} :command
+            tool-context instructions]} :command
     :as context}]
   (let [new-tick-id (or tick-id (random-uuid))
         options (rm/start-options context sheet-id new-tick-id parent-tick-id options)
@@ -2455,6 +2462,8 @@
                                                     {:tenant-id (:tenant-id context)
                                                      :types #{:sheet/tree-tick-started}
                                                      :tags #{[:tick tick-id]}}))))
+        instructions (when (or (not (map? instructions)) (seq instructions))
+                       instructions)
         inputs (when inputs
                  (reduce-kv (fn [acc k v]
                               (assoc acc (if (string? k) (keyword k) k) v))
@@ -2465,18 +2474,19 @@
     (if already-started?
       {:command-result/events []}
       (if inputs
-      (let [instruction-overrides (:gepa/patched-instructions context)
-            sheet-tenant-id (when (not= (:system-tenant-id context) (:tenant-id context))
+      (let [sheet-tenant-id (when (not= (:system-tenant-id context) (:tenant-id context))
                               (:system-tenant-id context))
             snapshot (build-execution-snapshot
                        context sheet-id
                        :use-version use-version
                        :force-draft force-draft
-                       :instruction-overrides instruction-overrides
                        :sheet-tenant-id sheet-tenant-id)]
         (if (:cognitect.anomalies/category snapshot)
           snapshot
-          (if-let [validation-error (logic/invalid-seed-input snapshot inputs)]
+          (if-let [validation-error (or (when (some? instructions)
+                                          (logic/instruction-map-refusal
+                                           instructions (:nodes-by-id snapshot)))
+                                        (logic/invalid-seed-input snapshot inputs))]
             {:cognitect.anomalies/category :cognitect.anomalies/incorrect
              :cognitect.anomalies/message validation-error}
             (let [snapshot-values (reduce-kv
@@ -2531,6 +2541,7 @@
                       parent-tick-id (assoc :parent-tick-id parent-tick-id)
                       correlation-id (assoc :correlation-id correlation-id)
                       (:version-number snapshot) (assoc :version-number (:version-number snapshot))
+                      (some? instructions) (assoc :instructions instructions)
                       options (assoc :options options)
                       tool-context (assoc :tool-context tool-context))})]
               {:command-result/events
@@ -2549,6 +2560,10 @@
           (not root-node-id)
           {:cognitect.anomalies/category :cognitect.anomalies/incorrect
            :cognitect.anomalies/message "Sheet has no root node"}
+
+          (some? instructions)
+          {:cognitect.anomalies/category :cognitect.anomalies/incorrect
+           :cognitect.anomalies/message "An instruction map requires the run to supply inputs"}
 
           :else
           {:command-result/events
@@ -4118,6 +4133,7 @@
             :writes (:writes node)
             :timeout-ms (:timeout-ms node)
             :max-ticks (:max-ticks node)
+            :instructions-from (:instructions-from node)
             :inherit-ontology? (:inherit-ontology? node))))
 
       :parallel
@@ -4370,6 +4386,7 @@
             :writes (vec (:writes node))
             :timeout-ms (:timeout-ms node)
             :max-ticks (:max-ticks node)
+            :instructions-from (:instructions-from node)
             :inherit-ontology? (:inherit-ontology? node))))
 
       :parallel

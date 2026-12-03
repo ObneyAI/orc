@@ -62,7 +62,7 @@
    :description-history (ontology/get-description-history
                          ctx :tree-fingerprint behavior-id)
    :gepa-summary (gepa/get-optimization-summary ctx optimization-id)
-   :gepa-population (gepa/get-population-state ctx optimization-id)
+   :gepa-population (:query/result (gepa/get-population ctx optimization-id))
    :ontology-id ontology-id})
 
 (deftest det-e2e-119-real-llm-cross-component-projection-replay

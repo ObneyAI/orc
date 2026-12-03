@@ -1,9 +1,7 @@
 (ns ai.obney.orc.gepa.metric-runtime-test
   (:require [ai.obney.orc.gepa.core.logic :as logic]
             [clojure.edn :as edn]
-            [ai.obney.orc.evaluation.interface :as evaluation]
-            [clojure.test :refer [deftest is testing]]
-            [ai.obney.orc.llm.interface :as llm]))
+            [clojure.test :refer [deftest is testing]]))
 
 (deftest default-metric-descriptor-survives-serialization
   (let [ctx {:tenant-id (random-uuid)}
@@ -42,36 +40,6 @@
            (:status (logic/resolve-metric ctx (assoc restored :revision "8")))))
     (logic/unregister! ctx restored)))
 
-(deftest restored-judge-metric-keeps-its-task-provider-and-model
-  (let [original {:provider :original-provider :model "original/model"}
-        ctx {:tenant-id (random-uuid)}
-        calls (atom [])
-        descriptor (evaluation/call-with-judge-config original
-                     #(logic/prepare! ctx (random-uuid)
-                       {:judges {:weights {:instruction-following 1.0}
-                                 :task "Verify the supplied incident evidence."}}))
-        restored (edn/read-string (pr-str descriptor))]
-    (is (= :judges (:kind restored)))
-    (is (true? (:retry-safe? restored)))
-    (is (= original (get-in restored [:configuration :judge-config])))
-    (with-redefs [llm/predict
-                  (fn [provider _module inputs options]
-                    (swap! calls conj {:provider provider :inputs inputs :options options})
-                    {:outputs {:level 4 :reasoning "Supported by incident evidence."
-                               :requirements-met ["claim"] :requirements-missed []
-                               :feedback "Cite the exact evidence."}
-                     :model "original/model" :usage {:total-tokens 1}})]
-      (evaluation/call-with-judge-config {:provider :changed-provider :model "changed/model"}
-        #(let [metric (:metric-fn (logic/resolve-metric ctx restored))
-               result (metric {"question" "What happened?"} {:answer "The incident."})]
-           (is (= 0.75 (:score result)))
-           (is (.contains (:feedback result) "Cite the exact evidence.")))))
-    (is (= 1 (count @calls)))
-    (is (= :original-provider (:provider (first @calls))))
-    (is (= "original/model" (get-in (first @calls) [:options :model])))
-    (is (= "Verify the supplied incident evidence."
-           (get-in (first @calls) [:inputs :instruction])))))
-
 (deftest one-invocation-preserves-valid-results-including-zero
   (doseq [result [0.0 {:score 0.8 :feedback "Preserve the exact evidence.\nSecond line."
                        :reasoning "A supplied claim matches the source."}]]
@@ -97,13 +65,7 @@
           outcome (logic/invoke-once! ctx descriptor {} {})]
       (is (= :failed (:status outcome)))
       (is (not (contains? outcome :result)))
-      (logic/unregister! ctx descriptor)))
-  (with-redefs [llm/predict (fn [& _] (throw (ex-info "Judge transport failed" {})))]
-    (let [ctx {:tenant-id (random-uuid)}
-          descriptor (logic/prepare! ctx (random-uuid) {:judges {:grounding 1.0}})
-          outcome (logic/invoke-once! ctx descriptor {} {:answer "answer"})]
-      (is (= :failed (:status outcome)))
-      (is (not (contains? outcome :result))))))
+      (logic/unregister! ctx descriptor))))
 
 (deftest unknown-metric-outcomes-obey-explicit-retry-and-time-budgets
   (let [observed (atom [])
@@ -146,8 +108,7 @@
                     {:metric-fn (logic/make-judge-metric
                                   {:weights {:grounding 1.0} :task "Check evidence."})})]
     (is (= :judges (:kind descriptor)))
-    (is (= "Check evidence." (get-in descriptor [:configuration :task])))
-    (is (map? (get-in descriptor [:configuration :judge-config])))))
+    (is (= {:weights {:grounding 1.0} :task "Check evidence."} (:configuration descriptor)))))
 
 (deftest native-runner-bounds-an-unfinished-metric
   (let [ctx {:tenant-id (random-uuid)}

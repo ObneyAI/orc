@@ -165,41 +165,6 @@
                              :tags #{[:tick tick-id]}}))]
           (is (= 1 (count scores)) (pr-str scores)))))))
 
-(deftest reasoning-judge-names-the-failed-iteration-before-the-repair
-  (testing "one campaign verdict is grounded in its ordered multi-iteration account"
-    (let [requests (atom [])
-          trace-data {:inputs {:question "Find the source and answer"}
-                      :outputs {:answer "repaired answer"}
-                      :instruction "Use the named source"
-                      :researcher-iterations
-                      [{:iteration-index 0
-                        :attempt-ordinal 0
-                        :status :failure
-                        :code "(get-var :missing-source)"
-                        :error-class "clojure.lang.ExceptionInfo"
-                        :error-excerpt "No value stored for :missing-source"}
-                       {:iteration-index 1
-                        :attempt-ordinal 0
-                        :status :success
-                        :code "(get-var :available-source)"}]}
-          result
-          (with-redefs [llm/predict
-                        (fn [_provider module inputs _options]
-                          (swap! requests conj {:module module :inputs inputs})
-                          {:outputs
-                           {:level 2
-                            :reasoning "Iteration 1 failed on :missing-source before iteration 2 repaired it."
-                            :reasoning-strengths ["The second iteration recovered."]
-                            :reasoning-weaknesses ["Iteration 1 assumed an unavailable source."]
-                            :feedback "Check source availability before the first read."}})]
-            (:reasoning-result
-             (evaluation/evaluate-single :reasoning trace-data)))]
-      (is (= 1 (count @requests)) (pr-str @requests))
-      (is (str/includes? (get-in (first @requests) [:inputs :iteration_evidence])
-                         "missing-source")
-          (pr-str @requests))
-      (is (str/includes? (:reasoning result) "Iteration 1 failed")
-          (pr-str result)))))
 
 (deftest duplicate-judge-score-check-is-tick-scoped-and-records-one-verdict
   (testing "duplicate delivery reads only the completion tick and remains idempotent"

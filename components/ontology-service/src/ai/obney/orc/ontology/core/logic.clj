@@ -3754,9 +3754,9 @@ per input candidate."))
 (defn build-task-signature
   "Pure: build the static-config signature string for classification.
 
-   Includes the node's :instruction + :reads keyword names + :writes
-   keyword names + :mcp-tools (the BROWSER-TOOLS line is kept so the
-   signature format stays stable). Per the C-2c sub-grill
+   Contains the node's :instruction, :reads keyword names, :writes
+   keyword names and :mcp-tools, one labelled line each (INSTRUCTION,
+   READS, WRITES, MCP-TOOLS); a missing list renders as (none). Per the C-2c sub-grill
    Decision 6 (Framing B), this is the static slice of the signature;
    the caller concatenates parent-context separately via classify-task's
    :parent-summary opt.
@@ -3768,8 +3768,7 @@ per input candidate."))
        (or (:instruction node) "(no instruction)")
        "\n\nREADS: " (format-keys (:reads node))
        "\nWRITES: " (format-keys (:writes node))
-       "\nMCP-TOOLS: " (format-tools (:mcp-tools node))
-       "\nBROWSER-TOOLS: " (format-tools (:browser-tools node))))
+       "\nMCP-TOOLS: " (format-tools (:mcp-tools node))))
 
 (defn confidence-gate-report
   "CC-20 (ADR 0027 decision 2): what the classify confidence gate DID on one
