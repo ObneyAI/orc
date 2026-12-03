@@ -1563,6 +1563,10 @@
    sandbox teaches; a confidence or an evidence count it states is accepted and ignored, and a
    behavior never holds a whole body.
 
+   A mint whose sources disagree is refused as `incorrect` and records nothing: a harvested
+   mint names the tree class it is harvested from, a mint that names a tree class is a
+   harvest, and a harvest is never made for a researcher's logical action.
+
    A harvest of a class that holds no claims records nothing. A mint of a name and parent that already exists records nothing, whether the behavior holds
    claims or a whole body its cutover converts: the result carries its `:target-id`. The
    decision is guarded by the claim set of the behavior, by the mint of its target (which covers the existence it read), and by the harvest crossing or the
@@ -1574,13 +1578,6 @@
             attempt-ordinal ownership-epoch]
      command-id :command/id command-timestamp :command/timestamp} :command
     :as ctx}]
-  (when (and harvested-from-tree-class logical-action-identity)
-    (throw (ex-info
-            (str "mint-behavioral-subtree cannot combine the harvested "
-                 "tree-class fence with a researcher logical-action fence")
-            {:cognitect.anomalies/category :cognitect.anomalies/incorrect
-             :harvested-from-tree-class harvested-from-tree-class
-             :logical-action-identity logical-action-identity})))
   (let [body-scope (:scope body)]
     (when (and (some? body-scope) (not= body-scope :behavioral-subtree))
       (throw (ex-info
@@ -1589,12 +1586,15 @@
                {:cognitect.anomalies/category :cognitect.anomalies/incorrect
                 :body-scope body-scope}))))
   (let [category :cognitect.anomalies/category
+        refusal (logic/mint-source-refusal provenance harvested-from-tree-class logical-action-identity)
         lctx (dissoc ctx :command)
         target-id (logic/minted-behavior-id name parent-behavior)
         data {:target-id target-id}
-        ensured (learning-ontology! lctx)
-        head (when-not (category ensured) (tenant-head lctx))]
+        ensured (when-not refusal (learning-ontology! lctx))
+        head (when-not (or refusal (category ensured)) (tenant-head lctx))]
     (cond
+      refusal refusal
+
       (category ensured) ensured
 
       (some? (read-models/learning-current-description lctx :tree-fingerprint target-id))

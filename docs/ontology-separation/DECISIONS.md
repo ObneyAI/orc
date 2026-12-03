@@ -893,3 +893,10 @@ Two adversarial reviews of the consolidated plan, checked against the code, refi
   7. Harvest copies the class's claims with their support and evidence.
   8. Tree summaries become claims too, and searchable as their own kind.
 - **Unjudged runs ground descriptive claims only (decided).** A consolidation whose window holds no judged run asks only for capabilities and representative uses and records them on the new `observed_runs` basis, as candidates that count toward support and cannot validate alone. Strengths, weaknesses and guards still need judged evidence. Before, the model was called for every kind and every proposal was excluded as `no-judge-evidence`, so a workflow no judge scored got no tree summary at all; whole-body consolidation used to write one. One rule for every target kind.
+
+## Decided with the user: the end grill
+- **A mint's sources must agree (option A).** The mint command takes a provenance and an optional source tree class. A source class made the command copy that class's claims whatever the provenance said; without one, every provenance except `agent-minted` recorded authored claims, so a harvested mint that named no class would have recorded its body as validated knowledge.
+  - The command now refuses a disagreement as `incorrect` and records nothing: a harvested mint names its class, a mint that names a class is a harvest, and a harvest is never made for a researcher's logical action. The command's fields are unchanged, so no caller changes.
+  - The last of the three rules was already checked, but by a thrown error, which Grain's command processor returns as a `fault`. It is now refused as `incorrect` with the others.
+  - Options not taken: inferring provenance from the source (changes the command's input for every caller and stored command) and leaving the gap as a known limit.
+  - Spec: `MintSourcesAgree` (CustomOntologyMutation). Test: `a-mint-whose-provenance-and-source-class-disagree-is-refused-and-records-nothing` (`claim_births_test`).

@@ -7229,6 +7229,28 @@ per input candidate."))
   (cond-> (assoc body :scope :behavioral-subtree)
     parent-behavior (assoc :parent-behavior parent-behavior)))
 
+(defn mint-source-refusal
+  "The `incorrect` anomaly that refuses a mint whose sources disagree, or nil when they agree. A
+   harvested mint names the tree class it is harvested from, a mint that names a tree class is
+   a harvest, and a harvest is never made for a researcher's logical action. A harvest copies
+   its class's claims and every other mint records claims on the basis its provenance gives, so
+   a disagreement would record claims on a basis neither source supports."
+  [provenance harvested-from-tree-class logical-action-identity]
+  (when-let [message (cond
+                       (and harvested-from-tree-class logical-action-identity)
+                       "A harvest is never made for a researcher's logical action"
+
+                       (and (= :harvested provenance) (nil? harvested-from-tree-class))
+                       "A harvested mint names the tree class it is harvested from"
+
+                       (and harvested-from-tree-class (not= :harvested provenance))
+                       "A mint that names a source tree class has harvested provenance")]
+    (cond-> {:cognitect.anomalies/category :cognitect.anomalies/incorrect
+             :cognitect.anomalies/message message
+             :provenance provenance}
+      harvested-from-tree-class (assoc :harvested-from-tree-class harvested-from-tree-class)
+      logical-action-identity (assoc :logical-action-identity logical-action-identity))))
+
 (def ^:private seed-bodies
   "The bodies of the seeds the baseline corpus records, by target identifier: node types, the
    structural tree classes (also recorded as tree fingerprints), the behavior parents and the

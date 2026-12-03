@@ -359,6 +359,28 @@
     (is (= "Routes documents." (:summary (ontology/get-description ctx :tree-fingerprint (behavior-id "summary-kept")))))
     (is (= :behavioral-subtree (:scope (ontology/get-description ctx :tree-fingerprint (behavior-id "summary-kept")))))))
 
+(deftest a-mint-whose-provenance-and-source-class-disagree-is-refused-and-records-nothing
+  (with-ctx [ctx]
+    (class-deltas! ctx [(add :capability "route documents" nil nil :classification-signature [])])
+    (let [incorrect? #(= :cognitect.anomalies/incorrect (:cognitect.anomalies/category %))
+          recorded #(count (events ctx #{:classification/behavioral-subtree-minted
+                                         :living-description/claims-copied
+                                         :living-description/target-metadata-set}))
+          before (recorded)]
+      (testing "a harvested mint names the tree class it is harvested from"
+        (is (incorrect? (mint! ctx "harvested-from-nothing" :harvested))))
+      (testing "a mint that names a source class is a harvest"
+        (is (incorrect? (mint! ctx "agent-from-a-class" :agent-minted :harvested-from-tree-class class-id)))
+        (is (incorrect? (mint! ctx "human-from-a-class" :human-authored :harvested-from-tree-class class-id))))
+      (testing "a harvest is never made for a researcher's logical action"
+        (is (incorrect? (mint! ctx "harvest-for-an-action" :harvested
+                               :harvested-from-tree-class class-id :logical-action-identity "action-1"
+                               :attempt-identity "attempt-1" :researcher-iteration 0))))
+      (testing "nothing is recorded"
+        (is (= before (recorded)))
+        (is (every? #(empty? (claims ctx (behavior-id %)))
+                    ["harvested-from-nothing" "agent-from-a-class" "human-from-a-class" "harvest-for-an-action"]))))))
+
 ;; --- The baseline corpus ---
 
 (def ^:private child-seeds (logic/read-seeds "seeds/behavioral-subtree-children.edn"))

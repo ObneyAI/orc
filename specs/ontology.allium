@@ -530,6 +530,14 @@ contract CustomOntologyMutation {
         -- Repeated behavioral mints with the same name and parent resolve to
         -- one stable concept identity. A repeat records nothing and returns
         -- that identity.
+
+    @invariant MintSourcesAgree
+        -- A mint's provenance and its source agree. A harvested mint names the
+        -- tree class it is harvested from, a mint that names a tree class is a
+        -- harvest, and a harvest is never made for a researcher's logical
+        -- action. A mint whose sources disagree is refused as incorrect and
+        -- records nothing, so no claim is recorded on a basis neither source
+        -- supports.
 }
 
 -- ADR 0009: ORC keeps its learning knowledge in the ontology library as a true

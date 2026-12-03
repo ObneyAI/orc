@@ -1879,7 +1879,7 @@ Two probe scripts cover every experiment that had no live run, except sormo's (a
   - A consolidation's provenance records the requested model, not the resolved one (main does the same).
   - The tree-shape grading of an explicitly attached judge waits on the learning switch (main does the same); the completion path still grades it.
   - A description search does not refuse a non-positive limit, which the spec requires.
-  - From this arc, latent: a mint with harvested provenance but no source class would record authored (validated) claims. The only producer always passes both; the command does not cross-check them.
+  - From this arc, latent: a mint with harvested provenance but no source class would record authored (validated) claims. The only producer always passes both; the command does not cross-check them. Decided with the user: the command refuses a disagreement (DECISIONS, the end grill).
 - **The first all-bricks run stopped at a load failure.** `separation_oracle_capture` (the tool that produced the frozen oracle, never run by the suite) called `emit-seed!`, which the node-type slice removed; poly loads every namespace in a test tree and stops the project at a load failure, so the aggregate project ran 244 namespaces and the other projects none. The capture now records each seed's whole body through the whole-body commands, as its neighbouring lines do; it is not re-run, since a run would replace the oracle. Every one of the 552 test-tree namespaces now loads.
 
 ## The full all-bricks run
