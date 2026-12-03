@@ -28,6 +28,7 @@
             [clojure.test :refer [deftest testing is]]
             [ai.obney.orc.llm.interface :as llm]
             [ai.obney.orc.ontology.interface :as ontology]
+            [ai.obney.orc.ontology.test-support.legacy-history :as legacy-history]
             [ai.obney.orc.ontology.interface.schemas]
             [ai.obney.orc.evaluation.interface.schemas]
             [ai.obney.orc.evaluation.core.commands]
@@ -353,11 +354,7 @@
                   :summary "A legacy whole-body description."
                   :version 4
                   :consolidated-from-event-count 40}]
-      (cp/process-command
-        (assoc ctx :command
-               {:command/name :ontology/record-tree-class-description
-                :command/id (random-uuid) :command/timestamp (time/now)
-                :target-id target :body legacy}))
+      (legacy-history/append-whole-bodies! ctx [[:tree-class target legacy]])
       (is (empty? (claims ctx target)) "precondition: no claims yet")
       (with-window! ctx target 2)
       (with-reflection [{:operation :add :kind :weakness

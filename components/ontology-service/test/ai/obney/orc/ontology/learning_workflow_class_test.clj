@@ -62,10 +62,7 @@
    :avoid-when ["the task is unrelated"] :summary summary :version 1 :consolidated-from-event-count 0})
 
 (defn- record-workflow! [ctx sheet-id summary]
-  (cp/process-command
-   (assoc ctx :command {:command/name :living-description/record-workflow-description
-                        :command/id (random-uuid) :command/timestamp (time/now)
-                        :target-id sheet-id :body (body summary)})))
+  (ontology/record-seed! ctx :workflow {:target-id sheet-id :body (body summary)}))
 
 (def ^:private oid learning/learning-ontology-id)
 
@@ -108,12 +105,14 @@
           declared (count (class-declarations ctx))
           result (record-workflow! ctx first-sheet "The first tree summary.")]
       (is (not (category result)) (pr-str result))
-      (testing "the class and the first tree summary commit in one append"
-        (is (= (inc appends) (transactions ctx)) "one append")
-        (is (= (inc revision) (lib/get-revision ctx oid)) "one revision of the learning ontology")
+      (testing "the class commits with the first write of the seed, which takes no append or revision of its own"
+        (is (= (+ appends 2) (transactions ctx)) "the seed's metadata decision and its claim decision, two appends")
+        (is (= (+ revision 2) (lib/get-revision ctx oid)) "two revisions of the learning ontology, one for each")
         (is (= (inc declared) (count (class-declarations ctx))) "the class was declared once")
-        (is (= 1 (count (events-of ctx #{:living-description/tree-description-updated})))
-            "with ORC's decision event, which is that append's own"))
+        (is (= 1 (count (events-of ctx #{:living-description/target-metadata-set})))
+            "with ORC's metadata decision event, which is that append's own")
+        (is (= 1 (count (events-of ctx #{:living-description/claim-deltas-recorded})))
+            "and the seed's claim decision after it"))
       (testing "the target is of the new class, a sub-class of the description targets"
         (let [workflow (get (classes ctx) workflow-class)
               concept (lib/get-concept-by-uri ctx oid (ontology/learning-target-uri :workflow first-sheet))]
@@ -126,7 +125,7 @@
               result (record-workflow! ctx second-sheet "The second tree summary.")]
           (is (not (category result)) (pr-str result))
           (is (= declared-after (count (class-declarations ctx))))
-          (is (= (inc revision-after) (lib/get-revision ctx oid)) "just its own append")
+          (is (= (+ revision-after 2) (lib/get-revision ctx oid)) "just its own two appends")
           (is (= "The second tree summary." (:summary (ontology/get-description ctx :workflow second-sheet))))
           (is (= "The first tree summary." (:summary (ontology/get-description ctx :workflow first-sheet)))))))))
 
@@ -137,7 +136,7 @@
       (is (contains? (classes ctx) workflow-class) "a new ontology is declared with the class")
       (is (not (category (record-workflow! ctx (random-uuid) "A tree summary."))))
       (is (= declared (count (class-declarations ctx))))
-      (is (= 2 (lib/get-revision ctx oid)) "the ontology with its schema is revision 1; the first write is its own revision 2"))))
+      (is (= 3 (lib/get-revision ctx oid)) "the ontology with its schema is revision 1; the seed's metadata decision is revision 2 and its claim decision revision 3"))))
 
 (defn- history-event [sheet-id summary]
   (es/->event {:type :living-description/tree-description-updated

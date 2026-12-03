@@ -134,18 +134,22 @@
           (is (= [:strength :strength] (kinds rows)))
           (is (= [1 2] (ranks rows))))))))
 
+(defn- seed-observed-tree!
+  "Record the observed tree `tree` as an instance of the family `family`."
+  [ctx tree family]
+  (let [result (ontology/record-seed! ctx :tree-fingerprint
+                                      {:target-id tree
+                                       :body {:capabilities [] :strengths [] :weaknesses [] :representative-uses []
+                                              :avoid-when [] :summary "An observed tree." :version 1
+                                              :consolidated-from-event-count 0 :parent-tree-id family}})]
+    (is (not (:cognitect.anomalies/category result)) (pr-str result))))
+
 (deftest family-narrowing-names-the-family-and-the-trees-that-are-its-instances
   (with-ctx [ctx (indexed-ctx)]
     (let [family (parity/id 30) other (parity/id 31) tree "sha-family-tree"]
       (add-claim! ctx family :strength "Translates supplier invoices into ledger entries.")
       (add-claim! ctx other :strength "Translates supplier invoices into ledger entries too.")
-      (cp/process-command
-       (assoc ctx :command {:command/name :ontology/record-tree-description
-                            :command/id (random-uuid) :command/timestamp (time/now)
-                            :target-id tree
-                            :body {:capabilities [] :strengths [] :weaknesses [] :representative-uses []
-                                   :avoid-when [] :summary "An observed tree." :version 1
-                                   :consolidated-from-event-count 0 :parent-tree-id family}}))
+      (seed-observed-tree! ctx tree family)
       (decide! ctx tree [{:operation :add :kind :guard :content "Checks supplier invoices before posting ledger entries."
                           :context-guard nil :recommendation nil :episodes [] :from-legacy-corpus false
                           :evidence-basis :classification-signature}]
@@ -210,13 +214,7 @@
 (defn- observe-tree!
   "An observed tree that is an instance of `class`, with a claim."
   [ctx tree class content]
-  (cp/process-command
-   (assoc ctx :command {:command/name :ontology/record-tree-description
-                        :command/id (random-uuid) :command/timestamp (time/now)
-                        :target-id tree
-                        :body {:capabilities [] :strengths [] :weaknesses [] :representative-uses []
-                               :avoid-when [] :summary "An observed tree." :version 1
-                               :consolidated-from-event-count 0 :parent-tree-id class}}))
+  (seed-observed-tree! ctx tree class)
   (decide! ctx tree [{:operation :add :kind :guard :content content :context-guard nil :recommendation nil
                       :episodes [] :from-legacy-corpus false :evidence-basis :classification-signature}]
            :tree-fingerprint))
@@ -256,13 +254,7 @@
                      @calls)
               measure #(into {} (map (fn [[k o]] [k (cost o)])) searches)]
           (add-claim! ctx family :strength "Translates supplier invoices into ledger entries.")
-          (cp/process-command
-           (assoc ctx :command {:command/name :ontology/record-tree-description
-                                :command/id (random-uuid) :command/timestamp (time/now)
-                                :target-id tree
-                                :body {:capabilities [] :strengths [] :weaknesses [] :representative-uses []
-                                       :avoid-when [] :summary "An observed tree." :version 1
-                                       :consolidated-from-event-count 0 :parent-tree-id family}}))
+          (seed-observed-tree! ctx tree family)
           (mint-child! ctx family (parity/id 41) "invoices")
           (add-claim! ctx (parity/id 41) :strength "Posts supplier invoices into the ledger.")
           (add-many! 0 8)

@@ -26,6 +26,7 @@
             [ai.obney.orc.ontology.core.commands :as commands]
             [clojure.test :refer [deftest testing is]]
             [ai.obney.orc.ontology.interface :as ontology]
+            [ai.obney.orc.ontology.test-support.legacy-history :as legacy-history]
             [ai.obney.orc.ontology.interface.schemas]
             [ai.obney.orc.evaluation.interface.schemas]
             [ai.obney.orc.evaluation.core.commands]
@@ -232,20 +233,15 @@
   (with-test-ctx [ctx]
     (let [legacy-target (random-uuid)
           claim-target (random-uuid)]
-      (cp/process-command
-        (assoc ctx :command
-               {:command/name :ontology/record-tree-class-description
-                :command/id (random-uuid)
-                :command/timestamp (time/now)
-                :target-id legacy-target
-                :body {:capabilities ["legacy capability"]
-                       :strengths []
-                       :weaknesses []
-                       :representative-uses []
-                       :avoid-when []
-                       :summary "a description written before claims existed"
-                       :version 1
-                       :consolidated-from-event-count 3}}))
+      (legacy-history/append-whole-bodies!
+        ctx [[:tree-class legacy-target {:capabilities ["legacy capability"]
+                                         :strengths []
+                                         :weaknesses []
+                                         :representative-uses []
+                                         :avoid-when []
+                                         :summary "a description written before claims existed"
+                                         :version 1
+                                         :consolidated-from-event-count 3}]])
       (record-deltas! ctx claim-target [(add-delta "a claim-era insight")] 0)
       (is (some? (ontology/get-description ctx :tree-class legacy-target))
           "the legacy fold still produces a description")

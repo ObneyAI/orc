@@ -149,18 +149,14 @@
            :dimensions []})))
 
 (defn- seed-parent-behavior! [ctx parent-id]
-  (cp/process-command
-   (assoc ctx :command
-          {:command/name :living-description/record-tree-description
-           :command/id (random-uuid)
-           :command/timestamp (time/now)
-           :target-id parent-id
-           :body {:capabilities ["abstract parent"]
-                  :strengths [] :weaknesses []
-                  :representative-uses [] :avoid-when []
-                  :summary "abstract behavioral parent"
-                  :version 1 :consolidated-from-event-count 1
-                  :scope :behavioral-subtree}})))
+  (ontology/record-seed! ctx :tree-fingerprint
+                         {:target-id parent-id
+                          :body {:capabilities ["abstract parent"]
+                                 :strengths [] :weaknesses []
+                                 :representative-uses [] :avoid-when []
+                                 :summary "abstract behavioral parent"
+                                 :version 1 :consolidated-from-event-count 1
+                                 :scope :behavioral-subtree}}))
 
 (defn- occurrence!
   "One real observation of a tree-class: classify + judge-score on the HOST
@@ -357,11 +353,7 @@
                   :consolidated-from-event-count 0
                   :parent-tree-id "seed-parent"}
             captured (atom nil)]
-        (dispatch! ctx {:command/name :living-description/record-tree-description
-                        :command/id (random-uuid)
-                        :command/timestamp (time/now)
-                        :target-id child-fp
-                        :body body})
+        (ontology/record-seed! ctx :tree-fingerprint {:target-id child-fp :body body})
         (with-redefs [logic/reranker-rerank!
                       (fn [_ opts]
                         (reset! captured opts)

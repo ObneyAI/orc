@@ -12,6 +12,7 @@
             [ai.obney.orc.ontology.core.todo-processors]
             [ai.obney.orc.ontology.interface :as ontology]
             [ai.obney.orc.ontology.interface.schemas]
+            [ai.obney.orc.ontology.test-support.legacy-history :as legacy-history]
             [ai.obney.orc.ontology.core.learning-ontology :as learning]
             [ai.obney.orc.ontology.core.logic :as logic]
             [ai.obney.orc.evaluation.interface.schemas]
@@ -115,11 +116,9 @@
                                         :content "contradicted" :episodes [episode] :from-legacy-corpus false}]))
         (recur (inc guard))))))
 
-(defn- describe-node-type! [ctx node-type summary]
-  (ok! (command ctx :living-description/record-node-type-description
-                {:target-id node-type
-                 :body {:capabilities ["a capability"] :strengths [] :weaknesses [] :representative-uses ["a use"]
-                        :avoid-when ["unrelated"] :summary summary :version 1 :consolidated-from-event-count 0}})))
+(defn- whole-node-type-body [summary]
+  {:capabilities ["a capability"] :strengths [] :weaknesses [] :representative-uses ["a use"]
+   :avoid-when ["unrelated"] :summary summary :version 1 :consolidated-from-event-count 0})
 
 (defn- merge! [ctx granularity source survivor]
   (command ctx :living-description/merge-targets
@@ -277,8 +276,9 @@
 
 (deftest merged-wholesale-targets-keep-the-survivors-body
   (with-ctx [ctx]
-    (describe-node-type! ctx :fixture-source "Posts supplier invoices.")
-    (describe-node-type! ctx :fixture-survivor "Reconciles payments.")
+    (legacy-history/append-whole-bodies! ctx [[:node-type :fixture-source (whole-node-type-body "Posts supplier invoices.")]
+                                              [:node-type :fixture-survivor (whole-node-type-body "Reconciles payments.")]])
+    (ok! (ontology/cut-over! ctx))
     (let [survivor-body (ontology/get-description ctx :node-type :fixture-survivor)]
       (ok! (merge! ctx :node-type :fixture-source :fixture-survivor))
       (is (= survivor-body (ontology/get-description ctx :node-type :fixture-survivor)))

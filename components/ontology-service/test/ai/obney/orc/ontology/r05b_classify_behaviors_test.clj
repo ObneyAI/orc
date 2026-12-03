@@ -286,22 +286,19 @@
    composes-into links to the shells (tree-class UUIDs) into the learning ontology in the
    same command. Returns the behavior's learning URI."
   [ctx behavior-id shell-ids]
-  (cp/process-command
-    (assoc ctx :command
-           {:command/name :living-description/record-tree-description
-            :command/id (random-uuid)
-            :command/timestamp (time/now)
-            :target-id behavior-id
-            :body {:capabilities ["x"]
-                   :strengths []
-                   :weaknesses []
-                   :representative-uses ["x"]
-                   :avoid-when ["x"]
-                   :summary "x"
-                   :version 1
-                   :consolidated-from-event-count 1
-                   :scope :behavioral-subtree
-                   :composes-into shell-ids}}))
+  (ontology/record-seed!
+    ctx :tree-fingerprint
+    {:target-id behavior-id
+     :body {:capabilities ["x"]
+            :strengths []
+            :weaknesses []
+            :representative-uses ["x"]
+            :avoid-when ["x"]
+            :summary "x"
+            :version 1
+            :consolidated-from-event-count 1
+            :scope :behavioral-subtree
+            :composes-into shell-ids}})
   (logic/learning-target-uri :tree-fingerprint behavior-id))
 
 

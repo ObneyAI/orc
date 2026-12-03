@@ -212,16 +212,25 @@
 
 (defn- record-shell-description!
   "Record the shell's tree-fingerprint description with the behavior ids the consolidator
-   inferred for it. The same command writes the shell's learning-ontology links."
+   inferred for it. The seed's graph metadata states the shell's learning-ontology links."
+  [ctx shell-id behavior-ids]
+  (ontology/record-seed! ctx :tree-fingerprint
+                         {:target-id shell-id
+                          :body (cond-> (base-body)
+                                  (some? behavior-ids) (assoc :behavioral-subtree-ids behavior-ids))}))
+
+(defn- restate-shell-behaviors!
+  "State again the behavior ids the consolidator inferred for the shell, as the shell's
+   graph metadata."
   [ctx shell-id behavior-ids]
   (cp/process-command
     (assoc ctx :command
-           {:command/name :living-description/record-tree-description
+           {:command/name :living-description/set-target-metadata
             :command/id (random-uuid)
             :command/timestamp (time/now)
-            :target-id shell-id
-            :body (cond-> (base-body)
-                    (some? behavior-ids) (assoc :behavioral-subtree-ids behavior-ids))})))
+            :granularity :tree-fingerprint
+            :target-identifier shell-id
+            :metadata {:behavioral-subtree-ids behavior-ids}})))
 
 (defn- composes-links
   "The [behavior shell] pairs the learning ontology states as composesInto."
@@ -265,7 +274,7 @@
           behavior-id (random-uuid)]
       (record-shell-description! ctx shell-id [behavior-id])
       (let [after-first (composes-links ctx)]
-        (record-shell-description! ctx shell-id [behavior-id])
+        (restate-shell-behaviors! ctx shell-id [behavior-id])
         (testing "one link after the first recording"
           (is (= #{[(behavior-uri behavior-id) (shell-uri shell-id)]} after-first)))
         (testing "re-recording the same inference adds no link"

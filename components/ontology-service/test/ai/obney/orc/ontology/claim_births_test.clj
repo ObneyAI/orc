@@ -16,6 +16,7 @@
             [ai.obney.orc.orc-service.core.commands]
             [ai.obney.orc.ontology.core.logic :as logic]
             [ai.obney.orc.ontology.core.learning-ontology :as learning]
+            [ai.obney.orc.ontology.test-support.legacy-history :as legacy-history]
             [ai.obney.ontology.interface :as lib]
             [ai.obney.orc.evaluation.interface]
             [ai.obney.orc.llm.interface :as llm]
@@ -212,9 +213,10 @@
 
 (deftest a-mint-of-a-behavior-that-holds-a-whole-body-records-nothing
   (with-ctx [ctx]
-    (command! ctx :living-description/record-tree-description
-              {:target-id (behavior-id "legacy")
-               :body (assoc body :scope :behavioral-subtree :parent-behavior parent-id)})
+    (legacy-history/append-whole-bodies!
+     ctx [[:tree-fingerprint (behavior-id "legacy")
+           (assoc body :scope :behavioral-subtree :parent-behavior parent-id)]])
+    (ontology/cut-over! ctx)
     (let [before (count (events ctx #{:classification/behavioral-subtree-minted
                                       :living-description/claim-deltas-recorded}))
           result (mint! ctx "legacy" :human-authored)]
@@ -471,6 +473,28 @@
         (let [refused (ontology/record-seed! ctx :tree-class {:target-id (random-uuid) :body {:summary 7}})]
           (is (= :cognitect.anomalies/incorrect (:cognitect.anomalies/category refused))))))))
 
+(deftest a-target-that-states-no-knowledge-reads-its-authored-summary-as-its-description-text
+  (with-ctx [ctx]
+    (let [no-knowledge (assoc (dissoc body :composes-into :domain-label)
+                              :capabilities [] :strengths [] :weaknesses [] :representative-uses [] :avoid-when []
+                              :summary "Describes a class by its summary alone.")
+          seeded (random-uuid)
+          recorded #(count (events ctx #{:living-description/target-metadata-set
+                                         :living-description/claim-deltas-recorded}))]
+      (testing "a seed with no knowledge"
+        (is (not (:cognitect.anomalies/category (ontology/record-seed! ctx :tree-class {:target-id seeded :body no-knowledge}))))
+        (is (empty? (ontology/get-claims ctx :tree-class seeded)))
+        (is (= (:summary no-knowledge) (:summary (ontology/get-description ctx :tree-class seeded)))
+            "the summary it was authored with is its description text, the text search reads"))
+      (testing "recording that seed again records nothing"
+        (let [before (recorded)]
+          (is (nil? (ontology/record-seed! ctx :tree-class {:target-id seeded :body no-knowledge})))
+          (is (= before (recorded)))))
+      (testing "a mint whose body states no knowledge"
+        (mint! ctx "summary-only" :agent-minted :body no-knowledge)
+        (is (= (:summary no-knowledge)
+               (:summary (ontology/get-description ctx :tree-fingerprint (behavior-id "summary-only")))))))))
+
 ;; --- The baseline corpus ---
 
 (def ^:private child-seeds (logic/read-seeds "seeds/behavioral-subtree-children.edn"))
@@ -503,10 +527,12 @@
 
 (deftest a-tenant-seeded-before-keeps-its-whole-bodied-children-until-the-cutover-converts-them
   (with-ctx [ctx]
-    (doseq [{:keys [name parent-behavior body]} child-seeds]
-      (command! ctx :living-description/record-tree-description
-                {:target-id (logic/minted-behavior-id name parent-behavior)
-                 :body (logic/minted-behavior-body body parent-behavior)}))
+    (legacy-history/append-whole-bodies!
+     ctx (mapv (fn [{:keys [name parent-behavior body]}]
+                 [:tree-fingerprint (logic/minted-behavior-id name parent-behavior)
+                  (logic/minted-behavior-body body parent-behavior)])
+               child-seeds))
+    (ontology/cut-over! ctx)
     (ontology/seed-baseline-corpus! ctx)
     (is (empty? (events ctx #{:classification/behavioral-subtree-minted}))
         "a child that exists is not minted again")

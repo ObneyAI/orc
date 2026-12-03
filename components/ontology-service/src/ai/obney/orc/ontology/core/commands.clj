@@ -329,25 +329,28 @@
 (defn seed-target!
   "Record one seed as authored claims: its graph keys, the name R-Inject shows for it and its
    authored summary, by `set-target-metadata`, then its knowledge by `record-claim-deltas`. A
-   seed that already holds claims records nothing. A seed a tenant recorded as a whole body
-   converts."
+   seed that already holds claims records nothing, and so does a seed that states no knowledge
+   once its metadata is recorded. A seed a tenant recorded as a whole body converts."
   [ctx granularity {:keys [target-id body]}]
-  (let [lctx (dissoc ctx :command)]
+  (let [lctx (dissoc ctx :command)
+        current (read-models/learning-current-description lctx granularity target-id)]
     (cond
       (read-models/learning-claim-backed? lctx granularity target-id) nil
-      (logic/legacy-knowledge? (read-models/learning-current-description lctx granularity target-id))
-      (convert-whole-body! lctx granularity target-id)
+      (logic/legacy-knowledge? current) (convert-whole-body! lctx granularity target-id)
       :else
       (let [metadata (assoc (select-keys body schemas/target-metadata-keys) :authored-summary (:summary body))
-            seed-name (names/derive-seed-name (:summary body))]
-        (run-command! lctx (cond-> {:command/name :living-description/set-target-metadata
-                                    :command/id (random-uuid)
-                                    :command/timestamp (time/now)
-                                    :granularity granularity :target-identifier target-id
-                                    :metadata metadata}
-                             seed-name (assoc :name seed-name)))
-        (record-converted-claims! lctx granularity target-id
-                                  (logic/legacy-body->claim-deltas body :authored))))))
+            seed-name (names/derive-seed-name (:summary body))
+            deltas (logic/legacy-body->claim-deltas body :authored)]
+        (when-not (and (empty? deltas) (= metadata (select-keys current (keys metadata))))
+          (let [set-metadata (run-command! lctx (cond-> {:command/name :living-description/set-target-metadata
+                                                         :command/id (random-uuid)
+                                                         :command/timestamp (time/now)
+                                                         :granularity granularity :target-identifier target-id
+                                                         :metadata metadata}
+                                                  seed-name (assoc :name seed-name)))]
+            (if (or (:cognitect.anomalies/category set-metadata) (empty? deltas))
+              set-metadata
+              (record-converted-claims! lctx granularity target-id deltas))))))))
 
 (defn record-seed!
   "Record a seed a host authors, `{:target-id ... :body <description-body>}`, at `granularity`,

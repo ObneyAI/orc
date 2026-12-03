@@ -158,13 +158,11 @@
   (testing "a concurrent description of the captured target, which only the prepared learning guard sees, refuses the append"
     (with-ctx [ctx]
       (let [{:keys [result family]} (fresh-commit ctx)
-            concurrent (cp/process-command
-                        (assoc ctx :command
-                               {:command/name :living-description/record-tree-class-description
-                                :command/id (random-uuid) :command/timestamp (time/now)
-                                :target-id family
-                                :body {:capabilities ["a"] :strengths [] :weaknesses [] :representative-uses ["u"]
-                                       :avoid-when ["g"] :summary "s" :version 1 :consolidated-from-event-count 0}}))]
+            concurrent (ontology/record-seed!
+                        ctx :tree-class
+                        {:target-id family
+                         :body {:capabilities ["a"] :strengths [] :weaknesses [] :representative-uses ["u"]
+                                :avoid-when ["g"] :summary "s" :version 1 :consolidated-from-event-count 0}})]
         (is (not (get concurrent category)) (pr-str concurrent))
         (is (= :cognitect.anomalies/conflict (get (append! ctx result) category))))))
 

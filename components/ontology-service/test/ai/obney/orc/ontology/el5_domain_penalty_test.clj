@@ -284,11 +284,7 @@
   `(let [~sym (create-context)] (try ~@body (finally (stop-context ~sym)))))
 
 (defn- record-body! [ctx target-id body]
-  (cp/process-command
-    (assoc ctx :command {:command/name :ontology/record-tree-description
-                         :command/id (random-uuid)
-                         :command/timestamp (time/now)
-                         :target-id target-id :body body})))
+  (ontology/record-seed! ctx :tree-fingerprint {:target-id target-id :body body}))
 
 
 

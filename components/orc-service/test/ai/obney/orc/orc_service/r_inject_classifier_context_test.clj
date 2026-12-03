@@ -692,7 +692,7 @@
 
 
 (def ^:private e3-behavioral-body
-  "A rich behavioral body as record-tree-description / mint-behavioral-subtree
+  "A rich behavioral body as `record-seed!` / mint-behavioral-subtree
    land it. :summary resolves to seed name 'Code-building'."
   {:summary "Code-building turns a typed spec into executable code with imports and a file path."
    :scope :behavioral-subtree

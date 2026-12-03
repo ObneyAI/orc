@@ -191,27 +191,24 @@
 
 
 (defn- emit-behavioral-subtree-description!
-  "Dispatch :living-description/record-tree-description with a description body
-   carrying :scope :behavioral-subtree. The defcommand wraps it; the
-   event lands; we then drive the R05a processor over it."
+  "Record a seed with `ontology/record-seed!` whose description body carries
+   :scope :behavioral-subtree, which makes the target a behavior; the events
+   land, and we then drive the R05a processor over them."
   [ctx target-id {:keys [parent-behavior composes-into]}]
-  (cp/process-command
-    (assoc ctx :command
-           {:command/name :living-description/record-tree-description
-            :command/id (random-uuid)
-            :command/timestamp (time/now)
-            :target-id target-id
-            :body (cond-> {:capabilities ["x"]
-                           :strengths []
-                           :weaknesses []
-                           :representative-uses ["x"]
-                           :avoid-when ["x"]
-                           :summary "x"
-                           :version 1
-                           :consolidated-from-event-count 1
-                           :scope :behavioral-subtree}
-                    parent-behavior (assoc :parent-behavior parent-behavior)
-                    composes-into (assoc :composes-into composes-into))})))
+  (ontology/record-seed!
+    ctx :tree-fingerprint
+    {:target-id target-id
+     :body (cond-> {:capabilities ["x"]
+                    :strengths []
+                    :weaknesses []
+                    :representative-uses ["x"]
+                    :avoid-when ["x"]
+                    :summary "x"
+                    :version 1
+                    :consolidated-from-event-count 1
+                    :scope :behavioral-subtree}
+             parent-behavior (assoc :parent-behavior parent-behavior)
+             composes-into (assoc :composes-into composes-into))}))
 
 (defn- behavioral-subtree-uri
   "A behavior's target in the learning ontology (granularity :tree-fingerprint)."

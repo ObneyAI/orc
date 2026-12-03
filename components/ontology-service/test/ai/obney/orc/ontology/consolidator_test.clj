@@ -18,6 +18,7 @@
             [clojure.string :as str]
             [ai.obney.orc.llm.interface :as llm]
             [ai.obney.orc.ontology.interface :as ontology]
+            [ai.obney.orc.ontology.test-support.legacy-history :as legacy-history]
             [ai.obney.orc.ontology.interface.schemas]
             [ai.obney.orc.evaluation.interface.schemas]
             [ai.obney.orc.evaluation.core.commands]
@@ -216,16 +217,12 @@
 (deftest subsequent-consolidation-increments-version
   (testing "With a prior whole body at version 3, its conversion to claims is a decision (:version 4) and the consolidation another (:version 5)"
     (with-test-ctx [ctx]
+      (legacy-history/append-whole-bodies!
+        ctx [[:node-type :map-each (assoc fake-description-body
+                                          :version 3
+                                          :summary "Prior body at v3")]])
+      (ontology/cut-over! ctx)
       (complete-judged-node-event! ctx :map-each)
-      (cp/process-command
-        (assoc ctx :command
-               {:command/name :living-description/record-node-type-description
-                :command/id (random-uuid)
-                :command/timestamp (time/now)
-                :target-id :map-each
-                :body (assoc fake-description-body
-                              :version 3
-                              :summary "Prior body at v3")}))
       (Thread/sleep 200)
       (is (= 3 (:version (ontology/get-description ctx :node-type :map-each)))
           "Sanity: prior body is at v3")
@@ -669,13 +666,8 @@
                        :summary "Seed bootstrap summary — present before any R-Inject run."
                        :version 1
                        :consolidated-from-event-count 0}]
-        (cp/process-command
-          (assoc ctx :command
-                 {:command/name :living-description/record-tree-class-description
-                  :command/id (random-uuid)
-                  :command/timestamp (time/now)
-                  :target-id tree-class-id
-                  :body seed-body}))
+        (legacy-history/append-whole-bodies! ctx [[:tree-class tree-class-id seed-body]])
+        (ontology/cut-over! ctx)
         (Thread/sleep 100)
         (let [run-1-body (ontology/get-description ctx :tree-class tree-class-id)]
           (is (= "Seed bootstrap summary — present before any R-Inject run."

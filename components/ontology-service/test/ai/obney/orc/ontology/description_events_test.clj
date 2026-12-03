@@ -1,21 +1,15 @@
 (ns ai.obney.orc.ontology.description-events-test
-  "Tests for C-2a-1's new description event types + commands + read-model.
+  "Tests for the description event types and their read-model.
 
-   Three new event types — one per granularity:
+   Three event types, one per granularity, recorded by an earlier ORC as a target's whole body:
      :living-description/node-type-description-updated
      :living-description/node-instance-description-updated
      :living-description/tree-description-updated
 
-   Three new commands (1:1 with events, following the
-   record-tree-strength/record-tree-weakness idiom):
-     :living-description/record-node-type-description
-     :living-description/record-node-instance-description
-     :living-description/record-tree-description
-
-   All three event types share a common body shape (description-body)
-   carrying principle-shaped strengths/weaknesses, capabilities,
-   representative-uses, summary, version, and consolidated-from-event-count
-   fields."
+   All three share a common body shape (description-body) carrying principle-shaped
+   strengths/weaknesses, capabilities, representative-uses, summary, version, and
+   consolidated-from-event-count fields. A tenant's history of them is replayed by its cutover
+   into the learning ontology, which the description reads then answer from."
   (:require [ai.obney.ontology.interface :as ontology-lib]
             [ai.obney.orc.ontology.core.read-models :as read-models]
             [ai.obney.orc.ontology.core.commands :as commands]
@@ -31,6 +25,7 @@
             [ai.obney.grain.kv-store.interface :as kv]
             [ai.obney.grain.kv-store-lmdb.interface :as lmdb]
             [ai.obney.grain.time.interface :as time]
+            [ai.obney.orc.ontology.test-support.legacy-history :as legacy-history]
             [ai.obney.orc.ontology.test-support.seed-descriptions :as seeds]))
 
 
@@ -96,6 +91,15 @@
   [event]
   (contains? ontology-lib/graph-event-types (:event/type event)))
 
+(defn- seeded-knowledge
+  "What a seed states and a claim carries: its summary, its graph keys and the content of
+   every section, without the confidence, evidence count and dates an assembly derives."
+  [body]
+  (-> (select-keys body [:capabilities :representative-uses :avoid-when :summary :parent-tree-id
+                         :scope :composes-into :parent-behavior])
+      (assoc :strengths (mapv #(select-keys % [:trait :good-when :recommended-pattern]) (:strengths body))
+             :weaknesses (mapv #(select-keys % [:trait :avoid-when :recommended-alternative]) (:weaknesses body)))))
+
 (deftest node-type-description-updated-event-schema-validates
   (testing "A well-formed :living-description/node-type-description-updated event passes its schema"
     (let [event {:target-type :node-type
@@ -110,52 +114,15 @@
                (when schema (pr-str (m/explain schema event))))))))
 
 
-(deftest record-node-type-description-command-emits-matching-event
-  (testing "Dispatching :living-description/record-node-type-description writes a matching event"
-    (with-test-ctx [ctx]
-      (let [cmd {:command/name :living-description/record-node-type-description
-                 :command/id (random-uuid)
-                 :command/timestamp (time/now)
-                 :target-id :llm
-                 :body sample-description-body}
-            result (cp/process-command (assoc ctx :command cmd))
-            events (:command-result/events result)]
-        (is (= 1 (count (remove learning-ontology-event? events)))
-            "Exactly one ORC event should be emitted")
-        (is (every? learning-ontology-event? (rest events)) "the rest are the learning ontology's writes")
-        (let [e (first events)]
-          (is (= :living-description/node-type-description-updated (:event/type e))
-              "Event type should be :living-description/node-type-description-updated")
-          (is (= :node-type (:target-type e))
-              "Event should carry the granularity discriminator")
-          (is (= :llm (:target-id e))
-              "Event should carry the node-type keyword")
-          (is (= sample-description-body (:body e))
-              "Event body should match the command's body verbatim")
-          (is (string? (:recorded-at e))
-              "Event should stamp :recorded-at"))))))
-
-
 (deftest get-description-returns-latest-body
-  (testing "After two consecutive record-node-type-description commands, get-description returns the second body"
+  (testing "After a history of two whole bodies for a node type, get-description returns the second body"
     (with-test-ctx [ctx]
       (let [body-v1 (assoc sample-description-body :version 1)
             body-v2 (assoc sample-description-body :version 2
                            :summary "Updated summary after consolidation v2")]
-        (cp/process-command (assoc ctx :command
-                                   {:command/name :living-description/record-node-type-description
-                                    :command/id (random-uuid)
-                                    :command/timestamp (time/now)
-                                    :target-id :llm
-                                    :body body-v1}))
-        (Thread/sleep 50)
-        (cp/process-command (assoc ctx :command
-                                   {:command/name :living-description/record-node-type-description
-                                    :command/id (random-uuid)
-                                    :command/timestamp (time/now)
-                                    :target-id :llm
-                                    :body body-v2}))
-        (Thread/sleep 50)
+        (legacy-history/append-whole-bodies! ctx [[:node-type :llm body-v1]
+                                                  [:node-type :llm body-v2]])
+        (ontology/cut-over! ctx)
         (let [current (ontology/get-description ctx :node-type :llm)]
           (is (some? current)
               "get-description should return a non-nil body for the target")
@@ -166,21 +133,14 @@
 
 
 (deftest get-description-history-returns-chronological-versions
-  (testing "After three sequential consolidations, get-description-history returns 3 entries in order"
+  (testing "After a history of three whole bodies, get-description-history returns 3 entries in order"
     (with-test-ctx [ctx]
       (let [bodies (mapv (fn [v] (assoc sample-description-body
                                         :version v
                                         :summary (str "Version " v " summary")))
                          [1 2 3])]
-        (doseq [b bodies]
-          (cp/process-command (assoc ctx :command
-                                     {:command/name :living-description/record-node-type-description
-                                      :command/id (random-uuid)
-                                      :command/timestamp (time/now)
-                                      :target-id :map-each
-                                      :body b}))
-          (Thread/sleep 30))
-        (Thread/sleep 50)
+        (legacy-history/append-whole-bodies! ctx (mapv (fn [b] [:node-type :map-each b]) bodies))
+        (ontology/cut-over! ctx)
         (let [history (ontology/get-description-history ctx :node-type :map-each)]
           (is (= 3 (count history))
               "History should contain exactly 3 entries (one per recording)")
@@ -188,61 +148,12 @@
               "History entries should be in chronological emission order"))))))
 
 
-(deftest record-node-instance-description-fans-out-to-event
-  (testing ":living-description/record-node-instance-description emits the matching event with the [sheet-id node-id] target-id"
+(deftest a-tree-class-history-replays-under-the-tree-class-scope
+  (testing "A whole body recorded for a tree class is read under :tree-class and does not leak into :tree-fingerprint scope"
     (with-test-ctx [ctx]
-      (let [sheet-id (random-uuid)
-            node-id (random-uuid)
-            cmd {:command/name :living-description/record-node-instance-description
-                 :command/id (random-uuid)
-                 :command/timestamp (time/now)
-                 :target-id [sheet-id node-id]
-                 :body sample-description-body}
-            result (cp/process-command (assoc ctx :command cmd))
-            events (:command-result/events result)]
-        (is (= 1 (count (remove learning-ontology-event? events))))
-        (is (every? learning-ontology-event? (rest events)))
-        (let [e (first events)]
-          (is (= :living-description/node-instance-description-updated (:event/type e)))
-          (is (= :node-instance (:target-type e)))
-          (is (= [sheet-id node-id] (:target-id e))))))))
-
-(deftest record-tree-description-fans-out-to-event
-  (testing ":living-description/record-tree-description emits the matching event with the fingerprint string target-id"
-    (with-test-ctx [ctx]
-      (let [fingerprint "sha-stub-abc123def456"
-            cmd {:command/name :living-description/record-tree-description
-                 :command/id (random-uuid)
-                 :command/timestamp (time/now)
-                 :target-id fingerprint
-                 :body sample-description-body}
-            result (cp/process-command (assoc ctx :command cmd))
-            events (:command-result/events result)]
-        (is (= 1 (count (remove learning-ontology-event? events))))
-        (is (every? learning-ontology-event? (rest events)))
-        (let [e (first events)]
-          (is (= :living-description/tree-description-updated (:event/type e)))
-          (is (= :tree-fingerprint (:target-type e)))
-          (is (= fingerprint (:target-id e))))))))
-
-(deftest record-tree-class-description-fans-out-to-event
-  (testing "C-Loop-1: :living-description/record-tree-class-description emits :living-description/tree-description-updated with :target-type :tree-class"
-    (with-test-ctx [ctx]
-      (let [tree-class-id (random-uuid)
-            cmd {:command/name :living-description/record-tree-class-description
-                 :command/id (random-uuid)
-                 :command/timestamp (time/now)
-                 :target-id tree-class-id
-                 :body sample-description-body}
-            result (cp/process-command (assoc ctx :command cmd))
-            events (:command-result/events result)]
-        (is (= 1 (count (remove learning-ontology-event? events))))
-        (is (every? learning-ontology-event? (rest events)))
-        (let [e (first events)]
-          (is (= :living-description/tree-description-updated (:event/type e)))
-          (is (= :tree-class (:target-type e)))
-          (is (= tree-class-id (:target-id e))))
-        (Thread/sleep 100)
+      (let [tree-class-id (random-uuid)]
+        (legacy-history/append-whole-bodies! ctx [[:tree-class tree-class-id sample-description-body]])
+        (ontology/cut-over! ctx)
         (is (= (:summary sample-description-body)
                (:summary (ontology/get-description ctx :tree-class tree-class-id)))
             "get-description :tree-class returns the recorded body")
@@ -251,7 +162,7 @@
 
 
 (deftest read-model-handles-all-three-granularities
-  (testing "Write one description per granularity; get-description returns the right body for each"
+  (testing "A history of one description per granularity; get-description returns the right body for each"
     (with-test-ctx [ctx]
       (let [sheet-id (random-uuid)
             node-id (random-uuid)
@@ -259,25 +170,10 @@
             nt-body (assoc sample-description-body :summary "node-type body")
             ni-body (assoc sample-description-body :summary "node-instance body")
             tr-body (assoc sample-description-body :summary "tree body")]
-        (cp/process-command (assoc ctx :command
-                                   {:command/name :living-description/record-node-type-description
-                                    :command/id (random-uuid)
-                                    :command/timestamp (time/now)
-                                    :target-id :llm
-                                    :body nt-body}))
-        (cp/process-command (assoc ctx :command
-                                   {:command/name :living-description/record-node-instance-description
-                                    :command/id (random-uuid)
-                                    :command/timestamp (time/now)
-                                    :target-id [sheet-id node-id]
-                                    :body ni-body}))
-        (cp/process-command (assoc ctx :command
-                                   {:command/name :living-description/record-tree-description
-                                    :command/id (random-uuid)
-                                    :command/timestamp (time/now)
-                                    :target-id fingerprint
-                                    :body tr-body}))
-        (Thread/sleep 100)
+        (legacy-history/append-whole-bodies! ctx [[:node-type :llm nt-body]
+                                                  [:node-instance [sheet-id node-id] ni-body]
+                                                  [:tree-fingerprint fingerprint tr-body]])
+        (ontology/cut-over! ctx)
 
         (is (= "node-type body"
                (:summary (ontology/get-description ctx :node-type :llm))))
@@ -296,12 +192,11 @@
   (testing "Calling seed-one! with the :llm node-type seed makes it queryable via get-description"
     (with-test-ctx [ctx]
       (seeds/seed-one! ctx :node-type seeds/llm-node-type-seed)
-      (Thread/sleep 100)
       (let [body (ontology/get-description ctx :node-type :llm)]
         (is (some? body)
             "Seed should be queryable after seed-one!")
-        (is (= (:body seeds/llm-node-type-seed) body)
-            "Returned body should match the seed's :body verbatim")))))
+        (is (= (seeded-knowledge (:body seeds/llm-node-type-seed)) (seeded-knowledge body))
+            "Returned body should carry the seed's summary and knowledge")))))
 
 
 (deftest all-seeds-are-principle-shaped
@@ -344,15 +239,6 @@
        (map :recommended-pattern)
        (filter string?)))
 
-
-(defn- seeded-knowledge
-  "What a seed states and a claim carries: its summary, its graph keys and the content of
-   every section, without the confidence, evidence count and dates an assembly derives."
-  [body]
-  (-> (select-keys body [:capabilities :representative-uses :avoid-when :summary :parent-tree-id
-                         :scope :composes-into :parent-behavior])
-      (assoc :strengths (mapv #(select-keys % [:trait :good-when :recommended-pattern]) (:strengths body))
-             :weaknesses (mapv #(select-keys % [:trait :avoid-when :recommended-alternative]) (:weaknesses body)))))
 
 (deftest seed-all-emits-everything-and-each-is-queryable
   (testing "seed-all! records every authored seed as authored claims; get-description retrieves each one's summary, graph keys and knowledge"

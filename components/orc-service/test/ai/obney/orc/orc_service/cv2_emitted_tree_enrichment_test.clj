@@ -183,7 +183,7 @@
 
 (defn- tree-class-description-updates
   "All :living-description/tree-description-updated events recorded for this
-   :tree-class — one per record-tree-class-description call. Used to prove
+   :tree-class — one per whole body recorded for the class. Used to prove
    thrash-safety (an identical re-emit records nothing new)."
   [ctx class-id]
   (->> (es/read (:event-store ctx)

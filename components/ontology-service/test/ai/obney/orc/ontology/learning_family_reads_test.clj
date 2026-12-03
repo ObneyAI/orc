@@ -46,6 +46,11 @@
     (is (not (:cognitect.anomalies/category result)) (pr-str [name result]))
     result))
 
+(defn- seed! [ctx granularity seed]
+  (let [result (ontology/record-seed! ctx granularity seed)]
+    (is (not (:cognitect.anomalies/category result)) (pr-str result))
+    result))
+
 (defn- body [summary & {:as extra}]
   (merge {:capabilities ["a capability"] :strengths [] :weaknesses [] :representative-uses ["a use"]
           :avoid-when ["a guard"] :summary summary :version 1 :consolidated-from-event-count 0}
@@ -68,7 +73,7 @@
   [ctx]
   (let [parent (random-uuid) other-parent (random-uuid)
         marathon (random-uuid) sprint (random-uuid) essay (random-uuid) ordinary (random-uuid)]
-    (command! ctx :living-description/record-tree-class-description {:target-id ordinary :body (body "an ordinary tree class")})
+    (seed! ctx :tree-class {:target-id ordinary :body (body "an ordinary tree class")})
     (mint! ctx parent marathon "marathon training plan" "Plans marathon training from a runner's history.")
     (Thread/sleep 5)
     (mint! ctx parent sprint "sprint interval plan")

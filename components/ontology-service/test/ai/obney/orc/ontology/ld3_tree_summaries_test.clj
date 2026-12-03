@@ -6,8 +6,8 @@
    results emitted by the evaluation processors; the reflection model is the
    scripted provider, whose captured requests are the reflection's recorded
    inputs. The only direct writes are the node summaries a scenario needs to
-   exist already (`:living-description/record-node-instance-description`, the public
-   command the consolidator itself uses).
+   exist already (`ontology/record-seed!`), and the whole body of a delegated child's tree
+   summary, as a store from before claims held it (the legacy-history test support).
 
    Spec invariants, VERBATIM:
      TreeSummariesAreSwitchedOnPerWorkflow — \"A workflow has a tree summary
@@ -41,6 +41,7 @@
             [ai.obney.orc.ontology.core.commands]
             [ai.obney.orc.ontology.core.todo-processors :as processors]
             [ai.obney.orc.ontology.core.logic :as logic]
+            [ai.obney.orc.ontology.test-support.legacy-history :as legacy-history]
             [ai.obney.grain.event-store-v3.interface :as es]
             [ai.obney.grain.read-model-processor-v2.interface :as rmp]
             [ai.obney.grain.time.interface :as time]))
@@ -245,8 +246,14 @@
    :avoid-when ["a"] :summary summary :version 1 :consolidated-from-event-count 0})
 
 (defn- record-node-summary! [ctx sheet-id node-id summary]
-  (command! ctx {:command/name :living-description/record-node-instance-description
-                 :target-id [sheet-id node-id] :body (body summary)}))
+  (let [result (ontology/record-seed! ctx :node-instance {:target-id [sheet-id node-id] :body (body summary)})]
+    (is (not (:cognitect.anomalies/category result)) (pr-str result))
+    result))
+
+(defn- record-workflow-seed! [ctx sheet-id summary]
+  (let [result (ontology/record-seed! ctx :workflow {:target-id sheet-id :body (body summary)})]
+    (is (not (:cognitect.anomalies/category result)) (pr-str result))
+    result))
 
 (defn- long-text [marker n]
   (str marker " " (apply str (repeat (quot n 12) "alpha-bravo-1 ")) marker "-END"))
@@ -569,12 +576,13 @@
     (let [provider (::provider ctx)
           child (orc/build-workflow! ctx (child-workflow))
           parent (orc/build-workflow! ctx (parent-workflow child))]
+      (legacy-history/append-whole-bodies! ctx [[:workflow child (body "CHILD-TREE-SUMMARY")]])
+      (let [cut (ontology/cut-over! ctx)]
+        (is (not (:cognitect.anomalies/category cut)) (pr-str cut)))
       (set-learning! ctx true)
       (quiet-thresholds! ctx)
       (track! ctx parent true)
       (track! ctx child true)
-      (command! ctx {:command/name :living-description/record-workflow-description
-                     :target-id child :body (body "CHILD-TREE-SUMMARY")})
       (is (h/settle-until! #(some? (ontology/get-description ctx :workflow child))))
       (dotimes [i 2] (is (= :success (:status (execute! ctx parent (str "parent request " i))))))
       (let [ev (processors/gather-learning-evidence ctx :workflow parent)
@@ -726,8 +734,7 @@
             parent (orc/build-workflow! ctx (parent-workflow child))]
         (track! ctx parent true)
         (track! ctx child true)
-        (command! ctx {:command/name :living-description/record-workflow-description
-                       :target-id child :body (body "child tree summary for the measurement")})
+        (record-workflow-seed! ctx child "child tree summary for the measurement")
         (is (h/settle-until! #(some? (ontology/get-description ctx :workflow child))))
         (dotimes [i 5] (execute! ctx parent (str "delegated request " i)))
         (let [ev (measure-both! ctx "tracked delegated child (5 runs)" parent)]

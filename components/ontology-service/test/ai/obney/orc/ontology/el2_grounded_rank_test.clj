@@ -12,7 +12,7 @@
 
    The load-bearing scope detail (the E3.5 wrong-scope trap): behavioral and
    minted tree-class bodies are recorded under :target-type :tree-fingerprint
-   (mint-behavioral-subtree / record-tree-description), even though the
+   (mint-behavioral-subtree / record-seed!), even though the
    candidate's :document-metadata :granularity reads :behavioral-subtree.
    A naive get-description keyed on the candidate's stated granularity returns
    nil and ships a no-op. The :behavioral-scope-mismatch test below proves the
@@ -67,12 +67,7 @@
 
 
 (defn- record-body! [ctx target-id body]
-  (cp/process-command
-    (assoc ctx :command {:command/name :ontology/record-tree-description
-                         :command/id (random-uuid)
-                         :command/timestamp (time/now)
-                         :target-id target-id
-                         :body body})))
+  (ontology/record-seed! ctx :tree-fingerprint {:target-id target-id :body body}))
 
 (defn- principle-entry [m]
   (merge {:trait "t" :confidence 0.8 :evidence-count 3} m))

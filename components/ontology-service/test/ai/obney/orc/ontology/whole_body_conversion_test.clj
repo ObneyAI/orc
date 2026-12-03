@@ -9,6 +9,7 @@
             [ai.obney.orc.ontology.core.commands]
             [ai.obney.orc.ontology.core.todo-processors :as processors]
             [ai.obney.orc.ontology.interface :as ontology]
+            [ai.obney.orc.ontology.test-support.legacy-history :as legacy-history]
             [ai.obney.orc.ontology.interface.schemas]
             [ai.obney.orc.evaluation.interface.schemas]
             [ai.obney.orc.evaluation.core.commands]
@@ -123,7 +124,7 @@
   (with-redefs [llm/predict (fn [& _] {:outputs {:operations []} :usage {:total-tokens 1} :model "stub"})]
     (with-ctx [ctx]
       (let [{:keys [target-id body]} (first seeds)]
-        (command! ctx :living-description/record-tree-class-description {:target-id target-id :body body})
+        (legacy-history/append-whole-bodies! ctx [[:tree-class target-id body]])
         (is (empty? (ontology/get-claims ctx :tree-class target-id)))
         (processors/consolidate! ctx :tree-class target-id)
         (let [claims (ontology/get-claims ctx :tree-class target-id)]
@@ -138,7 +139,7 @@
     (with-ctx [ctx]
       (let [{:keys [target-id body]} (first seeds)
             edited (update body :version inc)]
-        (command! ctx :living-description/record-tree-class-description {:target-id target-id :body edited})
+        (legacy-history/append-whole-bodies! ctx [[:tree-class target-id edited]])
         (processors/consolidate! ctx :tree-class target-id)
         (let [claims (ontology/get-claims ctx :tree-class target-id)]
           (is (seq claims))

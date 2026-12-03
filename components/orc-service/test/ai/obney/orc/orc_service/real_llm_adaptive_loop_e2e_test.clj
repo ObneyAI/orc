@@ -107,8 +107,8 @@
                         :model live/openrouter-model
                         :ontology-consolidator-model live/openrouter-model
                         :injection-capture-rendered-block? true}}]
-        (command! ctx {:command/name :ontology/record-node-type-description
-                       :target-id :repl-researcher :body baseline-body})
+        (ontology/record-seed! ctx :node-type
+                               {:target-id :repl-researcher :body baseline-body})
         (command! ctx {:command/name :ontology/set-consolidation-threshold
                        :target-type :node-type :threshold 100})
         (command! ctx {:command/name :ontology/set-living-description-enabled

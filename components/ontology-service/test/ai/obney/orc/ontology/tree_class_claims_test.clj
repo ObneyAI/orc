@@ -2,13 +2,14 @@
   "Every tree class is claim-backed. The baseline corpus records each tree-class seed as
    authored claims with its graph keys and its name, a tenant that holds the seeds as whole
    bodies converts them once at its cutover, a target that holds only graph metadata is not
-   legacy, and a target that holds claims takes no whole body. Derived from
+   legacy. Derived from
    EveryTargetIsClaimBacked, WholeBodiesConvertToClaimsOnce and ClaimsAreTheOnlyWriter."
   (:require [ai.obney.orc.ontology.core.read-models]
             [ai.obney.orc.ontology.core.queries]
             [ai.obney.orc.ontology.core.commands]
             [ai.obney.orc.ontology.core.todo-processors :as processors]
             [ai.obney.orc.ontology.interface :as ontology]
+            [ai.obney.orc.ontology.test-support.legacy-history :as legacy-history]
             [ai.obney.orc.ontology.interface.schemas]
             [ai.obney.orc.evaluation.interface.schemas]
             [ai.obney.orc.evaluation.core.commands]
@@ -99,10 +100,15 @@
       (ontology/seed-baseline-corpus! ctx)
       (is (= before (count (events ctx types)))))))
 
-(defn- seed-as-whole-bodies! [ctx & {:keys [edit]}]
-  (doseq [{:keys [target-id body]} seeds]
-    (command! ctx :living-description/record-tree-class-description
-              {:target-id target-id :body (if (and edit (= edit target-id)) (update body :version inc) body)})))
+(defn- seed-as-whole-bodies!
+  "The seeds as a store from before claims holds them, as whole bodies replayed by the cutover
+   and not converted; `edit` names a seed whose body somebody changed."
+  [ctx & {:keys [edit]}]
+  (legacy-history/append-whole-bodies!
+   ctx (mapv (fn [{:keys [target-id body]}]
+               [:tree-class target-id (if (and edit (= edit target-id)) (update body :version inc) body)])
+             seeds))
+  (ontology/cut-over! ctx))
 
 (defn- tree-class-markers
   "The markers of the tree classes' conversion: each granularity converts once, with a marker of its own."
@@ -140,14 +146,7 @@
     (command! ctx :living-description/set-target-metadata
               {:granularity :tree-class :target-identifier (random-uuid) :name "an unrelated class"})
     (ontology/bring-up-to-date! ctx)
-    (is (= 1 (count (tree-class-markers ctx))))
-    (let [{:keys [target-id body]} (first seeds)]
-      (command! ctx :living-description/record-tree-class-description {:target-id target-id :body body})
-      (ontology/bring-up-to-date! ctx)
-      (is (empty? (ontology/get-claims ctx :tree-class target-id))
-          "a whole body recorded after the tenant's conversion is left alone by the cutover")
-      (is (some? (ontology/convert-whole-body! ctx :tree-class target-id))
-          "and converts when its own conversion is asked for"))))
+    (is (= 1 (count (tree-class-markers ctx))))))
 
 (deftest a-conversion-is-the-same-in-every-process
   (let [ids (fn [] (with-ctx [ctx]
@@ -198,28 +197,6 @@
                                                   {:tenant-id (:tenant-id ctx) :types #{:sheet/rlm-tree-execution-completed}}))))) 
       (is (= 1 (count (ontology/get-claims ctx :tree-class class-id)))
           "the metadata-only class is not skipped as a legacy body"))))
-
-(deftest a-target-that-holds-claims-takes-no-whole-body
-  (with-ctx [ctx]
-    (let [class-id (random-uuid)
-          body {:capabilities ["c"] :strengths [] :weaknesses [] :representative-uses [] :avoid-when []
-                :summary "s" :version 1 :consolidated-from-event-count 0}]
-      (testing "a class with no claims takes a whole body"
-        (is (not (:cognitect.anomalies/category
-                  (command! ctx :living-description/record-tree-class-description {:target-id class-id :body body})))))
-      (command! ctx :living-description/record-claim-deltas
-                {:granularity :tree-class :target-identifier class-id :evidence-event-count 0 :claim-set-version 0
-                 :deltas [{:operation :add :kind :capability :content "x" :episodes []
-                           :from-legacy-corpus false :evidence-basis :classification-signature}]})
-      (let [before (count (events ctx #{:living-description/tree-description-updated}))
-            result (command! ctx :living-description/record-tree-class-description {:target-id class-id :body body})]
-        (is (= :cognitect.anomalies/incorrect (:cognitect.anomalies/category result)))
-        (is (re-find #"holds claims" (str (:cognitect.anomalies/message result))))
-        (is (= before (count (events ctx #{:living-description/tree-description-updated}))))
-        (is (= :cognitect.anomalies/incorrect
-               (:cognitect.anomalies/category
-                (command! ctx :ontology/record-tree-class-description {:target-id class-id :body body})))
-            "the legacy name is fenced as well")))))
 
 ;; --- The authored summary stays until learned claims accrue ---
 

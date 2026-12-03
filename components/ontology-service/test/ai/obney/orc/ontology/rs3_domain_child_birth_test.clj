@@ -260,11 +260,7 @@
                   :representative-uses [] :summary "seed child" :version 1
                   :consolidated-from-event-count 0
                   :parent-tree-id "seed-parent"}]
-        (dispatch! ctx {:command/name :living-description/record-tree-description
-                        :command/id (random-uuid)
-                        :command/timestamp (time/now)
-                        :target-id child-fp
-                        :body body})
+        (ontology/record-seed! ctx :tree-fingerprint {:target-id child-fp :body body})
         (let [children (#'logic/get-tree-class-children ctx "seed-parent")]
           (is (= 1 (count children)))
           (is (= child-fp (:target-id (first children))))

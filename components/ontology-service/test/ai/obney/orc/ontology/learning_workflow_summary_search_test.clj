@@ -11,8 +11,7 @@
             [ai.obney.ontology.colbert :as colbert]
             [ai.obney.ontology.index-store :as index-store]
             [ai.obney.ontology.interface :as lib]
-            [ai.obney.grain.command-processor-v2.interface :as cp]
-            [ai.obney.grain.time.interface :as time]
+            [ai.obney.orc.ontology.test-support.legacy-history :as legacy-history]
             [clojure.test :refer [deftest is testing]]))
 
 (def ^:private encoder (delay (colbert/encoder {})))
@@ -35,11 +34,8 @@
   {:capabilities ["a capability"] :strengths [] :weaknesses [] :representative-uses ["a use"]
    :avoid-when ["the task is unrelated"] :summary summary :version 1 :consolidated-from-event-count 0})
 
-(defn- record! [ctx command-name target-id summary]
-  (let [result (cp/process-command
-                (assoc ctx :command {:command/name command-name :command/id (random-uuid)
-                                     :command/timestamp (time/now)
-                                     :target-id target-id :body (body summary)}))]
+(defn- seed! [ctx granularity target-id summary]
+  (let [result (ontology/record-seed! ctx granularity {:target-id target-id :body (body summary)})]
     (when (:cognitect.anomalies/category result) (throw (ex-info "description rejected" {:result result})))))
 
 (def ^:private text "Translates a spreadsheet of supplier invoices into ledger entries.")
@@ -73,8 +69,8 @@
     (let [tree-class (parity/id 20)
           workflow (parity/id 21)
           q "translate supplier invoices into ledger entries"]
-      (record! ctx :living-description/record-tree-class-description tree-class text)
-      (record! ctx :living-description/record-workflow-description workflow text)
+      (seed! ctx :tree-class tree-class text)
+      (seed! ctx :workflow workflow text)
       (is (= text (:summary (ontology/get-description ctx :workflow workflow))) "the tree summary is recorded")
       (testing "a search that names no kind finds the tree class and the tree summary"
         (is (= #{(str tree-class) (str workflow)}
@@ -92,7 +88,7 @@
 (deftest a-recorded-tree-summary-is-found-by-a-workflow-search-at-once
   (with-ctx [ctx]
     (let [workflow (parity/id 31)]
-      (record! ctx :living-description/record-workflow-description workflow text)
+      (seed! ctx :workflow workflow text)
       (let [rows (ontology/search-descriptions ctx {:query "translate supplier invoices into ledger entries"
                                                     :k 5 :granularity :workflow})]
         (is (= [1] (mapv :rank rows)))
@@ -110,8 +106,8 @@
                                (ontology/search-descriptions ctx {:query q :k 5 :granularity :workflow})))
           queries ["translate supplier invoices into ledger entries" "classify support tickets by urgency"
                    "extract parties and dates from a contract"]]
-      (doseq [[id text] (map vector workflows texts)]
-        (record! ctx :living-description/record-workflow-description id text))
+      (legacy-history/append-whole-bodies! ctx (mapv (fn [id text] [:workflow id (body text)]) workflows texts))
+      (ontology/cut-over! ctx)
       (let [before (mapv search queries)]
         (is (every? seq before))
         (is (not (:cognitect.anomalies/category (ontology/bring-up-to-date! ctx))))
@@ -147,8 +143,8 @@
     (parity/build-world! ctx)
     (let [before (classifications ctx)]
       (doseq [[n [query-key q]] (map-indexed vector parity/queries)]
-        (record! ctx :living-description/record-workflow-description (parity/id (+ 100 n)) q)
-        (record! ctx :living-description/record-workflow-description (parity/id (+ 200 n)) (str q " " q)))
+        (seed! ctx :workflow (parity/id (+ 100 n)) q)
+        (seed! ctx :workflow (parity/id (+ 200 n)) (str q " " q)))
       (testing "the tree summaries are in the index, and a search that names no kind finds them first"
         (doseq [[query-key q] parity/queries]
           (is (= :workflow (-> (ontology/search-descriptions ctx {:query q :k 1}) first :document-metadata :granularity))
@@ -162,7 +158,7 @@
     (let [q (:verify parity/queries)
           all-before (ontology/search-descriptions ctx {:query q :k 50})]
       (is (not-any? #{:workflow} (map #(-> % :document-metadata :granularity) all-before)))
-      (record! ctx :living-description/record-workflow-description (parity/id 301) q)
+      (seed! ctx :workflow (parity/id 301) q)
       (testing ":all returns the tree summary alongside the other kinds, and never fewer than exist"
         (let [rows (ontology/search-descriptions ctx {:query q :k 50})
               kinds (set (map #(-> % :document-metadata :granularity) rows))]

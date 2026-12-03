@@ -46,6 +46,11 @@
     (is (not (:cognitect.anomalies/category result)) (pr-str [name result]))
     result))
 
+(defn- seed! [ctx granularity seed]
+  (let [result (ontology/record-seed! ctx granularity seed)]
+    (is (not (:cognitect.anomalies/category result)) (pr-str result))
+    result))
+
 (defn- body [summary & {:as extra}]
   (merge {:capabilities ["a capability"] :strengths [] :weaknesses [] :representative-uses ["a use"]
           :avoid-when ["a guard"] :summary summary :version 1 :consolidated-from-event-count 0}
@@ -78,7 +83,7 @@
     (let [context (random-uuid)
           calls (atom 0)
           real lib/get-relationships]
-      (command! ctx :living-description/record-tree-class-description {:target-id context :body (body "a class")})
+      (seed! ctx :tree-class {:target-id context :body (body "a class")})
       (with-redefs [lib/get-relationships (fn [& args] (swap! calls inc) (apply real args))]
         (is (= #{} (logic/structural-composers ctx context))))
       (is (= 1 @calls) "the tree class and the observed tree are read together"))))

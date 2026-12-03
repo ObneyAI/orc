@@ -1,6 +1,7 @@
 (ns ai.obney.orc.ontology.description-search-parity
   "The world and the search matrix of the description-search parity proof: a deterministic
-   tenant whose descriptions are written through ORC's real commands, and the description
+   tenant whose descriptions are a history of whole bodies replayed by the cutover and claims
+   written through ORC's real commands, and the description
    searches whose results the old ColBERT description index produced, frozen in
    fixtures/description_search_parity/expected.edn, and the library's late-interaction index
    must reproduce. The LLM reranker is a deterministic stub; the domain penalty runs for real."
@@ -13,6 +14,7 @@
             [ai.obney.orc.evaluation.interface.schemas]
             [ai.obney.orc.evaluation.core.commands]
             [ai.obney.orc.ontology.core.logic :as logic]
+            [ai.obney.orc.ontology.test-support.legacy-history :as legacy-history]
             [ai.obney.grain.command-processor-v2.interface :as cp]
             [ai.obney.grain.event-store-v3.interface :as es]
             [ai.obney.grain.query-processor.interface :as qp]
@@ -120,13 +122,48 @@
 (def behavior-seed "sha-parity-behavior-seed")
 (def node-instance [(id 13) (id 14)])
 
+(defn- tick-time [n]
+  (format "2026-03-01T00:%02d:%02dZ" (quot n 60) (mod n 60)))
+
+(defn- history-times
+  "A clock that hands out the times of the given ticks in order."
+  [ticks]
+  (let [remaining (atom (vec ticks))]
+    (fn [] (let [[t] (first (swap-vals! remaining subvec 1))] (tick-time t)))))
+
 (defn build-world!
-  "Write the world's descriptions through ORC's real commands, with a fixed clock and fixed
-   identifiers, so two runs build the same descriptions with the same recorded times."
+  "Build the world's descriptions with a fixed clock and fixed identifiers, so two runs build
+   the same descriptions with the same recorded times: a history of whole bodies, recorded
+   as an earlier ORC recorded them and replayed by the cutover before any learning decision,
+   then the claims and the mint written through ORC's real commands. The whole bodies carry
+   the clock ticks that follow the claims' ticks, the mint the tick between them, and the
+   cutover takes none."
   [ctx]
   (let [counter (atom 0)
         clock (atom 0)]
-    (with-redefs [logic/now-str (fn [] (format "2026-03-01T00:%02d:%02dZ" (quot (swap! clock inc) 60) (mod @clock 60)))]
+    (with-redefs [logic/now-str (fn [] (tick-time (swap! clock inc)))]
+      (with-redefs [logic/now-str (history-times [7 8 9 10 12 13 14 15])]
+        (legacy-history/append-whole-bodies!
+         ctx
+         [[:tree-class tree-class-recipe
+           (body recipe-summary
+                 :strengths [{:trait "scales recipes by weight" :good-when "the recipe lists weights" :confidence 0.9 :evidence-count 4}
+                             {:trait "keeps the oven temperature" :confidence 0.6 :evidence-count 2}]
+                 :avoid-when ["the task has no recipe" "the quantities are already scaled"])]
+          [:tree-class tree-class-short
+           (body "Answers a short factual question with one lookup and no tools.")]
+          [:tree-fingerprint fingerprint
+           (body pipeline-summary :parent-tree-id tree-class-recipe
+                 :strengths [{:trait "merges chunk answers" :confidence 0.7 :evidence-count 3}])]
+          [:tree-fingerprint behavior-seed
+           (body "Retries a failed tool call once with a shorter prompt, then reports the failure."
+                 :scope :behavioral-subtree)]
+          [:node-type :llm (body "An llm node calls the model once with the prompt it is given.")]
+          [:node-type :llm (body "An llm node calls the model once with its prompt and parses the answer." :version 2)]
+          [:node-type :orc/code (body "A code node runs Clojure in a sandbox and returns its value.")]
+          [:node-instance node-instance (body "This llm node instance extracts the contract parties.")]]))
+      (with-redefs [logic/now-str (constantly (tick-time 0))]
+        (ontology/cut-over! ctx))
       (let [[e1 e2 e3 e4] (mapv (fn [_] (observe! ctx counter tree-class-claims)) (range 4))]
         (record-deltas! ctx counter tree-class-claims
                         [(delta :add :strength "verifies the edit with a real command before claiming success" [e1])
@@ -135,37 +172,13 @@
         (record-deltas! ctx counter tree-class-claims
                         [(delta :support :strength "verifies the edit with a real command before claiming success" [e4]
                                 :target-claim (claim-id-of ctx tree-class-claims "verifies the edit with a real command before claiming success"))]))
-      (command! ctx counter :ontology/record-tree-class-description
-                {:target-id tree-class-recipe
-                 :body (body recipe-summary
-                             :strengths [{:trait "scales recipes by weight" :good-when "the recipe lists weights" :confidence 0.9 :evidence-count 4}
-                                         {:trait "keeps the oven temperature" :confidence 0.6 :evidence-count 2}]
-                             :avoid-when ["the task has no recipe" "the quantities are already scaled"])})
-      (command! ctx counter :ontology/record-tree-class-description
-                {:target-id tree-class-short
-                 :body (body "Answers a short factual question with one lookup and no tools.")})
-      (command! ctx counter :ontology/record-tree-description
-                {:target-id fingerprint
-                 :body (body pipeline-summary :parent-tree-id tree-class-recipe
-                             :strengths [{:trait "merges chunk answers" :confidence 0.7 :evidence-count 3}])})
-      (command! ctx counter :ontology/record-tree-description
-                {:target-id behavior-seed
-                 :body (body "Retries a failed tool call once with a shorter prompt, then reports the failure."
-                             :scope :behavioral-subtree)})
+      (reset! clock 10)
       (command! ctx counter :ontology/mint-behavioral-subtree
                 {:name "parity-minted-behavior"
                  :parent-behavior "5b2d1c4e-0f1a-3b6c-9d7e-31a000000001"
                  :body (body "Splits a long document into chunks and extracts the dates from each chunk."
                              :scope :behavioral-subtree)
-                 :provenance :agent-minted})
-      (command! ctx counter :ontology/record-node-type-description
-                {:target-id :llm :body (body "An llm node calls the model once with the prompt it is given.")})
-      (command! ctx counter :ontology/record-node-type-description
-                {:target-id :llm :body (body "An llm node calls the model once with its prompt and parses the answer." :version 2)})
-      (command! ctx counter :ontology/record-node-type-description
-                {:target-id :orc/code :body (body "A code node runs Clojure in a sandbox and returns its value.")})
-      (command! ctx counter :ontology/record-node-instance-description
-                {:target-id node-instance :body (body "This llm node instance extracts the contract parties.")}))
+                 :provenance :agent-minted}))
     ctx))
 
 (def queries

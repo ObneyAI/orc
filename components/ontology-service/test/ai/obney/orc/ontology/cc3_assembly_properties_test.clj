@@ -32,6 +32,7 @@
             [clojure.test :refer [deftest testing is use-fixtures]]
             [clojure.string :as str]
             [ai.obney.orc.ontology.interface :as ontology]
+            [ai.obney.orc.ontology.test-support.legacy-history :as legacy-history]
             [ai.obney.orc.ontology.interface.schemas :as schemas]
             [ai.obney.grain.command-processor-v2.interface :as cp]
             [ai.obney.grain.event-store-v3.interface :as es]
@@ -202,18 +203,13 @@
 (deftest assembly-over-a-legacy-body-keeps-the-graph-metadata-and-the-version-line
   (with-test-ctx [ctx]
     (let [target (random-uuid)]
-      (cp/process-command
-        (assoc ctx :command
-               {:command/name :ontology/record-tree-class-description
-                :command/id (random-uuid)
-                :command/timestamp (time/now)
-                :target-id target
-                :body {:capabilities ["legacy cap"] :strengths [] :weaknesses []
-                       :representative-uses [] :avoid-when []
-                       :summary "legacy summary" :version 7
-                       :consolidated-from-event-count 3
-                       :parent-tree-id "parent-abc"
-                       :scope :tree-class}}))
+      (legacy-history/append-whole-bodies!
+        ctx [[:tree-class target {:capabilities ["legacy cap"] :strengths [] :weaknesses []
+                                  :representative-uses [] :avoid-when []
+                                  :summary "legacy summary" :version 7
+                                  :consolidated-from-event-count 3
+                                  :parent-tree-id "parent-abc"
+                                  :scope :tree-class}]])
       (record! ctx target [(delta :add {:kind :capability :content "claim cap"})])
       (let [b (ontology/get-description ctx :tree-class target)]
         (is (= 8 (:version b))

@@ -13,13 +13,11 @@
             [clojure.test :refer [deftest is]]))
 
 (defn- record-tree-class! [ctx target-id]
-  (let [result (cp/process-command
-                (assoc ctx :command {:command/name :living-description/record-tree-class-description
-                                     :command/id (random-uuid) :command/timestamp (time/now)
-                                     :target-id target-id
-                                     :body {:capabilities ["reconciles payments"] :strengths [] :weaknesses []
-                                            :representative-uses ["a use"] :avoid-when ["an unrelated task"]
-                                            :summary "Reconciles payments." :version 1 :consolidated-from-event-count 0}}))]
+  (let [result (ontology/record-seed! ctx :tree-class
+                                      {:target-id target-id
+                                       :body {:capabilities ["reconciles payments"] :strengths [] :weaknesses []
+                                              :representative-uses ["a use"] :avoid-when ["an unrelated task"]
+                                              :summary "Reconciles payments." :version 1 :consolidated-from-event-count 0}})]
     (when (:cognitect.anomalies/category result) (throw (ex-info "description rejected" {:result result})))))
 
 (deftest every-learning-target-class-is-uri-stable

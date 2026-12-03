@@ -108,11 +108,11 @@
 (deftest a-family-described-before-its-mint-is-still-minted
   (with-ctx [ctx]
     (let [parent (random-uuid) child (random-uuid)]
-      (ok! (command! ctx :living-description/record-tree-class-description
-                     {:target-id child
-                      :body {:capabilities ["a capability"] :strengths [] :weaknesses [] :representative-uses ["a use"]
-                             :avoid-when ["unrelated"] :summary "A description recorded first." :version 1
-                             :consolidated-from-event-count 0}}))
+      (ok! (ontology/record-seed! ctx :tree-class
+                                  {:target-id child
+                                   :body {:capabilities ["a capability"] :strengths [] :weaknesses [] :representative-uses ["a use"]
+                                          :avoid-when ["unrelated"] :summary "A description recorded first." :version 1
+                                          :consolidated-from-event-count 0}}))
       (ok! (command! ctx :classification/mint-domain-child
                      {:parent-tree-id parent :child-tree-id child :domain-label "invoice-ledger"
                       :birth-description "Turns supplier invoices into ledger postings."}))

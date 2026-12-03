@@ -8078,9 +8078,14 @@ per input candidate."))
 
 (defmethod descriptions* :living-description/target-metadata-set
   [state event]
-  (cond-> state
-    (seq (:metadata event))
-    (update-in [(:granularity event) (:target-identifier event) :current] merge (:metadata event))))
+  (let [path [(:granularity event) (:target-identifier event)]
+        authored-summary (:authored-summary (:metadata event))]
+    (cond-> state
+      (seq (:metadata event))
+      (update-in (conj path :current) merge (:metadata event))
+
+      (and authored-summary (empty? (get-in state (conj path :claims))))
+      (assoc-in (conj path :current :summary) authored-summary))))
 
 (defmethod descriptions* :living-description/targets-merged
   [state event]

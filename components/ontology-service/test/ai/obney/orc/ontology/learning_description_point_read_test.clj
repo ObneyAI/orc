@@ -45,6 +45,11 @@
     (assert (not (:cognitect.anomalies/category result)) (pr-str [name result]))
     result))
 
+(defn- seed! [ctx granularity seed]
+  (let [result (ontology/record-seed! ctx granularity seed)]
+    (is (not (:cognitect.anomalies/category result)) (pr-str result))
+    result))
+
 (defn- body [summary]
   {:capabilities ["a capability"] :strengths [] :weaknesses [] :representative-uses ["a use"]
    :avoid-when ["a guard"] :summary summary :version 1 :consolidated-from-event-count 0})
@@ -63,7 +68,7 @@
                         {:operation :add :kind :strength :content "keeps the plan simple"
                          :episodes [] :from-legacy-corpus false
                          :evidence-basis :classification-signature}]})
-    (command! ctx :living-description/record-tree-class-description
+    (seed! ctx :tree-class
               {:target-id wholesale :body (body "a wholesale body")})
     (command! ctx :classification/mint-behavioral-subtree
               {:name "reads a spreadsheet" :parent-behavior parent-behavior

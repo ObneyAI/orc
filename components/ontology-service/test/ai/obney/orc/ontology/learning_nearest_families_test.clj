@@ -77,6 +77,11 @@
     (is (not (:cognitect.anomalies/category result)) (pr-str [name result]))
     result))
 
+(defn- seed! [ctx granularity seed]
+  (let [result (ontology/record-seed! ctx granularity seed)]
+    (is (not (:cognitect.anomalies/category result)) (pr-str result))
+    result))
+
 (defn- body [summary & {:as extra}]
   (merge {:capabilities ["a capability"] :strengths [] :weaknesses [] :representative-uses ["a use"]
           :avoid-when ["a guard"] :summary summary :version 1 :consolidated-from-event-count 0}
@@ -162,7 +167,7 @@
 (deftest a-shape-reaches-its-parents-families-through-its-observed-tree
   (with-ctx [ctx]
     (let [parent (random-uuid) shape (random-uuid) cousin (random-uuid)]
-      (command! ctx :living-description/record-tree-description
+      (seed! ctx :tree-fingerprint
                 {:target-id shape :body (body "the shape as an observed tree" :parent-tree-id parent)})
       (mint! ctx parent cousin "chess-opening-study" "Schedule chess opening study.")
       (is (= [cousin] (ids (logic/nearest-families (dissoc ctx :ontology/indexes) (query shape))))
@@ -217,9 +222,9 @@
           (mint! ctx (random-uuid) family label "opposite-family"))
         (mint! ctx hierarchy-a child-a "child-a" "opposite-family")
         (mint! ctx hierarchy-b child-b "child-b" "opposite-family")
-        (command! ctx :living-description/record-tree-description
+        (seed! ctx :tree-fingerprint
                   {:target-id shape-a :body (body "the first shape as an observed tree" :parent-tree-id instance-a)})
-        (command! ctx :living-description/record-tree-description
+        (seed! ctx :tree-fingerprint
                   {:target-id shape-b :body (body "the second shape as an observed tree" :parent-tree-id instance-b)})
         (is (= [instance-a hierarchy-a hierarchy-b instance-b]
                (->> (logic/nearest-families (assoc ctx :merge-candidate-count 10)

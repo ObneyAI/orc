@@ -11,7 +11,7 @@
             [ai.obney.orc.orc-service.complex-e2e-support :as live]
             [ai.obney.orc.orc-service.test-helpers :as h]
             [ai.obney.orc.orc-service.living-description-evidence :as evidence]
-            [ai.obney.orc.ontology.core.logic :as ontology-logic]
+            [ai.obney.orc.ontology.test-support.legacy-history :as legacy]
             [ai.obney.orc.ontology.core.queries :as ontology-queries]
             [ai.obney.orc.ontology.core.todo-processors :as ontology-processors]))
 
@@ -40,9 +40,9 @@
 
 (defn- record-baseline!
   [ctx target-id summary]
-  (command! ctx {:command/name :living-description/record-node-type-description
-                 :target-id target-id
-                 :body (description-body summary 1)}))
+  (ontology/record-seed! ctx :node-type
+                         {:target-id target-id
+                          :body (description-body summary 1)}))
 
 (defn- configure-learning!
   "Set the consolidation threshold for `target-type` and switch the tenant's
@@ -222,9 +222,8 @@
                          :evidence-count 40
                          :first-observed-at "2026-01-01T00:00:00Z"
                          :last-reinforced-at "2026-08-01T00:00:00Z"}])
-                _ (command! ctx {:command/name :living-description/record-node-type-description
-                                 :target-id target-id
-                                 :body obsolete-body})
+                _ (legacy/append-whole-bodies! ctx [[:node-type target-id obsolete-body]])
+                _ (ontology/cut-over! ctx)
                 _ (configure-learning! ctx 1000)
                 _ (dotimes [_ 8]
                     (observation!

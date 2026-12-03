@@ -37,13 +37,11 @@
   `(let [~sym ~ctx-form] (try ~@body (finally (parity/stop-ctx ~sym)))))
 
 (defn- record-tree-class! [ctx summary]
-  (let [result (cp/process-command
-                (assoc ctx :command {:command/name :living-description/record-tree-class-description
-                                     :command/id (random-uuid) :command/timestamp (time/now)
-                                     :target-id (random-uuid)
-                                     :body {:capabilities ["a capability"] :strengths [] :weaknesses []
-                                            :representative-uses ["a use"] :avoid-when ["the task is unrelated"]
-                                            :summary summary :version 1 :consolidated-from-event-count 0}}))]
+  (let [result (ontology/record-seed! ctx :tree-class
+                                      {:target-id (random-uuid)
+                                       :body {:capabilities ["a capability"] :strengths [] :weaknesses []
+                                              :representative-uses ["a use"] :avoid-when ["the task is unrelated"]
+                                              :summary summary :version 1 :consolidated-from-event-count 0}})]
     (when (:cognitect.anomalies/category result) (throw (ex-info "description rejected" {:result result})))))
 
 (deftest a-failed-retrieval-signal-defers-the-structural-classification

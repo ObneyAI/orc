@@ -133,14 +133,14 @@
                                                :tags tags}))))
 
 (defn- seed-parent! [ctx parent-id]
-  (dispatch! ctx {:command/name :living-description/record-tree-description
-             :target-id parent-id
-             :body {:capabilities ["abstract parent"]
-                    :strengths [] :weaknesses []
-                    :representative-uses [] :avoid-when []
-                    :summary "abstract behavioral parent"
-                    :version 1 :consolidated-from-event-count 1
-                    :scope :behavioral-subtree}}))
+  (ontology/record-seed! ctx :tree-fingerprint
+                         {:target-id parent-id
+                          :body {:capabilities ["abstract parent"]
+                                 :strengths [] :weaknesses []
+                                 :representative-uses [] :avoid-when []
+                                 :summary "abstract behavioral parent"
+                                 :version 1 :consolidated-from-event-count 1
+                                 :scope :behavioral-subtree}}))
 
 (defn- capture-floor! [ctx class-id]
   (dispatch! ctx {:command/name :living-description/record-claim-deltas

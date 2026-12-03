@@ -699,7 +699,9 @@ contract LearningOntology {
         -- A host authors a seed by recording it: the body's graph metadata,
         -- name and summary are set, and its knowledge becomes authored claims,
         -- which enforce at once. A target that already holds claims records
-        -- nothing, and a body that is not a description body is refused. No
+        -- nothing, and a body that is not a description body is refused. A
+        -- seed that states no knowledge keeps its summary as its description
+        -- text, and recording it again records nothing. No
         -- command writes a whole body: a whole body exists only in a history an
         -- earlier ORC recorded, which the cutover replays and converts.
 

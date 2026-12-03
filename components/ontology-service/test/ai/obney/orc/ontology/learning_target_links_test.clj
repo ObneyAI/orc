@@ -48,6 +48,11 @@
     (is (not (:cognitect.anomalies/category result)) (pr-str [name result]))
     result))
 
+(defn- seed! [ctx granularity target-id body]
+  (let [result (ontology/record-seed! ctx granularity {:target-id target-id :body body})]
+    (is (not (:cognitect.anomalies/category result)) (pr-str [granularity target-id result]))
+    result))
+
 (defn- body [summary & {:as extra}]
   (merge {:capabilities ["a capability"] :strengths [] :weaknesses [] :representative-uses ["a use"]
           :avoid-when ["a guard"] :summary summary :version 1 :consolidated-from-event-count 0}
@@ -93,11 +98,9 @@
                                       {:name "reads a spreadsheet" :parent-behavior parent-behavior
                                        :body (body "a minted behavior" :composes-into [shell])
                                        :provenance :agent-minted}))]
-    (command! ctx :living-description/record-tree-class-description
-              {:target-id tree-class :body (body "a tree class")})
-    (command! ctx :living-description/record-tree-description
-              {:target-id fingerprint :body (body "an observed tree" :parent-tree-id parent-class
-                                                  :behavioral-subtree-ids [other-behavior])})
+    (seed! ctx :tree-class tree-class (body "a tree class"))
+    (seed! ctx :tree-fingerprint fingerprint (body "an observed tree" :parent-tree-id parent-class
+                                                   :behavioral-subtree-ids [other-behavior]))
     (command! ctx :classification/mint-domain-child
               {:parent-tree-id tree-class :child-tree-id family :domain-label "marathon training plan"
                :birth-description "Plans marathon training from a runner's history."})
@@ -161,14 +164,16 @@
 (deftest an-observed-tree-moved-to-another-tree-class-is-an-instance-of-the-new-one-only
   (with-ctx [ctx]
     (let [fingerprint (str "sha-" (random-uuid)) first-class (random-uuid) second-class (random-uuid)]
-      (command! ctx :living-description/record-tree-description {:target-id fingerprint :body (body "t" :parent-tree-id first-class)})
-      (command! ctx :living-description/record-tree-description {:target-id fingerprint :body (body "t" :parent-tree-id second-class :version 2)})
+      (seed! ctx :tree-fingerprint fingerprint (body "t" :parent-tree-id first-class))
+      (command! ctx :living-description/set-target-metadata
+                {:granularity :tree-fingerprint :target-identifier fingerprint
+                 :metadata {:parent-tree-id second-class}})
       (is (= #{[instance-of (target :tree-class second-class)]} (links ctx (target :tree-fingerprint fingerprint)))))))
 
 (deftest a-parent-tree-id-on-another-granularity-states-no-link
   (with-ctx [ctx]
     (let [t (random-uuid)]
-      (command! ctx :living-description/record-tree-class-description {:target-id t :body (body "c" :parent-tree-id (random-uuid))})
+      (seed! ctx :tree-class t (body "c" :parent-tree-id (random-uuid)))
       (is (empty? (links ctx (target :tree-class t))) "only an observed tree's parent tree class is a link, as the managed graph projects it"))))
 
 (deftest replay-derives-the-same-kinds-and-links

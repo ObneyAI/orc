@@ -11,6 +11,7 @@
             [ai.obney.orc.ontology.core.commands]
             [ai.obney.orc.ontology.core.todo-processors :as processors]
             [ai.obney.orc.ontology.interface :as ontology]
+            [ai.obney.orc.ontology.test-support.legacy-history :as legacy-history]
             [ai.obney.orc.ontology.interface.schemas]
             [ai.obney.orc.evaluation.interface.schemas]
             [ai.obney.orc.evaluation.core.commands]
@@ -208,11 +209,14 @@
                  :first-observed-at "2026-05-27T00:00:00Z" :last-reinforced-at "2026-06-02T00:00:00Z"}]
    :summary "Calls a model." :version 3 :consolidated-from-event-count 12})
 
-(defn- record-whole-bodies! [ctx]
-  (command! ctx :living-description/record-node-type-description {:target-id :custom-node :body whole-body})
-  (command! ctx :living-description/record-node-instance-description {:target-id node-instance-id :body whole-body})
-  (command! ctx :living-description/record-tree-description {:target-id "fingerprint-A" :body whole-body})
-  (command! ctx :living-description/record-workflow-description {:target-id workflow-id :body whole-body}))
+(defn- record-whole-bodies!
+  "The whole bodies a store from before claims holds, recorded before any learning decision."
+  [ctx]
+  (legacy-history/append-whole-bodies!
+   ctx [[:node-type :custom-node whole-body]
+        [:node-instance node-instance-id whole-body]
+        [:tree-fingerprint "fingerprint-A" whole-body]
+        [:workflow workflow-id whole-body]]))
 
 (defn- markers [ctx]
   (into #{} (map :granularity) (events ctx #{:living-description/whole-bodies-converted})))
@@ -245,10 +249,11 @@
           {code-id :target-id code-body :body} (second node-type-seeds)
           {parent-id :target-id parent-body :body} (first behavior-seeds)
           {class-id :target-id class-body :body} (first structural-seeds)]
-      (command! ctx :living-description/record-node-type-description {:target-id llm-id :body llm-body})
-      (command! ctx :living-description/record-node-type-description {:target-id code-id :body (update code-body :version (fnil inc 0))})
-      (command! ctx :living-description/record-tree-description {:target-id parent-id :body parent-body})
-      (command! ctx :living-description/record-tree-description {:target-id class-id :body class-body})
+      (legacy-history/append-whole-bodies!
+       ctx [[:node-type llm-id llm-body]
+            [:node-type code-id (update code-body :version (fnil inc 0))]
+            [:tree-fingerprint parent-id parent-body]
+            [:tree-fingerprint class-id class-body]])
       (ontology/bring-up-to-date! ctx)
       (doseq [[granularity id basis] [[:node-type llm-id :authored]
                                       [:node-type code-id :legacy-corpus]
@@ -263,37 +268,7 @@
              (ontology/learning-target-label ctx :node-type llm-id))
           "an unchanged seed is given the name a seed has"))))
 
-;; --- The fence ---
-
-(deftest a-target-that-holds-claims-takes-no-whole-body
-  (doseq [[granularity command target-id] [[:node-type :living-description/record-node-type-description :llm]
-                                           [:node-instance :living-description/record-node-instance-description node-instance-id]
-                                           [:tree-fingerprint :living-description/record-tree-description "fingerprint-A"]
-                                           [:workflow :living-description/record-workflow-description workflow-id]]]
-    (testing (str granularity)
-      (with-ctx [ctx]
-        (testing "a target with no claims takes a whole body"
-          (is (not (:cognitect.anomalies/category (command! ctx command {:target-id target-id :body whole-body})))))
-        (command! ctx :living-description/record-claim-deltas
-                  {:granularity granularity :target-identifier target-id :evidence-event-count 0
-                   :claim-set-version (ontology/get-claim-set-version ctx granularity target-id)
-                   :deltas [{:operation :add :kind :capability :content "x" :episodes []
-                             :from-legacy-corpus false :evidence-basis :classification-signature}]})
-        (let [body-events #{:living-description/node-type-description-updated
-                            :living-description/node-instance-description-updated
-                            :living-description/tree-description-updated}
-              before (count (events ctx body-events))
-              result (command! ctx command {:target-id target-id :body whole-body})]
-          (is (= :cognitect.anomalies/incorrect (:cognitect.anomalies/category result)))
-          (is (re-find #"holds claims" (str (:cognitect.anomalies/message result))))
-          (is (= before (count (events ctx body-events)))))))))
-
-(deftest a-birth-is-not-refused-by-the-fence
-  (with-ctx [ctx]
-    (let [result (command! ctx :classification/mint-behavioral-subtree
-                           {:name "a-new-behavior" :parent-behavior (:target-id (first behavior-seeds))
-                            :body (:body (first child-seeds)) :provenance :human-authored})]
-      (is (not (:cognitect.anomalies/category result))))))
+;; --- A birth ---
 
 ;; --- Hydration is a decision of its own ---
 
@@ -510,8 +485,8 @@
 
 (deftest converting-whole-bodies-uses-none-of-the-hourly-consolidation-budget
   (with-ctx [ctx]
-    (ontology/seed-baseline-corpus! ctx)
     (record-whole-bodies! ctx)
+    (ontology/seed-baseline-corpus! ctx)
     (let [counts (fn [] (into {} (map (fn [g] [g (read-models/get-recent-consolidation-count ctx g)]))
                               [:tree-class :node-type :node-instance :tree-fingerprint :workflow]))
           before (counts)

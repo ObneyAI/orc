@@ -46,6 +46,11 @@
     (is (not (:cognitect.anomalies/category result)) (pr-str [name result]))
     result))
 
+(defn- seed! [ctx granularity seed]
+  (let [result (ontology/record-seed! ctx granularity seed)]
+    (is (not (:cognitect.anomalies/category result)) (pr-str result))
+    result))
+
 (defn- body [summary & {:as extra}]
   (merge {:capabilities ["a capability"] :strengths [] :weaknesses [] :representative-uses ["a use"]
           :avoid-when ["a guard"] :summary summary :version 1 :consolidated-from-event-count 0}
@@ -74,9 +79,9 @@
   [ctx]
   (let [tree-class (random-uuid) fp-one (str "sha-" (random-uuid)) fp-two (str "sha-" (random-uuid))
         context (random-uuid) classified (random-uuid)]
-    (command! ctx :living-description/record-tree-class-description {:target-id tree-class :body (body "a tree class")})
-    (command! ctx :living-description/record-tree-description {:target-id fp-one :body (body "first observed tree" :parent-tree-id tree-class)})
-    (command! ctx :living-description/record-tree-description {:target-id fp-two :body (body "second observed tree" :parent-tree-id tree-class)})
+    (seed! ctx :tree-class {:target-id tree-class :body (body "a tree class")})
+    (seed! ctx :tree-fingerprint {:target-id fp-one :body (body "first observed tree" :parent-tree-id tree-class)})
+    (seed! ctx :tree-fingerprint {:target-id fp-two :body (body "second observed tree" :parent-tree-id tree-class)})
     (command! ctx :classification/mint-domain-child {:parent-tree-id tree-class :child-tree-id (random-uuid) :domain-label "a family"})
     (let [top (minted (command! ctx :classification/mint-behavioral-subtree {:name "top" :body (body "top") :provenance :agent-minted}))
           middle (minted (command! ctx :classification/mint-behavioral-subtree {:name "middle" :parent-behavior top :body (body "middle") :provenance :agent-minted}))
@@ -84,7 +89,7 @@
           declared (minted (command! ctx :classification/mint-behavioral-subtree
                                      {:name "declared" :body (body "declared" :composes-into [context]) :provenance :agent-minted}))
           inferred (random-uuid)]
-      (command! ctx :living-description/record-tree-description
+      (seed! ctx :tree-fingerprint
                 {:target-id context :body (body "the context as an observed tree" :behavioral-subtree-ids [inferred])})
       {:tree-class tree-class :fp-one fp-one :fp-two fp-two :context context :classified classified
        :top top :middle middle :leaf leaf :declared declared :inferred inferred})))

@@ -38,6 +38,7 @@
             [ai.obney.orc.ontology.core.queries :as queries]
             [ai.obney.orc.ontology.core.logic :as logic]
             [ai.obney.orc.ontology.core.commands :as commands]
+            [ai.obney.orc.ontology.test-support.legacy-history :as legacy]
             [clojure.test :refer [deftest testing is]]
             [clojure.string :as str]
             [ai.obney.orc.llm.interface :as llm]
@@ -318,31 +319,23 @@
                                (filter #(= rid (:request-id %)))))
                   "no :caller-interrupted record exists about the successful call"))))))))
 
-(deftest a-description-updated-outcome-is-attributed-at-the-command-seam
+(deftest a-whole-body-consolidation-an-earlier-orc-recorded-reads-as-description-updated
   (with-test-ctx [ctx]
     (let [rid (random-uuid)
           body {:capabilities ["summarizes tool output"]
                 :strengths [] :weaknesses []
                 :representative-uses [] :avoid-when []
-                :summary "pr2 command-seam description"
+                :summary "pr2 whole-body consolidation"
                 :version 1 :consolidated-from-event-count 3}]
-      (cp/process-command
-        (assoc ctx :command {:command/name :living-description/record-node-type-description
-                             :command/id (random-uuid) :command/timestamp (time/now)
-                             :target-id :llm :body body :request-id rid}))
+      (legacy/append-whole-bodies! ctx [[:node-type :llm body {:request-id rid}]])
       (let [outcome (ontology/get-consolidation-outcome ctx rid)]
         (is (= :description-updated (:status outcome)))
         (is (= 1 (count (:events outcome))))))))
 
-
 (def ^:private outcome-commands
   #{:living-description/record-claim-deltas
     :living-description/record-consolidation-failure
-    :living-description/record-consolidation-skip
-    :living-description/record-node-type-description
-    :living-description/record-node-instance-description
-    :living-description/record-tree-description
-    :living-description/record-tree-class-description})
+    :living-description/record-consolidation-skip})
 
 (defn- make-orphan!
   "Drive a REAL request through the running processor and the real claim

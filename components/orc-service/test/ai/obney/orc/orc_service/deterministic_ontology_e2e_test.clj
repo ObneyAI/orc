@@ -12,6 +12,7 @@
             [ai.obney.orc.ontology.core.commands]
             [ai.obney.orc.ontology.core.learning-ontology :as learning]
             [ai.obney.orc.ontology.core.logic :as logic]
+            [ai.obney.orc.ontology.test-support.legacy-history :as legacy]
             [ai.obney.orc.ontology.core.read-models]
             [ai.obney.orc.ontology.core.todo-processors :as ontology-processors]
             [ai.obney.orc.ontology.core.queries]
@@ -57,10 +58,6 @@
    :summary "Deterministic ontology description."
    :version 1
    :consolidated-from-event-count 1})
-
-(defn- record-description! [ctx target-id body]
-  (command! ctx :living-description/record-node-type-description
-            {:target-id target-id :body body}))
 
 (defn- classify!
   ([ctx sheet-id tick-id class-id]
@@ -287,7 +284,8 @@
             captured (atom [])
             sheet-id (random-uuid)
             tick-id (random-uuid)]
-        (record-description! ctx :code prior)
+        (legacy/append-whole-bodies! ctx [[:node-type :code prior]])
+        (ontology/cut-over! ctx)
         (is (h/settle-until! #(= prior (ontology/get-description ctx :node-type :code))))
         (command! ctx :sheet/complete-node-execution
                   {:sheet-id sheet-id :tick-id tick-id :node-id (random-uuid)
@@ -332,11 +330,10 @@
                                            :first-observed-at "2026-08-01T00:00:00Z"
                                            :last-reinforced-at "2026-08-06T00:00:00Z"}]
                               :consolidated-from-event-count 10)]
-        (command! ctx :living-description/record-tree-description
-                  {:target-id parent-id
-                   :body (assoc description-body :scope :behavioral-subtree)})
-        (command! ctx :living-description/record-tree-class-description
-                  {:target-id class-id :body class-body})
+        (ontology/record-seed! ctx :tree-fingerprint
+                               {:target-id parent-id
+                                :body (assoc description-body :scope :behavioral-subtree)})
+        (ontology/record-seed! ctx :tree-class {:target-id class-id :body class-body})
         (dotimes [i 9]
           (occurrence! ctx class-id (random-uuid) "one-shape" 0.9
                        (when (zero? i)

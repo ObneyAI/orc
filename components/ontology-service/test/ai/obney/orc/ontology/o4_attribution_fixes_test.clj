@@ -48,6 +48,13 @@
     (is (not (:cognitect.anomalies/category result)) (pr-str [name result]))
     result))
 
+(defn- seed!
+  "Record the seed `body` for the target `target-id` at `granularity`, as authored claims."
+  [ctx granularity target-id body]
+  (let [result (ontology/record-seed! ctx granularity {:target-id target-id :body body})]
+    (is (not (:cognitect.anomalies/category result)) (pr-str [granularity target-id result]))
+    result))
+
 (defn- body [summary & {:as extra}]
   (merge {:capabilities ["a capability"] :strengths [] :weaknesses [] :representative-uses ["a use"]
           :avoid-when ["a guard"] :summary summary :version 1 :consolidated-from-event-count 0}
@@ -84,11 +91,10 @@
   (let [parent (random-uuid)
         families (vec (repeatedly n-families random-uuid))
         fingerprints [(str "sha-" (random-uuid)) (str "sha-" (random-uuid))]]
-    (command! ctx :living-description/record-tree-class-description {:target-id parent :body (body "a parent")})
+    (seed! ctx :tree-class parent (body "a parent"))
     (doseq [[i f] (map-indexed vector families)] (mint! ctx parent f (str "domain " i)))
     (doseq [fp fingerprints]
-      (command! ctx :living-description/record-tree-description
-                {:target-id fp :body (body "an observed tree" :parent-tree-id parent)}))
+      (seed! ctx :tree-fingerprint fp (body "an observed tree" :parent-tree-id parent)))
     {:parent parent :families families :fingerprints fingerprints}))
 
 (deftest walk-down-children-are-a-fixed-number-of-library-reads-however-many-there-are
@@ -127,10 +133,9 @@
   (let [ids (vec (repeatedly n random-uuid))
         class-id (random-uuid)]
     (doseq [[i id] (map-indexed vector ids)]
-      (command! ctx :living-description/record-tree-description
-                {:target-id id
-                 :body (cond-> (body (str "behavior " i) :scope :behavioral-subtree :composes-into [])
-                         (pos? i) (assoc :parent-behavior (ids (dec i))))}))
+      (seed! ctx :tree-fingerprint id
+             (cond-> (body (str "behavior " i) :scope :behavioral-subtree :composes-into [])
+               (pos? i) (assoc :parent-behavior (ids (dec i))))))
     (command! ctx :classification/assign-task-class
               {:source-sheet-id (random-uuid) :source-tick-id (random-uuid) :source-node-id (random-uuid)
                :assigned-tree-id class-id :confidence 0.95 :top-candidates [] :reasoning "seed"
@@ -162,7 +167,7 @@
                  :behavioral-subtrees [{:behavior-id absent :confidence 0.9 :reasoning "fit"}]})
       (is (= (str absent) (str (queries/nearest-abstract-behavior ctx class-id)))
           "a tenant with no learning ontology yet")
-      (command! ctx :living-description/record-tree-class-description {:target-id (random-uuid) :body (body "x")})
+      (seed! ctx :tree-class (random-uuid) (body "x"))
       (is (= (str absent) (str (queries/nearest-abstract-behavior ctx class-id)))
           "a learning ontology that does not hold the behavior"))))
 
@@ -210,9 +215,8 @@
       (is (= {:described? false} (:attributes (concept ctx :tree-fingerprint parent-behavior)))
           "a target a link names before any description carries the marker")
       (is (= {:described? false} (:attributes (concept ctx :tree-class shell))))
-      (command! ctx :living-description/record-tree-description
-                {:target-id parent-behavior
-                 :body (body "now described" :scope :behavioral-subtree :composes-into [])})
+      (seed! ctx :tree-fingerprint parent-behavior
+             (body "now described" :scope :behavioral-subtree :composes-into []))
       (is (not (contains? (:attributes (concept ctx :tree-fingerprint parent-behavior))
                           :described?))
           "the marker is gone once the target has its description"))))

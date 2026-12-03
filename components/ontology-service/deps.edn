@@ -1,4 +1,4 @@
-{:paths ["src" "resources"]
+{:paths ["src" "resources" "test-support"]
  ;; ADD-ON COMPONENT: no :local/root to an ORC brick in :deps. An application lists the
  ;; engine package (projects/orc-service) plus any add-on components, and tools.deps
  ;; checks each Git coordinate out under its own lib name, so a link to another ORC brick

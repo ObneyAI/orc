@@ -1,7 +1,6 @@
 (ns ai.obney.orc.ontology.provenance-usage-test
   "ModelProvenance usage crosses public command/event/projection boundaries."
-  (:require [ai.obney.ontology.interface :as ontology-lib]
-            [ai.obney.orc.ontology.core.todo-processors :as processors]
+  (:require [ai.obney.orc.ontology.core.todo-processors :as processors]
             [ai.obney.orc.ontology.core.queries :as queries]
             [clojure.test :refer [deftest is testing]]
             [clojure.string :as str]
@@ -24,11 +23,6 @@
    :completion-tokens-details {:reasoning-tokens 3} :is-byok false
    :provider-extension {:reported nil}})
 
-(def body
-  {:capabilities ["Preserve verified evidence"] :strengths [] :weaknesses []
-   :representative-uses ["Evidence review"] :avoid-when []
-   :summary "Preserve verified evidence" :version 1 :consolidated-from-event-count 1})
-
 (defn command! [ctx command]
   (cp/process-command
    (assoc ctx :command-registry (cp/global-command-registry)
@@ -37,29 +31,6 @@
 
 (defn events [ctx type]
   (into [] (es/read (:event-store ctx) {:tenant-id (:tenant-id ctx) :types #{type}})))
-
-(defn- learning-ontology-event?
-  "Whether an event is one of the ontology library's graph events, which a learning
-   decision now writes in the same append as ORC's decision event."
-  [event]
-  (contains? ontology-lib/graph-event-types (:event/type event)))
-
-(deftest descriptions-preserve-provider-usage-and-reject-invalid-token-counts
-  (doseq [[command-name event-type granularity target]
-          [[:living-description/record-node-type-description :living-description/node-type-description-updated :node-type :llm]
-           [:living-description/record-node-instance-description :living-description/node-instance-description-updated :node-instance [(random-uuid) (random-uuid)]]
-           [:living-description/record-tree-description :living-description/tree-description-updated :tree-fingerprint "usage-contract-tree"]]]
-    (testing (str command-name)
-      (h/with-test-context [ctx]
-        (let [provenance {:trace-id (random-uuid) :model "fixture-model" :usage rich-usage}
-              command {:command/name command-name :target-id target :body body :model-provenance provenance}
-              result (command! ctx command)]
-          (is (= 1 (count (remove learning-ontology-event? (:command-result/events result)))) (pr-str result))
-          (is (= provenance (:model-provenance (first (events ctx event-type)))))
-          (is (= body (ontology/get-description ctx granularity target)))
-          (let [invalid (command! ctx (assoc-in command [:model-provenance :usage :prompt-tokens] "eleven"))]
-            (is (not (seq (:command-result/events invalid))) (pr-str invalid))
-            (is (= 1 (count (events ctx event-type))))))))))
 
 (deftest claim-deltas-preserve-provider-usage-and-reject-invalid-token-counts
   (h/with-test-context [ctx]
@@ -127,13 +98,3 @@
           (is (= "fixture-model" (get-in successor [:model-provenance :model])))
           (is (= (:tick-id completion) (get-in successor [:model-provenance :trace-id])))
           (is (empty? (events ctx :living-description/consolidation-failed))))))))
-
-(deftest absent-and-explicit-null-cost-remain-distinguishable
-  (doseq [usage [{:total-tokens 2} {:total-tokens 2 :cost nil :cost-details nil}]]
-    (h/with-test-context [ctx]
-      (let [provenance {:trace-id (random-uuid) :model "fixture-model" :usage usage}
-            result (command! ctx {:command/name :living-description/record-node-type-description
-                                  :target-id :llm :body body :model-provenance provenance})]
-        (is (seq (:command-result/events result)) (pr-str result))
-        (is (= usage (get-in (first (events ctx :living-description/node-type-description-updated))
-                            [:model-provenance :usage])))))))

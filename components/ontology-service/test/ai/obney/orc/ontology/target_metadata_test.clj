@@ -14,6 +14,7 @@
             [ai.obney.orc.ontology.interface.schemas]
             [ai.obney.orc.ontology.core.learning-ontology :as learning]
             [ai.obney.orc.ontology.core.logic :as logic]
+            [ai.obney.orc.ontology.test-support.legacy-history :as legacy-history]
             [ai.obney.ontology.interface :as lib]
             [ai.obney.grain.command-processor-v2.interface :as cp]
             [ai.obney.grain.event-store-v3.interface :as es]
@@ -80,10 +81,10 @@
   {:parent-tree-id parent-class :behavioral-subtree-ids [composed-behavior]})
 
 (defn- by-body! [ctx]
-  (command! ctx :living-description/record-tree-description
-            {:target-id behavior-id :body (body behavior-metadata)})
-  (command! ctx :living-description/record-tree-description
-            {:target-id fingerprint :body (body tree-metadata)}))
+  (legacy-history/append-whole-bodies! ctx [[:tree-fingerprint behavior-id (body behavior-metadata)]
+                                            [:tree-fingerprint fingerprint (body tree-metadata)]])
+  (let [result (ontology/cut-over! ctx)]
+    (is (not (:cognitect.anomalies/category result)) (pr-str result))))
 
 (defn- by-metadata! [ctx]
   (command! ctx :living-description/set-target-metadata
@@ -176,7 +177,8 @@
 
 (deftest a-name-renames-a-target-that-already-has-a-body-and-claims-keep-it
   (with-ctx [ctx]
-    (command! ctx :living-description/record-tree-description {:target-id fingerprint :body (body tree-metadata)})
+    (let [result (ontology/record-seed! ctx :tree-fingerprint {:target-id fingerprint :body (body tree-metadata)})]
+      (is (not (:cognitect.anomalies/category result)) (pr-str result)))
     (command! ctx :living-description/set-target-metadata
               {:granularity :tree-fingerprint :target-identifier fingerprint :name "first name"})
     (command! ctx :living-description/set-target-metadata

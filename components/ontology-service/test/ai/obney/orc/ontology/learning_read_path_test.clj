@@ -153,6 +153,11 @@
      (assert (not (:cognitect.anomalies/category result)) (pr-str result))
      result)))
 
+(defn- seed! [ctx granularity seed]
+  (let [result (ontology/record-seed! ctx granularity seed)]
+    (assert (not (:cognitect.anomalies/category result)) (pr-str result))
+    result))
+
 (defn- observe!
   "One resolvable observation of `tree-class-id`: a classification and a judge score on
    the same tick. Returns its identifier for use as an episode."
@@ -193,9 +198,8 @@
          extra))
 
 (defn- drive-live-writes!
-  "Claims that earn enforcement with tied support, a claim that is retired, a wholesale
-   body at every granularity, and a wholesale body over a claim-backed target, which is
-   refused. Returns the targets it wrote."
+  "Claims that earn enforcement with tied support, a claim that is retired, and a seed
+   recorded at every granularity. Returns the targets it wrote."
   [ctx]
   (let [a (random-uuid) r (random-uuid) g (random-uuid)
         sheet (random-uuid) node (random-uuid)
@@ -214,23 +218,14 @@
       (doseq [i (range 1 4)]
         (record-deltas! ctx r [(judged-delta :contradict :weakness "loops on ambiguous tasks" [(rs i)]
                                              :target-claim (claim-id-of ctx r "loops on ambiguous tasks"))])))
-    (command! ctx :ontology/record-node-type-description {:target-id :llm :body (wholesale-body "llm node type")})
-    (command! ctx :ontology/record-node-instance-description
-              {:target-id [sheet node] :body (wholesale-body "one llm node instance")})
-    (command! ctx :ontology/record-tree-description
-              {:target-id "sha-structural-1" :body (wholesale-body "a structural fingerprint")})
-    (command! ctx :ontology/record-tree-class-description
-              {:target-id (random-uuid) :body (wholesale-body "a tree-class")})
+    (seed! ctx :node-type {:target-id :llm :body (wholesale-body "llm node type")})
+    (seed! ctx :node-instance {:target-id [sheet node] :body (wholesale-body "one llm node instance")})
+    (seed! ctx :tree-fingerprint {:target-id "sha-structural-1" :body (wholesale-body "a structural fingerprint")})
+    (seed! ctx :tree-class {:target-id (random-uuid) :body (wholesale-body "a tree-class")})
     (command! ctx :living-description/record-claim-deltas
               {:granularity :tree-fingerprint :target-identifier g :evidence-event-count 0 :claim-set-version 0
                :deltas [{:operation :add :kind :strength :content "g first strength" :episodes []
                          :from-legacy-corpus false :evidence-basis :classification-signature}]})
-    (let [refused (cp/process-command
-                   (assoc ctx :command {:command/name :ontology/record-tree-description
-                                        :command/id (random-uuid) :command/timestamp (time/now)
-                                        :target-id g
-                                        :body (wholesale-body "wholesale over a claim-backed body" :version 9)}))]
-      (assert (= :cognitect.anomalies/incorrect (:cognitect.anomalies/category refused)) (pr-str refused)))
     {:enforcing a :retiring r :overwritten g
      :wholesale [[:node-type :llm] [:node-instance [sheet node]] [:tree-fingerprint "sha-structural-1"]]}))
 
@@ -246,7 +241,7 @@
         (is (seq (ontology/get-retired-claims ctx :tree-class retiring)))
         (is (re-find #"g first strength"
                      (:summary (ontology/get-description ctx :tree-fingerprint overwritten)))
-            "a whole body is refused over a claim-backed target: its claims stay its description")))))
+            "a claim-backed target's claims are its description")))))
 
 ;; --- Assembly parity ---
 

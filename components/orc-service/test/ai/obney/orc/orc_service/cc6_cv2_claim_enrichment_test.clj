@@ -29,6 +29,7 @@
             [ai.obney.orc.ontology.core.commands]
             [ai.obney.orc.ontology.core.read-models]
             [ai.obney.orc.ontology.core.todo-processors]
+            [ai.obney.orc.ontology.test-support.legacy-history :as legacy]
             [ai.obney.grain.command-processor-v2.interface :as cp]
             [ai.obney.grain.event-store-v3.interface :as es]
             [ai.obney.grain.query-processor.interface :as qp]
@@ -269,21 +270,18 @@
       (let [source-sheet-id (random-uuid)
             source-tick-id (random-uuid)
             class-id (random-uuid)]
+        (legacy/append-whole-bodies!
+         ctx
+         [[:tree-class class-id {:summary "a long-consolidated class"
+                                 :capabilities ["extracts structured fields"
+                                                "handles multi-page inputs"]
+                                 :strengths [] :weaknesses []
+                                 :representative-uses ["invoice extraction"]
+                                 :avoid-when ["free-form prose"]
+                                 :version 9
+                                 :consolidated-from-event-count 120}]])
+        (ontology/cut-over! ctx)
         (classify! ctx source-sheet-id source-tick-id class-id)
-        (cp/process-command
-          (assoc ctx :command
-                 {:command/name :ontology/record-tree-class-description
-                  :command/id (random-uuid)
-                  :command/timestamp (time/now)
-                  :target-id class-id
-                  :body {:summary "a long-consolidated class"
-                         :capabilities ["extracts structured fields"
-                                        "handles multi-page inputs"]
-                         :strengths [] :weaknesses []
-                         :representative-uses ["invoice extraction"]
-                         :avoid-when ["free-form prose"]
-                         :version 9
-                         :consolidated-from-event-count 120}}))
         (Thread/sleep 200)
         (complete-emit! ctx source-sheet-id source-tick-id emitted-tree :success)
         (Thread/sleep 600)

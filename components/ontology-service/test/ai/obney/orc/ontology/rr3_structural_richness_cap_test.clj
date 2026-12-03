@@ -74,15 +74,10 @@
 
 (defn- record-body!
   "Land a Living Description body under :target-type :tree-fingerprint — the
-   scope both record-tree-description AND mint-behavioral-subtree actually
+   scope both a seed and mint-behavioral-subtree actually
    write to (the E3.5 scope gotcha), and the scope fetch-evidence-body reads."
   [ctx target-id body]
-  (cp/process-command
-    (assoc ctx :command {:command/name :ontology/record-tree-description
-                         :command/id (random-uuid)
-                         :command/timestamp (time/now)
-                         :target-id target-id
-                         :body body})))
+  (ontology/record-seed! ctx :tree-fingerprint {:target-id target-id :body body}))
 
 (defn- principle-entry [m]
   (merge {:trait "t" :confidence 0.8 :evidence-count 3} m))

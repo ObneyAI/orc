@@ -18,6 +18,7 @@
             [ai.obney.orc.ontology.core.learning-ontology :as learning]
             [ai.obney.orc.ontology.core.logic :as logic]
             [ai.obney.orc.ontology.separation-oracle-fold :as fold]
+            [ai.obney.orc.ontology.test-support.legacy-history :as legacy-history]
             [ai.obney.orc.evaluation.interface.schemas]
             [ai.obney.orc.evaluation.core.commands]
             [ai.obney.ontology.interface :as lib]
@@ -83,8 +84,9 @@
 (defn- live-scenario!
   "Drive every write path of a learning decision through the real commands, in a fixed
    order with fixed identifiers: claims added, supported, edited (its kind changed, and
-   changed back), contradicted to retirement; wholesale bodies; an observed tree moved
-   between tree classes and back; a behavior and a domain family minted, the behavior with
+   changed back), contradicted to retirement; a history of wholesale bodies, recorded before
+   the first decision and replayed by the cutover, with an observed tree moved between tree
+   classes and back, which holds the scenario positions its bodies held; a behavior and a domain family minted, the behavior with
    its claims and then the shells it composes into, the family with a birth claim; a target merged into another after a kind change and edited again; a target
    deleted and decided again (those two only when `lifecycle?`, which a replay of the log
    does not reproduce). Returns the identifier the minted behavior was given."
@@ -130,7 +132,17 @@
                       (recur (inc guard)))))
         t1 (uid 1) t2 (uid 2) source (uid 3) survivor (uid 4) doomed (uid 5) family (uid 6)
         parent-1 (uid 11) parent-2 (uid 12) other-behavior (uid 13) shell (uid 14) second-shell (uid 15)
-        fingerprint "sha-fixed" parent-behavior "parent-behavior-fixed"]
+        fingerprint "sha-fixed" parent-behavior "parent-behavior-fixed"
+        history [[:node-type :llm (body "llm node type")]
+                 [:tree-class t2 (body "a tree class")]
+                 [:tree-fingerprint fingerprint (body "an observed tree" :parent-tree-id parent-1
+                                                      :behavioral-subtree-ids [other-behavior])]
+                 [:tree-fingerprint fingerprint (body "an observed tree" :parent-tree-id parent-2 :version 2
+                                                      :behavioral-subtree-ids [other-behavior])]
+                 [:tree-fingerprint fingerprint (body "an observed tree" :parent-tree-id parent-1 :version 3
+                                                      :behavioral-subtree-ids [other-behavior])]]]
+    (legacy-history/append-whole-bodies! ctx history)
+    (ontology/cut-over! ctx)
     (add! t1 :strength "Reads a spreadsheet.")
     (add! t1 :capability "Posts invoices.")
     (add! t1 :guard "Avoid when offline.")
@@ -140,17 +152,7 @@
     (revise! :edit t1 "Posts invoices." :capability "Posts supplier invoices." :capability)
     (retire! t1 "Avoid when offline." :guard)
     (add! t1 :weakness "Struggles with scanned pages.")
-    (cmd! :living-description/record-node-type-description {:target-id :llm :body (body "llm node type")})
-    (cmd! :living-description/record-tree-class-description {:target-id t2 :body (body "a tree class")})
-    (cmd! :living-description/record-tree-description
-          {:target-id fingerprint :body (body "an observed tree" :parent-tree-id parent-1
-                                              :behavioral-subtree-ids [other-behavior])})
-    (cmd! :living-description/record-tree-description
-          {:target-id fingerprint :body (body "an observed tree" :parent-tree-id parent-2 :version 2
-                                              :behavioral-subtree-ids [other-behavior])})
-    (cmd! :living-description/record-tree-description
-          {:target-id fingerprint :body (body "an observed tree" :parent-tree-id parent-1 :version 3
-                                              :behavioral-subtree-ids [other-behavior])})
+    (swap! n + (count history))
     (let [minted (cmd! :classification/mint-behavioral-subtree
                        {:name "reads a spreadsheet" :parent-behavior parent-behavior
                         :body (body "a minted behavior" :composes-into [shell]) :provenance :agent-minted})
@@ -309,7 +311,10 @@
               "relationships named otherwise"))))
     (testing "through the cutover of a tenant whose history this is"
       (with-ctx [fresh]
-        (store-protocol/append (:event-store fresh) {:tenant-id (:tenant-id fresh) :events events})
+        (store-protocol/append (:event-store fresh)
+                               {:tenant-id (:tenant-id fresh)
+                                :events (into [] (remove #(= :living-description/learning-history-replayed (:event/type %)))
+                                              events)})
         (let [result (ontology/cut-over! fresh)
               replayed (identifiers fresh)]
           (is (not (category result)) (pr-str result))
