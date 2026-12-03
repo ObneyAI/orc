@@ -3175,9 +3175,9 @@ per input candidate."))
   (#'reranker-rerank!
    ctx opts))
 
-(defn- existing-domain-families* [ctx]
+(defn- existing-domain-families* [ctx task-text]
   ((integrations/capability :ontology :existing-domain-families)
-   ctx))
+   ctx task-text))
 
 ;; --- Reranker ---
 
@@ -3832,9 +3832,11 @@ per input candidate."))
 (defn default-domain-families-fn
   "CV-A item 1 — the real default for the `:domain-families-fn` injected
    capability: every domain family in the tenant, tenant-wide (see
-   `ontology/existing-domain-families`), most-recently-minted first."
+   `ontology/existing-domain-families`): the families nearest the task text the landing put on
+   the context under `:family-task-text` when the host defines the family index, the newest
+   families otherwise."
   [ctx]
-  (existing-domain-families* ctx))
+  (existing-domain-families* ctx (:family-task-text ctx)))
 
 (def family-index-id
   "The id of the derived late-interaction index of the domain families' full descriptions: each
@@ -4271,7 +4273,7 @@ per input candidate."))
     (if-not canonical-label
       (assign-domain-child ctx base parent-id verdict signature candidates)
       (let [families-fn (or (:domain-families-fn ctx) default-domain-families-fn)
-            fetch (try {:families (or (families-fn ctx) [])}
+            fetch (try {:families (or (families-fn (assoc ctx :family-task-text signature)) [])}
                        (catch Throwable t
                          (u/log :ai.obney.orc.ontology.core.task-classifier/domain-families-lookup-failed :error (.getMessage t))
                          {:failed? true}))
@@ -8976,38 +8978,73 @@ per input candidate."))
                       (learning-parent-family-concepts ctx parent-id))]
     (into #{} (map #(str tree-class-uri-prefix %)) (concat instances families))))
 
+(defn- nearest-listed-families
+  "The listed families nearest `task-text` by meaning, at most `family-label-list-bound`, read
+   through the library's search over the family index. A failed search propagates."
+  [ctx task-text]
+  (let [bound family-label-list-bound
+        found (learning-read
+               (ontology-lib/search ctx learning/learning-ontology-id
+                                    {:query-text task-text
+                                     :classes [learning/learning-domain-family-class]
+                                     :signals #{:late-interaction}
+                                     :late-interaction-index family-index-id
+                                     :min-scores {:late-interaction 0.0}
+                                     :windows {:late-interaction (* 2 bound)}
+                                     :limit bound})
+               [])]
+    (into [] (comp (filter #(and (map? %)
+                                 (= learning/learning-domain-family-class (:entity-type %))
+                                 (family-concept-id %)))
+                   (map (fn [c]
+                          {:target-id (family-concept-id c)
+                           :domain-label (:label c)
+                           :parent-id (broader-parent-id c)})))
+          (sort-by :created-at #(compare %2 %1) found))))
+
 (defn existing-domain-families
   "CV-A item 1 (`DomainChildIdentityIsStable`, `DomainChildrenAreAlwaysConsidered`):
    every domain family, TENANT-WIDE across every parent — a target of class
    `learning:DomainFamily` in the learning ontology with a non-blank :label that is
-   not marked undescribed (the placeholder a target holds before it is labelled). Most-recently-minted first, bounded by `family-label-list-bound`.
+   not marked undescribed (the placeholder a target holds before it is labelled), bounded by
+   `family-label-list-bound`, most-recently-minted first.
+
+   Without a `task-text`, or when the context defines no `family-index-id` in `:ontology/indexes`,
+   the list is the newest families. With both, it is the families nearest the task by meaning,
+   so an older relevant family is listed whatever the number of newer ones; the order stays
+   most-recently-minted first.
 
    Returns [{:target-id :domain-label :parent-id} ...] — :parent-id is the
    family's own birth shape (its first skos:broader target), nil when the
    target carries none.
 
-   A genuine read failure PROPAGATES — never caught here. The classifier's
-   `:domain-families-fn` seam (and the reranker's label-list builder) decide
+   A genuine read failure, a failed search included, PROPAGATES — never caught here. The
+   classifier's `:domain-families-fn` seam (and the reranker's label-list builder) decide
    how a failure is handled; a lookup that cannot be resolved must defer,
    never silently read as \"no families\" (DomainCoverageIsJudgedNotInferred).
 
-   The library reads the newest `family-label-list-bound` families. A family with no label, or
-   marked undescribed, is not listed and no read option says so, so the read widens until the
-   bound of listed families is met or the families are exhausted."
-  [ctx]
-  (let [bound family-label-list-bound
-        listed (loop [limit bound]
-                 (let [read (learning-families ctx limit)
-                       found (into [] (keep (fn [c]
-                                              (when-let [id (family-concept-id c)]
-                                                {:target-id id
-                                                 :domain-label (:label c)
-                                                 :parent-id (broader-parent-id c)})))
-                                   read)]
-                   (if (or (>= (count found) bound) (< (count read) limit))
-                     found
-                     (recur (* 2 limit)))))]
-    (into [] (take bound) listed)))
+   The newest read asks the library for the newest `family-label-list-bound` families. A family
+   with no label, or marked undescribed, is not listed and no read option says so, so the read
+   widens until the bound of listed families is met or the families are exhausted."
+  ([ctx] (existing-domain-families ctx nil))
+  ([ctx task-text]
+   (if (and (string? task-text)
+            (not (str/blank? task-text))
+            (contains? (:ontology/indexes ctx) family-index-id))
+     (nearest-listed-families ctx task-text)
+     (let [bound family-label-list-bound
+           listed (loop [limit bound]
+                    (let [read (learning-families ctx limit)
+                          found (into [] (keep (fn [c]
+                                                 (when-let [id (family-concept-id c)]
+                                                   {:target-id id
+                                                    :domain-label (:label c)
+                                                    :parent-id (broader-parent-id c)})))
+                                      read)]
+                      (if (or (>= (count found) bound) (< (count read) limit))
+                        found
+                        (recur (* 2 limit)))))]
+       (into [] (take bound) listed)))))
 
 (defn existing-domain-child-labels
   "R-Inject specialisation (weed 1.1, DomainChildIdentityIsStable): the labels

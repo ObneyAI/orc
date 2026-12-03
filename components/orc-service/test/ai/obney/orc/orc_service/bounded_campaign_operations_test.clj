@@ -1046,8 +1046,9 @@
                   (is (= 2 (count @provider-tasks)))
                   (is (apply = @provider-tasks)
                       "every quantum receives the exact same rendered classification context")
-                  (is (str/includes? (first @provider-tasks)
-                                     "## Suggested patterns from corpus"))
+                  (is (not (str/includes? (first @provider-tasks)
+                                          "## Suggested patterns from corpus"))
+                      "the task input is the instruction as authored; the block is in the module")
                   (is (= {:started-at "1970-01-01T00:00:01Z"
                           :deadline "1970-01-01T00:00:06Z"}
                          (select-keys

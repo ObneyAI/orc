@@ -3698,7 +3698,7 @@
                 latest-tree-summary (peek (:tree-results @sandbox-vars))
                 setup-feedback (when latest-tree-summary
                                  (logic/render-tree-outcome latest-tree-summary))
-                inputs (cond-> {:task (:instruction node)
+                inputs (cond-> {:task (logic/authored-instruction node)
                                 :inputs-info (str "Original blackboard input previews (not current local bindings): " (pr-str inputs-preview))
                                 :history (str (or (logic/build-iteration-history history) "None")
                                               (when setup-feedback
@@ -4770,17 +4770,20 @@
                                       acc))
                                   {}
                                   (:reads node))
-                processed-instruction (reduce (fn [instr [k v]]
-                                                (str/replace instr
-                                                             (str "{" k "}")
-                                                             (if (string? v) v (pr-str v))))
-                                              (:instruction node)
-                                              bb-values)
+                substitute-reads (fn [instruction]
+                                   (reduce (fn [instr [k v]]
+                                             (str/replace instr
+                                                          (str "{" k "}")
+                                                          (if (string? v) v (pr-str v))))
+                                           instruction
+                                           bb-values))
+                processed-instruction (substitute-reads (:instruction node))
                 module (logic/build-code-generation-module
                          (assoc node :instruction processed-instruction)
                          bb-metadata history mcp-tools)
                 all-tools mcp-tools
-                inputs {:task (logic/serialize-for-llm processed-instruction)
+                inputs {:task (logic/serialize-for-llm
+                                (substitute-reads (logic/authored-instruction node)))
                         :context bb-metadata
                         :history (or (logic/build-iteration-history history) "None")
                         :tools (str/join ", " all-tools)}
@@ -5629,7 +5632,9 @@
                        (logic/format-node-type-guidance node-type-guidance)
                        "\n---\n"))
             result (if block
-                     (update node :instruction (fn [inst] (str block inst)))
+                     (-> node
+                         (assoc :authored-instruction (:instruction node))
+                         (update :instruction (fn [inst] (str block inst))))
                      node)
             candidates (logic/injected-candidates ctx suppress-claims? payload)]
         (record-injection! ctx

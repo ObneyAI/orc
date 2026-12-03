@@ -485,9 +485,14 @@
    A genuine read failure PROPAGATES — never caught here. The classifier's
    `:domain-families-fn` seam (and the reranker's label-list builder) decide
    how a failure is handled; a lookup that cannot be resolved must defer,
-   never silently read as \"no families\" (DomainCoverageIsJudgedNotInferred)."
-  [ctx]
-  (logic/existing-domain-families ctx))
+   never silently read as \"no families\" (DomainCoverageIsJudgedNotInferred).
+
+   With a `task-text` and a family index in `:ontology/indexes`, the list is the families
+   nearest the task by meaning rather than the newest."
+  ([ctx]
+   (logic/existing-domain-families ctx))
+  ([ctx task-text]
+   (logic/existing-domain-families ctx task-text)))
 
 (defn tree-class-representatives
   "Every tree class is indexed on BOTH tree axes with the same description, so

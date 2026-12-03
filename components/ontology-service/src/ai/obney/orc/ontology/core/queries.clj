@@ -328,22 +328,23 @@
         enriched (mapv #(dissoc % :ai.obney.orc.ontology.interface/parent-behavior) annotated)
         prompt-candidates (logic/shape-candidate-richness annotated)
         existing-domain-labels (try
-                                  (->> (logic/existing-domain-families ctx)
+                                  (->> (logic/existing-domain-families ctx query)
                                        (mapv :domain-label)
                                        distinct
                                        vec)
-                                  (catch Exception e
+                                  (catch Throwable t
                                     (u/log :ai.obney.orc.ontology.interface/domain-families-read-failed
                                            :query query
-                                           :error (.getMessage e))
-                                    []))
+                                           :error (.getMessage t))
+                                    nil))
         reranked (try
-                   (logic/reranker-rerank! ctx
-                     {:query query
-                      :intent rerank-intent
-                      :candidates prompt-candidates
-                      :existing-domain-labels existing-domain-labels
-                      :model model})
+                   (when existing-domain-labels
+                     (logic/reranker-rerank! ctx
+                       {:query query
+                        :intent rerank-intent
+                        :candidates prompt-candidates
+                        :existing-domain-labels existing-domain-labels
+                        :model model}))
                    (catch Throwable t
                      (u/log :ai.obney.orc.ontology.interface/rerank-failed
                             :query query

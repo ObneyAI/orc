@@ -13921,6 +13921,12 @@
                               "```")))
              "\n\n")))))
 
+(defn authored-instruction
+  "The node's instruction as authored, without the corpus block R-Inject
+   prepends. A node the block was not injected into carries only :instruction."
+  [node]
+  (or (:authored-instruction node) (:instruction node)))
+
 (defn build-rlm-code-generation-module
   "Build ORC LLM module for generating code in RLM mode.
 
