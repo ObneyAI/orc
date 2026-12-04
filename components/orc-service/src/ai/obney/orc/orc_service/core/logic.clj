@@ -2993,20 +2993,18 @@
 
    call-tool-fn is a function of (tool-name args-map) -> result.
 
-   The returned function accepts either:
-   - A map of arguments: (tool {:query \"search term\"})
-   - Keyword arguments: (tool :query \"search term\")"
+   The returned function passes its arguments to the tool exactly as given:
+   - One map: (tool {:query \"search term\"}) reaches the tool as that map.
+   - Positional arguments: (tool 1 2 3) reach the tool as the vector [1 2 3];
+     they are never wrapped, paired into keys and values, or dropped, so a
+     declared map contract reports them as invalid arguments.
+   - No arguments: the tool receives an empty map."
   [call-tool-fn tool-name]
   (fn [& args]
     (let [args-map (cond
-                     (and (= 1 (count args)) (map? (first args)))
-                     (first args)
-
-                     (even? (count args))
-                     (apply hash-map args)
-
-                     :else
-                     {"arg" (first args)})]
+                     (empty? args) {}
+                     (and (= 1 (count args)) (map? (first args))) (first args)
+                     :else (vec args))]
       (u/trace :ai.obney.orc.orc-service.core.sci-sandbox/sci-mcp-call {:tool tool-name :args args-map}
         (try
           (call-tool-fn tool-name args-map)
