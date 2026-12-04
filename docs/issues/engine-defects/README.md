@@ -1,6 +1,6 @@
 # Engine defects
 
-Five general defects in ORC's engine, found by probe and by review against the engine's spec, and fixed test-first, one commit each, on branch `fix/engine-defects`. A sixth, in the deprecated terminal researcher, is recorded and not fixed.
+Five general defects in ORC's engine, found by tests and by review against the engine's spec, and fixed test-first, one commit each. A sixth, in the deprecated terminal researcher, is recorded and not fixed.
 
 | Issue | Defect | Status |
 |---|---|---|
