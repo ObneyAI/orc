@@ -62,7 +62,8 @@
                        :usage {:prompt_tokens 1 :completion_tokens 1 :total_tokens 2}})]
         (let [run (future (sheet/execute ctx sheet-id {:question "q"} :timeout-ms 60000))]
           (is (h/settle-until! #(= 1 @leaf-runs) :timeout-ms 20000) "the child leaf ran and died")
-          (is (= 1 @tool-calls))
+          (is (h/settle-until! #(= 1 @tool-calls) :timeout-ms 20000)
+              "the leaf counts its run before its tool call returns, so the call is awaited")
           (Thread/sleep 500)
           (is (h/settle-until!
                #(some :resumed? (sheet/resume-in-progress! (an-hour-later ctx)))

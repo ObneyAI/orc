@@ -76,13 +76,16 @@
 
 
 (defn- wait-for-trace
-  "Poll for a trace to appear in the event store. Returns the trace or nil."
-  [ctx trace-id & {:keys [max-attempts delay-ms] :or {max-attempts 20 delay-ms 50}}]
+  "Poll for a trace to appear in the event store and satisfy `until` (default: present).
+   Returns the trace or nil."
+  [ctx trace-id & {:keys [max-attempts delay-ms until]
+                   :or {max-attempts 20 delay-ms 50 until some?}}]
   (loop [attempt 0]
-    (let [result (h/run-query ctx (h/make-get-trace-query trace-id))]
+    (let [result (h/run-query ctx (h/make-get-trace-query trace-id))
+          trace (when-not (h/is-anomaly? result) (get-in result [:query/result :trace]))]
       (cond
-        (and (not (h/is-anomaly? result)) (:query/result result))
-        (get-in result [:query/result :trace])
+        (until trace)
+        trace
 
         (< attempt max-attempts)
         (do (Thread/sleep delay-ms)
@@ -99,8 +102,11 @@
             trace-id (:trace-id result)]
         (is (= :success (:status result)))
         (is (uuid? trace-id))
-        (let [trace (wait-for-trace ctx trace-id)]
-          (is (some? trace) "Trace should be stored after execution")
+        (let [trace (wait-for-trace ctx trace-id
+                                    :max-attempts 200
+                                    :until #(seq (:node-traces %)))]
+          (is (some? trace)
+              "the trace is stored, and later refreshes add the node traces that land after it")
           (when trace
             (is (= sheet-id (:sheet-id trace)))
             (is (= :success (:status trace)))
