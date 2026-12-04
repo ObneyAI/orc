@@ -6040,7 +6040,7 @@
                    :writes {}
                    :block-payload (logic/block-payload t)})
 
-                (instance? Exception t)
+                :else
                 (process-lifecycle-command!
                   context
                   {:command/id (random-uuid)
@@ -6049,9 +6049,9 @@
                    :sheet-id sheet-id
                    :tick-id tick-id
                    :node-id node-id
-                   :error (or (.getMessage t) (str (class t)))})
-
-                :else (throw t))))
+                   :error (if (instance? Exception t)
+                            (or (.getMessage t) (str (class t)))
+                            (logic/thrown-failure-message t))}))))
               (finally (logic/end! lease))))))
         nil)
       (catch Throwable t

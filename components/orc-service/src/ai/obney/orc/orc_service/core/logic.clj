@@ -298,6 +298,15 @@
   (when (instance? IBlockingCondition t)
     (.blockPayload ^IBlockingCondition t)))
 
+(defn thrown-failure-message
+  "The failure message for a non-blocking throwable that failed a node: the
+   thrown class, then its message when it has one."
+  [^Throwable t]
+  (let [message (.getMessage t)]
+    (if (str/blank? message)
+      (str (class t))
+      (str (class t) ": " message))))
+
 ;; --- Researcher effects ---
 
 (def frontier-event-type :rlm/researcher-frontier-claimed)
@@ -13232,7 +13241,9 @@
             {:status :blocked
              :block-payload (block-payload t)
              :duration-ms (- (System/currentTimeMillis) start-time)}
-            (throw t)))))))
+            {:status :failure
+             :error (thrown-failure-message t)
+             :duration-ms (- (System/currentTimeMillis) start-time)}))))))
 
 (defn execute-tool
   "Execute a tool leaf: call the ONE tool named when the workflow was authored

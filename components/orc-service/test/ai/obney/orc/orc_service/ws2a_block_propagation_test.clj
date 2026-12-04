@@ -149,10 +149,11 @@
       (is (nil? (:block-payload result)) "no block payload on an ordinary failure")
       (is (= "ordinary leaf failure" (:error result)) "the failure message is preserved")))
 
-  (testing "a NON-blocking Error is re-thrown (no new swallowing) — NOT turned into :blocked or :failure"
-    (is (thrown? AssertionError
-                 (service-processors/execute-leaf (code-node "non-blocking-error-leaf-fn") {} nil))
-        "a non-blocking Error propagates out of execute-leaf, unchanged")))
+  (testing "a NON-blocking Error fails the node naming its class (AnyThrownFailureFailsTheNode)"
+    (let [result (service-processors/execute-leaf (code-node "non-blocking-error-leaf-fn") {} nil)]
+      (is (= :failure (:status result)) "a non-blocking Error -> :failure, never :blocked")
+      (is (nil? (:block-payload result)) "no block payload on a thrown failure")
+      (is (re-find #"AssertionError" (str (:error result))) "the failure names the thrown class"))))
 
 (deftest cycle2-end-to-end-ordinary-exception-completes-failure-not-blocked
   (testing "through the real tick: an ordinary Exception leaf completes :failure (not :blocked), with no block payload"
