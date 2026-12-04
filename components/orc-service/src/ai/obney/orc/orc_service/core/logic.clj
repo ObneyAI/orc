@@ -4772,11 +4772,28 @@
         bytes (.digest digest (.getBytes (pr-str workflow-def) "UTF-8"))]
     (apply str (map #(format "%02x" %) bytes))))
 
-(defn- validate-model-config-keys! [config allowed]
-  (when (and (contains? config :fallback-models)
-             (not-every? allowed (keys config)))
-    (throw (ex-info "Unknown configured model node option" {:type :invalid-model-fallback})))
-  config)
+(def ^:private retired-model-node-options
+  "Options retired from authoring that a model node still accepts and drops
+   (D5: :context)."
+  #{:context})
+
+(defn- reject-unknown-node-options!
+  "Refuse, naming each, any option the node constructor does not recognise.
+   A model node that carries :fallback-models keeps its :invalid-model-fallback
+   error type."
+  [kind node-name options allowed]
+  (when-let [unknown (seq (remove allowed (keys options)))]
+    (throw (ex-info (str "Unknown " kind " node option "
+                         (str/join ", " (map pr-str unknown))
+                         " on node " (pr-str node-name)
+                         ". Known options: " (str/join " " (map pr-str (sort allowed))))
+                    {:type (if (contains? options :fallback-models)
+                             :invalid-model-fallback
+                             :unknown-node-option)
+                     :node node-name
+                     :options (vec unknown)
+                     :allowed (vec (sort allowed))})))
+  options)
 
 (defn llm
   "Define an LLM executor leaf node.
@@ -4794,7 +4811,7 @@
      :judges - Vector of judge names (defined in sheet/judges)
      :options - Executor options passed through to ORC LLM for this node"
   [name & {:keys [model instruction reads writes retry judges options provider fallback-models fallback-policy] :as config}]
-  (validate-model-config-keys! config #{:model :instruction :reads :writes :retry :judges :options :provider :fallback-models :fallback-policy})
+  (reject-unknown-node-options! "llm" name config (into retired-model-node-options #{:model :instruction :reads :writes :retry :judges :options :provider :fallback-models :fallback-policy}))
   (validate-config!
    (merge (select-keys config [:provider :fallback-models :fallback-policy])
          (cond-> {:node-type :leaf
@@ -4843,7 +4860,7 @@
      :judges - Vector of judge names (defined in sheet/judges)
      :options - Executor options passed through to ORC LLM for this node"
   [name & {:keys [model instruction reads writes options-from bands-from min-confidence abstain retry judges options provider fallback-models fallback-policy] :as config}]
-  (validate-model-config-keys! config #{:model :instruction :reads :writes :options-from :bands-from :min-confidence :abstain :retry :judges :options :provider :fallback-models :fallback-policy})
+  (reject-unknown-node-options! "llm-decision" name config (into retired-model-node-options #{:model :instruction :reads :writes :options-from :bands-from :min-confidence :abstain :retry :judges :options :provider :fallback-models :fallback-policy}))
   (validate-config!
    (merge (select-keys config [:provider :fallback-models :fallback-policy])
          (cond-> {:node-type :leaf
@@ -4875,7 +4892,8 @@
                        tool call the leaf makes uses that gate; an unresolvable
                        gate fails the node, never falling back to the ungated
                        caller."
-  [name & {:keys [fn reads writes retry judges tool-caller-fn tool-contracts]}]
+  [name & {:keys [fn reads writes retry judges tool-caller-fn tool-contracts] :as config}]
+  (reject-unknown-node-options! "code" name config #{:fn :reads :writes :retry :judges :tool-caller-fn :tool-contracts})
   (cond-> {:node-type :leaf
            :name name
            :executor :code
@@ -4902,7 +4920,8 @@
                        exactly as for a code leaf
      :tool-contracts - Declared per-tool argument/result contracts, applied
                        exactly as for a code leaf"
-  [name & {:keys [tool reads writes retry judges tool-caller-fn tool-contracts]}]
+  [name & {:keys [tool reads writes retry judges tool-caller-fn tool-contracts] :as config}]
+  (reject-unknown-node-options! "tool" name config #{:tool :reads :writes :retry :judges :tool-caller-fn :tool-contracts})
   (when-not (and (string? tool) (not (str/blank? tool)))
     (throw (ex-info "A tool leaf requires an authored :tool name"
                     {:node name :tool tool})))
@@ -4932,7 +4951,8 @@
                 two different values are refused.
      :judges - Vector of judge names (defined in sheet/judges). A condition
                completes like any node, so a judge may monitor it."
-  [name & {:keys [check on-fail judges]}]
+  [name & {:keys [check on-fail judges] :as config}]
+  (reject-unknown-node-options! "condition" name config #{:check :on-fail :judges})
   (cond-> {:node-type :condition
            :name name
            :check check}
@@ -4953,7 +4973,7 @@
      :options - Shared generation settings, including bounded same-model retries
      :judges - Vector of judge names (defined in sheet/judges)"
   [name & {:keys [model instruction reads judges options provider fallback-models fallback-policy] :as config}]
-  (validate-model-config-keys! config #{:model :instruction :reads :judges :options :provider :fallback-models :fallback-policy})
+  (reject-unknown-node-options! "llm-condition" name config (into retired-model-node-options #{:model :instruction :reads :judges :options :provider :fallback-models :fallback-policy}))
   (validate-config!
    (merge (select-keys config [:provider :fallback-models :fallback-policy :options])
          (cond-> {:node-type :llm-condition
@@ -5014,7 +5034,7 @@
      - (get-input :key) - Load full input value
      - inputs - Preview map (metadata only)"
   [name & {:keys [model instruction reads writes mcp-tools tool-contracts tool-caller-fn browser-tools max-iterations rlm judges options provider fallback-models fallback-policy timeout-ms] :as config}]
-  (validate-model-config-keys! config #{:model :instruction :reads :writes :mcp-tools :tool-contracts :tool-caller-fn :browser-tools :max-iterations :rlm :judges :options :provider :fallback-models :fallback-policy :timeout-ms})
+  (reject-unknown-node-options! "repl-researcher" name config (into retired-model-node-options #{:model :instruction :reads :writes :mcp-tools :tool-contracts :tool-caller-fn :browser-tools :max-iterations :rlm :judges :options :provider :fallback-models :fallback-policy :timeout-ms}))
   (when (and (some? timeout-ms) (not (pos-int? timeout-ms)))
     (throw (ex-info "Researcher :timeout-ms must be a positive integer"
                     {:timeout-ms timeout-ms})))
@@ -5067,7 +5087,9 @@
      :timeout-ms 60000)
    ```"
   [name & {:keys [target-sheet-id reads writes timeout-ms max-ticks inherit-ontology? instructions-from judges]
-           :or {inherit-ontology? true}}]
+           :or {inherit-ontology? true}
+           :as config}]
+  (reject-unknown-node-options! "delegate" name config #{:target-sheet-id :reads :writes :timeout-ms :max-ticks :inherit-ontology? :instructions-from :judges})
   (when (and (some? timeout-ms) (not (pos-int? timeout-ms)))
     (throw (ex-info "Delegate :timeout-ms must be a positive integer"
                     {:timeout-ms timeout-ms})))
@@ -5113,6 +5135,7 @@
                composite grades the whole of what the composite did."
   [name & args]
   (let [[opts children] (split-leading-options args)]
+    (reject-unknown-node-options! "sequence" name opts #{:judges})
     (with-judges {:node-type :sequence
                   :name name
                   :children children}
@@ -5130,6 +5153,7 @@
     (when (contains? opts :model-fallback-policy)
       (throw (ex-info "Configure fallback-models on a model node instead"
                       {:type :invalid-model-fallback})))
+    (reject-unknown-node-options! "fallback" name opts #{:judges})
     (with-judges {:node-type :fallback :name name :children children}
       (:judges opts))))
 
@@ -5144,11 +5168,10 @@
      :judges - Vector of judge names (defined in sheet/judges)"
   [name & args]
   (let [[opts children] (if (and (map? (first args))
-                                 (or (contains? (first args) :success-policy)
-                                     (contains? (first args) :failure-policy)
-                                     (contains? (first args) :judges)))
+                                 (not (or (:node-type (first args)) (:type (first args)))))
                           [(first args) (rest args)]
                           [{} args])]
+    (reject-unknown-node-options! "parallel" name opts #{:success-policy :failure-policy :judges})
     (with-judges {:node-type :parallel
                   :name name
                   :success-policy (or (:success-policy opts) :all)
@@ -5172,6 +5195,7 @@
                                 opts-map (apply hash-map kw-args)]
                             [opts-map rest-args])
                           [{} args])]
+    (reject-unknown-node-options! "map-each" name opts #{:from :as :into :parallel :preserve-failures? :judges})
     (with-judges {:node-type :map-each
                   :name name
                   :source-key (:from opts)
