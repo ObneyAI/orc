@@ -208,7 +208,10 @@
             an over-reified observation drives false (no NEW gate seam)"
     (let [def* (extract/extract-per-container-def {:resilient? true})
           checks (keep :check (all-maps def*))]
-      (is (some #(= {:key :extraction-sane :op :equals :value true} %) checks)
+      (is (some #(= {:key :extraction-sane :op :equals :value true
+                     :on-fail :failure}
+                    %)
+                checks)
           "the gate checks the flat :extraction-sane boolean the grain-guard folds into"))))
 
 ;; =============================================================================

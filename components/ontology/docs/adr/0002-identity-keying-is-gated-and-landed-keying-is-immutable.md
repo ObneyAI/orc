@@ -58,3 +58,23 @@ accepted — extends ADR-0001 (canonical vocabulary binding); does not supersede
   improvability of identity, because identity errors are unrecoverable.
 - Immutability is scoped to a type that HAS landed concepts. It is not a general freeze:
   a new run modelling a source afresh, or any type with nothing landed, stays free.
+- Every newly landed concept carries an immutable direct pointer to its **Minting
+  revision**. Later occurrence merges or enrichment do not overwrite that pointer;
+  each later contribution retains its own evidence and governing revision. A legacy
+  concept whose revision cannot be recovered is recorded as unknown, never assigned a
+  guessed revision merely to satisfy the shape.
+- Carry-forward uses one Model turn, not a second decision Model. The prior revision is
+  a sibling input beside the unchanged current goal, profile, vocabulary, graph context,
+  retrieval selection, and source evidence. The same turn emits a complete current
+  Model-spec plus an exhaustive sibling decision ledger and separate Keying-proposal
+  intents. A deterministic reconciliation node validates those artifacts before Extract.
+- Decisions are not nested in Model-spec entity declarations: a retired type is absent
+  from the complete current spec and therefore needs a sibling ledger, while tombstones
+  would contaminate Extract's executable contract. Decisions are also not inferred from
+  a diff because identical prior/current declarations cannot distinguish `keep` from
+  epistemic `uncertain`.
+- Ownership remains deterministic. Tenant, Ontology, run, Source pass, Source, and
+  revision identities are resolved from the addressed Source pass and never chosen or
+  echoed by the Model. A justified unlanded mismatch routes through the separate Keying
+  proposal fact boundary and remains unresolved; a landed re-key is refused before any
+  proposal can be treated as permission.

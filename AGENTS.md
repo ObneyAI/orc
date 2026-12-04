@@ -96,6 +96,26 @@ plainly and keep the associated checklist item open. Optimize for correct,
 observable behavior and faithful specifications—not for a superficially green
 suite.
 
+### Spec-integrated inspection extension
+
+After every dispatched behavioral slice, the main-thread `/inspect-orc` pass
+adds these repository-owned gates to the vendored skill's disciplines:
+
+1. Re-run `allium check` and `allium analyse` independently. Compare diagnostic
+   severities and counts with `specs/COVERAGE.md`; a warning-only non-zero check
+   is not an error, and the baseline is not described as clean.
+2. Run `/weed` in check mode over the slice's spec and code seams. Classify every
+   divergence as spec bug, code bug, aspirational design, or intentional gap;
+   never silently resolve one.
+3. Audit the slice's named Allium obligations. Preserve the report's
+   `N obligations, M covered, K uncovered` line, with a reason for every
+   uncovered obligation and every generated mock, stub, TODO or skeleton.
+   Confirm that no subagent edited `specs/*.allium` and no generated test was
+   weakened after its RED proof.
+
+This is the effective Discipline 13 for this repository. It lives here rather
+than in the vendored skill so skill updates cannot erase the project policy.
+
 ## Grain and Repository Conventions
 
 ORC uses Grain's current CQRS/event-sourcing DSL: v2 processors over the

@@ -53,6 +53,7 @@
   (:require [ai.obney.orc.orc-service.test-helpers :as h]
             [ai.obney.orc.orc-service.core.blackboard-schema :as blackboard-schema]
             [ai.obney.orc.orc-service.core.read-models :as rm]
+            [ai.obney.orc.orc-service.core.runtime :as runtime]
             [ai.obney.grain.time.interface :as time]
             [ai.obney.grain.command-processor-v2.interface :as cp]
             [ai.obney.grain.anomalies.interface :as anomalies]
@@ -194,7 +195,7 @@
      :writes - Vector of blackboard keys to write (e.g., [:output])
      :retry - {:max-attempts n :backoff-ms [100 500]}
      :judges - Vector of judge names (defined in sheet/judges)"
-  [name & {:keys [fn reads writes retry judges]}]
+  [name & {:keys [fn reads writes retry judges tool-caller-fn]}]
   (cond-> {:node-type :leaf
            :name name
            :executor :code
@@ -202,19 +203,24 @@
            :reads (vec reads)
            :writes (vec writes)
            :retry retry}
-    judges (assoc :judges (vec judges))))
+    judges (assoc :judges (vec judges))
+    tool-caller-fn (assoc :tool-caller-fn tool-caller-fn)))
 
 (defn condition
   "Define a condition node.
 
    Options:
      :check - {:key :bb-key :op :equals/:gt/:lt/etc :value expected}
-     :on-fail - :failure (default) or :success"
-  [name & {:keys [check on-fail]}]
+     :on-fail - :failure (default) or :running"
+  [name & {:keys [check on-fail] :as opts}]
   {:node-type :condition
    :name name
-   :check check
-   :on-fail (or on-fail :failure)})
+   ;; Runtime and schemas canonically store failure disposition in the check.
+   ;; Keep the public top-level option ergonomic while accepting the legacy
+   ;; nested shape; an explicitly supplied top-level value wins.
+   :check (if (contains? opts :on-fail)
+            (assoc (or check {}) :on-fail on-fail)
+            check)})
 
 (defn llm-condition
   "Define an LLM condition node - uses LLM to evaluate true/false.
@@ -248,6 +254,7 @@
      :browser-tools - Vector of agent-browser tool names (e.g., [\"open\" \"snapshot\" \"click\"])
      :max-iterations - Max research iterations (default 10)
      :rlm - Enable RLM mode with BT primitives (default: false)
+     :judges - Vector of judge names (defined in sheet/judges)
 
    Browser tools are shell-based (no session management) and include:
      open, snapshot, click, fill, type, press, scroll, wait,
@@ -265,7 +272,7 @@
      - (final! {:key value}) - Capture validated output
      - (get-input :key) - Load full input value
      - inputs - Preview map (metadata only)"
-  [name & {:keys [model instruction reads writes mcp-tools browser-tools max-iterations rlm context options]}]
+  [name & {:keys [model instruction reads writes mcp-tools browser-tools max-iterations rlm context timeout-ms options judges tool-caller-fn]}]
   (cond-> {:node-type :repl-researcher
            :name name
            :model model
@@ -283,7 +290,10 @@
     ;; this DSL wedge plus the relaxed command-side guard wire it through
     ;; for :repl-researcher.
     context (assoc :context context)
-    options (assoc :options options)))
+    (some? timeout-ms) (assoc :timeout-ms timeout-ms)
+    options (assoc :options options)
+    judges (assoc :judges (vec judges))
+    tool-caller-fn (assoc :tool-caller-fn tool-caller-fn)))
 
 (defn delegate
   "Define a delegate node for subworkflow execution.
@@ -534,7 +544,8 @@
           (h/make-set-node-executor-command sheet-id node-id (:executor node)
             :model (:model node)
             :fn (:fn node)
-            :options (:options node)))
+            :options (:options node)
+            :tool-caller-fn (:tool-caller-fn node)))
         ;; Set instruction if AI node
         (when (:instruction node)
           (run-build-command! ctx
@@ -579,7 +590,9 @@
             :max-iterations (:max-iterations node)
             :browser-tools (:browser-tools node)
             :rlm (:rlm node)
-            :options (:options node)))
+            :timeout-ms (:timeout-ms node)
+            :options (:options node)
+            :tool-caller-fn (:tool-caller-fn node)))
         ;; Set ontology context if configured. The runtime processor's
         ;; apply-ontology-context reads :context from the node and prepends
         ;; formatted principles to :instruction at execute time. The
@@ -588,7 +601,10 @@
         ;; pipeline through for :repl-researcher.
         (when-let [context (:context node)]
           (run-build-command! ctx
-            (h/make-set-node-context-command sheet-id node-id context))))
+            (h/make-set-node-context-command sheet-id node-id context)))
+        (when-let [judges (:judges node)]
+          (run-build-command! ctx
+            (h/make-set-node-judges-command sheet-id node-id judges))))
 
       :delegate
       (do
@@ -827,8 +843,12 @@
                    (:instruction node) (assoc :instruction (:instruction node))
                    (seq (:reads node)) (assoc :reads (:reads node))
                    (seq (:writes node)) (assoc :writes (:writes node))
+                   (contains? node :tools) (assoc :tools (:tools node))
+                   (contains? node :options) (assoc :options (:options node))
+                   (contains? node :tool-caller-fn) (assoc :tool-caller-fn (:tool-caller-fn node))
                    (:retry node) (assoc :retry (:retry node))
-                   (:context node) (assoc :context (:context node))))
+                   (contains? node :context) (assoc :context (:context node))
+                   (contains? node :judges) (assoc :judges (:judges node))))
           ;; Condition-specific
           (= :condition (:type node))
           (merge (cond-> {}
@@ -854,14 +874,10 @@
                    (some? (:preserve-failures? node)) (assoc :preserve-failures? (:preserve-failures? node))))
           ;; Repl-researcher-specific
           (= :repl-researcher (:type node))
-          (merge (cond-> {}
-                   (:instruction node) (assoc :instruction (:instruction node))
-                   (seq (:reads node)) (assoc :reads (:reads node))
-                   (seq (:writes node)) (assoc :writes (:writes node))
-                   (seq (:mcp-tools node)) (assoc :mcp-tools (:mcp-tools node))
-                   (:model node) (assoc :model (:model node))
-                   (:max-iterations node) (assoc :max-iterations (:max-iterations node))
-                   (some? (:rlm node)) (assoc :rlm (:rlm node))))
+          (merge (select-keys node
+                              [:instruction :reads :writes :model :mcp-tools
+                               :browser-tools :max-iterations :rlm :context
+                               :timeout-ms :options :judges :tool-caller-fn]))
           ;; Delegate-specific
           (= :delegate (:type node))
           (merge (cond-> {}
@@ -886,7 +902,8 @@
   [ctx sheet-id]
   (let [sheet (rm/get-sheet ctx sheet-id)
         nodes (rm/get-nodes-by-id ctx sheet-id)
-        blackboard (rm/get-blackboard-for-sheet ctx sheet-id)]
+        blackboard (rm/get-blackboard-for-sheet ctx sheet-id)
+        judges (rm/get-judges ctx sheet-id)]
     {:version 1
      :exported-at (time/now)
      :sheet {:name (:name sheet)
@@ -894,6 +911,7 @@
      :blackboard-schema (into {}
                               (map (fn [bb] [(:key bb) (:schema bb)])
                                    blackboard))
+     :judges-schema (runtime/snapshot-judges-schema judges)
      :nodes (build-node-tree nodes (:root-node-id sheet))}))
 
 (defn- import-node!
@@ -920,7 +938,10 @@
           (h/run-and-apply! ctx
             (h/make-set-node-executor-command sheet-id node-id (:executor node)
               :model (:model node)
-              :fn (:fn node))))
+              :fn (:fn node)
+              :tools (:tools node)
+              :options (:options node)
+              :tool-caller-fn (:tool-caller-fn node))))
         ;; Set instruction if AI node
         (when (:instruction node)
           (h/run-and-apply! ctx
@@ -934,7 +955,10 @@
         (when-let [retry (:retry node)]
           (h/run-and-apply! ctx
             (h/make-set-node-retry-command sheet-id node-id
-              (:max-attempts retry) (:backoff-ms retry)))))
+              (:max-attempts retry) (:backoff-ms retry))))
+        (when-let [context (:context node)]
+          (h/run-and-apply! ctx
+            (h/make-set-node-context-command sheet-id node-id context))))
 
       :condition
       (when-let [check (:check node)]
@@ -950,13 +974,21 @@
 
       :repl-researcher
       (when (:instruction node)
-        (h/run-and-apply! ctx
-          (h/make-set-repl-researcher-config-command sheet-id node-id
-            (:instruction node) (vec (:reads node)) (vec (:writes node))
-            (vec (:mcp-tools node))
-            :model (:model node)
-            :max-iterations (:max-iterations node)
-            :rlm (:rlm node))))
+        (do
+          (h/run-and-apply! ctx
+            (h/make-set-repl-researcher-config-command sheet-id node-id
+              (:instruction node) (vec (:reads node)) (vec (:writes node))
+              (vec (:mcp-tools node))
+              :model (:model node)
+              :max-iterations (:max-iterations node)
+              :browser-tools (:browser-tools node)
+              :rlm (:rlm node)
+              :timeout-ms (:timeout-ms node)
+              :options (:options node)
+              :tool-caller-fn (:tool-caller-fn node)))
+          (when-let [context (:context node)]
+            (h/run-and-apply! ctx
+              (h/make-set-node-context-command sheet-id node-id context)))))
 
       :delegate
       (when (:target-sheet-id node)
@@ -993,6 +1025,15 @@
       (doseq [[idx child] (map-indexed vector (:children node))]
         (import-node! ctx sheet-id child node-id idx)))
 
+    ;; Judge declarations are imported before the tree, so leaf-style nodes can
+    ;; restore their attachments through the same validated command used by the
+    ;; workflow builder. `contains?` preserves an exported explicit empty vector,
+    ;; which intentionally suppresses default attachments.
+    (when (and (contains? #{:leaf :repl-researcher} node-type)
+               (contains? node :judges))
+      (h/run-and-apply! ctx
+        (h/make-set-node-judges-command sheet-id node-id (:judges node))))
+
     node-id))
 
 (defn import-sheet
@@ -1005,6 +1046,7 @@
   [ctx exported]
   (let [sheet-name (get-in exported [:sheet :name])
         blackboard-schema (:blackboard-schema exported)
+        judges-schema (:judges-schema exported)
         root-node (:nodes exported)
 
         ;; Create new sheet
@@ -1016,6 +1058,12 @@
     (doseq [[key-name schema] blackboard-schema]
       (h/run-and-apply! ctx
         (h/make-declare-key-command sheet-id key-name schema)))
+
+    ;; Judge attachments validate that every referenced name is declared, so
+    ;; declarations must land before importing the node tree.
+    (doseq [[judge-name judge-config] judges-schema]
+      (h/run-and-apply! ctx
+        (h/make-declare-judge-command sheet-id (name judge-name) judge-config)))
 
     ;; Build the node tree
     (when root-node
@@ -1110,12 +1158,16 @@
 (defn- build-keyword-args
   "Build keyword argument pairs from a map, filtering nil/empty values.
    Returns a flat sequence of [:key value :key value ...] sorted by key name."
-  [opts-map]
-  (->> opts-map
-       (remove (fn [[_ v]] (or (nil? v)
-                               (and (coll? v) (empty? v)))))
-       (sort-by (comp name first))
-       (mapcat (fn [[k v]] [(keyword (name k)) v]))))
+  ([opts-map]
+   (build-keyword-args opts-map #{}))
+  ([opts-map preserve-empty-keys]
+   (->> opts-map
+        (remove (fn [[k v]] (or (nil? v)
+                                (and (coll? v)
+                                     (empty? v)
+                                     (not (contains? preserve-empty-keys k))))))
+        (sort-by (comp name first))
+        (mapcat (fn [[k v]] [(keyword (name k)) v])))))
 
 (defn- leaf-node->form
   "Convert a leaf node to llm or code DSL form."
@@ -1123,21 +1175,26 @@
   (let [executor (:executor node)
         name (:name node)]
     (case executor
-      :ai (let [opts (build-keyword-args
-                       {:model (:model node)
-                        :instruction (:instruction node)
-                        :reads (:reads node)
-                        :writes (:writes node)
-                        :retry (:retry node)})]
+      :ai (let [opts-map (cond-> {:model (:model node)
+                                  :instruction (:instruction node)
+                                  :reads (:reads node)
+                                  :writes (:writes node)
+                                  :retry (:retry node)
+                                  :context (:context node)
+                                  :options (:options node)}
+                           (contains? node :judges) (assoc :judges (:judges node)))
+                opts (build-keyword-args opts-map #{:judges})]
             (if (empty? opts)
               (list (dsl-sym 'llm) name)
               (apply list (dsl-sym 'llm) name opts)))
 
-      :code (let [opts (build-keyword-args
-                         {:fn (:fn node)
-                          :reads (:reads node)
-                          :writes (:writes node)
-                          :retry (:retry node)})]
+      :code (let [opts-map (cond-> {:fn (:fn node)
+                                    :reads (:reads node)
+                                    :writes (:writes node)
+                                    :retry (:retry node)
+                                    :tool-caller-fn (:tool-caller-fn node)}
+                             (contains? node :judges) (assoc :judges (:judges node)))
+                  opts (build-keyword-args opts-map #{:judges})]
               (if (empty? opts)
                 (list (dsl-sym 'code) name)
                 (apply list (dsl-sym 'code) name opts)))
@@ -1148,12 +1205,12 @@
 (defn- condition-node->form
   "Convert a condition node to DSL form."
   [node]
-  (let [check (:check node)
-        on-fail (:on-fail node)
-        ;; Only include on-fail if it's not the default :failure
+  (let [persisted-check (:check node)
+        on-fail (:on-fail persisted-check)
+        check (when persisted-check (dissoc persisted-check :on-fail))
         opts (build-keyword-args
                (cond-> {:check (when check (into (sorted-map) check))}
-                 (and on-fail (not= on-fail :failure))
+                 (some? on-fail)
                  (assoc :on-fail on-fail)))]
     (if (empty? opts)
       (list (dsl-sym 'condition) (:name node))
@@ -1173,14 +1230,20 @@
 (defn- repl-researcher-node->form
   "Convert a repl-researcher node to DSL form."
   [node]
-  (let [opts (build-keyword-args
-               {:model (:model node)
-                :instruction (:instruction node)
-                :reads (:reads node)
-                :writes (:writes node)
-                :mcp-tools (:mcp-tools node)
-                :max-iterations (:max-iterations node)
-                :rlm (:rlm node)})]
+  (let [opts-map (cond-> {:model (:model node)
+                          :instruction (:instruction node)
+                          :reads (:reads node)
+                          :writes (:writes node)
+                          :mcp-tools (:mcp-tools node)
+                          :browser-tools (:browser-tools node)
+                          :max-iterations (:max-iterations node)
+                          :rlm (:rlm node)
+                          :context (:context node)
+                          :timeout-ms (:timeout-ms node)
+                          :options (:options node)
+                          :tool-caller-fn (:tool-caller-fn node)}
+                   (contains? node :judges) (assoc :judges (:judges node)))
+        opts (build-keyword-args opts-map #{:judges})]
     (if (empty? opts)
       (list (dsl-sym 'repl-researcher) (:name node))
       (apply list (dsl-sym 'repl-researcher) (:name node) opts))))
@@ -1258,14 +1321,21 @@
   (when (and schema-map (seq schema-map))
     (list (dsl-sym 'blackboard) (into (sorted-map) schema-map))))
 
+(defn- judges->form
+  "Convert exported judge declarations to a deterministic DSL form."
+  [judges-schema]
+  (list (dsl-sym 'judges) (into (sorted-map) judges-schema)))
+
 (defn- workflow->form
   "Convert an exported sheet to a complete workflow DSL form."
   [exported]
   (let [name (get-in exported [:sheet :name])
         bb-schema (:blackboard-schema exported)
+        judges-schema (:judges-schema exported)
         root-node (:nodes exported)
         parts (cond-> []
                 (seq bb-schema) (conj (blackboard->form bb-schema))
+                (contains? exported :judges-schema) (conj (judges->form judges-schema))
                 root-node (conj (node->dsl-form root-node)))]
     (apply list (dsl-sym 'workflow) name parts)))
 
@@ -1390,15 +1460,29 @@
          (indent-str (inc indent-level))
          (pr-str schema-map) ")")))
 
+(defn- judges-form->pretty-string
+  "Pretty print workflow judge declarations."
+  [form indent-level]
+  (let [[fn-sym judges-schema] form]
+    (str "(" fn-sym "\n"
+         (indent-str (inc indent-level))
+         (pr-str judges-schema) ")")))
+
 (defn- workflow-form->pretty-string
   "Pretty print a complete workflow form."
   [form]
   (let [[fn-sym wf-name & parts] form
         bb-form (first (filter #(and (list? %) (= "blackboard" (name (first %)))) parts))
-        root-form (first (filter #(and (list? %) (not= "blackboard" (name (first %)))) parts))]
+        judges-form (first (filter #(and (list? %) (= "judges" (name (first %)))) parts))
+        root-form (first (filter #(and (list? %)
+                                      (not (contains? #{"blackboard" "judges"}
+                                                      (name (first %)))))
+                                 parts))]
     (str "(" fn-sym " \"" (escape-string wf-name) "\"\n"
          (when bb-form
            (str "  " (blackboard-form->pretty-string bb-form 1) "\n\n"))
+         (when judges-form
+           (str "  " (judges-form->pretty-string judges-form 1) "\n\n"))
          (when root-form
            (str "  " (form->pretty-string root-form 1)))
          ")")))
@@ -1437,6 +1521,10 @@
       ;; Blackboard
       (and fn-sym (= "blackboard" fn-name))
       (blackboard-form->pretty-string form indent-level)
+
+      ;; Workflow judge declarations
+      (and fn-sym (= "judges" fn-name))
+      (judges-form->pretty-string form indent-level)
 
       ;; Default - use pr-str
       :else (pr-str form))))

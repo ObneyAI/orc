@@ -215,6 +215,20 @@
               [:kind {:optional true} [:or :keyword :string]]
               [:rationale {:optional true} :string]]]]])
 
+(def carry-forward-decisions-schema
+  [:vector
+   [:map {:closed true}
+    [:entity-type :string]
+    [:decision [:enum "keep" "update" "retire" "uncertain"
+                :keep :update :retire :uncertain]]]])
+
+(def keying-proposal-intents-schema
+  [:vector
+   [:map {:closed true}
+    [:entity-type :string]
+    [:proposed-keying-fields [:vector :string]]
+    [:justification :string]]])
+
 ;; =============================================================================
 ;; The Model prompt — re-housed DT3 grain/scope body + the EB3 additions
 ;; =============================================================================
@@ -562,6 +576,13 @@
        "embed-worthy step.)\n"
        "  3. `candidate-axioms` — a MAP `{:axioms [<candidate maps>]}` as decided "
        "in the candidate-axioms step (empty axioms vector if none).\n"
+       "  4. `carry-forward-decisions` — when a prior Model-spec revision is "
+       "provided, exactly one keep/update/retire/uncertain disposition for every "
+       "prior entity type; otherwise an empty vector. keep and uncertain retain "
+       "the exact prior declaration, update retains it with a real change, and "
+       "retire omits it from the complete current model-spec.\n"
+       "  5. `keying-proposal-intents` — explicit justified identity-keying "
+       "proposal intents, or an empty vector.\n"
        "Emit real structured data for the maps/vectors, NOT JSON strings and NOT "
        "prose strings — the downstream steps read them as parsed Clojure data."))
 
@@ -686,9 +707,11 @@
             ;; SL-A2 — also read the subordination evidence + treatment proposal.
             ;; IK-3a — also read the identity-keying re-ask reason (re-ask only).
             :reads [:goal :profile :vocabulary gcs/graph-context-key
-                    subordination-evidence-key keying-feedback-key]
+                    subordination-evidence-key keying-feedback-key
+                    :prior-model-spec-revision]
             ;; #13 — :reasoning FIRST (chain-of-thought before the structured spec).
-            :writes [:reasoning :model-spec :candidate-axioms]))
+            :writes [:reasoning :model-spec :candidate-axioms
+                     :carry-forward-decisions :keying-proposal-intents]))
         body
         (if resilient?
           (res/with-resilience
@@ -725,8 +748,10 @@
             ;; node's `:reads` are a pinned contract, and every production build
             ;; registers the RESILIENT path (which does read it). The asymmetry is
             ;; pre-existing, not introduced by the keying gate.
-            :reads [:goal :profile :vocabulary gcs/graph-context-key]
-            :writes [:reasoning :model-spec :candidate-axioms]))]
+            :reads [:goal :profile :vocabulary gcs/graph-context-key
+                    :prior-model-spec-revision]
+            :writes [:reasoning :model-spec :candidate-axioms
+                     :carry-forward-decisions :keying-proposal-intents]))]
     (dsl/workflow nm
       (dsl/blackboard
        (merge
@@ -753,11 +778,14 @@
          ;; evolver's keying gate. [:maybe :string] — absent on the first attempt and
          ;; on every conforming path (behavior-preserving).
          keying-feedback-key [:maybe :string]
+         :prior-model-spec-revision [:maybe model-spec-contract-schema]
          :reasoning :string
          ;; C1 — STRUCTURED schemas for the map contracts that cross
          ;; :delegate; NEVER a bare :map (the :llm-node failure mode).
          :model-spec model-spec-contract-schema
-         :candidate-axioms candidate-axioms-schema}
+         :candidate-axioms candidate-axioms-schema
+         :carry-forward-decisions carry-forward-decisions-schema
+         :keying-proposal-intents keying-proposal-intents-schema}
         ;; EB9 — the resilience-internal keys (#13 reasoning + structured
         ;; :diagnosis + the always-fail sentinel) when resilient.
         (when resilient? (res/resilience-blackboard-keys))))

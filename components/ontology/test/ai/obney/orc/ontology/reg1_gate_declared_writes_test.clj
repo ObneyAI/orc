@@ -34,42 +34,88 @@
             [ai.obney.grain.kv-store-lmdb.interface :as lmdb]
             [ai.obney.grain.read-model-processor-v2.interface :as rmp]))
 
+(def ^:private cache-dir-key ::cache-dir)
+
+(defn- delete-dir-recursively! [^java.io.File file]
+  (when (.exists file)
+    (when (.isDirectory file)
+      (doseq [child (.listFiles file)]
+        (delete-dir-recursively! child)))
+    (.delete file)))
+
+(defn- stop-context! [{:keys [event-pubsub event-store cache]
+                       ::keys [cache-dir]}]
+  (let [failure (volatile! nil)
+        attempt! (fn [f]
+                   (try
+                     (f)
+                     (catch Throwable t
+                       (if-let [first-failure @failure]
+                         (.addSuppressed ^Throwable first-failure t)
+                         (vreset! failure t)))))]
+    (attempt! #(when event-pubsub (pubsub/stop event-pubsub)))
+    (attempt! #(rmp/l1-clear!))
+    (attempt! #(when event-store (es/stop event-store)))
+    (attempt! #(when cache (kv/stop cache)))
+    (attempt! #(when cache-dir (delete-dir-recursively! (java.io.File. cache-dir))))
+    (when-let [t @failure]
+      (throw t))))
+
 (defn- create-context
   "A real in-memory context — the gate reads the projection, so a bare map
    cannot exercise it (that would test the fixture, not the contract)."
   []
   (rmp/l1-clear!)
-  (let [ps (pubsub/start {:type :core-async :topic-fn :event/type})
-        event-store (es/start {:conn {:type :in-memory} :event-pubsub ps :logger nil})
-        cache-dir (str "/tmp/reg1-test-" (random-uuid))
-        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test"}))]
-    {:event-store event-store :event-pubsub ps :cache cache
-     :tenant-id (random-uuid)}))
+  (let [owned (volatile! {cache-dir-key (str "/tmp/reg1-test-" (random-uuid))})]
+    (try
+      (let [ps (pubsub/start {:type :core-async :topic-fn :event/type})
+            _ (vswap! owned assoc :event-pubsub ps)
+            event-store (es/start {:conn {:type :in-memory} :event-pubsub ps :logger nil})
+            _ (vswap! owned assoc :event-store event-store)
+            cache (kv/start (lmdb/->KV-Store-LMDB
+                             {:storage-dir (cache-dir-key @owned) :db-name "test"}))]
+        (vswap! owned assoc :cache cache :tenant-id (random-uuid))
+        @owned)
+      (catch Throwable t
+        (try
+          (stop-context! @owned)
+          (catch Throwable cleanup-failure
+            (.addSuppressed t cleanup-failure)))
+        (throw t)))))
+
+(defmacro ^:private with-context [[ctx-sym] & body]
+  `(let [~ctx-sym (create-context)]
+     (try
+       ~@body
+       (finally
+         (stop-context! ~ctx-sym)))))
 
 (deftest gate-code-never-returns-a-nil-declared-write
   (testing "with NO CQs evaluated, gate-code still produces BOTH declared writes —
             a nil would fail the node under the executor's declared-writes
             contract and kill the whole build"
-    (let [out (vcq/gate-code (assoc (create-context)
-                                    :inputs {:ontology-id (random-uuid)
-                                             :judge-fn nil}))]
-      (is (contains? out vcq/graph-health-key)
-          "the graph-health write is present")
-      (is (some? (get out vcq/graph-health-key))
-          "and is NOT nil — this is the exact regression")
-      (is (contains? out vcq/cq-verdict-key)
-          "the cq-verdict write is present")
-      (is (some? (get out vcq/cq-verdict-key))
-          "and is NOT nil"))))
+    (with-context [ctx]
+      (let [out (vcq/gate-code (assoc ctx
+                                      :inputs {:ontology-id (random-uuid)
+                                               :judge-fn nil}))]
+        (is (contains? out vcq/graph-health-key)
+            "the graph-health write is present")
+        (is (some? (get out vcq/graph-health-key))
+            "and is NOT nil — this is the exact regression")
+        (is (contains? out vcq/cq-verdict-key)
+            "the cq-verdict write is present")
+        (is (some? (get out vcq/cq-verdict-key))
+            "and is NOT nil")))))
 
 (deftest zero-state-graph-health-cannot-pass-the-exit-gate
   (testing "the zero-state is honest: no evaluated CQs must NOT look healthy.
             Pass-rate 0.0 keeps the exit criterion refusing the build"
-    (let [out (vcq/gate-code (assoc (create-context)
-                                    :inputs {:ontology-id (random-uuid) :judge-fn nil}))
-          gh (get out vcq/graph-health-key)]
-      (is (zero? (:total-cqs gh)) "zero CQs evaluated is reported as zero")
-      (is (zero? (:pass-rate gh))
-          "pass-rate 0.0 — the exit gate (>= 0.8) still refuses this build")
-      (is (not (pos? (:unknown-rate gh)))
-          "and it does not fabricate an unknown-rate either"))))
+    (with-context [ctx]
+      (let [out (vcq/gate-code (assoc ctx
+                                      :inputs {:ontology-id (random-uuid) :judge-fn nil}))
+            gh (get out vcq/graph-health-key)]
+        (is (zero? (:total-cqs gh)) "zero CQs evaluated is reported as zero")
+        (is (zero? (:pass-rate gh))
+            "pass-rate 0.0 — the exit gate (>= 0.8) still refuses this build")
+        (is (not (pos? (:unknown-rate gh)))
+            "and it does not fabricate an unknown-rate either")))))

@@ -5,7 +5,14 @@
 -- Descriptions, hybrid retrieval, and batch or incremental ontology building.
 
 external entity OntologyConsumer {}
-external entity EvaluationTrace { tree_id: String }
+external entity OntologyReviewer {
+    reviewer_id: String
+    tenant_id: String
+}
+external entity EvaluationTrace {
+    execution_id: String
+    tree_id: String
+}
 
 value ConceptDefinition {
     uri: String
@@ -35,6 +42,11 @@ value ConceptChanges {
 value RelationshipMetadata {
     source_reference: String?
     trace_identifier: String?
+    evidence: Any?
+    confidence: Decimal?
+    valid_from: Timestamp?
+    valid_until: Timestamp?
+    supersedes_statement_uri: String?
 }
 
 value ModelProvenance {
@@ -161,6 +173,16 @@ enum ConceptScope {
     failure | success | problem | node_type | custom | tree_class | behavioral_subtree
 }
 enum SourceType { csv | json | sql | rdf | text }
+
+-- The accepted access descriptor at the canonical Evolution boundary. This is
+-- not a RegisteredSource: no content hash or durable registration identity is
+-- claimed until the source has actually been inspected and registered.
+value SourceInput {
+    source_type: SourceType
+    path: String?
+    content: String?
+}
+
 enum BuildMode { batch | incremental }
 enum BuildStatus { running | completed | failed }
 enum DescriptionGranularity { node_type | node_instance | tree_fingerprint }
@@ -189,6 +211,9 @@ entity Concept {
     broader_uris: List<String>
     indicators: List<String>
     embedding: List<Decimal>?
+    -- Present for concepts minted by Evolution; absent for manual and legacy
+    -- concepts. Never inferred from URI shape or mutable current state.
+    minting_revision: ModelSpecRevision?
     created_at: Timestamp
     updated_at: Timestamp?
 
@@ -319,6 +344,7 @@ rule AddConcept {
         broader_uris: definition.broader_uris,
         indicators: definition.indicators,
         embedding: null,
+        minting_revision: null,
         created_at: now,
         updated_at: null
     )
@@ -661,6 +687,9 @@ surface SemanticMemory {
         DescriptionSearchRequested(consumer, intent, granularities, limit, rerank)
         BuildFromSourcesRequested(consumer, name, scope, sources, configuration)
         EvolveOntologyRequested(consumer, ontology, sources, configuration)
+        RunEvolutionRequested(consumer, ontology, goal, sources, budget, retrieval_profile, mandatory_stages)
+        EvolutionCancellationRequested(run)
+        EvolutionExitEvaluationRequested(run)
 
     exposes:
         Ontology
@@ -671,6 +700,25 @@ surface SemanticMemory {
         RegisteredSource
         OntologyBuild
         CanonicalMapping
+        EvolverRun
+        ContainerExtractionAttempt
+        DraftQuarantine
+        ReviewCase
+        SourceRefusal
+        ExecutionFailure
+        OptionalStageDegradation
+        CompetencyQuestion
+        CompetencyQuestionEvaluation
+        CompetencyQuestionProducer
+        CompetencyQuestionIntervention
+        CompetencyQuestionReviewDecision
+        AttributedRelationshipDraft
+        AttributedModelOutput
+        CandidateAxiomInput
+        ProducerInputIntakeFailure
+        ProducerInputIntakeRecovery
+        ProducerInputLedgerEntry
+        ProducerInputFrontier
 
     contracts:
         demands TextEmbedding
@@ -687,13 +735,43 @@ surface SemanticMemory {
         -- canonical mapping is evaluated within the caller's tenant. Equal
         -- identifiers in a shared store never grant cross-tenant visibility.
 
+    @guarantee CanonicalProducerInputLedgerRead
+        -- The authorized run-scoped Producer-input ledger is a composed read
+        -- over accepted Concept contributions, their exact tenant-scoped durable
+        -- concept-created facts resolved by contributed Concept ID, Attributed Relationship drafts and Candidate
+        -- axiom inputs. It never substitutes the current mutable Concept projection
+        -- for creation semantics. It creates no ledger event, stored ledger entity,
+        -- projection or navigation relationship. This public operation always
+        -- returns the current, unbounded run ledger; P5's trace-bounded helper
+        -- is internal evaluation machinery, not another public query or an
+        -- option on this surface. The result names
+        -- the run, version producer-input-ledger-v1, ordered eligible groups,
+        -- ordered ineligible occurrences and the canonical body digest. Missing
+        -- tenant context or authorization is forbidden; an unknown run, including
+        -- a run owned by another tenant, is not found.
+        -- The optional semantic-hash capability receives exactly one already-
+        -- derived canonical payload String and returns one nonblank String for
+        -- that entry's semantic payload hash. Absence uses canonical-content-hash.
+        -- A configured non-function or missing/non-string/blank result is an
+        -- incorrect request; a thrown capability failure is unavailable. Neither
+        -- outcome returns a partial ledger. This capability cannot change payload
+        -- grouping, order, references, eligibility, reasons, upstream hashes or
+        -- durable facts. Because its returned entry hash is inside the exact
+        -- canonical body, the whole-ledger digest is independently recomputed
+        -- from that collision-bearing body rather than held artificially stable.
+
     @guarantee AuditableEvolution
         -- Graph changes, description versions, sources, resolution decisions,
         -- and snapshots remain reconstructable from events.
 
     @guarantee RetrySafeMutation
-        -- Repeating a lifecycle mutation with the same command identity returns
-        -- the same generated domain identity and appends no duplicate mutation.
+        -- Repeating or simultaneously submitting a lifecycle mutation with the
+        -- same command identity returns the same generated domain identity and
+        -- appends no duplicate mutation. For Run Evolution, the first accepted
+        -- request owns one run, one Source pass per requested Source and one
+        -- deterministic ORC execution identity; every caller joins that durable
+        -- execution and reads the same eventual result. This remains true across
+        -- replicas and restart, without relying on a process-local lock or promise.
 
     @guarantee UnifiedManualAndExtractedGraph
         -- Evolution recognizes manually created ontology and concept events;
@@ -709,6 +787,173 @@ surface SemanticMemory {
         -- A behavioral candidate may still match when its canonical summary
         -- contains every meaningful token of a multi-token query; this narrow
         -- deterministic identity check does not authorize similarity guesses.
+
+    @guarantee CanonicalEvolutionOperation
+        -- Run Evolution is the canonical public operation: one authorized,
+        -- tenant-scoped request starts one prebuilt versioned ORC workflow and
+        -- one durable Evolution run. Simultaneous identical request identities
+        -- atomically start or join that same run and execution. Legacy direct builders remain explicitly
+        -- separate and deprecated until equivalence is proved or they are
+        -- removed as a breaking change; callers are never silently redirected.
+
+    @guarantee EvolutionCompositionFreedom
+        -- The public behavior requires durable attributed stages and attempts,
+        -- not a fixed node count. Direct LLM or code leaves, delegates, bounded
+        -- fan-out and the existing whole-tree re-tick are all valid when their
+        -- observable obligations and execution trace are preserved.
+
+    @guarantee CauseShapedTerminalMutation
+        -- Consumers and model-authored values request causes, never lifecycle,
+        -- outcome, Termination reason, Failed stage, or completion time. The
+        -- domain derives one immutable Terminal account from linked durable
+        -- execution and projected domain facts.
+
+    @guarantee ImmutableTerminalHistory
+        -- A terminal Evolution run is never rewritten. Review and correction
+        -- retain a causal link to a new run rather than replacing old history.
+
+    @guarantee CallerWaitTimeoutIsNotTerminal
+        -- A caller that stops waiting does not change the Evolution record or
+        -- cancel its execution. Retrying joins the same durable execution;
+        -- only a durable linked ORC timeout can terminate the run as timed out.
+}
+
+-- Human review is a durable domain workflow, not an in-memory wait inside an
+-- ORC tick. The reviewer may stop a still-running attempt, dismiss a case, or
+-- authorize fresh corrective work; they never mutate or promote quarantine.
+surface EvolutionReview {
+    facing reviewer: OntologyReviewer
+
+    provides:
+        ReviewHoldRequested(reviewer, review, reason)
+        ReviewCaseCorrectionApproved(reviewer, review, approval_id, corrected_source, fresh_budget)
+        ReviewCaseDismissalRequested(reviewer, review, reason)
+
+    exposes:
+        ConceptDraft
+        DraftQuarantine
+        AcceptedDraftContribution
+        ReviewCase
+        ReviewHold
+        ReviewCorrection
+        EvolverRun
+
+    @guarantee AuthorizedImmutableReview
+        -- Every decision identifies its reviewer and exact Review case. No
+        -- decision rewrites quarantine, the original attempt or terminal facts.
+
+    @guarantee WaitingConsumesNoExecution
+        -- Human delay belongs to the Review case. A terminal blocked ORC
+        -- attempt has no live frontier and is never presented as resumable.
+}
+
+-- ORC supplies only durable terminal evidence for review reconciliation. The
+-- domain validates exact run/trace/hold correlation before changing lifecycle.
+surface EvolutionReviewExecutionEvidence {
+    facing execution: EvaluationTrace
+
+    provides:
+        EvolutionExecutionBlockedForReview(run, execution, hold)
+        EvolutionExecutionFinishedBeforeReviewHold(run, execution, hold)
+        SourcePassDraftEvaluationSettled(pass)
+        CorrectiveEvolutionTerminated(correction, execution_trace)
+
+    exposes:
+        ReviewHold
+        ReviewCorrection
+
+    @guarantee ReviewCauseCorrelation
+        -- A terminal execution status alone never chooses a Review case or
+        -- rewrites an Evolution run; exact durable domain causes must match.
+}
+
+-- CQ routing is durable domain state. Execution supplies only stable trace
+-- identities; Ontology derives every baseline, evidence gap, Producer fact,
+-- resulting verdict and attributable Concept count from persisted evidence.
+surface EvolutionCompetencyQuestionEvidence {
+    facing execution: EvaluationTrace
+
+    provides:
+        CompetencyQuestionEvaluationRequested(run, question, graph, execution)
+        CompetencyQuestionInterventionRequested(run, question, producer, reservation, execution_trace)
+        CompetencyQuestionInterventionFocalTerminated(intervention, execution_trace)
+        CompetencyQuestionProducerExecutionFailed(producer, failure)
+        CompetencyQuestionUnanswerabilityCloseRequested(run, question, intervention)
+
+    exposes:
+        CompetencyQuestion
+        CompetencyQuestionEvaluation
+        CompetencyQuestionProducerCatalog
+        CompetencyQuestionProducer
+        CompetencyQuestionProducerExclusion
+        CompetencyQuestionIntervention
+        CompetencyQuestionReviewDecision
+        ProducerInputFrontier
+
+    @guarantee RunOwnedQuestionEvidence
+        -- Equal question text or index in concurrent runs never shares an
+        -- evaluation, Producer, intervention, review decision or close.
+
+    @guarantee ServerDerivedInterventionOutcome
+        -- Callers never author baseline/result verdicts, Evidence gaps,
+        -- attributable Concept counts, Producer exhaustion or timestamps.
+
+    @guarantee QuestionEvaluationReplayIsStable
+        -- The existing reconcile-competency-question-evaluation operation accepts
+        -- only command identity plus run, Question and terminal evaluation-trace
+        -- identities. The server derives the stable evaluation/frontier/catalog
+        -- identities and every frozen body. Exact replay resolves first and
+        -- returns the stored evaluation identity, Producer-input frontier and
+        -- Producer catalog without settlement, ledger, external-value or policy
+        -- reads and without appending another fact. Question detail embeds the
+        -- frontier only beneath its evaluation and the catalog's input-frontier;
+        -- Evolver-run detail supplies run-level frontier navigation. There is no
+        -- independent frontier query or top-level Question frontier collection.
+}
+
+-- Human judgment about question answerability is not draft-quarantine review.
+-- It is a narrow, durable decision that cannot waive Execution failure.
+surface EvolutionCompetencyQuestionReview {
+    facing reviewer: OntologyReviewer
+
+    provides:
+        CompetencyQuestionUnanswerableReviewRequested(reviewer, run, question, decision_id, reason)
+
+    exposes:
+        CompetencyQuestion
+        CompetencyQuestionReviewDecision
+
+    @guarantee AuthorizedQuestionReview
+        -- The exact reviewer/run/question/action is authorized. Stable replay
+        -- is idempotent; conflicting reuse of a decision identity is rejected.
+}
+
+-- ORC reports durable execution facts through this boundary. The execution
+-- supplies trace identity only; Ontology derives run/pass/Container ownership
+-- and all accounting evidence before accepting a domain fact.
+surface EvolutionExecutionEvidence {
+    facing execution: EvaluationTrace
+
+    provides:
+        EvolutionExtractionRequested(pass, profile)
+        ContainerExtractionChildTerminated(pass, container_key, execution)
+        AcceptedModelOutputReconciliationRequested(pass, authored_execution, acceptance_execution)
+        EvolutionStageNodeFailed(run, pass, stage, execution, failed_node_id)
+        EvolutionRootFailureConfirmed(run, failure)
+
+    exposes:
+        ContainerExtractionAttempt
+        AttributedRelationshipDraft
+        AttributedModelOutput
+        CandidateAxiomInput
+        ProducerInputIntakeFailure
+        ProducerInputIntakeRecovery
+        ExecutionFailure
+        OptionalStageDegradation
+
+    @guarantee CauseShapedExtractionEvidence
+        -- Callers never author outcome, counts, reason, timestamps, lifecycle,
+        -- target Ontology identity, or stage policy.
 }
 
 -- =========================================================================
@@ -723,9 +968,9 @@ surface SemanticMemory {
 --
 -- Terminology is CONTEXT.md's, verbatim.
 --
--- INTENDED vs ACCIDENTAL: this section specifies intended behaviour. Where
--- the implementation currently falls short, the obligation is specified and
--- the shortfall is recorded as an `open question` — never specified as-is.
+-- INTENDED vs ACCIDENTAL: this section specifies intended behaviour. Current
+-- implementation shortfalls remain obligations rather than being copied into
+-- the contract as if they were intended.
 -- =========================================================================
 
 enum ContainerRole { entity | subordinate | vocabulary }
@@ -733,15 +978,67 @@ enum ContainerTreatment { standalone_entity | edge | observation | vocabulary | 
 enum ConceptKind { entity | observation }
 enum QuestionVerdict { pass | fail | unknown }
 enum IdentityVerdict { same | distinct | requires_review }
-enum EvolverOutcome { complete | failed_cq | partial_reconcile }
+enum EvolutionLifecycle { pending | running | blocked | terminal }
+enum EvolverOutcome { complete | partial | failed | cancelled }
 enum SourceOutcome { pending | reconciled | failed }
+enum EvolutionStage {
+    -- Canonical narrative order. first_missing_mandatory_stage(run) uses this
+    -- order; mandatory_stages remains an unordered set.
+    survey | requirements | vocabulary | model | extraction | reconcile |
+    axiom_tbox | validation | cq_evaluation | fragmentation_check | export
+}
+enum TerminationReason {
+    goal_satisfied | cq_exhausted | evolution_budget_exhausted |
+    execution_safety_cap_reached | execution_timed_out |
+    mandatory_stage_failed | confirmed_fragmentation |
+    unreconciled_source | review_required | cancelled_by_caller
+}
+enum CapabilityRequirement { mandatory | optional }
+enum RetrievalSignal { graph_bfs | lexical | embedding | colbert }
+enum BudgetDimension { model_calls | tokens | elapsed_milliseconds | cq_interventions }
+enum BudgetEnforcement { enforced | observational }
+enum AttemptOutcome { succeeded | failed }
+enum ReviewStatus { open | correction_in_progress | resolved | dismissed }
+enum ReviewHoldStatus { requested | confirmed | lost_race }
+enum ReviewCorrectionStatus { active | accepted | unsuccessful }
+enum QuestionProducerStatus { available | claimed | completed | failed }
+enum QuestionProducerKind {
+    remodel_and_extract | extract_under_revision |
+    reconcile_attributed_inputs | apply_axioms
+}
+enum QuestionProducerScopeKind { graph_wide | source_pass | container_set }
+enum QuestionProducerExclusionReason {
+    no_attributed_inputs | no_durable_axiom_inputs
+}
+enum ProducerInputKind { accepted_concept | attributed_relationship | candidate_axiom }
+enum ProducerInputIntakeKind { extraction_output | model_output }
+enum ProducerInputIntakeFailureReason {
+    immutable_evidence_missing | immutable_evidence_corrupt |
+    invalid_output_envelope | occurrence_too_large | intake_too_large
+}
+enum AttributedRelationshipInvalidity {
+    missing_source | missing_target | missing_predicate |
+    invalid_source | invalid_target | invalid_predicate
+}
+enum QuestionReviewDecision { unanswerable }
+enum QuarantineReason { structurally_malformed | identity_requires_review }
+enum CancellationRequestStatus { requested | confirmed | lost_race }
+enum FragmentationConfidence { suspected | confirmed }
+enum ShapeCapabilityStatus { portable | extension | unsupported }
 
--- REF-1 — why a source was refused at the model-extract seam. FOUR reasons share
--- one shape today and all four were surfaced on a returned result and emitted as
+-- REF-1 — why a source was refused at the model-extract seam. These reasons share
+-- one shape and historically were surfaced on a returned result while emitting
 -- NO event, so a failed source could not be diagnosed from the store alone.
 enum RefusalReason {
-    grain_floor | keying_disagreement | landed_keying_immutable | empty_extraction
+    grain_floor | keying_disagreement | landed_keying_immutable |
+    no_addressable_containers | empty_extraction
 }
+
+-- One explicit disposition for a type from the offered prior revision. The
+-- Model states this in the same turn that authors the complete current
+-- Model-spec; it is not inferred from a diff because keep and epistemic
+-- uncertainty can produce the same declaration.
+enum CarryForwardDecision { keep | update | retire | uncertain }
 
 -- The set of fields the shared vocabulary declares as identifying an
 -- entity-type. Two concepts with the SAME scheme and DIFFERENT values are
@@ -782,6 +1079,40 @@ value TreatmentProposal {
     rationale: String
 }
 
+value BudgetLimit {
+    dimension: BudgetDimension
+    amount: Integer
+    enforcement: BudgetEnforcement
+}
+
+-- One budget belongs to the Evolution run. Delegates receive reservations from
+-- this value; they never receive fresh independent budgets.
+value EvolutionBudget {
+    limits: List<BudgetLimit>
+}
+
+value RetrievalSignalDeclaration {
+    signal: RetrievalSignal
+    requirement: CapabilityRequirement
+}
+
+-- Graph BFS is part of ontology retrieval itself, not merely an indexing aid.
+-- Other signals may be required or optional for a declared run profile.
+value RetrievalProfile {
+    name: String
+    signals: List<RetrievalSignalDeclaration>
+}
+
+value ShapeCapability {
+    construct: String
+    status: ShapeCapabilityStatus
+}
+
+value ShaclProfile {
+    version: String
+    capabilities: List<ShapeCapability>
+}
+
 -- One entity-type as the Model declared it. An Observation's keying IS its
 -- Grain-tuple — the qualifier dimensions identifying one Observation — so the
 -- Declared grain is READ from this declaration, never authored or stored
@@ -814,6 +1145,29 @@ value ModelSpec {
     linking_keys: List<String>
 }
 
+value CarryForwardDisposition {
+    entity_type: String
+    decision: CarryForwardDecision
+}
+
+-- A Model-authored intent is not yet the durable EV-2 proposal fact. The
+-- deterministic reconciliation boundary validates and converts it before the
+-- distinct RecordKeyingProposal rule can record it.
+value KeyingProposalIntent {
+    entity_type: String
+    proposed_keying_fields: List<String>
+    justification: String
+}
+
+-- One Model turn jointly authors a complete current specification and the
+-- sibling ledgers that explain its relationship to the offered prior. Retired
+-- types therefore remain representable without tombstones in ModelSpec.
+value ModelSpecProposal {
+    specification: ModelSpec
+    carry_forward_decisions: List<CarryForwardDisposition>
+    keying_proposal_intents: List<KeyingProposalIntent>
+}
+
 value ScopeFilter {
     field: String
     values: List<String>
@@ -825,16 +1179,84 @@ value TypeEdge {
     predicate: String
 }
 
+-- A tagged value, not an independently nullable collection of routing hints.
+-- The kind determines which coordinates are meaningful: graph-wide carries no
+-- pass/Containers; source-pass carries one pass; container-set carries one pass
+-- and a non-empty ordered subset of that pass's selected Containers.
+value QuestionProducerScope {
+    kind: QuestionProducerScopeKind
+    pass: SourcePass?
+    container_names: List<String>
+}
+
+-- The composed ledger groups value-equal eligible canonical payloads for one
+-- semantic execution while preserving every occurrence reference. The payload,
+-- not its hash, defines value equality; the hash is evidence of those same
+-- canonical bytes. Ineligible occurrences remain individual entries with their
+-- deterministic reasons.
+value ProducerInputLedgerEntry {
+    kind: ProducerInputKind
+    canonical_payload: String
+    semantic_payload_hash: String
+    occurrence_references: List<String>
+    eligible: Boolean
+    ineligibility_reason: String?
+}
+
 entity EvolverRun {
     ontology: Ontology
     goal: String
+    sources: List<SourceInput>
+    lifecycle: EvolutionLifecycle
     outcome: EvolverOutcome?
+    termination_reason: TerminationReason?
+    failed_stage: EvolutionStage?
+    execution_trace: EvaluationTrace?
+    execution_id: String?
+    budget: EvolutionBudget
+    max_container_extraction_attempts: Integer
+    retrieval_profile: RetrievalProfile
+    mandatory_stages: Set<EvolutionStage>
+    completed_stages: Set<EvolutionStage>
+    degraded_signals: Set<RetrievalSignal>
+    degraded_stages: Set<EvolutionStage>
     iterations_used: Integer
+    question_producer_policy_id: String
+    question_producer_policy_version: String
     started_at: Timestamp
     completed_at: Timestamp?
 
     questions: CompetencyQuestion with run = this
+    question_evaluations: CompetencyQuestionEvaluation with run = this
+    question_producers: CompetencyQuestionProducer with run = this
+    question_producer_catalogs: CompetencyQuestionProducerCatalog with run = this
+    question_producer_exclusions: CompetencyQuestionProducerExclusion with run = this
     source_passes: SourcePass with run = this
+    extraction_attempts: ContainerExtractionAttempt with run = this
+    interventions: CompetencyQuestionIntervention with run = this
+    question_review_decisions: CompetencyQuestionReviewDecision with run = this
+    attributed_relationship_drafts: AttributedRelationshipDraft with run = this
+    attributed_model_outputs: AttributedModelOutput with run = this
+    candidate_axiom_inputs: CandidateAxiomInput with run = this
+    producer_input_intake_failures: ProducerInputIntakeFailure with run = this
+    producer_input_intake_recoveries: ProducerInputIntakeRecovery with run = this
+    producer_input_frontiers: ProducerInputFrontier with run = this
+    failures: ExecutionFailure with run = this
+    stage_degradations: OptionalStageDegradation with run = this
+    fragmentation_findings: FragmentationFinding with run = this
+    budget_reservations: BudgetReservation with run = this
+    cancellation_requests: EvolutionCancellationRequest with run = this
+}
+
+-- Durable caller intent correlates one ORC cancellation with its domain cause.
+-- A cancelled tick without this fact may instead represent timeout or another
+-- execution cause and cannot be labelled cancelled_by_caller.
+entity EvolutionCancellationRequest {
+    run: EvolverRun
+    execution_trace: EvaluationTrace
+    status: CancellationRequestStatus
+    requested_at: Timestamp
+    resolved_at: Timestamp?
 }
 
 entity SourceProfile {
@@ -848,11 +1270,37 @@ entity SourceProfile {
 }
 
 entity CompetencyQuestion {
+    question_id: String
     run: EvolverRun
     question: String
     verdict: QuestionVerdict?
     answerable_by_landed_graph: Boolean?
     evaluated_at: Timestamp?
+
+    evaluations: CompetencyQuestionEvaluation with question = this
+    producers: CompetencyQuestionProducer with question = this
+    producer_catalogs: CompetencyQuestionProducerCatalog with question = this
+    producer_exclusions: CompetencyQuestionProducerExclusion with question = this
+    interventions: CompetencyQuestionIntervention with question = this
+    review_decisions: CompetencyQuestionReviewDecision with question = this
+}
+
+-- Immutable before/after evidence for one exact run-owned question. An
+-- intervention binds one baseline evaluation; mutable "latest CQ" state is
+-- never accepted as causal provenance.
+entity CompetencyQuestionEvaluation {
+    evaluation_id: String
+    run: EvolverRun
+    question: CompetencyQuestion
+    verdict: QuestionVerdict
+    evidence_gap: String
+    execution_trace: EvaluationTrace
+    evaluated_at: Timestamp
+    input_frontier: ProducerInputFrontier
+
+    producers: CompetencyQuestionProducer with evaluation = this
+    producer_exclusions: CompetencyQuestionProducerExclusion with evaluation = this
+    producer_catalog: CompetencyQuestionProducerCatalog with evaluation = this
 }
 
 -- One shared vocabulary synthesised from ALL source profiles BEFORE any
@@ -866,33 +1314,409 @@ entity DiscoveredVocabulary {
 
 entity SourcePass {
     run: EvolverRun
-    source: RegisteredSource
+    source: SourceInput
     model_spec: ModelSpec?
     selected_containers: List<String>
+    selection_recorded: Boolean
     outcome: SourceOutcome
     drafts_extracted: Integer
     concepts_committed: Integer
     -- Recorded and surfaced, never silently accepted (component-ADR-0002).
     keying_proposals: List<KeyingProposal>
+    -- Server-resolved from this pass's Ontology and Source. The Model never
+    -- chooses or echoes ownership identifiers.
+    prior_model_spec_revision: ModelSpecRevision?
+    carry_forward_decisions: List<CarryForwardDisposition>
 
     windows: ReconcileWindow with pass = this
     refusals: SourceRefusal with pass = this
+    extraction_attempts: ContainerExtractionAttempt with pass = this
+    attributed_relationship_drafts: AttributedRelationshipDraft with pass = this
+    attributed_model_outputs: AttributedModelOutput with pass = this
+    candidate_axiom_inputs: CandidateAxiomInput with pass = this
+    producer_input_intake_failures: ProducerInputIntakeFailure with pass = this
+    producer_input_intake_recoveries: ProducerInputIntakeRecovery with pass = this
     -- Present only when the builder REFUSED this source at the model-extract
     -- seam; absent for a delegate-level fault, which is a different failure.
     refusal_reason: RefusalReason?
 }
 
--- A draft carries a resolved identity BEFORE anything persists.
-entity ConceptDraft {
+-- Every selected container receives an attributed, bounded attempt inside the
+-- parent Evolution run. The contract does not prescribe map-each, a direct
+-- leaf, or another behavior-tree topology.
+entity ContainerExtractionAttempt {
+    -- Stable domain identity derived from the run, pass, exact Container key,
+    -- and child execution trace. Public evidence uses this identity to join an
+    -- Execution failure to its attempt without embedding or duplicating it.
+    attempt_id: String
+    run: EvolverRun
     pass: SourcePass
-    uri: String
-    entity_type: String
+    container_key: String
+    execution_trace: EvaluationTrace
+    outcome: AttemptOutcome
+    drafts_produced: Integer
+    failure_reason: String?
+    started_at: Timestamp
+    completed_at: Timestamp
+
+    attributed_relationship_drafts: AttributedRelationshipDraft with attempt = this
+}
+
+-- One immutable Relationship-draft occurrence authored by one exact successful
+-- Container attempt. Invalid occurrences remain evidence but are not eligible
+-- Producer inputs; graph endpoint coincidence never establishes ownership.
+entity AttributedRelationshipDraft {
+    relationship_draft_id: String
+    run: EvolverRun
+    pass: SourcePass
+    attempt: ContainerExtractionAttempt
+    container_key: String
+    execution_trace: EvaluationTrace
+    authored_ordinal: Integer
+    canonical_payload: String
+    payload_hash: String
+    well_formed: Boolean
+    invalidity_reason: AttributedRelationshipInvalidity?
+    recorded_at: Timestamp
+}
+
+-- The single accepted post-reconciliation Model output for one Source pass.
+-- The authored trace owns raw Candidate axiom occurrences; the acceptance
+-- trace owns the accepted Model-spec revision and atomic intake decision.
+entity AttributedModelOutput {
+    model_output_id: String
+    run: EvolverRun
+    pass: SourcePass
+    authored_model_trace: EvaluationTrace
+    acceptance_trace: EvaluationTrace
+    model_spec_revision: ModelSpecRevision
+    output_digest: String
+    accepted_at: Timestamp
+
+    candidate_axiom_inputs: CandidateAxiomInput with model_output = this
+}
+
+-- Pre-grounding evidence is preserved whether downstream Axiom processing
+-- emits, rejects, cannot ground or does not support the candidate.
+entity CandidateAxiomInput {
+    candidate_axiom_input_id: String
+    run: EvolverRun
+    pass: SourcePass
+    model_output: AttributedModelOutput
+    authored_ordinal: Integer
+    canonical_payload: String
+    payload_hash: String
+    recorded_at: Timestamp
+}
+
+-- Permanent evidence failure is explicit and never translated into an empty
+-- Producer-input set. Transient storage unavailability creates no such fact.
+entity ProducerInputIntakeFailure {
+    intake_failure_id: String
+    run: EvolverRun
+    pass: SourcePass
+    intake_kind: ProducerInputIntakeKind
+    execution_trace: EvaluationTrace
+    reason: ProducerInputIntakeFailureReason
+    evidence_digest: String
+    failed_at: Timestamp
+
+    recoveries: ProducerInputIntakeRecovery with failure = this
+}
+
+-- Recovery never rewrites failure evidence. One later valid intake creates a
+-- separate causal fact tied to its new Execution; replay cannot manufacture a
+-- recovery from altered bytes under the failed immutable reference.
+entity ProducerInputIntakeRecovery {
+    recovery_id: String
+    failure: ProducerInputIntakeFailure
+    run: EvolverRun
+    pass: SourcePass
+    recovery_execution: EvaluationTrace
+    recovered_at: Timestamp
+}
+
+-- One Question evaluation freezes the settled run-owned ledger, including
+-- executable semantic groups and every ineligible occurrence with its reason.
+-- The frontier is trace-bounded through the unique terminal successful
+-- sheet/tree-tick-completed event for its evaluation trace. That Grain UUIDv7
+-- event identity is the internal causal cutoff; neither timestamps nor trace
+-- UUID ordering define the boundary. The cutoff is intentionally absent from
+-- this public entity and its canonical digest.
+-- The first-write branch also snapshots the ordered exact tenant-scoped set of
+-- completion rows for that trace—event IDs plus terminal status/root status—as
+-- an internal terminal fingerprint. It must initially be the one successful
+-- cutoff row and remain byte-for-byte equal through append CAS.
+-- Its durable version is producer-input-frontier-v1. The canonical digest body
+-- is exactly version, run, Question, evaluation trace, eligible groups and
+-- ineligible occurrences. It excludes the source ledger digest, timestamps,
+-- event identity, projection/delivery order and caller representations.
+entity ProducerInputFrontier {
+    frontier_id: String
+    run: EvolverRun
+    question: CompetencyQuestion
+    evaluation_trace: EvaluationTrace
+    eligible_groups: List<ProducerInputLedgerEntry>
+    ineligible_occurrences: List<ProducerInputLedgerEntry>
+    frontier_digest: String
+    frozen_at: Timestamp
+}
+
+-- A draft is the immutable occurrence extracted from one attributed attempt.
+-- Malformed transport maps remain representable with absent identity inputs;
+-- only a well-formed, deterministically resolved draft may contribute a Concept.
+entity ConceptDraft {
+    -- Stable occurrence identity: the exact attempt, authored ordinal and
+    -- canonical bytes distinguish equal-looking drafts from separate work.
+    draft_id: String
+    pass: SourcePass
+    attempt: ContainerExtractionAttempt
+    -- Exact accepted revision bound into the attributed child trace before
+    -- execution. Delayed reconciliation never substitutes a newer current
+    -- revision, including a byte-identical successor.
+    model_spec_revision: ModelSpecRevision
+    authored_ordinal: Integer
+    uri: String?
+    entity_type: String?
     kind: ConceptKind
-    keying_scheme: IdentityKeyingScheme
+    keying_scheme: IdentityKeyingScheme?
     declared_grain: DeclaredGrain?
     identity_resolved: Boolean
     well_formed: Boolean
     resolution: IdentityVerdict?
+}
+
+-- Immutable non-landed evidence. A quarantined draft is never a latent concept
+-- and cannot later be mutated into a landed concept.
+entity DraftQuarantine {
+    quarantine_id: String
+    draft: ConceptDraft
+    run: EvolverRun
+    pass: SourcePass
+    attempt: ContainerExtractionAttempt
+    container_key: String
+    execution_trace: EvaluationTrace
+    model_spec_revision: ModelSpecRevision
+    reason: QuarantineReason
+    reason_detail: String
+    guard_version: String
+    payload_hash: String
+    payload_reference: String?
+    bounded_payload_sample: String
+    quarantined_at: Timestamp
+}
+
+-- Exact occurrence-level evidence that one draft contributed to the graph.
+-- This is not the retired mutable Landing gate: it is immutable attribution
+-- created atomically with an accepted mint and never exists for quarantine.
+entity AcceptedDraftContribution {
+    contribution_id: String
+    draft: ConceptDraft
+    concept: Concept
+    model_spec_revision: ModelSpecRevision
+    accepted_at: Timestamp
+}
+
+entity ExecutionFailure {
+    -- Stable public identity used by retry, degradation, and terminal
+    -- correlation. Replay of the same execution fault retains this identity.
+    failure_id: String
+    run: EvolverRun
+    pass: SourcePass?
+    -- Public projections represent this optional relationship with the
+    -- referenced attempt's stable attempt_id. It is absent for failures that
+    -- happen before any per-Container child attempt exists.
+    attempt: ContainerExtractionAttempt?
+    stage: EvolutionStage
+    execution_trace: EvaluationTrace
+    failed_node_id: String
+    reason: String
+    failed_at: Timestamp
+}
+
+-- An optional stage may fail without rewriting the run outcome. The exact
+-- Execution failure remains the source of reason and trace evidence.
+entity OptionalStageDegradation {
+    run: EvolverRun
+    stage: EvolutionStage
+    failure: ExecutionFailure
+    degraded_at: Timestamp
+}
+
+-- A mandatory stage failure is durable intent to fail the linked Evolution
+-- root. Recording this cause does not itself terminalize either execution.
+entity EvolutionRootFailureRequest {
+    run: EvolverRun
+    failure: ExecutionFailure
+    requested_at: Timestamp
+}
+
+-- Re-review belongs to a Review case. Corrective work starts a new linked run;
+-- it never mutates or lands the quarantined draft.
+entity ReviewCase {
+    review_case_id: String
+    quarantine: DraftQuarantine
+    status: ReviewStatus
+    resolution: String?
+    decided_by: OntologyReviewer?
+    opened_at: Timestamp
+    resolved_at: Timestamp?
+
+    holds: ReviewHold with review = this
+    corrections: ReviewCorrection with review = this
+}
+
+-- A Review hold is the durable, authorized cause that asks one still-running
+-- attempt to stop for human review. The ORC attempt itself remains terminally
+-- blocked; the hold never creates a resumable execution frontier.
+entity ReviewHold {
+    hold_id: String
+    review: ReviewCase
+    run: EvolverRun
+    reviewer: OntologyReviewer
+    reason: String
+    status: ReviewHoldStatus
+    requested_at: Timestamp
+    resolved_at: Timestamp?
+}
+
+-- Approval owns creation of fresh corrective work. A Review case is resolved
+-- only after that new run is accepted; failed/cancelled corrective history is
+-- retained and the case may receive another explicitly authorized correction.
+entity ReviewCorrection {
+    correction_id: String
+    review: ReviewCase
+    corrective_run: EvolverRun
+    reviewer: OntologyReviewer
+    corrected_source: SourceInput
+    fresh_budget: EvolutionBudget
+    status: ReviewCorrectionStatus
+    authorized_at: Timestamp
+    completed_at: Timestamp?
+}
+
+-- One immutable catalog admission result. The catalog is the completeness
+-- boundary: the language model may rank admitted candidates but cannot author,
+-- omit or rewrite either candidates or exclusions.
+entity CompetencyQuestionProducerCatalog {
+    catalog_id: String
+    run: EvolverRun
+    question: CompetencyQuestion
+    evaluation: CompetencyQuestionEvaluation
+    policy_id: String
+    policy_version: String
+    input_frontier: ProducerInputFrontier
+    input_digest: String
+    result_digest: String
+    created_at: Timestamp
+
+    producers: CompetencyQuestionProducer with catalog = this
+    exclusions: CompetencyQuestionProducerExclusion with catalog = this
+}
+
+-- A structurally relevant recipe coordinate whose frozen prerequisites did
+-- not admit an executable candidate. It is not a refused Producer lifecycle.
+entity CompetencyQuestionProducerExclusion {
+    exclusion_id: String
+    run: EvolverRun
+    question: CompetencyQuestion
+    evaluation: CompetencyQuestionEvaluation
+    catalog: CompetencyQuestionProducerCatalog
+    producer_kind: QuestionProducerKind
+    scope: QuestionProducerScope
+    reason: QuestionProducerExclusionReason
+    input_digest: String
+}
+
+entity CompetencyQuestionIntervention {
+    intervention_id: String
+    run: EvolverRun
+    question: CompetencyQuestion
+    baseline_evaluation: CompetencyQuestionEvaluation
+    producer: CompetencyQuestionProducer
+    reservation: BudgetReservation
+    evidence_gap: String
+    producer_kind: QuestionProducerKind
+    behavior_id: String
+    behavior_version: String
+    scope: QuestionProducerScope
+    input_references: List<String>
+    input_digest: String
+    semantic_recipe_version: String
+    semantic_recipe_digest: String
+    baseline_verdict: QuestionVerdict
+    resulting_verdict: QuestionVerdict?
+    new_distinct_concepts: Integer?
+    execution_trace: EvaluationTrace
+    started_at: Timestamp
+    completed_at: Timestamp?
+}
+
+-- The server freezes the complete routing set when the baseline Question
+-- evaluation is recorded. A candidate's exact Source/Container/revision facts
+-- are immutable; only its lifecycle advances.
+entity CompetencyQuestionProducer {
+    producer_id: String
+    run: EvolverRun
+    question: CompetencyQuestion
+    evaluation: CompetencyQuestionEvaluation
+    catalog: CompetencyQuestionProducerCatalog
+    evidence_gap: String
+    producer_kind: QuestionProducerKind
+    behavior_id: String
+    behavior_version: String
+    scope: QuestionProducerScope
+    input_references: List<String>
+    input_digest: String
+    semantic_recipe_version: String
+    semantic_recipe_digest: String
+    status: QuestionProducerStatus
+}
+
+-- A CQ review decision is deliberately separate from EV-8 draft Review cases.
+-- It can only record that one exact run-owned question is unanswerable.
+entity CompetencyQuestionReviewDecision {
+    decision_id: String
+    run: EvolverRun
+    question: CompetencyQuestion
+    reviewer: OntologyReviewer
+    decision: QuestionReviewDecision
+    reason: String
+    decided_at: Timestamp
+}
+
+entity FragmentationFinding {
+    run: EvolverRun
+    identity_scheme: IdentityKeyingScheme
+    confidence: FragmentationConfidence
+    evidence: Any
+    detected_at: Timestamp
+}
+
+entity BudgetReservation {
+    reservation_id: String
+    run: EvolverRun
+    dimension: BudgetDimension
+    amount: Integer
+    execution_trace: EvaluationTrace
+    reserved_at: Timestamp
+}
+
+entity OntologyShape {
+    ontology: Ontology
+    profile: ShaclProfile
+    constructs: Set<String>
+    portable: Boolean
+    accepted_at: Timestamp
+}
+
+-- A stable statement identity carries edge-level metadata into RDF while the
+-- ordinary source-predicate-target triple remains present.
+entity RelationshipStatement {
+    relationship: ConceptRelationship
+    statement_uri: String
+    metadata: RelationshipMetadata
+    exported_at: Timestamp
 }
 
 -- Land-as-you-go: a source's drafts are processed in bounded windows; each
@@ -926,6 +1750,1098 @@ config {
     -- COUNT, not bytes — the prototype measured bytes as a non-risk. A
     -- backstop against a runaway model, never a tuned constant.
     max_persisted_entity_types: Integer = 100
+    -- ORC's execution safety cap must be larger than the domain iteration bound;
+    -- reaching it is an execution failure, not CQ exhaustion.
+    execution_safety_tick_cap: Integer = 10
+    max_container_extraction_attempts: Integer = 2
+    systemic_malformed_fraction_threshold: Decimal = 0.5
+    systemic_malformed_minimum_drafts: Integer = 50
+    -- Canonical encoded evidence is copied into domain events. Exceeding
+    -- either bound fails the whole intake; evidence is never truncated.
+    max_producer_input_occurrence_bytes: Integer = 262144
+    max_producer_input_intake_bytes: Integer = 4194304
+}
+
+-- The canonical public operation starts one durable Evolution run and one ORC
+-- execution. The workflow is already built and versioned before this request;
+-- request handling does not assemble a behavior tree.
+--
+-- P-1 falsification confirmed the existing ORC mechanism is sufficient: a
+-- prebuilt delegated child may update the parent blackboard across whole-root
+-- :running re-ticks while the parent keeps one tick/execution identity and the
+-- child executions retain linked traces. A delegated hard failure remains a
+-- failure. No loop primitive or model-controlled recursive tree is required.
+rule StartCanonicalEvolutionRun {
+    when: RunEvolutionRequested(consumer, ontology, goal, sources, budget, retrieval_profile, mandatory_stages)
+    requires: sources.count > 0
+    requires: sources.all(source => valid_source_input(source))
+    requires: retrieval_profile.signals.any(declaration => declaration.signal = graph_bfs)
+    requires: budget.limits.all(limit => limit.amount > 0)
+    requires: budget.limits.all(limit => limit.enforcement = observational or supported_budget_dimension(limit.dimension))
+    requires: config.max_container_extraction_attempts > 0
+    requires: sources.unique.count = sources.count
+
+    ensures: EvolverRun.created(
+        ontology: ontology,
+        goal: goal,
+        sources: sources,
+        lifecycle: running,
+        outcome: null,
+        termination_reason: null,
+        failed_stage: null,
+        execution_trace: null,
+        execution_id: null,
+        budget: budget,
+        max_container_extraction_attempts: config.max_container_extraction_attempts,
+        retrieval_profile: retrieval_profile,
+        mandatory_stages: mandatory_stages,
+        completed_stages: empty_stage_set(),
+        degraded_signals: empty_retrieval_signal_set(),
+        degraded_stages: empty_evolution_stage_set(),
+        iterations_used: 0,
+        question_producer_policy_id: current_question_producer_policy_id(),
+        question_producer_policy_version: current_question_producer_policy_version(),
+        started_at: now,
+        completed_at: null
+    )
+    ensures:
+        for source in sources:
+            SourcePass.created(
+                run: created,
+                source: source,
+                model_spec: null,
+                selected_containers: empty_string_list(),
+                selection_recorded: false,
+                outcome: pending,
+                drafts_extracted: 0,
+                concepts_committed: 0,
+                keying_proposals: empty_keying_proposal_list(),
+                refusal_reason: null
+            )
+    ensures: EvolutionWorkflowExecutionRequested(run: created, sources: sources)
+}
+
+rule RejectUnsupportedEvolutionBudget {
+    when: RunEvolutionRequested(consumer, ontology, goal, sources, budget, retrieval_profile, mandatory_stages)
+    requires: budget.limits.any(limit => limit.enforcement = enforced and not supported_budget_dimension(limit.dimension))
+
+    ensures: EvolutionRequestRejected(reason: unsupported_budget_dimension)
+}
+
+-- A dimension has one authoritative limit. Multiple entries would make the
+-- singular budget_limit(run.budget, dimension) order-dependent, so the request
+-- is rejected before an Evolution run or ORC execution exists.
+rule RejectDuplicateEvolutionBudgetDimension {
+    when: RunEvolutionRequested(consumer, ontology, goal, sources, budget, retrieval_profile, mandatory_stages)
+    requires: budget.limits.any(limit =>
+        budget.limits.count(candidate => candidate.dimension = limit.dimension) > 1)
+
+    ensures: EvolutionRequestRejected(reason: duplicate_budget_dimension)
+}
+
+rule LinkEvolutionRunToExecutionTrace {
+    when: EvolutionWorkflowStarted(run, execution_trace)
+    requires: run.lifecycle = running
+    requires: run.execution_trace = null
+
+    ensures: run.execution_trace = execution_trace
+    ensures: run.execution_id = execution_trace.execution_id
+}
+
+rule RecordCompletedEvolutionStage {
+    when: EvolutionStageCompleted(run, stage)
+    requires: run.lifecycle = running
+
+    ensures: run.completed_stages.add(stage)
+}
+
+-- A child may spend only a reservation from the parent's remaining run budget.
+-- The reservation is attributed to the child Execution that performs the work;
+-- generic delegated behavior never owns or mints an independent Evolution budget.
+rule ReserveSharedEvolutionBudget {
+    when: EvolutionBudgetReservationRequested(reservation_id, run, dimension, amount, execution_trace)
+    requires: run.lifecycle = running
+    requires: amount > 0
+    requires: amount <= remaining_budget(run, dimension)
+    requires: execution_trace_belongs_to_run(execution_trace, run.execution_trace)
+    requires: not exists BudgetReservation{reservation_id: reservation_id}
+    requires: not budget_reservation_exists_for(run, dimension, execution_trace)
+
+    ensures: BudgetReservation.created(
+        reservation_id: reservation_id,
+        run: run,
+        dimension: dimension,
+        amount: amount,
+        execution_trace: execution_trace,
+        reserved_at: now
+    )
+}
+
+rule ReplaySharedEvolutionBudgetReservation {
+    when: EvolutionBudgetReservationRequested(reservation_id, run, dimension, amount, execution_trace)
+    let existing = BudgetReservation{reservation_id: reservation_id}
+    requires: exists existing
+    requires: exact_budget_reservation_replay(
+        existing, run, dimension, amount, execution_trace)
+
+    ensures: EvolutionBudgetReservationReplayAccepted(reservation: existing)
+}
+
+rule TerminateOnEvolutionBudgetExhaustion {
+    when: EvolutionBudgetExhausted(run)
+    requires: run.lifecycle = running
+
+    ensures: run.lifecycle = terminal
+    ensures: run.outcome = partial
+    ensures: run.termination_reason = evolution_budget_exhausted
+    ensures: run.completed_at = now
+}
+
+-- Failed CQ objective evaluation requests another tick of the SAME execution.
+-- ORC's execution safety cap is a larger, independent guardrail.
+rule ContinueEvolutionWithinDomainBound {
+    when: ExitGateEvaluated(run)
+    requires: run.lifecycle = running
+    requires: question_pass_rate(run) < config.question_pass_threshold or question_unknown_rate(run) > config.question_unknown_threshold
+    requires: run.iterations_used < config.max_loop_iterations
+    requires: remaining_budget(run, cq_interventions) > 0
+
+    ensures: run.iterations_used = run.iterations_used + 1
+    ensures: EvolutionWorkflowRetickRequested(run: run, execution_trace: run.execution_trace)
+}
+
+rule FailOnExecutionSafetyCap {
+    when: ExecutionSafetyCapReached(run)
+    requires: run.lifecycle = running
+
+    ensures: run.lifecycle = terminal
+    ensures: run.outcome = failed
+    ensures: run.termination_reason = execution_safety_cap_reached
+    ensures: run.completed_at = now
+}
+
+-- The reusable extraction-attribution subtree begins from one addressed Source
+-- pass and its producer-owned Survey profile. The run and target Ontology are
+-- reached through the pass rather than accepted as caller-authored identity.
+rule BeginAttributedExtraction {
+    when: EvolutionExtractionRequested(pass, profile)
+    requires: pass.run.lifecycle = running
+    requires: profile.run = pass.run
+    requires: pass.attributed_model_outputs.count = 1
+    requires: accepted_attributed_model_output_is_durably_readable(pass)
+    requires: not unrecovered_producer_input_intake_failure_exists(
+        pass, model_output)
+
+    ensures: ContainerSelectionRequested(pass: pass, profile: profile)
+}
+
+-- The producer supplies only the addressed Source pass, accepted Container key,
+-- and real child trace. Outcome, counts, times and failure evidence are derived
+-- from durable ORC facts after tenant/run/pass/ancestry validation.
+rule ReconcileContainerExtractionAttempt {
+    when: ContainerExtractionChildTerminated(pass, container_key, execution_trace)
+    let run = pass.run
+    requires: run.lifecycle = running
+    requires: pass.selection_recorded = true
+    requires: container_key in pass.selected_containers
+    requires: execution_trace_is_terminal(execution_trace)
+    requires: execution_trace_is_container_child_of(execution_trace, run.execution_trace, pass, container_key)
+    requires: not producer_input_intake_is_transiently_unavailable(execution_trace, extraction_output)
+    requires: pass.extraction_attempts.count(attempt => attempt.container_key = container_key) < run.max_container_extraction_attempts
+    requires: not exists ContainerExtractionAttempt{run: run, pass: pass, container_key: container_key, execution_trace: execution_trace}
+
+    ensures:
+        let attempt = ContainerExtractionAttempt.created(
+            attempt_id: stable_container_attempt_id(run, pass, container_key, execution_trace),
+            run: run,
+            pass: pass,
+            container_key: container_key,
+            execution_trace: execution_trace,
+            outcome: container_attempt_outcome(execution_trace),
+            drafts_produced: schema_valid_authored_drafts(execution_trace).count,
+            failure_reason:
+                if container_attempt_outcome(execution_trace) = failed:
+                    execution_failure_reason(execution_trace)
+                else: null,
+            started_at: execution_started_at(execution_trace),
+            completed_at: execution_completed_at(execution_trace)
+        )
+        if attempt.outcome = failed:
+            let failure = ExecutionFailure.created(
+                failure_id: stable_execution_failure_id(
+                    run, extraction, execution_trace, terminal_failure_node_id(execution_trace)),
+                run: run,
+                pass: pass,
+                attempt: attempt,
+                stage: extraction,
+                execution_trace: execution_trace,
+                failed_node_id: terminal_failure_node_id(execution_trace),
+                reason: execution_failure_reason(execution_trace),
+                failed_at: execution_completed_at(execution_trace)
+            )
+        if attempt.outcome = succeeded and
+            producer_input_outer_envelope_is_valid(execution_trace, extraction_output) and
+            producer_input_intake_is_within_bounds(
+                execution_trace,
+                config.max_producer_input_occurrence_bytes,
+                config.max_producer_input_intake_bytes):
+            for occurrence in authored_relationship_draft_occurrences(execution_trace):
+                AttributedRelationshipDraft.created(
+                    relationship_draft_id: stable_attributed_relationship_draft_id(
+                        attempt, occurrence.authored_ordinal),
+                    run: run,
+                    pass: pass,
+                    attempt: attempt,
+                    container_key: container_key,
+                    execution_trace: execution_trace,
+                    authored_ordinal: occurrence.authored_ordinal,
+                    canonical_payload: canonical_relationship_draft_payload(occurrence),
+                    payload_hash: canonical_relationship_draft_payload_hash(occurrence),
+                    well_formed: relationship_draft_occurrence_is_well_formed(occurrence),
+                    invalidity_reason:
+                        if relationship_draft_occurrence_is_well_formed(occurrence): null
+                        else: deterministic_relationship_draft_invalidity(occurrence),
+                    recorded_at: now
+                )
+        if attempt.outcome = succeeded and
+            producer_input_intake_is_permanently_invalid_or_over_bound(
+                execution_trace,
+                extraction_output,
+                config.max_producer_input_occurrence_bytes,
+                config.max_producer_input_intake_bytes):
+            ProducerInputIntakeFailure.created(
+                intake_failure_id: stable_producer_input_intake_failure_id(
+                    run, pass, extraction_output, execution_trace),
+                run: run,
+                pass: pass,
+                intake_kind: extraction_output,
+                execution_trace: execution_trace,
+                reason: deterministic_producer_input_intake_failure_reason(
+                    execution_trace,
+                    extraction_output,
+                    config.max_producer_input_occurrence_bytes,
+                    config.max_producer_input_intake_bytes),
+                evidence_digest: durable_producer_input_failure_evidence_digest(execution_trace),
+                failed_at: now
+            )
+        if attempt.outcome = succeeded and
+            producer_input_outer_envelope_is_valid(execution_trace, extraction_output) and
+            producer_input_intake_is_within_bounds(
+                execution_trace,
+                config.max_producer_input_occurrence_bytes,
+                config.max_producer_input_intake_bytes):
+            for failure in unresolved_extraction_input_failures_for(
+                pass, container_key):
+                ProducerInputIntakeRecovery.created(
+                    recovery_id: stable_producer_input_intake_recovery_id(
+                        failure, execution_trace),
+                    failure: failure,
+                    run: run,
+                    pass: pass,
+                    recovery_execution: execution_trace,
+                    recovered_at: now
+                )
+}
+
+-- The stable attempt identity is the complete immutable replay coordinate.
+-- Replay returns the already-recorded attempt and any atomic Relationship or
+-- intake-failure facts without rehydrating the terminal child output.
+rule ReplayContainerExtractionAttempt {
+    when: ContainerExtractionChildTerminated(pass, container_key, execution_trace)
+    let existing = ContainerExtractionAttempt{
+        attempt_id: stable_container_attempt_id(
+            pass.run, pass, container_key, execution_trace)}
+    requires: exists existing
+    requires: exact_container_extraction_attempt_replay(
+        existing, pass, container_key, execution_trace)
+
+    ensures: ContainerExtractionAttemptReplayAccepted(attempt: existing)
+}
+
+-- Model acceptance is a distinct server-owned intake seam. The caller names
+-- only the Source pass and exact traces; accepted revision, payloads, ordinals,
+-- hashes and provenance are read from immutable execution/domain evidence.
+rule RecordAcceptedAttributedModelOutput {
+    when: AcceptedModelOutputReconciliationRequested(pass, authored_execution, acceptance_execution)
+    let run = pass.run
+    let revision = accepted_model_spec_revision_for(pass, acceptance_execution)
+    requires: run.lifecycle = running
+    requires: execution_trace_is_accepted_model_author_of(
+        authored_execution, run.execution_trace, pass)
+    requires: execution_trace_is_model_acceptance_child_of(
+        acceptance_execution, run.execution_trace, pass, authored_execution)
+    requires: execution_trace_is_terminal_success(authored_execution)
+    requires: execution_trace_is_terminal_success(acceptance_execution)
+    requires: revision != null
+    requires: revision.ontology = run.ontology
+    requires: revision.source = pass.source
+    requires: not producer_input_intake_is_transiently_unavailable(
+        authored_execution, model_output)
+    requires: producer_input_outer_envelope_is_valid(authored_execution, model_output)
+    requires: producer_input_intake_is_within_bounds(
+        authored_execution,
+        config.max_producer_input_occurrence_bytes,
+        config.max_producer_input_intake_bytes)
+    requires: not exists AttributedModelOutput{pass: pass}
+    requires: not exists ProducerInputIntakeFailure{
+        run: run,
+        pass: pass,
+        intake_kind: model_output,
+        execution_trace: acceptance_execution}
+
+    ensures:
+        let attributed_output = AttributedModelOutput.created(
+            model_output_id: stable_attributed_model_output_id(
+                run, pass, acceptance_execution),
+            run: run,
+            pass: pass,
+            authored_model_trace: authored_execution,
+            acceptance_trace: acceptance_execution,
+            model_spec_revision: revision,
+            output_digest: canonical_accepted_model_output_digest(
+                authored_execution, revision),
+            accepted_at: execution_completed_at(acceptance_execution)
+        )
+        for occurrence in authored_candidate_axiom_occurrences(authored_execution):
+            CandidateAxiomInput.created(
+                candidate_axiom_input_id: stable_candidate_axiom_input_id(
+                    attributed_output, occurrence.authored_ordinal),
+                run: run,
+                pass: pass,
+                model_output: attributed_output,
+                authored_ordinal: occurrence.authored_ordinal,
+                canonical_payload: canonical_candidate_axiom_payload(occurrence),
+                payload_hash: canonical_candidate_axiom_payload_hash(occurrence),
+                recorded_at: now
+            )
+        for failure in pass.producer_input_intake_failures:
+            if failure.intake_kind = model_output and
+                not producer_input_intake_failure_is_recovered(failure):
+                ProducerInputIntakeRecovery.created(
+                    recovery_id: stable_producer_input_intake_recovery_id(
+                        failure, acceptance_execution),
+                    failure: failure,
+                    run: run,
+                    pass: pass,
+                    recovery_execution: acceptance_execution,
+                    recovered_at: now
+                )
+}
+
+rule ReplayAcceptedAttributedModelOutput {
+    when: AcceptedModelOutputReconciliationRequested(pass, authored_execution, acceptance_execution)
+    let existing = AttributedModelOutput{
+        model_output_id: stable_attributed_model_output_id(
+            pass.run, pass, acceptance_execution)}
+    requires: exists existing
+    requires: exact_attributed_model_output_replay(
+        existing, pass, authored_execution, acceptance_execution)
+
+    ensures: AttributedModelOutputReplayAccepted(model_output: existing)
+}
+
+-- A permanently invalid immutable output is durable blocking evidence. The
+-- entire intake is atomic: no accepted Model output or Candidate axiom input
+-- may coexist with this failure for the same acceptance trace.
+rule RecordModelProducerInputIntakeFailure {
+    when: AcceptedModelOutputReconciliationRequested(pass, authored_execution, acceptance_execution)
+    let run = pass.run
+    requires: run.lifecycle = running
+    requires: execution_trace_is_accepted_model_author_of(
+        authored_execution, run.execution_trace, pass)
+    requires: execution_trace_is_model_acceptance_child_of(
+        acceptance_execution, run.execution_trace, pass, authored_execution)
+    requires: execution_trace_is_terminal(acceptance_execution)
+    requires: not producer_input_intake_is_transiently_unavailable(
+        authored_execution, model_output)
+    requires: producer_input_intake_is_permanently_invalid_or_over_bound(
+        authored_execution,
+        model_output,
+        config.max_producer_input_occurrence_bytes,
+        config.max_producer_input_intake_bytes)
+    requires: not exists AttributedModelOutput{pass: pass}
+    requires: not exists ProducerInputIntakeFailure{
+        run: run,
+        pass: pass,
+        intake_kind: model_output,
+        execution_trace: acceptance_execution}
+
+    ensures: ProducerInputIntakeFailure.created(
+        intake_failure_id: stable_producer_input_intake_failure_id(
+            run, pass, model_output, acceptance_execution),
+        run: run,
+        pass: pass,
+        intake_kind: model_output,
+        execution_trace: acceptance_execution,
+        reason: deterministic_producer_input_intake_failure_reason(
+            authored_execution,
+            model_output,
+            config.max_producer_input_occurrence_bytes,
+            config.max_producer_input_intake_bytes),
+        evidence_digest: durable_producer_input_failure_evidence_digest(authored_execution),
+        failed_at: now
+    )
+}
+
+rule ReplayModelProducerInputIntakeFailure {
+    when: AcceptedModelOutputReconciliationRequested(pass, authored_execution, acceptance_execution)
+    let existing = ProducerInputIntakeFailure{
+        intake_failure_id: stable_producer_input_intake_failure_id(
+            pass.run, pass, model_output, acceptance_execution)}
+    requires: exists existing
+    requires: exact_model_producer_input_intake_failure_replay(
+        existing, pass, authored_execution, acceptance_execution)
+
+    ensures: ProducerInputIntakeFailureReplayAccepted(failure: existing)
+}
+
+-- The final terminal child of a wave emits one ledger-based aggregation
+-- stimulus. The downstream rules decide retry, refusal, completion or wait.
+rule ReconcileTerminalExtractionWave {
+    when: attempt: ContainerExtractionAttempt.created
+    let pass = attempt.pass
+    requires: pass.selection_recorded = true
+    requires: pass.selected_containers.all(container_key =>
+        pass.extraction_attempts.any(candidate => candidate.container_key = container_key))
+    requires: all_container_attempt_work_is_terminal(pass)
+
+    ensures: ExtractionWaveReconciled(pass: pass)
+}
+
+-- A terminal failure before any per-Container child exists (for example,
+-- Container listing) remains Source-pass and node attributable without
+-- fabricating a Container attempt.
+rule RecordPreAttemptExecutionFailure {
+    when: EvolutionStageNodeFailed(run, pass, stage, execution_trace, failed_node_id)
+    requires: run.lifecycle = running
+    requires: pass.run = run
+    requires: execution_trace_belongs_to_run(execution_trace, run.execution_trace)
+    requires: execution_node_failed(execution_trace, failed_node_id)
+    requires: not exists ExecutionFailure{run: run, stage: stage, execution_trace: execution_trace, failed_node_id: failed_node_id}
+
+    ensures:
+        let failure = ExecutionFailure.created(
+            failure_id: stable_execution_failure_id(run, stage, execution_trace, failed_node_id),
+            run: run,
+            pass: pass,
+            attempt: null,
+            stage: stage,
+            execution_trace: execution_trace,
+            failed_node_id: failed_node_id,
+            reason: execution_node_failure_reason(execution_trace, failed_node_id),
+            failed_at: execution_node_failed_at(execution_trace, failed_node_id)
+        )
+        EvolutionStageFailed(run: run, failure: failure)
+}
+
+rule RetryFailedContainerExtraction {
+    when: attempt: ContainerExtractionAttempt.created
+    let pass = attempt.pass
+    let run = attempt.run
+    let failure = execution_failure_for(attempt)
+    requires: run.lifecycle = running
+    requires: attempt.outcome = failed
+    requires: failure != null
+    requires: pass.extraction_attempts.count(candidate => candidate.container_key = attempt.container_key) < run.max_container_extraction_attempts
+
+    ensures: ContainerExtractionRetryRequested(
+        pass: pass,
+        container_key: attempt.container_key,
+        prior_attempt: attempt
+    )
+}
+
+-- A durable retry cause is crash-safe intent, not irrevocable permission to
+-- start stale work. Delivery revalidates the current pass because another
+-- attempt may have satisfied the same Container after the cause was recorded.
+rule ExecuteRequestedContainerExtractionRetry {
+    when: ContainerExtractionRetryRequested(pass, container_key, prior_attempt)
+    let run = pass.run
+    requires: run.lifecycle = running
+    requires: prior_attempt.outcome = failed
+    requires: execution_failure_for(prior_attempt) != null
+    requires: pass.extraction_attempts.count(candidate => candidate.container_key = container_key) < run.max_container_extraction_attempts
+    requires: not pass.extraction_attempts.any(candidate => candidate.container_key = container_key and candidate.outcome = succeeded)
+
+    ensures: ContainerExtractionRequested(pass: pass, container_key: container_key)
+}
+
+rule FailExtractionAtAttemptCeiling {
+    when: attempt: ContainerExtractionAttempt.created
+    let pass = attempt.pass
+    let run = attempt.run
+    let failure = execution_failure_for(attempt)
+    requires: run.lifecycle = running
+    requires: attempt.outcome = failed
+    requires: failure != null
+    requires: pass.extraction_attempts.count(candidate => candidate.container_key = attempt.container_key) >= run.max_container_extraction_attempts
+    requires: not pass.extraction_attempts.any(candidate => candidate.container_key = attempt.container_key and candidate.outcome = succeeded)
+
+    ensures: EvolutionStageFailed(run: run, failure: failure)
+}
+
+-- A mandatory stage first drives the containing ORC workflow to a durable
+-- failure. Domain terminalization is a separate correlated reconciliation.
+rule RequestMandatoryStageRootFailure {
+    when: EvolutionStageFailed(run, failure)
+    requires: run.lifecycle = running
+    requires: failure.run = run
+    requires: failure.stage in run.mandatory_stages
+    requires: not exists EvolutionRootFailureRequest{run: run, failure: failure}
+
+    ensures: EvolutionRootFailureRequest.created(
+        run: run,
+        failure: failure,
+        requested_at: now
+    )
+    ensures: EvolutionRootFailureRequested(run: run, failure: failure)
+}
+
+rule FailRunOnMandatoryStageFailure {
+    when: EvolutionRootFailureConfirmed(run, failure)
+    requires: run.lifecycle = running
+    requires: failure.run = run
+    requires: failure.stage in run.mandatory_stages
+    requires: exists EvolutionRootFailureRequest{run: run, failure: failure}
+    requires: execution_trace_is_terminal(run.execution_trace)
+    requires: root_failure_is_correlated_to(run.execution_trace, failure)
+
+    ensures: run.lifecycle = terminal
+    ensures: run.outcome = failed
+    ensures: run.termination_reason = mandatory_stage_failed
+    ensures: run.failed_stage = failure.stage
+    ensures: run.completed_at = now
+}
+
+rule SurfaceOptionalStageDegradation {
+    when: EvolutionStageFailed(run, failure)
+    requires: run.lifecycle = running
+    requires: failure.run = run
+    requires: failure.stage not in run.mandatory_stages
+    requires: not exists OptionalStageDegradation{run: run, stage: failure.stage, failure: failure}
+
+    ensures: OptionalStageDegradation.created(
+        run: run,
+        stage: failure.stage,
+        failure: failure,
+        degraded_at: now
+    )
+    ensures: run.degraded_stages.add(failure.stage)
+}
+
+-- A hold can stop only live work. Its stable case-scoped cause is durable before
+-- ORC is asked to stop, so crash/replay can reconcile the same attempt without
+-- inventing a resumable frontier or a caller-cancellation fact.
+rule RequestReviewHoldForRunningEvolution {
+    when: ReviewHoldRequested(reviewer, review, reason)
+    let run = review.quarantine.run
+    requires: review.status = open
+    requires: run.lifecycle = running
+    requires: run.execution_trace != null
+    requires: not execution_trace_is_terminal(run.execution_trace)
+    requires: not exists ReviewHold{review: review, run: run}
+    requires: reviewer_is_authorized_for_case(reviewer, review)
+    requires: not exists ReviewHold{run: run, status: requested}
+
+    ensures:
+        let hold = ReviewHold.created(
+            hold_id: stable_review_hold_id(review, run),
+            review: review,
+            run: run,
+            reviewer: reviewer,
+            reason: reason,
+            status: requested,
+            requested_at: now,
+            resolved_at: null
+        )
+        EvolutionReviewStopRequested(
+            run: run,
+            execution_trace: run.execution_trace,
+            hold: hold
+        )
+}
+
+-- EvolutionReviewStopRequested is consumed cooperatively by deterministic
+-- Review-hold checkpoints between ordinary stage/delegate boundaries. A
+-- checkpoint reads the durable requested hold and raises ORC's normal block
+-- signal with the stable run/case/hold correlation payload. It never waits for
+-- a human and no external command fabricates an ORC terminal completion.
+
+-- ORC :blocked is terminal mechanics. Once the exact hold is durably
+-- correlated to that terminal root, the immutable Evolution attempt ends as
+-- review-required. The Review case, not this run, owns the human waiting time.
+rule TerminalizeEvolutionForConfirmedReviewHold {
+    when: EvolutionExecutionBlockedForReview(run, execution_trace, hold)
+    requires: run.lifecycle = running
+    requires: run.execution_trace = execution_trace
+    requires: hold.run = run
+    requires: hold.review.quarantine.run = run
+    requires: hold.status = requested
+    requires: execution_trace_is_terminally_blocked(execution_trace)
+    requires: review_block_is_correlated_to(execution_trace, hold)
+
+    ensures: hold.status = confirmed
+    ensures: hold.resolved_at = now
+    ensures: run.lifecycle = terminal
+    ensures:
+        if useful_work_landed(run):
+            run.outcome = partial
+        else:
+            run.outcome = failed
+    ensures: run.termination_reason = review_required
+    ensures: run.failed_stage = null
+    ensures: run.completed_at = now
+}
+
+rule RejectReviewHoldAfterEvolutionFinished {
+    when: ReviewHoldRequested(reviewer, review, reason)
+    requires: review.quarantine.run.lifecycle = terminal
+
+    ensures: ReviewHoldRejected(review: review, reason: run_already_finished)
+}
+
+-- Natural or cause-specific completion may win after the hold was accepted but
+-- before ORC's stop lands. The finished attempt is never rewritten; the hold
+-- records the lost race and the Review case remains independently open.
+rule RecordReviewHoldLostRace {
+    when: EvolutionExecutionFinishedBeforeReviewHold(run, execution_trace, hold)
+    requires: hold.run = run
+    requires: hold.status = requested
+    requires: run.execution_trace = execution_trace
+    requires: run.lifecycle = terminal
+    requires: run.termination_reason != review_required
+
+    ensures: hold.status = lost_race
+    ensures: hold.resolved_at = now
+}
+
+-- Cancellation is cause-shaped. A request cannot terminalise an unlinked run,
+-- and caller intent alone never writes a cancelled outcome. The ORC execution
+-- is asked to cancel first; the domain records its Terminal account only after
+-- the linked trace durably confirms cancellation.
+rule RequestRunningEvolutionCancellation {
+    when: EvolutionCancellationRequested(run)
+    requires: run.lifecycle = running
+    requires: run.execution_trace != null
+    requires: not execution_trace_is_terminal(run.execution_trace)
+
+    ensures:
+        let request = EvolutionCancellationRequest.created(
+            run: run,
+            execution_trace: run.execution_trace,
+            status: requested,
+            requested_at: now,
+            resolved_at: null
+        )
+        EvolutionExecutionCancellationRequested(
+            run: run,
+            execution_trace: run.execution_trace,
+            request: request
+        )
+}
+
+-- If ORC cancellation was durably recorded but the process crashed before the
+-- Evolution terminal fact, retry reconciles the same cause instead of issuing
+-- another cancellation or rejecting an already-cancelled trace.
+rule ReconcileDurableEvolutionCancellation {
+    when: EvolutionCancellationRequested(run)
+    let request = cancellation_request_for(run, run.execution_trace)
+    requires: run.lifecycle = running
+    requires: run.execution_trace != null
+    requires: execution_trace_is_durably_cancelled(run.execution_trace)
+    requires: not execution_trace_is_durably_timed_out(run.execution_trace)
+    requires: exists request
+    requires: request.status = requested
+
+    ensures: EvolutionExecutionCancelled(
+        run: run,
+        execution_trace: run.execution_trace,
+        request: request
+    )
+}
+
+rule RejectUnlinkedEvolutionCancellation {
+    when: EvolutionCancellationRequested(run)
+    requires: run.lifecycle = running
+    requires: run.execution_trace = null
+
+    ensures: EvolutionCancellationRejected(run: run, reason: execution_not_linked)
+}
+
+rule RejectCancellationAfterExecutionFinished {
+    when: EvolutionCancellationRequested(run)
+    requires: run.lifecycle = running
+    requires: run.execution_trace != null
+    requires: execution_trace_is_terminal(run.execution_trace)
+    requires: not execution_trace_is_durably_cancelled(run.execution_trace)
+
+    ensures: EvolutionCancellationRejected(run: run, reason: execution_already_terminal)
+}
+
+rule CancelEvolutionRun {
+    when: EvolutionExecutionCancelled(run, execution_trace, request)
+    requires: run.lifecycle = running
+    requires: run.execution_trace = execution_trace
+    requires: request.run = run
+    requires: request.execution_trace = execution_trace
+    requires: request.status = requested
+    requires: execution_trace_is_durably_cancelled(execution_trace)
+    requires: not execution_trace_is_durably_timed_out(execution_trace)
+
+    ensures: request.status = confirmed
+    ensures: request.resolved_at = now
+    ensures: run.lifecycle = terminal
+    ensures: run.outcome = cancelled
+    ensures: run.termination_reason = cancelled_by_caller
+    ensures: run.completed_at = now
+}
+
+-- ORC cancellation is best-effort: execution may complete after the public
+-- precheck but before the cancel command lands. Durable completion wins and the
+-- pending intent is resolved without inventing a cancelled Terminal account.
+rule RecordEvolutionCancellationLostRace {
+    when: EvolutionExecutionCancellationRefused(run, execution_trace, request, reason)
+    requires: run.lifecycle = running
+    requires: run.execution_trace = execution_trace
+    requires: request.run = run
+    requires: request.execution_trace = execution_trace
+    requires: request.status = requested
+    requires: reason = execution_already_terminal
+
+    ensures: request.status = lost_race
+    ensures: request.resolved_at = now
+    ensures: EvolutionCancellationRejected(run: run, reason: execution_already_terminal)
+}
+
+rule FailEvolutionOnExecutionTimeout {
+    when: EvolutionExecutionDurablyTimedOut(run, execution_trace)
+    let cancellation = cancellation_request_for(run, execution_trace)
+    requires: run.lifecycle = running
+    requires: run.execution_trace = execution_trace
+    requires: execution_trace_is_durably_timed_out(execution_trace)
+
+    ensures: run.lifecycle = terminal
+    ensures: run.outcome = failed
+    ensures: run.termination_reason = execution_timed_out
+    ensures: run.completed_at = now
+    ensures:
+        if exists cancellation:
+            cancellation.status = lost_race
+            cancellation.resolved_at = now
+}
+
+-- Exit classification is never caller-authored. The request carries only the
+-- run identity, is not ready before the linked ORC trace is durably terminal,
+-- and then derives its gate input from projected domain facts.
+rule EvaluateEvolutionExitAfterExecutionTerminates {
+    when: EvolutionExitEvaluationRequested(run)
+    requires: run.lifecycle = running
+    requires: run.execution_trace != null
+    requires: execution_trace_is_terminal(run.execution_trace)
+
+    ensures: ExitGateEvaluated(run: run)
+}
+
+rule RejectUnlinkedEvolutionExitEvaluation {
+    when: EvolutionExitEvaluationRequested(run)
+    requires: run.lifecycle = running
+    requires: run.execution_trace = null
+
+    ensures: EvolutionExitEvaluationNotReady(run: run, reason: execution_not_linked)
+}
+
+rule RejectInFlightEvolutionExitEvaluation {
+    when: EvolutionExitEvaluationRequested(run)
+    requires: run.lifecycle = running
+    requires: run.execution_trace != null
+    requires: not execution_trace_is_terminal(run.execution_trace)
+
+    ensures: EvolutionExitEvaluationNotReady(run: run, reason: execution_still_running)
+}
+
+-- Ontology retrieval always begins with ontology-scoped graph traversal and
+-- fuses every available signal declared by the run's Retrieval profile.
+rule RetrieveEvolutionContext {
+    when: EvolutionRetrievalRequested(run, query, scopes, limit)
+    requires: run.lifecycle = running
+    requires: limit > 0
+    let graph_candidates = ontology_scoped_bfs(run.ontology, query, scopes)
+    let available_candidates = available_declared_signal_candidates(run, query, scopes)
+
+    ensures: EvolutionRetrievalCompleted(
+        run: run,
+        results: reciprocal_rank_fusion(graph_candidates, available_candidates).take(limit)
+    )
+}
+
+rule SurfaceOptionalRetrievalDegradation {
+    when: RetrievalSignalUnavailable(run, signal)
+    requires: signal_requirement(run.retrieval_profile, signal) = optional
+
+    ensures: run.degraded_signals.add(signal)
+    ensures: OptionalRetrievalSignalDegraded(run: run, signal: signal)
+}
+
+rule FailOnMissingMandatoryRetrievalSignal {
+    when: RetrievalSignalUnavailable(run, signal)
+    requires: signal_requirement(run.retrieval_profile, signal) = mandatory
+
+    ensures: run.lifecycle = terminal
+    ensures: run.outcome = failed
+    ensures: run.termination_reason = mandatory_stage_failed
+    ensures: run.completed_at = now
+}
+
+-- Supported SHACL is a versioned, explicit subset. Unknown constructs fail
+-- closed instead of being ignored. Portable shapes must survive an external
+-- validator round trip; ORC code-symbol constraints are explicit extensions.
+rule AcceptShapeWithinDeclaredCapabilityProfile {
+    when: OntologyShapeSubmitted(ontology, profile, constructs)
+    requires: constructs.all(construct => shape_capability(profile, construct) != unsupported)
+
+    ensures: OntologyShape.created(
+        ontology: ontology,
+        profile: profile,
+        constructs: constructs,
+        portable: constructs.all(construct => shape_capability(profile, construct) = portable),
+        accepted_at: now
+    )
+}
+
+rule RejectUnsupportedShapeConstruct {
+    when: OntologyShapeSubmitted(ontology, profile, constructs)
+    requires: constructs.any(construct => shape_capability(profile, construct) = unsupported)
+
+    ensures: OntologyShapeRejected(ontology: ontology, unsupported_constructs: unsupported_constructs(profile, constructs))
+}
+
+rule VerifyPortableShapeRoundTrip {
+    when: shape: OntologyShape.created
+    requires: shape.portable = true
+
+    ensures: ExternalShaclRoundTripRequested(shape: shape)
+}
+
+-- Every edge exports its ordinary triple. Metadata-rich edges additionally
+-- receive a stable-IRI RDF statement; bare edges are not reified.
+rule ExportRelationshipAsRdf {
+    when: RelationshipExportRequested(relationship)
+
+    ensures: OrdinaryRdfTripleExported(
+        source: relationship.source,
+        predicate: relationship.predicate,
+        target: relationship.target
+    )
+    ensures:
+        if relationship.metadata != null:
+            RelationshipStatement.created(
+                relationship: relationship,
+                statement_uri: stable_statement_uri(relationship),
+                metadata: relationship.metadata,
+                exported_at: now
+            )
+}
+
+-- The public request is one stable-identity command. Absence routes to creation;
+-- presence is accepted only for the exact immutable tuple and routes to replay.
+-- Guarding only the new-start predicates keeps exact replay independent of the
+-- Producer's later claimed state without masking a changed-tuple conflict.
+rule StartCompetencyQuestionIntervention {
+    when: CompetencyQuestionInterventionRequested(run, question, producer, reservation, execution_trace)
+    let existing = CompetencyQuestionIntervention{
+        intervention_id: stable_question_intervention_id(producer, reservation)}
+    requires: not exists existing implies run.lifecycle = running
+    requires: not exists existing implies question.run = run
+    requires: not exists existing implies question.answerable_by_landed_graph != false
+    requires: not exists existing implies producer.run = run and producer.question = question
+    requires: not exists existing implies producer.status = available
+    requires: not exists existing implies producer.evaluation = latest_question_evaluation(question)
+    requires: not exists existing implies reservation.run = run and reservation.dimension = cq_interventions
+    requires: not exists existing implies execution_trace_is_exact_reserved_focal_child(execution_trace, reservation, run.execution_trace)
+    requires: not exists existing implies not execution_trace_is_terminal(execution_trace)
+    requires: not exists existing implies run.interventions.none(intervention => intervention.reservation = reservation)
+    requires: exists existing implies exact_competency_question_intervention_replay(
+        existing, run, question, producer, reservation, execution_trace)
+
+    ensures:
+        if exists existing:
+            ReplayExistingCompetencyQuestionIntervention(
+                intervention: existing,
+                run: run,
+                question: question,
+                producer: producer,
+                reservation: reservation,
+                execution_trace: execution_trace
+            )
+        else:
+            CreateNewCompetencyQuestionIntervention(
+                run: run,
+                question: question,
+                producer: producer,
+                reservation: reservation,
+                execution_trace: execution_trace
+            )
+}
+
+-- Creation remains an explicit observable obligation after the public request
+-- has established that the stable intervention identity is absent.
+rule CreateCompetencyQuestionIntervention {
+    when: CreateNewCompetencyQuestionIntervention(run, question, producer, reservation, execution_trace)
+
+    ensures: CompetencyQuestionIntervention.created(
+        intervention_id: stable_question_intervention_id(producer, reservation),
+        run: run,
+        question: question,
+        baseline_evaluation: producer.evaluation,
+        producer: producer,
+        reservation: reservation,
+        evidence_gap: producer.evidence_gap,
+        producer_kind: producer.producer_kind,
+        behavior_id: producer.behavior_id,
+        behavior_version: producer.behavior_version,
+        scope: producer.scope,
+        input_references: producer.input_references,
+        input_digest: producer.input_digest,
+        semantic_recipe_version: producer.semantic_recipe_version,
+        semantic_recipe_digest: producer.semantic_recipe_digest,
+        baseline_verdict: producer.evaluation.verdict,
+        resulting_verdict: null,
+        new_distinct_concepts: null,
+        execution_trace: execution_trace,
+        started_at: now,
+        completed_at: null
+    )
+    ensures: producer.status = claimed
+}
+
+-- The stable intervention identity is derived from the Producer and Budget
+-- reservation. Exact retry of the complete immutable request tuple returns the
+-- already-recorded intervention without starting focal work again.
+rule ReplayCompetencyQuestionIntervention {
+    when: ReplayExistingCompetencyQuestionIntervention(
+        intervention, run, question, producer, reservation, execution_trace)
+
+    ensures: CompetencyQuestionInterventionReplayAccepted(intervention: intervention)
+}
+
+-- resulting_question_evaluation(intervention, execution_trace) returns the
+-- unique CompetencyQuestionEvaluation whose run and Question match the
+-- Intervention, whose evaluation Execution trace is a strict descendant of
+-- the focal execution_trace, and whose durable evaluation fact is ordered
+-- after the focal terminal fact. It returns null when zero or multiple
+-- evaluations qualify, or when required lineage is missing, cyclic, or
+-- ambiguous; it never chooses the first or latest evaluation.
+--
+-- question_has_system_failure(run, question) is true when a durable system or
+-- Execution failure in the run is at, or is a strict descendant of, the focal
+-- Execution trace of any Intervention owned by that run-owned Question. This
+-- intentionally covers every Question-owned Intervention focal subtree,
+-- matching the helper's run-and-Question scope rather than only the currently
+-- completing Intervention. Attribution is derived from trace lineage because
+-- failures have no Question identity; missing, cyclic, or ambiguous attribution
+-- fails closed as a failure and blocks completion.
+--
+-- distinct_accepted_concepts_descended_from(execution_trace) joins each
+-- accepted contribution to its draft, attempt, and attempt Execution trace,
+-- retains only strict descendants of the completing focal trace, and counts
+-- distinct accepted Concepts by stable Concept identity. Duplicate occurrences
+-- count once. An unresolved join or missing, cyclic, or ambiguous lineage makes
+-- completion ineligible rather than being silently counted or ignored.
+--
+-- question_producer_is_later_exact_semantic_recipe_occurrence(candidate,
+-- completed) is true only when candidate belongs to a later evaluation of the
+-- same run-owned Question, both semantic recipe versions are equal, and the
+-- exact reconstructed canonical recipe bodies are byte-identical. The digest
+-- is only an index and integrity check; digest equality without exact canonical
+-- body equality never establishes equivalence.
+--
+-- A canonical semantic recipe body contains version, run and Question
+-- identities, Evidence gap, Producer kind, behavior identity/version, closed
+-- scope, ordered input references, and, for each ledger-backed reference, the
+-- exact frozen kind, canonical payload, eligibility, and ineligibility reason.
+-- It excludes evaluation, catalog, frontier, trace and cutoff identities and
+-- digests, timestamps, Producer identity, lifecycle/result fields, unrelated
+-- frontier entries, and stored semantic-payload hashes. Reconstruction reads
+-- only the immutable Producer/catalog/frontier and durable referenced facts,
+-- never a current mutable ledger. Every ledger-backed reference must resolve
+-- exactly once with its expected kind and eligibility; missing, duplicate, or
+-- contradictory resolution fails closed as not equivalent.
+--
+-- Producer identity, catalog membership, and input digest remain
+-- evaluation-scoped. Completion of one occurrence is the sole durable cause
+-- for every matching later available occurrence to project as completed; it
+-- never overwrites claimed or failed work, and any changed canonical field or
+-- referenced fact remains separate available work.
+rule CompleteCompetencyQuestionIntervention {
+    when: CompetencyQuestionInterventionFocalTerminated(intervention, execution_trace)
+    requires: intervention.completed_at = null
+    requires: intervention.producer.status = claimed
+    requires: execution_trace = intervention.execution_trace
+    requires: execution_trace_is_terminal_success(execution_trace)
+    requires: resulting_question_evaluation(intervention, execution_trace) != null
+    requires: not question_has_system_failure(intervention.run, intervention.question)
+
+    ensures: intervention.resulting_verdict = resulting_question_evaluation(intervention, execution_trace).verdict
+    ensures: intervention.new_distinct_concepts = distinct_accepted_concepts_descended_from(execution_trace).count
+    ensures: intervention.completed_at = now
+    ensures: intervention.producer.status = completed
+    ensures:
+        for later_producer in intervention.question.producers:
+            if question_producer_is_later_exact_semantic_recipe_occurrence(
+                later_producer, intervention.producer) and
+               later_producer.status = available:
+                later_producer.status = completed
+}
+
+rule RecordCompetencyQuestionProducerFailure {
+    when: CompetencyQuestionProducerExecutionFailed(producer, failure)
+    requires: producer.status = claimed
+    requires: failure.run = producer.run
+    requires: execution_failure_is_descended_from_producer(failure, producer)
+
+    ensures: producer.status = failed
+}
+
+rule RecordCompetencyQuestionUnanswerableReviewDecision {
+    when: CompetencyQuestionUnanswerableReviewRequested(reviewer, run, question, decision_id, reason)
+    requires: reviewer_is_authorized_for_question(reviewer, run, question, unanswerable)
+    requires: reason.trimmed.length > 0
+    requires: not question_has_system_failure(run, question)
+    requires: question.producers.none(producer => producer.status = claimed)
+    requires: question.answerable_by_landed_graph != false
+    requires: not exists CompetencyQuestionReviewDecision{decision_id: decision_id}
+
+    ensures: CompetencyQuestionReviewDecision.created(
+        decision_id: decision_id,
+        run: run,
+        question: question,
+        reviewer: reviewer,
+        decision: unanswerable,
+        reason: reason,
+        decided_at: now
+    )
+    ensures: question.answerable_by_landed_graph = false
+}
+
+rule ReplayCompetencyQuestionUnanswerableReviewDecision {
+    when: CompetencyQuestionUnanswerableReviewRequested(reviewer, run, question, decision_id, reason)
+    let existing = CompetencyQuestionReviewDecision{decision_id: decision_id}
+    requires: exact_question_review_decision_replay(
+        existing, reviewer, run, question, unanswerable, reason)
+
+    ensures: CompetencyQuestionUnanswerableReviewDecisionReplayAccepted(decision: existing)
+}
+
+rule RecordFragmentationFinding {
+    when: IdentityFragmentationDetected(run, identity_scheme, confidence, evidence)
+
+    ensures: FragmentationFinding.created(
+        run: run,
+        identity_scheme: identity_scheme,
+        confidence: confidence,
+        evidence: evidence,
+        detected_at: now
+    )
 }
 
 -- SD-1 — the shape instructions a model receives MUST be derived from the
@@ -978,7 +2894,13 @@ rule DeriveCompetencyQuestions {
 
     ensures:
         for question in derived_questions(run.goal, profiles):
-            CompetencyQuestion.created(run: run, question: question)
+            CompetencyQuestion.created(
+                question_id: stable_run_question_id(run, question),
+                run: run,
+                question: question,
+                verdict: null,
+                answerable_by_landed_graph: null,
+                evaluated_at: null)
 }
 
 -- The GC-6 keystone: one vocabulary for ALL sources, synthesised before any
@@ -998,16 +2920,47 @@ rule SynthesizeDiscoveredVocabulary {
 rule SelectContainersByRole {
     when: ContainerSelectionRequested(pass, profile)
 
+    requires: pass.selection_recorded = false
+    requires: selected_container_descriptors(pass, profile).all(container => valid_container_name(container.name))
+    requires: selected_container_names_are_unique(selected_container_descriptors(pass, profile))
+
+    ensures: pass.selected_containers = selected_container_descriptors(pass, profile).name
+    ensures: pass.selection_recorded = true
+    ensures: ContainerSelectionRecorded(pass: pass)
+}
+
+-- A successful listing that finds no addressable Containers is an intentional
+-- Source-pass refusal, not an Execution failure and not a vacuous extraction
+-- success. Listing faults follow the separate Execution-failure rule.
+rule RefuseSourceWithNoAddressableContainers {
+    when: ContainerSelectionRecorded(pass)
+    requires: pass.selected_containers.count = 0
+
+    ensures: pass.outcome = failed
+    ensures: pass.refusal_reason = no_addressable_containers
+    ensures: SourceRefused(
+        pass: pass,
+        reason: no_addressable_containers,
+        evidence: no_addressable_container_evidence(pass),
+        reask_count: 0
+    )
+}
+
+rule StartSelectedContainerExtraction {
+    when: ContainerSelectionRecorded(pass)
+    requires: pass.run.lifecycle = running
+    requires: pass.selected_containers.count > 0
+
     ensures:
-        for signal in profile.reference_signals:
-            signal.role = subordinate implies
-                signal.container_name not in pass.selected_containers
+        for container_key in pass.selected_containers:
+            ContainerExtractionRequested(pass: pass, container_key: container_key)
 }
 
 -- Ride-along: a Subordinate container is selected because a parent entity it
 -- references is already selected — in this source or in the accreted graph.
 rule SubordinateContainerRidesAlong {
     when: RideAlongEvaluated(pass, signal)
+    requires: pass.selection_recorded = false
     requires: signal.role = subordinate
     requires: signal.references_container in pass.selected_containers
 
@@ -1053,19 +3006,107 @@ rule AcceptModelSpec {
     requires: grain_agrees_with_reference_signals(pass, specification)
 
     ensures: pass.model_spec = specification
+    ensures: ModelSpecAccepted(pass: pass, specification: specification)
 }
 
 rule ExtractDrafts {
     when: ExtractionRequested(pass)
     requires: pass.model_spec != null
+    requires: pass.selection_recorded = true
+    requires: pass.selected_containers.count > 0
+    requires: extracted_drafts(pass).all(candidate => authored_ordinal(candidate) >= 0)
+    requires: extracted_drafts(pass).all(candidate =>
+        extracted_drafts(pass).count(other =>
+            extraction_attempt_for(other) = extraction_attempt_for(candidate) and
+            authored_ordinal(other) = authored_ordinal(candidate)) = 1)
+    requires: extracted_drafts(pass).all(candidate =>
+        not exists ConceptDraft{
+            attempt: extraction_attempt_for(candidate),
+            authored_ordinal: authored_ordinal(candidate)} or
+        exists ConceptDraft{
+            attempt: extraction_attempt_for(candidate),
+            authored_ordinal: authored_ordinal(candidate),
+            draft_id: stable_draft_id(
+                extraction_attempt_for(candidate),
+                authored_ordinal(candidate),
+                canonical_draft_bytes(candidate))})
+    requires: extracted_drafts(pass).all(candidate =>
+        attributed_model_spec_revision_is_exact(
+            extraction_attempt_for(candidate),
+            pass.run.ontology,
+            pass.source))
 
     ensures:
+        -- The authored occurrence coordinate is the zero-based vector index in
+        -- the exact schema-valid :concept-drafts value from the attributed
+        -- terminal child trace. URI and entity type come from that authored
+        -- map. Kind, Identity keying and Declared grain are resolved from the
+        -- accepted Model-spec declaration, never trusted from caller-authored
+        -- fields; absent or non-observation kind defaults to entity. The
+        -- production reconciliation operation accepts only the attributed
+        -- attempt identity and derives this exact vector from its immutable ORC
+        -- value log; callers never submit drafts, ordinals or hashes.
         for draft in extracted_drafts(pass):
-            ConceptDraft.created(
+            let draft_id = stable_draft_id(
+                extraction_attempt_for(draft),
+                authored_ordinal(draft),
+                canonical_draft_bytes(draft))
+            let revision = governing_model_spec_revision(
+                extraction_attempt_for(draft))
+            if not exists ConceptDraft{
+                attempt: extraction_attempt_for(draft),
+                authored_ordinal: authored_ordinal(draft)}:
+                ConceptDraft.created(
+                draft_id: draft_id,
                 pass: pass,
-                uri: canonical_uri(draft),
-                identity_resolved: false
+                attempt: extraction_attempt_for(draft),
+                model_spec_revision: revision,
+                authored_ordinal: authored_ordinal(draft),
+                uri: authored_uri_if_valid(draft),
+                entity_type: authored_entity_type_if_valid(draft),
+                kind: model_spec_concept_kind(revision.specification, authored_entity_type_if_valid(draft)),
+                keying_scheme: model_spec_keying_scheme(revision.specification, authored_entity_type_if_valid(draft)),
+                declared_grain: model_spec_declared_grain(revision.specification, authored_entity_type_if_valid(draft)),
+                identity_resolved: false,
+                well_formed: structural_well_formedness(draft),
+                resolution: null
             )
+}
+
+-- A successful first wave with no authored drafts earns one bounded Extract
+-- recovery using the same selected descriptor, unchanged Model spec/current
+-- evidence, and its prior extraction report. It is not a new Model turn.
+rule RetrySuccessfulZeroDraftContainer {
+    when: ExtractionWaveReconciled(pass)
+    requires: pass.run.lifecycle = running
+    requires: pass.extraction_attempts.count > 0
+    requires: pass.extraction_attempts.all(attempt => attempt.outcome = succeeded)
+    requires: pass.extraction_attempts.all(attempt => attempt.drafts_produced = 0)
+    requires: pass.extraction_attempts.all(attempt =>
+        pass.extraction_attempts.count(candidate => candidate.container_key = attempt.container_key) < pass.run.max_container_extraction_attempts)
+
+    ensures:
+        for attempt in pass.extraction_attempts:
+            ContainerExtractionRecoveryRequested(
+                pass: pass,
+                container_key: attempt.container_key,
+                prior_attempt: attempt,
+                corrective_feedback: zero_draft_extraction_feedback(attempt.execution_trace)
+            )
+}
+
+-- Recovery delivery likewise revalidates current evidence. A later nonempty
+-- success makes an older zero-draft recovery cause stale, so it starts no work.
+rule ExecuteRequestedContainerExtractionRecovery {
+    when: ContainerExtractionRecoveryRequested(pass, container_key, prior_attempt, corrective_feedback)
+    let run = pass.run
+    requires: run.lifecycle = running
+    requires: prior_attempt.outcome = succeeded
+    requires: prior_attempt.drafts_produced = 0
+    requires: pass.extraction_attempts.count(candidate => candidate.container_key = container_key) < run.max_container_extraction_attempts
+    requires: not pass.extraction_attempts.any(candidate => candidate.container_key = container_key and candidate.outcome = succeeded and candidate.drafts_produced > 0)
+
+    ensures: ContainerExtractionRequested(pass: pass, container_key: container_key)
 }
 
 -- REG-2 — an extraction that yields NOTHING must fail the source LOUDLY.
@@ -1081,13 +3122,43 @@ rule ExtractDrafts {
 -- least one entity-type, so producing no drafts is a broken transform, not an
 -- empty source. A spec declaring no types is already a hard stop elsewhere.
 rule FailSourceOnEmptyExtraction {
-    when: ExtractionCompleted(pass, drafts)
+    when: ExtractionWaveReconciled(pass)
+    let drafts = schema_valid_authored_drafts_for(pass)
     requires: pass.model_spec != null
     requires: pass.model_spec.entity_types.count > 0
     requires: drafts.count = 0
+    requires: pass.extraction_attempts.all(attempt => attempt.outcome = succeeded)
+    requires: pass.extraction_attempts.all(attempt =>
+        pass.extraction_attempts.count(candidate => candidate.container_key = attempt.container_key) >= pass.run.max_container_extraction_attempts)
 
     ensures: pass.outcome = failed
-    ensures: EmptyExtractionRefused(pass: pass, reason: extraction_yielded_no_drafts)
+    ensures: pass.refusal_reason = empty_extraction
+    ensures: SourceRefused(
+        pass: pass,
+        reason: empty_extraction,
+        evidence: empty_extraction_evidence(pass),
+        reask_count: 1
+    )
+}
+
+rule CompleteAttributedExtractionStage {
+    when: ExtractionWaveReconciled(pass)
+    let run = pass.run
+    requires: run.lifecycle = running
+    requires: run.source_passes.all(candidate => candidate.selection_recorded = true)
+    requires: run.source_passes.all(candidate => candidate.selected_containers.count > 0)
+    requires: run.source_passes.all(candidate =>
+        candidate.selected_containers.all(container_key =>
+            candidate.extraction_attempts.any(attempt =>
+                attempt.container_key = container_key and attempt.outcome = succeeded)))
+    requires: run.source_passes.all(candidate => all_container_attempt_work_is_terminal(candidate))
+    requires: run.source_passes.all(candidate =>
+        candidate.extraction_attempts.any(attempt => attempt.drafts_produced > 0))
+    requires: run.source_passes.all(candidate => candidate.refusal_reason = null)
+    requires: not extraction_has_stage_failure(run)
+    requires: not exists OptionalStageDegradation{run: run, stage: extraction}
+
+    ensures: EvolutionStageCompleted(run: run, stage: extraction)
 }
 
 -- A source that landed nothing never reports success. Downstream stages must not
@@ -1103,15 +3174,223 @@ invariant NoSourceSucceedsWithZeroConcepts {
 rule QuarantineMalformedDraft {
     when: WellFormednessEvaluated(draft)
     requires: draft.well_formed = false
+    requires: not exists DraftQuarantine{draft: draft}
 
+    ensures: DraftQuarantine.created(
+        quarantine_id: stable_draft_quarantine_id(draft, "well-formedness-v1"),
+        draft: draft,
+        run: draft.pass.run,
+        pass: draft.pass,
+        attempt: draft.attempt,
+        container_key: draft.attempt.container_key,
+        execution_trace: draft.attempt.execution_trace,
+        model_spec_revision: draft.model_spec_revision,
+        reason: structurally_malformed,
+        reason_detail: malformed_draft_reason(draft),
+        guard_version: "well-formedness-v1",
+        payload_hash: canonical_draft_payload_hash(draft),
+        payload_reference: bounded_draft_payload_reference(draft),
+        bounded_payload_sample: bounded_draft_payload_sample(draft),
+        quarantined_at: now
+    )
     ensures: DraftQuarantined(draft: draft, surfaced_in_provenance: true)
 }
 
-rule FailSourceOnSystemicMalformedFraction {
-    when: WellFormednessEvaluated(draft)
-    requires: malformed_fraction(draft.pass) > 0.5
+-- Deterministic identity adjudication may exhaust every safe same/distinct
+-- decision without making the draft malformed. That unresolved occurrence is
+-- quarantined under a distinct reason and follows the same immutable review
+-- lifecycle; it is never silently treated as distinct and landed.
+rule QuarantineIdentityReviewDraft {
+    when: IdentityResolutionCompleted(draft)
+    requires: draft.well_formed = true
+    requires: draft.resolution = requires_review
+    requires: not exists DraftQuarantine{draft: draft}
 
-    ensures: draft.pass.outcome = failed
+    ensures: DraftQuarantine.created(
+        quarantine_id: stable_draft_quarantine_id(draft, "identity-resolution-v1"),
+        draft: draft,
+        run: draft.pass.run,
+        pass: draft.pass,
+        attempt: draft.attempt,
+        container_key: draft.attempt.container_key,
+        execution_trace: draft.attempt.execution_trace,
+        model_spec_revision: draft.model_spec_revision,
+        reason: identity_requires_review,
+        reason_detail: identity_review_reason(draft),
+        guard_version: "identity-resolution-v1",
+        payload_hash: canonical_draft_payload_hash(draft),
+        payload_reference: bounded_draft_payload_reference(draft),
+        bounded_payload_sample: bounded_draft_payload_sample(draft),
+        quarantined_at: now
+    )
+    ensures: DraftQuarantined(draft: draft, surfaced_in_provenance: true)
+}
+
+rule OpenReviewCaseForQuarantinedDraft {
+    when: quarantine: DraftQuarantine.created
+    requires: not exists ReviewCase{quarantine: quarantine}
+
+    ensures: ReviewCase.created(
+        review_case_id: stable_review_case_id(quarantine),
+        quarantine: quarantine,
+        status: open,
+        resolution: null,
+        decided_by: null,
+        opened_at: now,
+        resolved_at: null
+    )
+}
+
+-- Approval is authorization to start fresh work, not proof that the problem is
+-- resolved. The command owns the new run and copies no spent budget implicitly.
+rule StartAuthorizedCorrectiveEvolution {
+    when: ReviewCaseCorrectionApproved(reviewer, review, approval_id, corrected_source, fresh_budget)
+    let original = review.quarantine.run
+    requires: review.status = open
+    requires: original.lifecycle = terminal
+    requires: valid_source_input(corrected_source)
+    requires: corrected_source_replaces(review.quarantine.pass.source, corrected_source)
+    requires: fresh_budget.limits.all(limit => limit.amount > 0)
+    requires: fresh_budget.limits.all(limit => limit.enforcement = observational or supported_budget_dimension(limit.dimension))
+    requires: fresh_budget.limits.all(limit =>
+        fresh_budget.limits.count(candidate => candidate.dimension = limit.dimension) = 1)
+    requires: original.max_container_extraction_attempts > 0
+    requires: not exists ReviewCorrection{review: review, status: active}
+    requires: not exists ReviewCorrection{correction_id: stable_review_correction_id(review, approval_id)}
+    requires: reviewer_is_authorized_for_case(reviewer, review)
+    requires: not exists ReviewHold{run: original, status: requested}
+    requires: replace_reviewed_source(
+        original.sources,
+        review.quarantine.pass.source,
+        corrected_source).unique.count = original.sources.count
+
+    ensures:
+        let corrective_run = EvolverRun.created(
+            ontology: original.ontology,
+            goal: original.goal,
+            sources: replace_reviewed_source(original.sources, review.quarantine.pass.source, corrected_source),
+            lifecycle: running,
+            outcome: null,
+            termination_reason: null,
+            failed_stage: null,
+            execution_trace: null,
+            execution_id: null,
+            budget: fresh_budget,
+            max_container_extraction_attempts: original.max_container_extraction_attempts,
+            retrieval_profile: original.retrieval_profile,
+            mandatory_stages: original.mandatory_stages,
+            completed_stages: empty_stage_set(),
+            degraded_signals: empty_retrieval_signal_set(),
+            degraded_stages: empty_evolution_stage_set(),
+            iterations_used: 0,
+            started_at: now,
+            completed_at: null
+        )
+        ReviewCorrection.created(
+            correction_id: stable_review_correction_id(review, approval_id),
+            review: review,
+            corrective_run: corrective_run,
+            reviewer: reviewer,
+            corrected_source: corrected_source,
+            fresh_budget: fresh_budget,
+            status: active,
+            authorized_at: now,
+            completed_at: null
+        )
+        EvolutionWorkflowExecutionRequested(
+            run: corrective_run,
+            sources: corrective_run.sources
+        )
+        for source in corrective_run.sources:
+            SourcePass.created(
+                run: corrective_run,
+                source: source,
+                model_spec: null,
+                selected_containers: empty_string_list(),
+                selection_recorded: false,
+                outcome: pending,
+                drafts_extracted: 0,
+                concepts_committed: 0,
+                keying_proposals: empty_keying_proposal_list(),
+                refusal_reason: null
+            )
+    ensures: review.status = correction_in_progress
+}
+
+rule ResolveReviewCaseAfterAcceptedCorrection {
+    when: CorrectiveEvolutionTerminated(correction, execution_trace)
+    requires: correction.status = active
+    requires: correction.corrective_run.lifecycle = terminal
+    requires: correction.corrective_run.execution_trace = execution_trace
+    requires: execution_trace_is_terminal(execution_trace)
+    requires: terminal_outcome_is_reconciled_from_execution(correction.corrective_run, execution_trace)
+    requires: correction.corrective_run.outcome = complete
+    requires: correction.review.corrections.any(candidate => candidate = correction)
+    requires: correction.review.status = correction_in_progress
+
+    ensures: correction.status = accepted
+    ensures: correction.completed_at = now
+    ensures: correction.review.status = resolved
+    ensures: correction.review.resolution = correction_accepted
+    ensures: correction.review.decided_by = correction.reviewer
+    ensures: correction.review.resolved_at = now
+}
+
+rule ReopenReviewCaseAfterUnsuccessfulCorrection {
+    when: CorrectiveEvolutionTerminated(correction, execution_trace)
+    requires: correction.status = active
+    requires: correction.corrective_run.lifecycle = terminal
+    requires: correction.corrective_run.execution_trace = execution_trace
+    requires: execution_trace_is_terminal(execution_trace)
+    requires: terminal_outcome_is_reconciled_from_execution(correction.corrective_run, execution_trace)
+    requires: correction.corrective_run.outcome != complete
+    requires: correction.review.corrections.any(candidate => candidate = correction)
+    requires: correction.review.status = correction_in_progress
+
+    ensures: correction.status = unsuccessful
+    ensures: correction.completed_at = now
+    ensures: correction.review.status = open
+}
+
+rule DismissOpenReviewCase {
+    when: ReviewCaseDismissalRequested(reviewer, review, reason)
+    requires: review.status = open
+    requires: reviewer_is_authorized_for_case(reviewer, review)
+
+    ensures: review.status = dismissed
+    ensures: review.resolution = reason
+    ensures: review.decided_by = reviewer
+    ensures: review.resolved_at = now
+}
+
+rule FailSourceOnSystemicMalformedFraction {
+    when: SourcePassDraftEvaluationSettled(pass)
+    requires: unique_evaluated_concept_draft_count(pass) >= config.systemic_malformed_minimum_drafts
+    requires: unique_malformed_concept_draft_fraction(pass) > config.systemic_malformed_fraction_threshold
+    requires: pass.outcome = pending
+
+    ensures: pass.outcome = failed
+}
+
+-- A pass advances only after every authored occurrence has received a durable
+-- terminal adjudication and at least one distinct Concept was accepted. A
+-- non-systemic quarantine is a settled rejection, not latent landing work, so
+-- it does not keep the pass pending; its open Review case independently blocks
+-- whole-run success and owns any later remediation. Multiple accepted
+-- contribution occurrences resolving to the same Concept count once.
+rule ReconcileSettledSourcePassWithLandedConcepts {
+    when: SourcePassDraftEvaluationSettled(pass)
+    requires: pass.run.lifecycle = running
+    requires: pass.outcome = pending
+    requires: accepted_distinct_concept_count(pass) > 0
+    requires: not (
+        unique_evaluated_concept_draft_count(pass) >= config.systemic_malformed_minimum_drafts and
+        unique_malformed_concept_draft_fraction(pass) > config.systemic_malformed_fraction_threshold
+    )
+
+    ensures: pass.outcome = reconciled
+    ensures: pass.drafts_extracted = unique_evaluated_concept_draft_count(pass)
+    ensures: pass.concepts_committed = accepted_distinct_concept_count(pass)
 }
 
 -- Resolve-identity-then-commit (ADR-0005): within a window a draft's identity
@@ -1124,6 +3403,45 @@ rule ResolveIdentityThenCommit {
 
     ensures: window.committed = true
     ensures: window.committed_at = now
+}
+
+-- IK-2: an evolution-minted concept directly and immutably identifies the
+-- accepted Model-spec revision that supplied its identity and Declared grain.
+rule MintResolvedConceptWithRevision {
+    when: ResolvedDraftCommitted(draft, revision, definition)
+    requires: draft.identity_resolved = true
+    requires: revision = draft.model_spec_revision and revision.ontology = draft.pass.run.ontology
+    requires: revision.source = draft.pass.source
+    requires: draft.well_formed = true
+    requires: draft.resolution != requires_review
+    requires: not exists DraftQuarantine{draft: draft}
+    requires: not exists AcceptedDraftContribution{draft: draft}
+    requires: draft.uri != null
+    requires: draft.entity_type != null
+    requires: draft.keying_scheme != null
+
+    ensures:
+        let concept = Concept.created(
+            ontology: draft.pass.run.ontology,
+            uri: definition.uri,
+            label: definition.label,
+            description: definition.description,
+            scope: definition.scope,
+            provenance: definition.provenance,
+            broader_uris: definition.broader_uris,
+            indicators: definition.indicators,
+            embedding: null,
+            minting_revision: revision,
+            created_at: now,
+            updated_at: null
+        )
+        AcceptedDraftContribution.created(
+            contribution_id: stable_accepted_draft_contribution_id(draft),
+            draft: draft,
+            concept: concept,
+            model_spec_revision: revision,
+            accepted_at: now
+        )
 }
 
 -- Two concepts with the same Identity keying scheme and different key values
@@ -1156,37 +3474,291 @@ rule SurfaceAmbiguityAtZeroBudget {
 }
 
 rule EvaluateCompetencyQuestion {
-    when: QuestionEvaluationRequested(question, graph)
+    -- The existing public reconciliation command owns this transition. Its
+    -- stable evaluation identity is derived from run/Question/evaluation trace;
+    -- its stable frontier identity uses the same coordinate. It first resolves
+    -- exact replay, then resolves exactly one terminal successful
+    -- sheet/tree-tick-completed event for the evaluation trace. Its Grain UUIDv7
+    -- event ID is the causal cutoff; timestamps and trace-ID order never are.
+    -- Snapshot the ordered exact tenant-scoped completion rows for that trace,
+    -- including event ID and required terminal/root status, as terminal
+    -- fingerprint T. T must initially be exactly the successful cutoff singleton.
+    -- It then reads cutoff-filtered coordinate A, all cutoff-bounded settlement
+    -- projections and an internal cutoff-bounded form of the composed Producer
+    -- input ledger, then cutoff-filtered coordinate B. A and B are ordered
+    -- vectors of event IDs for the exact tenant/run-tagged coordinate event set
+    -- whose owning causal coordinate is at or before the cutoff.
+    -- Policy runs only when A = B. Evaluation, frontier, catalog, ordered
+    -- Producers and ordered exclusions append once under one CAS requiring the
+    -- cutoff-filtered coordinate still equals B, terminal fingerprint still
+    -- equals T byte-for-byte, no evaluation/frontier already exists and the run
+    -- remains running. A duplicate or changed terminal row after policy therefore
+    -- conflicts with zero mutation even when the Ontology coordinate is unchanged.
+    -- Drift is a conflict with zero mutation and no
+    -- internal retry; simultaneous callers converge as one winner, one conflict,
+    -- then exact replay.
+    --
+    -- The coordinate event set is exactly evolution-source-pass-created,
+    -- container-selection-recorded, container-extraction-attempt-recorded,
+    -- evolution-stage-completed, evolution-stage-failed,
+    -- optional-stage-degraded, source-refused,
+    -- source-pass-systemic-malformation-failed, execution-failure-recorded,
+    -- concept-draft-recorded, draft-quarantined,
+    -- accepted-draft-contribution-recorded,
+    -- attributed-relationship-draft-recorded,
+    -- attributed-model-output-recorded, candidate-axiom-input-recorded,
+    -- producer-input-intake-failure-recorded,
+    -- producer-input-intake-recovery-recorded and evolution-run-terminal.
+    -- concept-created is excluded because its accepted contribution lands in
+    -- the same atomic vector.
+    -- Trace-owned occurrence inclusion is decided by the owning trace's terminal
+    -- completion: Concept/Relationship evidence uses the attempt trace,
+    -- Candidate-axiom evidence the Model acceptance trace, failure evidence the
+    -- failed Execution and recovery evidence the recovery Execution. Structural
+    -- facts without a trace use their own event ID. Because public projections
+    -- strip event IDs, the internal bounded ledger consumes provenance-aware
+    -- event rows while sharing P4's canonical payload, grouping, ordering and
+    -- semantic-hash logic. A late reconciliation for a pre-cutoff trace changes
+    -- the eligible coordinate and loses equality/CAS; genuinely post-cutoff work
+    -- is excluded rather than changing the frozen frontier.
+    --
+    -- Settlement enumerates all work causally owned at or before the cutoff:
+    -- started Source passes and stages, selected Containers, Model author /
+    -- acceptance pairs, attempts, drafts, intake failures and recoveries. For
+    -- that bounded set Extract is completed; every Source pass has a fixed,
+    -- non-empty selected-Container set; every pre-cutoff Model author /
+    -- acceptance pair is terminal with exactly one accepted output or failure,
+    -- and every failure is recovered before successful settlement; every preceding
+    -- selected child is terminal and reconciled to one attempt; every selected
+    -- key succeeded; each successful attempt's exact draft count is reconciled
+    -- and every draft has one terminal accepted-contribution or quarantine
+    -- admission; P1/P2 intake vectors are atomic; and no P3 failure is
+    -- unrecovered. Any terminal-but-unreconciled pre-cutoff work blocks this
+    -- evaluation. Genuinely post-cutoff work is irrelevant and may affect only
+    -- a later evaluation.
+    --
+    -- The pinned policy receives one exact closed input: policy identity/version,
+    -- run identity, Question identity/text/Evidence gap, published behavior
+    -- identity/version, ordered Source passes containing pass identity, selected
+    -- Containers and accepted P2 Model-spec revision identity, plus the frozen
+    -- frontier identity/digest/eligible groups/ineligible occurrences. Its exact
+    -- closed output contains only ordered candidates with Producer kind, scope,
+    -- behavior identity/version and input references, and ordered exclusions
+    -- with Producer kind, scope and reason.
+    --
+    -- v1 expands in this order: remodel-and-extract, extract-under-revision,
+    -- reconcile-attributed-inputs, apply-axioms. Before policy, settlement
+    -- requires every pass to have a fixed non-empty selection and one immutable
+    -- governing revision from its accepted P2 output. Missing selection is an
+    -- EV-7 refusal/settlement blocker; missing revision is a P2/BeginExtract
+    -- blocker. Neither is a successful catalog exclusion. For every settled
+    -- pass, Remodel contributes one mandatory Source-pass coordinate with pass
+    -- and selected-Container references, and Extract contributes one mandatory
+    -- coordinate per selected Container under that revision. Reconcile contributes one graph-wide
+    -- coordinate only when eligible accepted-Concept or attributed-Relationship
+    -- references exist, in frontier/group order, and otherwise emits
+    -- no-attributed-inputs. Apply-axioms similarly consumes only Candidate-axiom
+    -- references or emits no-durable-axiom-inputs. Ineligible Relationships are
+    -- evidence, never candidates or failures, and evidence kinds never cross-feed.
+    -- The four catalog semantic failures below deliberately share one public
+    -- surface: ::anom/incorrect with the stable exact message "Producer catalog
+    -- must be the complete canonical durable v1 snapshot". They have no
+    -- distinct public codes or messages. Obligation isolation is behavioral:
+    -- invoke policy exactly once with every closed-shape, kind, scope and earlier
+    -- guard valid, make exactly one predicate false, identify that predicate with
+    -- an independent expected-coordinate/order/superset oracle, and append zero
+    -- events. For complete-superset failure, omit exactly one required reachable
+    -- coordinate while every remaining row stays valid. For exact-expansion
+    -- failure, collapse the per-selected-Container Extract coordinates into one
+    -- otherwise-valid coordinate covering all selected Containers with complete
+    -- pass/Container/revision references. For uniqueness failure, duplicate one
+    -- exact valid coordinate. For canonical-order failure, retain the complete
+    -- unique row set and only reverse or swap its order.
+    when: CompetencyQuestionEvaluationRequested(run, question, graph, execution_trace)
+    let frontier_result = settled_producer_input_frontier(
+        run, question, execution_trace)
+    let catalog_result = deterministic_question_producer_catalog(
+        run, question, evaluated_question_evidence_gap(question, graph), frontier_result)
+    let catalog_input_digest = canonical_question_producer_catalog_input_digest(
+        run, question, evaluated_question_evidence_gap(question, graph), frontier_result)
+    let catalog_result_digest = canonical_question_producer_catalog_result_digest(catalog_result)
+    requires: run.lifecycle = running
+    requires: question.run = run
+    requires: question.answerable_by_landed_graph != false
+    requires: graph.ontology = run.ontology
+    requires: execution_trace_is_question_evaluation_child(execution_trace, run.execution_trace, question)
+    requires: execution_trace_is_terminal_success(execution_trace)
+    requires: producer_input_frontier_is_settled_for(
+        run, question, execution_trace, frontier_result)
+    requires: catalog_result.candidates.all(candidate =>
+        question_producer_recipe_is_v1(candidate) and
+        question_producer_scope_is_valid(run, candidate.scope) and
+        question_producer_inputs_are_durable(run, candidate))
+    requires: catalog_result.exclusions.all(exclusion =>
+        question_producer_recipe_is_v1(exclusion) and
+        question_producer_scope_is_valid(run, exclusion.scope) and
+        deterministic_question_producer_exclusion(run, exclusion))
+    requires: question_producer_catalog_is_complete_structural_superset(
+        run, question, catalog_result)
+    requires: question_producer_catalog_uses_exact_v1_coordinate_expansion(
+        run, catalog_result)
+    requires: question_producer_catalog_coordinates_are_unique(catalog_result)
+    requires: question_producer_catalog_is_canonically_ordered(catalog_result)
+    requires: not exists CompetencyQuestionEvaluation{
+        evaluation_id: stable_question_evaluation_id(run, question, execution_trace)}
 
+    ensures:
+        let input_frontier = ProducerInputFrontier.created(
+            frontier_id: stable_producer_input_frontier_id(
+                run, question, execution_trace),
+            run: run,
+            question: question,
+            evaluation_trace: execution_trace,
+            eligible_groups: frontier_result.eligible_groups,
+            ineligible_occurrences: frontier_result.ineligible_occurrences,
+            frontier_digest: canonical_producer_input_frontier_digest(frontier_result),
+            frozen_at: now
+        )
+        let evaluation = CompetencyQuestionEvaluation.created(
+            evaluation_id: stable_question_evaluation_id(run, question, execution_trace),
+            run: run,
+            question: question,
+            verdict: evaluated_question_verdict(question, graph),
+            evidence_gap: evaluated_question_evidence_gap(question, graph),
+            execution_trace: execution_trace,
+            evaluated_at: now,
+            input_frontier: input_frontier
+        )
+        let catalog = CompetencyQuestionProducerCatalog.created(
+            catalog_id: stable_question_producer_catalog_id(evaluation),
+            run: run,
+            question: question,
+            evaluation: evaluation,
+            policy_id: run.question_producer_policy_id,
+            policy_version: run.question_producer_policy_version,
+            input_frontier: input_frontier,
+            input_digest: catalog_input_digest,
+            result_digest: catalog_result_digest,
+            created_at: now
+        )
+        -- exact_completed_question_producer_semantic_recipe_precedes(...)
+        -- derives only from a durable completed Intervention on the same
+        -- run-owned Question. It requires equal semantic recipe versions and
+        -- byte-identical exact reconstructed canonical bodies after using the
+        -- digest only as an index/integrity check. Reconstruction uses only
+        -- immutable frozen Producer/catalog/frontier and durable referenced
+        -- facts and fails closed on any unresolved, multiply-resolved,
+        -- wrong-kind, or wrong-eligibility ledger-backed reference. It handles
+        -- completion that predates this evaluation;
+        -- CompleteCompetencyQuestionIntervention handles completion that
+        -- follows an already-created evaluation, so rebuild and replay agree
+        -- in either temporal ordering.
+        for producer in catalog_result.candidates:
+            let semantic_recipe_version = question_producer_semantic_recipe_version(producer)
+            let semantic_recipe_digest = canonical_question_producer_semantic_recipe_digest(
+                run, question, evaluation, producer, semantic_recipe_version)
+            let producer_status = if exact_completed_question_producer_semantic_recipe_precedes(run, question, evaluation, producer, semantic_recipe_version, semantic_recipe_digest): completed else: available
+            CompetencyQuestionProducer.created(
+                producer_id: stable_question_producer_id(evaluation, producer),
+                run: run,
+                question: question,
+                evaluation: evaluation,
+                catalog: catalog,
+                evidence_gap: evaluation.evidence_gap,
+                producer_kind: producer.producer_kind,
+                behavior_id: producer.behavior_id,
+                behavior_version: producer.behavior_version,
+                scope: producer.scope,
+                input_references: producer.input_references,
+                input_digest: producer.input_digest,
+                semantic_recipe_version: semantic_recipe_version,
+                semantic_recipe_digest: semantic_recipe_digest,
+                status: producer_status
+            )
+        for exclusion in catalog_result.exclusions:
+            CompetencyQuestionProducerExclusion.created(
+                exclusion_id: stable_question_producer_exclusion_id(evaluation, exclusion),
+                run: run,
+                question: question,
+                evaluation: evaluation,
+                catalog: catalog,
+                producer_kind: exclusion.producer_kind,
+                scope: exclusion.scope,
+                reason: exclusion.reason,
+                input_digest: exclusion.input_digest
+            )
     ensures: question.evaluated_at = now
-    ensures: question.verdict != null
+    ensures: question.verdict = evaluated_question_verdict(question, graph)
+}
+
+-- The evaluation identity is derived entirely from the exact run, Question
+-- and terminal child trace. Callers author none of the frozen evaluation or
+-- catalog facts, so an existing stable identity is the complete replay tuple.
+rule ReplayCompetencyQuestionEvaluation {
+    when: CompetencyQuestionEvaluationRequested(run, question, graph, execution_trace)
+    let existing = CompetencyQuestionEvaluation{
+        evaluation_id: stable_question_evaluation_id(run, question, execution_trace)}
+
+    ensures:
+        if exists existing:
+            CompetencyQuestionEvaluationReplayAccepted(evaluation: existing)
 }
 
 -- The futility gate: a focal close that adds no new distinct concept and
 -- improves no verdict marks the question unanswerable, so the loop
 -- terminates honestly instead of re-extracting to the iteration cap.
 rule CloseUnanswerableQuestion {
-    when: FocalCloseCompleted(run, question, new_concepts, verdict_improved)
-    requires: new_concepts = 0
-    requires: verdict_improved = false
+    when: CompetencyQuestionUnanswerabilityCloseRequested(run, question, intervention)
+    requires: intervention.run = run and intervention.question = question
+    requires: intervention.completed_at != null
+    requires: intervention.new_distinct_concepts = 0
+    requires: not question_verdict_improved(intervention.baseline_verdict, intervention.resulting_verdict)
+    requires: resulting_question_evaluation(intervention, intervention.execution_trace) =
+        latest_question_evaluation(question)
+    requires: question.producers.none(producer => producer.status = claimed)
+    requires: resulting_question_evaluation(intervention, intervention.execution_trace).producers.all(
+        producer => producer.status = completed)
+    requires: not question_has_system_failure(run, question)
+    requires: question.answerable_by_landed_graph != false
+    requires: not unresolved_producer_input_intake_precedes(
+        run, intervention.execution_trace)
+    requires: not unrecovered_producer_input_intake_failure_precedes(
+        run, intervention.execution_trace)
 
     ensures: question.answerable_by_landed_graph = false
 }
 
 rule CompleteEvolverRun {
     when: ExitGateEvaluated(run)
+    requires: run.lifecycle = running
     requires: question_pass_rate(run) >= config.question_pass_threshold
     requires: question_unknown_rate(run) <= config.question_unknown_threshold
+    requires: run.mandatory_stages.all(stage => stage in run.completed_stages)
+    requires: run.fragmentation_findings.none(finding => finding.confidence = confirmed)
+    requires: not some_source_pass_unreconciled(run)
+    requires: run.producer_input_intake_failures.all(failure =>
+        producer_input_intake_failure_is_recovered(failure))
+    requires: not unresolved_producer_input_intake_for_run(run)
+    requires: not open_or_correcting_review_case_for_run(run)
 
     ensures: run.outcome = complete
+    ensures: run.lifecycle = terminal
+    ensures: run.termination_reason = goal_satisfied
     ensures: run.completed_at = now
 }
 
 rule FailRunOnExhaustedQuestions {
     when: ExitGateEvaluated(run)
+    requires: run.lifecycle = running
     requires: run.iterations_used >= config.max_loop_iterations
+    requires: question_pass_rate(run) < config.question_pass_threshold or question_unknown_rate(run) > config.question_unknown_threshold
+    requires: run.mandatory_stages.all(stage => stage in run.completed_stages)
+    requires: run.fragmentation_findings.none(finding => finding.confidence = confirmed)
+    requires: not some_source_pass_unreconciled(run)
 
-    ensures: run.outcome = failed_cq
+    ensures: run.outcome = partial
+    ensures: run.lifecycle = terminal
+    ensures: run.termination_reason = cq_exhausted
     ensures: run.completed_at = now
 }
 
@@ -1194,9 +3766,39 @@ rule FailRunOnExhaustedQuestions {
 -- drafts never landed must not advance the manifest.
 rule FailRunOnUnlandedSource {
     when: ExitGateEvaluated(run)
+    requires: run.lifecycle = running
     requires: some_source_pass_unreconciled(run)
+    requires: run.fragmentation_findings.none(finding => finding.confidence = confirmed)
 
-    ensures: run.outcome = partial_reconcile
+    ensures: run.outcome = partial
+    ensures: run.lifecycle = terminal
+    ensures: run.termination_reason = unreconciled_source
+    ensures: run.completed_at = now
+}
+
+rule BlockCompletionOnConfirmedFragmentation {
+    when: ExitGateEvaluated(run)
+    requires: run.lifecycle = running
+    requires: run.fragmentation_findings.any(finding => finding.confidence = confirmed)
+
+    ensures: run.outcome = partial
+    ensures: run.lifecycle = terminal
+    ensures: run.termination_reason = confirmed_fragmentation
+    ensures: run.completed_at = now
+}
+
+rule FailRunOnMissingMandatoryStage {
+    when: ExitGateEvaluated(run)
+    requires: run.lifecycle = running
+    requires: run.mandatory_stages.any(stage => stage not in run.completed_stages)
+    requires: run.fragmentation_findings.none(finding => finding.confidence = confirmed)
+    requires: not some_source_pass_unreconciled(run)
+
+    ensures: run.outcome = failed
+    ensures: run.lifecycle = terminal
+    ensures: run.termination_reason = mandatory_stage_failed
+    ensures: run.failed_stage = first_missing_mandatory_stage(run)
+    ensures: run.completed_at = now
 }
 
 -- One entity-type resolves to exactly one Identity keying scheme within a
@@ -1318,6 +3920,7 @@ rule RecordModelSpecRevision {
         specification: specification,
         recorded_at: now
     )
+    ensures: AcceptedModelSpecRevisionRecorded(pass: pass, revision: created)
 }
 
 -- Carry-forward: the prior landed Model-spec is offered to a later pass as a
@@ -1329,15 +3932,65 @@ rule CarryForwardPriorModelSpec {
 
     ensures: PriorModelSpecOffered(
         pass: pass,
-        prior: current_model_spec_revision(pass.run.ontology, pass.source)
+        prior: current_model_spec_revision(pass.run.ontology, pass.source),
+        current_evidence: complete_current_model_evidence(pass)
     )
+    ensures: pass.prior_model_spec_revision = current_model_spec_revision(pass.run.ontology, pass.source)
+}
+
+-- The offered prior and unchanged current evidence enter ONE Model turn. Its
+-- complete current Model-spec, exhaustive prior decisions and EV-2 proposal
+-- intents are sibling outputs. A deterministic reconciliation step validates
+-- them before Extract; it is not a second decision author.
+rule ReconcileCarryForwardModelSpec {
+    when: ModelSpecProposed(pass, proposal)
+    requires: pass.prior_model_spec_revision != null
+    requires: proposal_is_structurally_valid(proposal)
+    requires: decisions_are_unique_and_exhaustive_for_prior(
+        proposal.carry_forward_decisions,
+        pass.prior_model_spec_revision.specification
+    )
+    requires: decisions_agree_with_complete_current_spec(
+        proposal.carry_forward_decisions,
+        pass.prior_model_spec_revision.specification,
+        proposal.specification
+    )
+
+    ensures: pass.carry_forward_decisions = proposal.carry_forward_decisions
+    ensures: CarryForwardProposalValidated(pass: pass, proposal: proposal)
+    ensures:
+        for disposition in proposal.carry_forward_decisions:
+            CarryForwardDecided(
+                pass: pass,
+                proposal: proposal,
+                entity_type: disposition.entity_type,
+                decision: disposition.decision
+            )
 }
 
 rule AbstainRatherThanMintOnUncertainty {
-    when: CarryForwardDecided(pass, entity_type, decision)
+    when: CarryForwardDecided(pass, proposal, entity_type, decision)
     requires: decision = uncertain
+    requires: prior_declaration_is_retained_exactly(
+        pass.prior_model_spec_revision.specification,
+        proposal.specification,
+        entity_type
+    )
 
     ensures: PriorEntityTypeRetained(pass: pass, entity_type: entity_type)
+}
+
+rule ApplyCertainCarryForwardDecision {
+    when: CarryForwardDecided(pass, proposal, entity_type, decision)
+    requires: decision = keep or decision = update or decision = retire
+
+    ensures:
+        if decision = keep:
+            PriorEntityTypeKept(pass: pass, entity_type: entity_type)
+        if decision = update:
+            PriorEntityTypeUpdated(pass: pass, entity_type: entity_type)
+        if decision = retire:
+            PriorEntityTypeRetired(pass: pass, entity_type: entity_type)
 }
 
 -- Once a type has landed concepts under a keying scheme, that scheme is
@@ -1358,6 +4011,7 @@ rule RefuseRekeyOfLandedType {
 rule RecordKeyingProposal {
     when: KeyingProposalEmitted(pass, proposal)
 
+    ensures: pass.keying_proposals.add(proposal)
     ensures: KeyingProposalRecorded(pass: pass, proposal: proposal, surfaced: true)
 }
 
@@ -1382,10 +4036,474 @@ invariant LandedKeyingSchemesAreImmutable {
                 implies a.keying_scheme = b.keying_scheme
 }
 
--- ACCIDENTAL GAPS — recorded, deliberately NOT specified as current behaviour.
+-- Resolve-identity-then-commit retires the former Landing gate and Unverified
+-- draft lifecycle by construction: no unresolved draft is ever visible as a
+-- concept. Refusals, quarantines and execution failures retain distinct facts.
+invariant NoUnverifiedLandingLifecycle {
+    for draft in ConceptDrafts:
+        (draft.identity_resolved = false or
+         draft.well_formed = false or
+         draft.resolution = requires_review or
+         exists DraftQuarantine{draft: draft}) implies
+            AcceptedDraftContributions.none(contribution => contribution.draft = draft)
+}
 
-open question "The Landing gate obligation: the land-then-reconcile path that enforced it was deliberately removed at the resolve-identity-then-commit cutover, and no outcome now reports an unverified landing. Does CommittedWindowsContainOnlyResolvedDrafts fully discharge the Landing gate's obligation by construction? If so, Landing gate and Unverified draft should be retired from CONTEXT.md."
+invariant DraftQuarantineAndContributionIdentitiesAreReplayStable {
+    for a in ConceptDrafts:
+        for b in ConceptDrafts:
+            a != b implies a.draft_id != b.draft_id
+    and
+    for a in DraftQuarantines:
+        for b in DraftQuarantines:
+            a != b implies a.quarantine_id != b.quarantine_id
+    and
+    for a in AcceptedDraftContributions:
+        for b in AcceptedDraftContributions:
+            a != b implies a.contribution_id != b.contribution_id
+}
 
-open question "Graph fragmentation is not part of the exit criterion: a fragmentation measure over identity schemes is computed but the exit gate consults only question pass and unknown rates, so a run can complete while one identity spans multiple schemes. Should fragmentation = 0 join the exit gate?"
+invariant DraftOrdinalsAreUniqueWithinAttempts {
+    for a in ConceptDrafts:
+        for b in ConceptDrafts:
+            a != b and a.attempt = b.attempt implies a.authored_ordinal != b.authored_ordinal
+}
 
-open question "Extraction fan-out is hand-rolled rather than expressed as tree nodes, so per-leaf failure handling and retry are invisible to the execution machinery. Is the fan-out a domain-level obligation or purely an implementation choice?"
+invariant WellFormedConceptDraftsHaveIdentityInputs {
+    for draft in ConceptDrafts:
+        draft.well_formed = true implies
+            draft.uri != null and
+            draft.entity_type != null and
+            draft.keying_scheme != null
+}
+
+invariant QuarantineEvidenceStaysInAttributedScope {
+    for quarantine in DraftQuarantines:
+        quarantine.run = quarantine.draft.pass.run and
+        quarantine.pass = quarantine.draft.pass and
+        quarantine.attempt = quarantine.draft.attempt and
+        quarantine.attempt.pass = quarantine.pass and
+        quarantine.container_key = quarantine.attempt.container_key and
+        quarantine.execution_trace = quarantine.attempt.execution_trace and
+        quarantine.model_spec_revision.ontology = quarantine.run.ontology and
+        quarantine.model_spec_revision.source = quarantine.pass.source
+}
+
+invariant DraftRevisionMatchesAttributedExecution {
+    for draft in ConceptDrafts:
+        draft.model_spec_revision = governing_model_spec_revision(draft.attempt) and
+        draft.model_spec_revision.ontology = draft.pass.run.ontology and
+        draft.model_spec_revision.source = draft.pass.source and
+        exact_attributed_model_spec(draft.attempt) = draft.model_spec_revision.specification and
+        DraftQuarantines.all(quarantine =>
+            quarantine.draft != draft or
+            quarantine.model_spec_revision = draft.model_spec_revision) and
+        AcceptedDraftContributions.all(contribution =>
+            contribution.draft != draft or
+            contribution.model_spec_revision = draft.model_spec_revision)
+}
+
+invariant ReviewWaitingOwnsNoResumableExecution {
+    for hold in ReviewHolds:
+        hold.status = confirmed implies
+            hold.run.lifecycle = terminal and
+            hold.run.termination_reason = review_required and
+            execution_trace_is_terminally_blocked(hold.run.execution_trace)
+}
+
+invariant OneOutstandingReviewHoldPerRun {
+    for run in EvolverRuns:
+        ReviewHolds.count(hold => hold.run = run and hold.status = requested) <= 1
+}
+
+invariant BlockedEvolutionRequiresResumableFrontier {
+    for run in EvolverRuns:
+        run.lifecycle = blocked implies
+            run.execution_trace != null and
+            resumable_execution_frontier_exists(run.execution_trace)
+}
+
+invariant CorrectiveRunsNeverRewriteOriginalHistory {
+    for correction in ReviewCorrections:
+        correction.corrective_run != correction.review.quarantine.run and
+        correction.corrective_run.ontology = correction.review.quarantine.run.ontology and
+        correction.corrective_run.budget = correction.fresh_budget
+}
+
+invariant EvolverRunSourcesAreUnique {
+    for run in EvolverRuns:
+        run.sources.unique.count = run.sources.count
+}
+
+invariant ResolvedReviewRequiresAcceptedCorrection {
+    for review in ReviewCases:
+        review.status = resolved implies
+            review.corrections.any(correction => correction.status = accepted)
+}
+
+invariant EvolutionMintingRevisionIsImmutableAndDirect {
+    for concept in Concepts:
+        concept.provenance.kind = source_extracted implies concept.minting_revision != null
+}
+
+invariant CompleteRunHasNoConfirmedFragmentation {
+    for run in EvolverRuns:
+        run.outcome = complete implies
+            run.fragmentation_findings.none(finding => finding.confidence = confirmed)
+}
+
+invariant CompleteRunFinishedEveryMandatoryStage {
+    for run in EvolverRuns:
+        run.outcome = complete implies
+            run.mandatory_stages.all(stage => stage in run.completed_stages)
+}
+
+-- A quarantined occurrence may be terminally adjudicated for Source-pass
+-- reconciliation, but its open or correction-in-progress Review case still
+-- prevents the owning run from claiming success.
+invariant CompleteRunHasNoOpenReview {
+    for run in EvolverRuns:
+        run.outcome = complete implies
+            not open_or_correcting_review_case_for_run(run)
+}
+
+invariant CanonicalMandatoryStageFailureOrder {
+    for run in EvolverRuns:
+        first_missing_mandatory_stage(run) =
+            first_in_canonical_evolution_stage_order(
+                run.mandatory_stages - run.completed_stages
+            )
+}
+
+invariant ParentBudgetBoundsAllReservations {
+    for run in EvolverRuns:
+        run.budget_reservations.all(reservation =>
+            total_reserved(run, reservation.dimension) <= budget_limit(run.budget, reservation.dimension))
+}
+
+invariant AcceptedEvolutionBudgetDimensionsAreUnique {
+    for run in EvolverRuns:
+        run.budget.limits.all(limit =>
+            run.budget.limits.count(candidate => candidate.dimension = limit.dimension) = 1)
+}
+
+invariant BudgetedEvolutionWorkUsesParentReservations {
+    for run in EvolverRuns:
+        budgeted_child_executions(run).all(execution_trace =>
+            run.budget_reservations.any(reservation =>
+                reservation.execution_trace = execution_trace and
+                reservation_covers_budgeted_work(reservation, execution_trace)))
+}
+
+invariant BudgetReservationIdentityAndFocalSpendAreReplayStable {
+    for reservation in BudgetReservations:
+        BudgetReservations.count(candidate =>
+            candidate.reservation_id = reservation.reservation_id) = 1 and
+        BudgetReservations.count(candidate =>
+            candidate.run = reservation.run and
+            candidate.dimension = reservation.dimension and
+            candidate.execution_trace = reservation.execution_trace) = 1
+}
+
+invariant EverySelectedContainerHasABoundedAttributedAttempt {
+    for pass in SourcePasses:
+        pass.selected_containers.all(container_key =>
+            pass.extraction_attempts.count(attempt => attempt.container_key = container_key) <= pass.run.max_container_extraction_attempts)
+        and
+        (extraction_attempt_accounting_is_settled(pass) implies
+            pass.selection_recorded and
+            pass.selected_containers.all(container_key =>
+                pass.extraction_attempts.any(attempt => attempt.container_key = container_key)))
+}
+
+invariant AcceptedContainerKeysAreUnique {
+    for pass in SourcePasses:
+        pass.selection_recorded implies
+            pass.selected_containers.unique.count = pass.selected_containers.count
+}
+
+invariant ContainerSelectionPrecedesAttemptWork {
+    for attempt in ContainerExtractionAttempts:
+        attempt.pass.selection_recorded and
+        attempt.container_key in attempt.pass.selected_containers and
+        attempt.run = attempt.pass.run and
+        attempt.run.ontology = attempt.pass.run.ontology
+}
+
+invariant ContainerAttemptEvidenceIsConsistent {
+    for attempt in ContainerExtractionAttempts:
+        attempt.drafts_produced >= 0 and
+        (attempt.outcome = failed implies attempt.failure_reason != null) and
+        (attempt.outcome = succeeded implies attempt.failure_reason = null)
+}
+
+invariant ExecutionFailuresStayInTheirEvolutionScope {
+    for failure in ExecutionFailures:
+        (failure.pass != null implies failure.pass.run = failure.run) and
+        (failure.attempt != null implies
+            failure.attempt.run = failure.run and
+            failure.attempt.pass = failure.pass and
+            failure.attempt.execution_trace = failure.execution_trace)
+}
+
+invariant OptionalStageDegradationDoesNotCompleteStage {
+    for degradation in OptionalStageDegradations:
+        degradation.stage in degradation.run.degraded_stages and
+        degradation.stage not in degradation.run.completed_stages and
+        degradation.failure.run = degradation.run and
+        degradation.failure.stage = degradation.stage
+}
+
+invariant DefaultProfileIncludesGraphAndRequiredStages {
+    for run in EvolverRuns:
+        run.retrieval_profile.name = "default" implies
+            retrieval_signal_declared(run.retrieval_profile, graph_bfs) and
+            survey in run.mandatory_stages and
+            requirements in run.mandatory_stages and
+            vocabulary in run.mandatory_stages and
+            model in run.mandatory_stages and
+            extraction in run.mandatory_stages and
+            reconcile in run.mandatory_stages and
+            axiom_tbox in run.mandatory_stages and
+            validation in run.mandatory_stages and
+            cq_evaluation in run.mandatory_stages and
+            fragmentation_check in run.mandatory_stages
+}
+
+invariant EvolutionIsAssertionDrivenAtRuntime {
+    for run in EvolverRuns:
+        completion_does_not_depend_on_unmaterialized_entailment(run)
+}
+
+invariant ModelingHeuristicsDoNotActAsUniversalCorrectnessGates {
+    for run in EvolverRuns:
+        roles_classes_closure_disjointness_and_single_parent_are_review_guidance_unless_declared(run)
+}
+
+invariant ExecutionTraceAndEvolutionRecordStayLinked {
+    for run in EvolverRuns:
+        run.lifecycle = terminal implies
+            run.execution_trace != null and
+            run.execution_id = run.execution_trace.execution_id
+}
+
+invariant CarryForwardDoesNotBypassCurrentEvidence {
+    for pass in SourcePasses:
+        prior_model_spec_is_context_not_filter_or_acceptance_bypass(pass) and
+        carry_forward_uses_same_model_turn_with_complete_current_evidence(pass) and
+        extract_receives_only_reconciled_current_model_spec(pass) and
+        keying_proposal_intents_use_record_keying_proposal_without_authorizing_rekey(pass)
+}
+
+invariant AttributedRelationshipDraftsStayInTheirAttemptScope {
+    for draft in AttributedRelationshipDrafts:
+        draft.attempt.run = draft.run and
+        draft.attempt.pass = draft.pass and
+        draft.attempt.container_key = draft.container_key and
+        draft.attempt.execution_trace = draft.execution_trace and
+        draft.attempt.outcome = succeeded and
+        draft.authored_ordinal >= 0 and
+        draft.payload_hash = canonical_payload_hash(draft.canonical_payload) and
+        (draft.well_formed implies draft.invalidity_reason = null) and
+        (not draft.well_formed implies draft.invalidity_reason != null)
+}
+
+invariant AttributedRelationshipOccurrencesAreReplayStable {
+    for draft in AttributedRelationshipDrafts:
+        AttributedRelationshipDrafts.count(candidate =>
+            candidate.attempt = draft.attempt and
+            candidate.authored_ordinal = draft.authored_ordinal) = 1
+}
+
+invariant OneAcceptedAttributedModelOutputOwnsEachPass {
+    for pass in SourcePasses:
+        pass.attributed_model_outputs.count <= 1 and
+        pass.attributed_model_outputs.all(model_output =>
+            model_output.run = pass.run and
+            model_output.model_spec_revision.ontology = pass.run.ontology and
+            model_output.model_spec_revision.source = pass.source and
+            exact_accepted_model_output_traces_are_linked(model_output))
+}
+
+invariant CandidateAxiomInputsStayInTheirAcceptedModelOutput {
+    for candidate in CandidateAxiomInputs:
+        candidate.model_output.run = candidate.run and
+        candidate.model_output.pass = candidate.pass and
+        candidate.authored_ordinal >= 0 and
+        candidate.payload_hash = canonical_payload_hash(candidate.canonical_payload) and
+        CandidateAxiomInputs.count(other =>
+            other.model_output = candidate.model_output and
+            other.authored_ordinal = candidate.authored_ordinal) = 1
+}
+
+invariant ProducerInputIntakeIsAtomicAndFailureIsNotAbsence {
+    for failure in ProducerInputIntakeFailures:
+        failure.pass.run = failure.run and
+        failure.recoveries.count <= 1 and
+        not producer_input_intake_has_partial_occurrence_facts(failure) and
+        not producer_input_frontier_treats_failure_as_empty(failure) and
+        not successful_run_completion_ignores_intake_failure(failure)
+}
+
+invariant ProducerInputIntakeRecoveryUsesNewValidExecution {
+    for recovery in ProducerInputIntakeRecoveries:
+        recovery.failure.run = recovery.run and
+        recovery.failure.pass = recovery.pass and
+        recovery.recovery_execution != recovery.failure.execution_trace and
+        valid_new_execution_recovers_producer_input_failure(recovery) and
+        ProducerInputIntakeRecoveries.count(candidate =>
+            candidate.failure = recovery.failure) = 1
+}
+
+-- Producer-input-ledger-v1 defines kind order as accepted Concept,
+-- attributed Relationship, Candidate axiom. Within one Source-pass coordinate,
+-- entries sort by kind, the kind-specific immutable provenance coordinate, then
+-- stable occurrence UUID. An accepted Concept's canonical semantic payload is
+-- exactly the concept-created values uri, label, description, scope, broader,
+-- indicators, kind and type; identity/provenance, minting revision, timestamps
+-- and mutable narrower/related state do not participate. The exact tenant-scoped
+-- durable concept-created fact is resolved by the contribution's Concept ID;
+-- later Concept updates cannot change the ledger payload or digest. The ledger digest is
+-- over the exact canonical body {run-id, version, eligible-groups,
+-- ineligible-occurrences}, including every entry's semantic-payload-hash; it excludes the digest field itself, event identity,
+-- timestamps, projection/delivery order and caller-supplied representations.
+invariant ProducerInputLedgerOrderAndGroupingAreCanonical {
+    for run in EvolverRuns:
+        producer_input_ledger_preserves_every_occurrence(run) and
+        producer_input_ledger_groups_by_kind_and_canonical_payload_not_hash(run) and
+        producer_input_ledger_keeps_invalid_relationship_occurrences_isolated(run) and
+        producer_input_ledger_retains_all_ordered_provenance(run) and
+        producer_input_ledger_kind_order_is_accepted_concept_relationship_candidate(run) and
+        producer_input_ledger_orders_by_source_pass_kind_kind_coordinate_uuid(run) and
+        producer_input_ledger_accepted_concept_payload_uses_only_immutable_creation_semantics(run) and
+        producer_input_ledger_accepted_concept_payload_survives_later_concept_updates(run) and
+        producer_input_ledger_semantic_hash_is_derived_after_payload_without_affecting_identity(run) and
+        producer_input_ledger_digest_is_versioned_canonical_body(run)
+}
+
+invariant ProducerInputFrontierIsSettledAndImmutable {
+    for frontier in ProducerInputFrontiers:
+        producer_input_frontier_has_unique_terminal_success_cutoff(frontier) and
+        producer_input_frontier_terminal_fingerprint_is_singleton_and_stable(frontier) and
+        producer_input_frontier_contains_exact_trace_bounded_settled_ledger(frontier) and
+        producer_input_frontier_is_canonically_ordered(frontier) and
+        producer_input_frontier_digest_matches_contents(frontier) and
+        frontier.question.evaluations.any(evaluation =>
+            evaluation.run = frontier.run and
+            evaluation.execution_trace = frontier.evaluation_trace and
+            evaluation.input_frontier = frontier and
+            evaluation.producer_catalog.input_frontier = frontier) and
+        not unresolved_producer_input_intake_precedes(
+            frontier.run, frontier.evaluation_trace) and
+        not unrecovered_producer_input_intake_failure_precedes(
+            frontier.run, frontier.evaluation_trace)
+}
+
+invariant ProducerInputEvidenceBoundsArePositive {
+    config.max_producer_input_occurrence_bytes > 0 and
+    config.max_producer_input_intake_bytes >= config.max_producer_input_occurrence_bytes
+}
+
+invariant CompetencyQuestionProgressIsTargetSpecific {
+    for intervention in CompetencyQuestionInterventions:
+        intervention.completed_at != null implies
+            intervention.question.run = intervention.run and
+            intervention.baseline_evaluation.question = intervention.question and
+            intervention.producer.evidence_gap = intervention.evidence_gap and
+            intervention.producer_kind = intervention.producer.producer_kind and
+            intervention.behavior_id = intervention.producer.behavior_id and
+            intervention.behavior_version = intervention.producer.behavior_version and
+            intervention.scope = intervention.producer.scope and
+            intervention.input_digest = intervention.producer.input_digest and
+            intervention.semantic_recipe_version = intervention.producer.semantic_recipe_version and
+            intervention.semantic_recipe_digest = intervention.producer.semantic_recipe_digest and
+            intervention.resulting_verdict = resulting_question_evaluation(
+                intervention, intervention.execution_trace).verdict and
+            intervention.new_distinct_concepts =
+                distinct_accepted_concepts_descended_from(intervention.execution_trace).count
+}
+
+invariant CompetencyQuestionEvidenceIsRunOwned {
+    for question in CompetencyQuestions:
+        question.evaluations.all(evaluation => evaluation.run = question.run) and
+        question.producers.all(producer => producer.run = question.run) and
+        question.producer_catalogs.all(catalog => catalog.run = question.run) and
+        question.producer_exclusions.all(exclusion => exclusion.run = question.run) and
+        question.interventions.all(intervention => intervention.run = question.run) and
+        question.review_decisions.all(review => review.run = question.run)
+}
+
+invariant CompetencyQuestionProducerScopeIsExact {
+    for producer in CompetencyQuestionProducers:
+        producer.question.run = producer.run and
+        producer.evaluation.run = producer.run and
+        producer.evaluation.question = producer.question and
+        producer.catalog.evaluation = producer.evaluation and
+        question_producer_scope_is_valid(producer.run, producer.scope) and
+        question_producer_kind_matches_scope_and_inputs(producer) and
+        question_producer_inputs_are_durable(producer.run, producer)
+}
+
+invariant CompetencyQuestionProducerSetIsFrozenAndExhaustionIsHonest {
+    for evaluation in CompetencyQuestionEvaluations:
+        evaluation.producer_catalog.policy_id = evaluation.run.question_producer_policy_id and
+        evaluation.producer_catalog.policy_version = evaluation.run.question_producer_policy_version and
+        evaluation.producer_catalog.input_frontier.run = evaluation.run and
+        evaluation.producer_catalog.input_frontier.question = evaluation.question and
+        evaluation.producer_catalog.input_frontier.evaluation_trace = evaluation.execution_trace and
+        evaluation.input_frontier = evaluation.producer_catalog.input_frontier and
+        producer_catalog_equals_server_derived_snapshot(evaluation.producer_catalog) and
+        producer_catalog_uses_exact_v1_coordinate_expansion(evaluation.producer_catalog) and
+        producer_catalog_identity_and_order_are_replay_stable(evaluation.producer_catalog) and
+        producer_catalog_candidates_and_exclusions_are_complete(evaluation.producer_catalog) and
+        producer_catalog_digests_match_frozen_contents(evaluation.producer_catalog) and
+        producer_semantic_recipe_identity_is_versioned_and_canonical(evaluation) and
+        producer_semantic_recipe_reconstruction_uses_only_frozen_exactly_resolved_facts(evaluation) and
+        producer_semantic_recipe_digest_is_index_and_integrity_only(evaluation) and
+        producer_completion_is_carried_forward_by_exact_semantic_recipe(evaluation) and
+        changed_question_producer_semantic_recipe_does_not_inherit_completion(evaluation) and
+        producer_completion_is_derived_from_durable_intervention_completion(evaluation) and
+        producer_exhaustion_requires_every_admitted_producer_to_complete(evaluation)
+}
+
+invariant CompetencyQuestionProducerPolicyIsPinnedPerRun {
+    for run in EvolverRuns:
+        question_producer_policy_is_pinned_for_run(
+            run, run.question_producer_policy_id, run.question_producer_policy_version) and
+        run.question_producer_catalogs.all(catalog =>
+            catalog.policy_id = run.question_producer_policy_id and
+            catalog.policy_version = run.question_producer_policy_version)
+}
+
+invariant CompetencyQuestionProducerExclusionsAreAdmissionEvidenceOnly {
+    for exclusion in CompetencyQuestionProducerExclusions:
+        exclusion.catalog.evaluation = exclusion.evaluation and
+        exclusion.evaluation.question = exclusion.question and
+        exclusion.question.run = exclusion.run and
+        deterministic_question_producer_exclusion(exclusion.run, exclusion) and
+        not budget_availability_determines_exclusion(exclusion)
+}
+
+invariant CompetencyQuestionSystemFailureNeverMeansUnanswerable {
+    for question in CompetencyQuestions:
+        question.answerable_by_landed_graph = false implies
+            not question_has_system_failure(question.run, question)
+}
+
+invariant CompetencyQuestionReviewIdentityIsReplayStable {
+    for a in CompetencyQuestionReviewDecisions:
+        for b in CompetencyQuestionReviewDecisions:
+            a != b implies a.decision_id != b.decision_id
+}
+
+invariant PartialOutcomeIsNotSuccess {
+    for run in EvolverRuns:
+        run.outcome = partial implies run.termination_reason != goal_satisfied
+}
+
+invariant SafetyCapExceedsDomainIterationBound {
+    config.execution_safety_tick_cap > config.max_loop_iterations
+}
+
+open question "Historical Minting revision recovery - when a landed Concept has a Minting revision pointer whose referenced revision cannot be resolved, must Evolution fail closed, create a Review case, or use another explicit recovery path?"
+
+open question "Contradictory landed identity history - when Concepts of one entity type point to different Minting revisions with incompatible Identity keying schemes, what remediation or precedence rule governs Evolution before any further extraction?"

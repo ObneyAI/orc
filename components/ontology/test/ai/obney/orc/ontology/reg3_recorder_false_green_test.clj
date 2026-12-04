@@ -34,13 +34,60 @@
             [ai.obney.grain.kv-store-lmdb.interface :as lmdb]
             [ai.obney.grain.read-model-processor-v2.interface :as rmp]))
 
+(defn- delete-dir-recursively [^String path]
+  (let [file (java.io.File. path)]
+    (when (.exists file)
+      (when (.isDirectory file)
+        (doseq [child (.listFiles file)]
+          (delete-dir-recursively (.getPath child))))
+      (.delete file))))
+
+(defn- stop-context! [{:keys [event-pubsub event-store cache]
+                       ::keys [cache-dir]}]
+  ;; Stop the publisher before its dependencies, then release LMDB before
+  ;; deleting this context's private directory. Attempt every cleanup even if
+  ;; an earlier one fails, and preserve the first cleanup failure for the test.
+  (let [failure (volatile! nil)
+        attempt! (fn [f]
+                   (try
+                     (f)
+                     (catch Throwable t
+                       (if-let [first-failure @failure]
+                         (.addSuppressed ^Throwable first-failure t)
+                         (vreset! failure t)))))]
+    (attempt! #(when event-pubsub (pubsub/stop event-pubsub)))
+    (attempt! #(rmp/l1-clear!))
+    (attempt! #(when event-store (es/stop event-store)))
+    (attempt! #(when cache (kv/stop cache)))
+    (attempt! #(when cache-dir (delete-dir-recursively cache-dir)))
+    (when-let [t @failure]
+      (throw t))))
+
 (defn- base-context []
   (rmp/l1-clear!)
-  (let [ps (pubsub/start {:type :core-async :topic-fn :event/type})
-        event-store (es/start {:conn {:type :in-memory} :event-pubsub ps :logger nil})
-        cache-dir (str "/tmp/reg3-test-" (random-uuid))
-        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test"}))]
-    {:event-store event-store :event-pubsub ps :cache cache}))
+  (let [resources (volatile! {::cache-dir (str "/tmp/reg3-test-" (random-uuid))})]
+    (try
+      (let [ps (pubsub/start {:type :core-async :topic-fn :event/type})
+            _ (vswap! resources assoc :event-pubsub ps)
+            event-store (es/start {:conn {:type :in-memory} :event-pubsub ps :logger nil})
+            _ (vswap! resources assoc :event-store event-store)
+            cache (kv/start (lmdb/->KV-Store-LMDB
+                             {:storage-dir (::cache-dir @resources) :db-name "test"}))]
+        (vswap! resources assoc :cache cache)
+        @resources)
+      (catch Throwable t
+        (try
+          (stop-context! @resources)
+          (catch Throwable cleanup-failure
+            (.addSuppressed t cleanup-failure)))
+        (throw t)))))
+
+(defmacro with-context [[ctx-sym] & body]
+  `(let [~ctx-sym (base-context)]
+     (try
+       ~@body
+       (finally
+         (stop-context! ~ctx-sym)))))
 
 (def ^:private spec
   {:entity-types [{:type "Thing" :kind "entity" :uri-keying-fields ["thing id"]}]})
@@ -51,31 +98,34 @@
   (testing "the event store REFUSES the append (no tenant), cp/process-command
             RETURNS that anomaly rather than throwing, and the recorder must NOT
             claim success"
-    (let [ctx (base-context)                    ; deliberately no :tenant-id
-          out (ce/record-model-spec-revision! ctx (random-uuid) source spec)]
-      (is (false? (:recorded? out))
-          "a write the store refused is reported as NOT recorded — this is the bug")
-      (is (some? (:reason out))
-          "and the reason is surfaced, so the failure is diagnosable"))))
+    (with-context [ctx]                         ; deliberately no :tenant-id
+      (let [out (ce/record-model-spec-revision! ctx (random-uuid) source spec)]
+        (is (false? (:recorded? out))
+            "a write the store refused is reported as NOT recorded — this is the bug")
+        (is (some? (:reason out))
+            "and the reason is surfaced, so the failure is diagnosable")))))
 
 (deftest a-successful-write-is-still-reported-as-recorded
   (testing "REGRESSION GUARD — the honest success path is unchanged, and the claim
             is backed by the projection, not by the recorder's own say-so"
-    (let [ctx (assoc (base-context) :tenant-id (random-uuid))
-          oid (random-uuid)
-          out (ce/record-model-spec-revision! ctx oid source spec)]
-      (is (true? (:recorded? out)))
-      (is (some? (ontology/get-current-model-spec ctx oid (:source-id out)))
-          "and the revision is genuinely readable from the projection"))))
+    (with-context [base-ctx]
+      (let [ctx (assoc base-ctx :tenant-id (random-uuid))
+            oid (random-uuid)
+            out (ce/record-model-spec-revision! ctx oid source spec)]
+        (is (true? (:recorded? out)))
+        (is (some? (ontology/get-current-model-spec ctx oid (:source-id out)))
+            "and the revision is genuinely readable from the projection")))))
 
 (deftest reported-success-always-matches-the-projection
   (testing "the property that makes the flag trustworthy: :recorded? true implies
             a readable revision, and :recorded? false implies none. Without this,
             the flag is decoration"
-    (doseq [[label ctx] [["no-tenant (refused)" (base-context)]
-                         ["with-tenant (ok)"    (assoc (base-context) :tenant-id (random-uuid))]]]
-      (let [oid (random-uuid)
-            out (ce/record-model-spec-revision! ctx oid source spec)
-            readable? (some? (ontology/get-current-model-spec ctx oid (:source-id out)))]
-        (is (= (boolean (:recorded? out)) readable?)
-            (str label " — the reported outcome matches what is actually in the store"))))))
+    (doseq [[label tenant-id] [["no-tenant (refused)" nil]
+                               ["with-tenant (ok)"    (random-uuid)]]]
+      (with-context [base-ctx]
+        (let [ctx (cond-> base-ctx tenant-id (assoc :tenant-id tenant-id))
+              oid (random-uuid)
+              out (ce/record-model-spec-revision! ctx oid source spec)
+              readable? (some? (ontology/get-current-model-spec ctx oid (:source-id out)))]
+          (is (= (boolean (:recorded? out)) readable?)
+              (str label " — the reported outcome matches what is actually in the store")))))))

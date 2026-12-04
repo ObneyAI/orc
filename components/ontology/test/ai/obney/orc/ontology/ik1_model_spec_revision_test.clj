@@ -49,23 +49,61 @@
 ;; Test context — the s14 in-memory pattern, so the Malli command gate fires.
 ;; =============================================================================
 
+(def ^:private cache-dir-key ::cache-dir)
+
+(defn- delete-dir-recursively! [^java.io.File file]
+  (when (.exists file)
+    (when (.isDirectory file)
+      (doseq [child (.listFiles file)]
+        (delete-dir-recursively! child)))
+    (.delete file)))
+
+(defn- stop-context! [{:keys [event-pubsub event-store cache]
+                       ::keys [cache-dir]}]
+  (let [failure (volatile! nil)
+        attempt! (fn [f]
+                   (try
+                     (f)
+                     (catch Throwable t
+                       (if-let [first-failure @failure]
+                         (.addSuppressed ^Throwable first-failure t)
+                         (vreset! failure t)))))]
+    (attempt! #(when event-pubsub (pubsub/stop event-pubsub)))
+    (attempt! #(rmp/l1-clear!))
+    (attempt! #(when event-store (es/stop event-store)))
+    (attempt! #(when cache (kv/stop cache)))
+    (attempt! #(when cache-dir (delete-dir-recursively! (java.io.File. cache-dir))))
+    (when-let [t @failure]
+      (throw t))))
+
 (defn- create-context []
   (rmp/l1-clear!)
-  (let [ps (pubsub/start {:type :core-async :topic-fn :event/type})
-        event-store (es/start {:conn {:type :in-memory} :event-pubsub ps :logger nil})
-        cache-dir (str "/tmp/ik1-test-" (random-uuid))
-        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test"}))]
-    ;; HARNESS FIX (IK-1, reported): the propagated fixture omitted `:tenant-id`,
-    ;; which the Grain event-store's append-args schema REQUIRES as a :uuid — so
-    ;; every command was rejected with ::anom/incorrect "Invalid arguments"
-    ;; before any handler could be judged. The s14 template this file mirrors
-    ;; carries it. Fixture completion only: NO assertion was changed.
-    {:event-store event-store :event-pubsub ps :cache cache
-     :tenant-id (random-uuid)}))
+  (let [owned (volatile! {cache-dir-key (str "/tmp/ik1-test-" (random-uuid))})]
+    (try
+      (let [ps (pubsub/start {:type :core-async :topic-fn :event/type})
+            _ (vswap! owned assoc :event-pubsub ps)
+            event-store (es/start {:conn {:type :in-memory} :event-pubsub ps :logger nil})
+            _ (vswap! owned assoc :event-store event-store)
+            cache (kv/start (lmdb/->KV-Store-LMDB
+                             {:storage-dir (cache-dir-key @owned) :db-name "test"}))]
+        ;; HARNESS FIX (IK-1, reported): the propagated fixture omitted
+        ;; `:tenant-id`, which the Grain event-store's append-args schema
+        ;; REQUIRES as a :uuid. Fixture completion only: NO assertion changed.
+        (vswap! owned assoc :cache cache :tenant-id (random-uuid))
+        @owned)
+      (catch Throwable t
+        (try
+          (stop-context! @owned)
+          (catch Throwable cleanup-failure
+            (.addSuppressed t cleanup-failure)))
+        (throw t)))))
 
 (defmacro ^:private with-ctx [[binding] & body]
   `(let [~binding (create-context)]
-     ~@body))
+     (try
+       ~@body
+       (finally
+         (stop-context! ~binding)))))
 
 (defn- record-model-spec! [ctx ontology-id source-id specification]
   (cp/process-command

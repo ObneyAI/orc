@@ -17,7 +17,11 @@
             [ai.obney.orc.ontology.core.discovery :as discovery]
             [ai.obney.orc.ontology.core.rule-extraction :as rule-extraction]
             [ai.obney.orc.ontology.core.dedup-cascade :as dedup]
+            [ai.obney.orc.ontology.core.identity-resolution :as identity-resolution]
+            [ai.obney.orc.ontology.core.evolution-review :as evolution-review]
             [ai.obney.orc.ontology.core.evidence :as evidence]
+            [ai.obney.orc.ontology.core.source-identity :as source-identity]
+            [ai.obney.orc.orc-service.interface :as orc]
             ;; IK-1 — the persisted-entity-type bound lives with the schema it
             ;; bounds (`interface.schemas`), so the command and the public
             ;; accessor read ONE constant.
@@ -27,7 +31,9 @@
             [ai.obney.grain.read-model-processor-v2.interface :as rmp]
             [ai.obney.grain.time.interface :as time]
             [cognitect.anomalies :as anom]
-            [clojure.string :as str]))
+            [malli.core :as m]
+            [clojure.string :as str])
+  (:import (java.util Base64)))
 
 ;; =============================================================================
 ;; Helper Functions
@@ -390,16 +396,19 @@
   [{{:keys [ontology-id uri label description scope broader indicators provenance
             ;; S04 representation bundle additions
             labels comments comment see-also is-defined-by model-guidance
-            attributes
+            attributes minting-revision-id
             ;; K2 — the DECLARED :kind + canonical :type (both optional/additive).
             kind]
      concept-type :type
      command-name :command/name command-id :command/id} :command
     import? :ontology/import? :as ctx}]
-  (cond
-    (and command-id (concept-by-id ctx ontology-id command-id))
-    {:command-result/events []
-     :command-result/data {:ontology-id ontology-id :concept-id command-id :uri uri}}
+  (let [source-extracted? (= :source-extracted (:kind provenance))
+        minting-revision (when minting-revision-id
+                           (rm/get-model-spec-revision ctx minting-revision-id))]
+    (cond
+      (and command-id (concept-by-id ctx ontology-id command-id))
+      {:command-result/events []
+       :command-result/data {:ontology-id ontology-id :concept-id command-id :uri uri}}
 
     (and command-name (not (rm/ontology-exists? ctx ontology-id)))
     (anomaly ::anom/not-found (str "Ontology not found: " ontology-id))
@@ -408,49 +417,72 @@
         (and (not import?) (not (nonblank? description))))
     (anomaly ::anom/incorrect "Concept URI, label, and description must be nonblank")
 
+    (and source-extracted? (nil? minting-revision-id))
+    (anomaly ::anom/incorrect
+             "A source-extracted Concept requires a Minting revision")
+
+    (and minting-revision-id (not source-extracted?))
+    (anomaly ::anom/incorrect
+             "Only a source-extracted Concept may carry a Minting revision")
+
+    (and minting-revision-id (nil? minting-revision))
+    (anomaly ::anom/not-found
+             (str "Model-spec revision not found: " minting-revision-id))
+
+    (and minting-revision-id
+         (not= ontology-id (:ontology-id minting-revision)))
+    (anomaly ::anom/incorrect
+             "The Minting revision must belong to the Concept's Ontology")
+
+    (and minting-revision-id
+         (not= (:source-reference provenance) (:source-id minting-revision)))
+    (anomaly ::anom/incorrect
+             "The Minting revision must belong to the Concept provenance Source")
+
     (rm/get-concept-by-uri ctx ontology-id uri)
     (anomaly ::anom/conflict (str "Concept URI already exists in ontology: " uri))
 
     (missing-broader-uri ctx ontology-id (or broader []))
     (anomaly ::anom/not-found "Every broader URI must exist in the same ontology")
 
-    :else
-    (let [concept-id (or command-id (generate-uuid))
-          now (now-str)
-          scope-kw (if (keyword? scope) scope (keyword scope))
-          provenance (or provenance {:kind :human-authored})]
-      {:command-result/events
-       [(->event
-         {:type :ontology/concept-created
-          :tags #{[:ontology ontology-id]
-                  [:concept concept-id]}  ;; Only UUID-based tags allowed
-          :body (cond-> {:ontology-id ontology-id
-                         :concept-id concept-id
-                         :uri uri
-                         :label label
-                         :description description
-                         :scope scope-kw
-                         :broader (vec (or broader []))
-                         :indicators (vec (or indicators []))
-                         :provenance provenance
-                         :created-at now}
-                  ;; PRESERVE-OURS — only attach the S04 fields when supplied, so
-                  ;; the emitted event body is unchanged for callers that do not
-                  ;; use the bundle (the suite asserts nil on legacy fixtures).
-                  (seq labels)        (assoc :labels (vec labels))
-                  (seq comments)      (assoc :comments (vec comments))
-                  comment             (assoc :comment comment)
-                  (seq see-also)      (assoc :see-also (vec see-also))
-                  is-defined-by       (assoc :is-defined-by is-defined-by)
-                  model-guidance      (assoc :model-guidance model-guidance)
-                  (seq attributes)    (assoc :attributes attributes)
-                  ;; K2 — persist the declared kind + canonical type so the
-                  ;; concept (graph + blocking index) self-describes.
-                  kind                (assoc :kind kind)
-                  concept-type        (assoc :type concept-type))})]
-       :command-result/data {:ontology-id ontology-id
-                             :concept-id concept-id
-                             :uri uri}})))
+      :else
+      (let [concept-id (or command-id (generate-uuid))
+            now (now-str)
+            scope-kw (if (keyword? scope) scope (keyword scope))
+            provenance (or provenance {:kind :human-authored})]
+        {:command-result/events
+         [(->event
+           {:type :ontology/concept-created
+            :tags #{[:ontology ontology-id]
+                    [:concept concept-id]}  ;; Only UUID-based tags allowed
+            :body (cond-> {:ontology-id ontology-id
+                           :concept-id concept-id
+                           :uri uri
+                           :label label
+                           :description description
+                           :scope scope-kw
+                           :broader (vec (or broader []))
+                           :indicators (vec (or indicators []))
+                           :provenance provenance
+                           :created-at now}
+                    ;; PRESERVE-OURS — only attach the S04 fields when supplied, so
+                    ;; the emitted event body is unchanged for callers that do not
+                    ;; use the bundle (the suite asserts nil on legacy fixtures).
+                    (seq labels)        (assoc :labels (vec labels))
+                    (seq comments)      (assoc :comments (vec comments))
+                    comment             (assoc :comment comment)
+                    (seq see-also)      (assoc :see-also (vec see-also))
+                    is-defined-by       (assoc :is-defined-by is-defined-by)
+                    model-guidance      (assoc :model-guidance model-guidance)
+                    (seq attributes)    (assoc :attributes attributes)
+                    minting-revision-id (assoc :minting-revision-id minting-revision-id)
+                    ;; K2 — persist the declared kind + canonical type so the
+                    ;; concept (graph + blocking index) self-describes.
+                    kind                (assoc :kind kind)
+                    concept-type        (assoc :type concept-type))})]
+         :command-result/data {:ontology-id ontology-id
+                               :concept-id concept-id
+                               :uri uri}}))))
 
 
 (defcommand :ontology update-concept
@@ -562,7 +594,8 @@
    ENTRIES (the prototype measured bytes as a non-risk, so the bound is on entry
    COUNT, not size); when the bound fires, `:entity-types-truncated` records how
    many entries were DROPPED — an honest surface, never a silent drop."
-  [{{:keys [ontology-id source-id body]} :command}]
+  [{{:keys [ontology-id source-id body]
+     recording-id :command/id} :command}]
   (let [entity-types (vec (:entity-types body))
         truncated (max 0 (- (count entity-types) schemas/max-persisted-entity-types))
         body* (if (pos? truncated)
@@ -572,7 +605,8 @@
     {:command-result/events
      [(->event
        {:type :ontology/model-spec-recorded
-        :tags #{[:ontology ontology-id]}
+        :tags #{[:ontology ontology-id]
+                [:model-spec-recording recording-id]}
         :body (cond-> {:ontology-id ontology-id
                        :source-id source-id
                        :body body*
@@ -2297,3 +2331,6744 @@
                      :layer         layer
                      :evaluated-at  (now-str)}
               (seq gaps) (assoc :gaps (vec gaps)))})]})
+
+;; =============================================================================
+;; EV-4 — Canonical Evolution run facts
+;; =============================================================================
+
+(def supported-evolution-budget-dimensions
+  "Dimensions the initial canonical boundary can actually enforce. Other
+   dimensions remain valid only when explicitly observational."
+  #{:model-calls :cq-interventions})
+
+(def source-input-types
+  "Frozen public SourceInput variants accepted by canonical Evolution."
+  #{:csv :json :sql :rdf :text})
+
+(def canonical-evolution-stage-order
+  "Narrative order used when server projections expose missing mandatory stages."
+  [:survey :requirements :vocabulary :model :extraction :reconcile
+   :axiom-tbox :validation :cq-evaluation :fragmentation-check :export])
+
+(defn- valid-source-input?
+  [{:keys [type path content]}]
+  (and (contains? source-input-types type)
+       (source-identity/admissible-path-value? path)
+       (some #(and (string? %) (not (str/blank? %)))
+             [path content])))
+
+(def default-max-container-extraction-attempts
+  "The admitted per-Container child-attempt ceiling when the caller omits it."
+  2)
+
+(def canonical-evolution-workflow-name
+  "The fixed published workflow whose trace identity an Evolution run owns."
+  "ontology-evolution/canonical@v1")
+
+(def question-producer-policy-id
+  "ontology/question-producer-catalog-policy")
+
+(def question-producer-policy-version "1")
+
+(defn evolution-trace-id
+  "Return the deterministic canonical ORC trace identity owned by `run-id`."
+  [run-id]
+  (java.util.UUID/nameUUIDFromBytes
+   (.getBytes (str canonical-evolution-workflow-name "/" run-id)
+              java.nio.charset.StandardCharsets/UTF_8)))
+
+(defn- graph-bfs-declared? [retrieval-profile]
+  (boolean
+   (some #(= :graph-bfs (:signal %)) (:signals retrieval-profile))))
+
+(defn- supported-evolution-limit? [{:keys [dimension enforcement]}]
+  (or (= :observational enforcement)
+      (contains? supported-evolution-budget-dimensions dimension)))
+
+(defn- duplicate-evolution-budget-dimension?
+  [budget]
+  (let [dimensions (map :dimension (:limits budget))]
+    (not= (count dimensions) (count (distinct dimensions)))))
+
+(defn- unrepresentable-evolution-safety-cap?
+  [budget]
+  (boolean
+   (some (fn [{:keys [dimension amount enforcement]}]
+           (and (= :cq-interventions dimension)
+                (= :enforced enforcement)
+                (not (< amount Long/MAX_VALUE))))
+         (:limits budget))))
+
+(defn- enforced-evolution-budget-limit
+  [run dimension]
+  (some #(when (and (= dimension (:dimension %))
+                    (= :enforced (:enforcement %)))
+           (:amount %))
+        (get-in run [:budget :limits])))
+
+(defn- linked-child-trace?
+  "True only when `trace-id` is a durable descendant of `root-trace-id` in
+   this tenant's ORC tick projection. Missing ticks, cycles, and roots supplied
+   as their own child all fail closed."
+  [ctx trace-id root-trace-id]
+  (loop [current trace-id
+         seen #{}]
+    (cond
+      (or (nil? current) (contains? seen current)) false
+      (= current root-trace-id) (not= trace-id root-trace-id)
+      :else (recur (:parent-tick-id (orc/get-tick ctx current))
+                   (conj seen current)))))
+
+(defn- reservation-events
+  [ctx run-id]
+  (into []
+        (es/read (:event-store ctx)
+                 {:tenant-id (:tenant-id ctx)
+                  :types #{:ontology/evolution-budget-reserved}
+                  :tags #{[:evolution-run run-id]}})))
+
+(defn- reservation-command-event
+  [ctx command-id]
+  (first
+   (into []
+         (es/read (:event-store ctx)
+                  {:tenant-id (:tenant-id ctx)
+                   :types #{:ontology/evolution-budget-reserved}
+                   :tags #{[:evolution-budget-reservation command-id]}}))))
+
+(defcommand :ontology start-evolution-run
+  "Create one running Evolution record and its producer-owned pending Source
+   passes. The public orchestration boundary executes and links the already-
+   published ORC workflow after these facts land."
+  {:authorized? tenant-scoped?}
+  [{{:keys [ontology-id goal sources budget retrieval-profile mandatory-stages
+            max-container-extraction-attempts]
+     command-id :command/id} :command
+    :as ctx}]
+  (cond
+    (and command-id (rm/get-evolver-run ctx command-id))
+    {:command-result/events []
+     :command-result/data {:run-id command-id}}
+
+    (not (rm/ontology-exists? ctx ontology-id))
+    (anomaly ::anom/not-found (str "Ontology not found: " ontology-id))
+
+    (empty? sources)
+    (anomaly ::anom/incorrect "An Evolution run requires at least one Source")
+
+    (some #(not (valid-source-input? %)) sources)
+    (anomaly ::anom/incorrect
+             "Every Evolution Source input requires a supported type and nonblank path or content")
+
+    (not= (count sources) (count (distinct sources)))
+    (anomaly ::anom/incorrect "Evolution Sources must be value-unique")
+
+    (not (graph-bfs-declared? retrieval-profile))
+    (anomaly ::anom/incorrect
+             "The Retrieval profile must declare graph BFS")
+
+    (some #(not (pos? (:amount %))) (:limits budget))
+    (anomaly ::anom/incorrect "Every Evolution budget limit must be positive")
+
+    (unrepresentable-evolution-safety-cap? budget)
+    (anomaly ::anom/incorrect
+             "The Evolution CQ budget cannot represent its strictly larger execution safety cap")
+
+    (duplicate-evolution-budget-dimension? budget)
+    (anomaly ::anom/incorrect
+             "Evolution budget dimensions must be unique; duplicate budget dimension")
+
+    (some #(not (supported-evolution-limit? %)) (:limits budget))
+    (anomaly ::anom/unsupported
+             "An enforced Evolution budget dimension is unsupported")
+
+    (not (pos-int? (or max-container-extraction-attempts
+                       default-max-container-extraction-attempts)))
+    (anomaly ::anom/incorrect
+             "max-container-extraction-attempts must be a positive integer")
+
+    :else
+      (let [run-id (or command-id (generate-uuid))
+            now (now-str)
+            run-event
+            (->event
+             {:type :ontology/evolution-run-started
+              :tags #{[:ontology ontology-id] [:evolution-run run-id]}
+              :body {:run-id run-id
+                     :ontology-id ontology-id
+                     :goal goal
+                     :sources (vec sources)
+                     :lifecycle :running
+                     :budget budget
+                     :max-container-extraction-attempts
+                     (or max-container-extraction-attempts
+                         default-max-container-extraction-attempts)
+                     :retrieval-profile retrieval-profile
+                     :mandatory-stages (set mandatory-stages)
+                     :question-producer-policy-id question-producer-policy-id
+                     :question-producer-policy-version question-producer-policy-version
+                     :started-at now}})
+            pass-events
+            (mapv (fn [source]
+                    (let [pass-id (generate-uuid)]
+                      (->event
+                       {:type :ontology/evolution-source-pass-created
+                        :tags #{[:ontology ontology-id]
+                                [:evolution-run run-id]
+                                [:source-pass pass-id]}
+                        :body {:pass-id pass-id
+                               :run-id run-id
+                               :source source
+                               :selected-containers []
+                               :selection-recorded false
+                               :outcome :pending
+                               :drafts-extracted 0
+                               :concepts-committed 0
+                               :keying-proposals []
+                               :created-at now}})))
+                  sources)]
+        {:command-result/events (into [run-event] pass-events)
+         :command-result/data {:run-id run-id}
+         :command-result/cas
+         {:types #{:ontology/evolution-run-started}
+          :tags #{[:evolution-run run-id]}
+         :predicate-fn (fn [existing] (empty? (into [] existing)))}})))
+
+(defcommand :ontology evaluate-evolution-exit
+  "Evaluate exit readiness from one tenant-visible Evolution projection."
+  {:authorized? tenant-scoped?}
+  [{{:keys [run-id]} :command :as ctx}]
+  (let [run (rm/get-evolver-run ctx run-id)
+        trace-id (:execution-trace-id run)]
+    (cond
+      (nil? run)
+      (anomaly ::anom/not-found (str "Evolution run not found: " run-id))
+
+      (not= :running (:lifecycle run))
+      (anomaly ::anom/conflict "Evolution run is not running")
+
+      (nil? trace-id)
+      {:command-result/data
+       {:run-id run-id :reason :execution-not-linked}}
+
+      :else
+      (let [tick (orc/get-tick ctx trace-id)]
+        (cond
+          (nil? tick)
+          (anomaly ::anom/not-found
+                   (str "Evolution execution trace not found: " trace-id))
+
+          (= :running (:status tick))
+          {:command-result/data
+           {:run-id run-id :reason :execution-still-running}}
+
+          (contains? #{:completed :cancelled} (:status tick))
+          (let [evaluated-at (now-str)]
+            {:command-result/events
+             [(->event
+               {:type :ontology/evolution-exit-evaluated
+                :tags #{[:evolution-run run-id] [:tick trace-id]}
+                :body {:run-id (:run-id run)
+                       :execution-trace-id (:execution-trace-id run)
+                       :evaluated-at evaluated-at}})]
+             :command-result/cas
+             {:types #{:ontology/evolution-exit-evaluated}
+              :tags #{[:evolution-run run-id] [:tick trace-id]}
+              :predicate-fn (fn [existing]
+                              (empty? (into [] existing)))}})
+
+          :else
+          (anomaly ::anom/conflict
+                   "Evolution execution trace has an invalid status"))))))
+
+(defn- question-derivation-events [ctx trace-id]
+  (into []
+        (es/read (:event-store ctx)
+                 {:tenant-id (:tenant-id ctx)
+                  :types #{:ontology/competency-question-derived}
+                  :tags #{[:question-derivation trace-id]}})))
+
+(defn- trace-blackboard-values [ctx trace-id keys]
+  (let [blackboard (orc/get-tick-blackboard ctx trace-id)]
+    (into {}
+          (keep (fn [key]
+                  (when (contains? blackboard key)
+                    [key (get-in blackboard [key :value])]))
+                keys))))
+
+(defn- public-question-from-event [event]
+  {:question-id (:question-id event)
+   :run (:run-id event)
+   :question (:question event)
+   :verdict (:verdict event)
+   :answerable-by-landed-graph (:answerable-by-landed-graph event)
+   :evaluated-at (:evaluated-at event)
+   :evaluations [] :producers []
+   :producer-catalogs [] :producer-exclusions []
+   :interventions [] :review-decisions []})
+
+(defcommand :ontology reconcile-derived-competency-questions
+  "Accept one exact successful descendant trace as immutable run-owned Questions."
+  {:authorized? tenant-scoped?}
+  [{{:keys [run-id execution-trace-id]} :command :as ctx}]
+  (let [existing (question-derivation-events ctx execution-trace-id)]
+    (if (seq existing)
+      (if (every? #(= run-id (:run-id %)) existing)
+        {:command-result/events []
+         :command-result/data
+         {:run-id run-id
+          :questions (mapv public-question-from-event existing)}}
+        (anomaly ::anom/conflict
+                 "Question derivation trace is owned by another Evolution run"))
+      (let [run (rm/get-evolver-run ctx run-id)
+            tick (orc/get-tick ctx execution-trace-id)
+            derivation-values
+            (trace-blackboard-values
+             ctx execution-trace-id [:competency-questions :profiles])
+            questions (:competency-questions derivation-values)
+            profiles (:profiles derivation-values)]
+        (cond
+          (nil? run)
+          (anomaly ::anom/not-found (str "Evolution run not found: " run-id))
+
+          (not (linked-child-trace? ctx execution-trace-id
+                                    (:execution-trace-id run)))
+          (anomaly ::anom/incorrect
+                   "Question derivation trace must be a child of the Evolution run")
+
+          (not= :completed (:status tick))
+          (anomaly ::anom/incorrect "Question derivation trace is not terminal")
+
+          (not= :success (:root-status tick))
+          (anomaly ::anom/incorrect "Question derivation trace did not succeed")
+
+          (not (and (coll? profiles) (seq profiles)))
+          (anomaly ::anom/incorrect
+                   "Question derivation requires at least one Source profile")
+
+          (or (empty? questions)
+              (some #(or (not (string? %)) (str/blank? %)) questions))
+          (anomaly ::anom/incorrect
+                   "Question derivation requires at least one nonblank Question")
+
+          :else
+          (let [derived-at (now-str)
+                events
+                (mapv
+                 (fn [ordinal question]
+                   (let [question-id
+                         (stable-uuid-from
+                          (str "competency-question/" run-id "/" ordinal "/" question))]
+                     (->event
+                      {:type :ontology/competency-question-derived
+                       :tags #{[:ontology (:ontology-id run)]
+                               [:evolution-run run-id]
+                               [:competency-question question-id]
+                               [:question-derivation execution-trace-id]
+                               [:tick execution-trace-id]}
+                       :body {:question-id question-id
+                              :run-id run-id
+                              :ontology-id (:ontology-id run)
+                              :ordinal ordinal
+                              :question question
+                              :verdict nil
+                              :answerable-by-landed-graph nil
+                              :evaluated-at nil
+                              :execution-trace-id execution-trace-id
+                              :derived-at derived-at}})))
+                 (range) questions)]
+            {:command-result/events events
+             :command-result/data
+             {:run-id run-id
+              :questions (mapv public-question-from-event events)}
+             :command-result/cas
+             {:types #{:ontology/competency-question-derived}
+              :tags #{[:question-derivation execution-trace-id]}
+              :predicate-fn (fn [prior] (empty? (into [] prior)))}}))))))
+
+(def producer-kind-order
+  {:remodel-and-extract 0 :extract-under-revision 1
+   :reconcile-attributed-inputs 2 :apply-axioms 3})
+
+(def producer-input-frontier-version "producer-input-frontier-v1")
+
+(def producer-frontier-coordinate-types
+  #{:ontology/evolution-source-pass-created
+    :ontology/container-selection-recorded
+    :ontology/container-extraction-attempt-recorded
+    :ontology/evolution-stage-completed
+    :ontology/evolution-stage-failed
+    :ontology/optional-stage-degraded
+    :ontology/source-refused
+    :ontology/source-pass-systemic-malformation-failed
+    :ontology/source-pass-reconciled
+    :ontology/execution-failure-recorded
+    :ontology/concept-draft-recorded
+    :ontology/draft-quarantined
+    :ontology/accepted-draft-contribution-recorded
+    :ontology/attributed-relationship-draft-recorded
+    :ontology/attributed-model-output-recorded
+    :ontology/candidate-axiom-input-recorded
+    :ontology/producer-input-intake-failure-recorded
+    :ontology/producer-input-intake-recovery-recorded
+    :ontology/evolution-run-terminal})
+
+(def producer-frontier-initial-snapshot-types
+  (into producer-frontier-coordinate-types
+        (conj rm/question-evidence-events
+              :sheet/tree-tick-started
+              :sheet/execution-value-written
+              :sheet/tree-tick-completed)))
+
+(defn- at-or-before? [event-id cutoff-id]
+  (and event-id cutoff-id (not (pos? (compare event-id cutoff-id)))))
+
+(defn- terminal-fingerprint [events trace-id]
+  (->> events
+       (filter #(and (= :sheet/tree-tick-completed (:event/type %))
+                     (= trace-id (:tick-id %))))
+       (sort-by :event/id)
+       (mapv #(assoc (select-keys % [:event/id :root-status])
+                     :status (or (:status %) :completed)))))
+
+(defn- question-state-fingerprint
+  [events run-id question-id]
+  (->> events
+       (filter #(and (contains?
+                      #{:ontology/competency-question-intervention-completed
+                        :ontology/competency-question-unanswerable-recorded
+                        :ontology/competency-question-unanswerable-review-decision-recorded}
+                      (:event/type %))
+                     (= run-id (:run-id %))
+                     (= question-id (:question-id %))))
+       (sort-by :event/id)
+       (mapv #(dissoc % :event/timestamp))))
+
+(defn- question-from-events
+  [events run-id question-id]
+  (let [matches
+        (filterv #(= question-id (:question-id %))
+                 (get (reduce rm/question-evidence* {} events) run-id))]
+    (when (= 1 (count matches))
+      (first matches))))
+
+(defn- exact-success-cutoff [terminal-rows]
+  (when (and (= 1 (count terminal-rows))
+             (= :completed (:status (first terminal-rows)))
+             (= :success (:root-status (first terminal-rows))))
+    (:event/id (first terminal-rows))))
+
+(defn- exact-trace-start [events trace-id]
+  (let [starts (filter #(and (= :sheet/tree-tick-started (:event/type %))
+                             (= trace-id (:tick-id %)))
+                       events)]
+    (when (= 1 (count starts)) (first starts))))
+
+(def ^:private settlement-seed-producers
+  {:model-author
+   {:source-pass-id :run-root}
+   :model-acceptance
+   {:source-pass-id :model-author
+    :authored-execution-trace-id :model-author
+    :model-spec :model-author}
+   :extract
+   {:source-pass-id :model-acceptance
+    :container-key :run-root
+    :model-spec-revision-id :model-acceptance
+    :model-spec :model-acceptance}
+   :question-evaluation
+   {:question-text :run-root}})
+
+(def ^:private settlement-role-names
+  {:model-author "model-author-role"
+   :model-acceptance "model-acceptance-role"
+   :extract "extract-role"
+   :question-evaluation "evaluation-role"})
+
+(defn- topology-nodes [node]
+  (tree-seq #(seq (:children %)) :children node))
+
+(defn- published-role-sheet-ids [events run-root-tick-id]
+  (when-let [root-start (exact-trace-start events run-root-tick-id)]
+    (let [snapshot (:execution-snapshot root-start)
+          nodes (if-let [nodes-by-id (:nodes-by-id snapshot)]
+                  (vals nodes-by-id)
+                  (topology-nodes (:nodes snapshot)))
+          role-entries
+          (into []
+                (keep (fn [node]
+                        (when (= :delegate (:type node))
+                          (some (fn [[role role-name]]
+                                  (when (= role-name (:name node))
+                                    [role (:target-sheet-id node)]))
+                                settlement-role-names))))
+                nodes)
+          role-sheet-ids (into {} role-entries)
+          required-role-count (count settlement-role-names)]
+      (cond
+        (empty? role-entries) {}
+        (and (= required-role-count (count role-entries))
+             (= required-role-count (count role-sheet-ids)))
+        role-sheet-ids
+        :else nil))))
+
+(defn- resolve-value-log-write
+  [events-for-tick source]
+  (loop [{:keys [tick-id event-id] :as source} source, seen #{}]
+    (when (and tick-id event-id (not (contains? seen source)))
+      (let [matches
+            (filterv #(and (= tick-id (:tick-id %))
+                           (contains? #{:sheet/execution-value-written
+                                        :sheet/execution-value-referenced}
+                                      (:event/type %))
+                           (or (= event-id (:event/id %))
+                               (= event-id (:value-id %))))
+                     (events-for-tick tick-id))]
+        (when (= 1 (count matches))
+          (let [event (first matches)]
+            (if (= :sheet/execution-value-referenced (:event/type event))
+              (recur (:source event) (conj seen source))
+              event)))))))
+
+(defn- before-event? [event earlier-event]
+  (and (:event/id event)
+       (:event/id earlier-event)
+       (neg? (compare (:event/id event) (:event/id earlier-event)))))
+
+(defn- valid-seed-producer?
+  [events role-sheet-ids run-root-tick-id start role key write]
+  (let [write-tick-id (:tick-id write)
+        expected-producer (get-in settlement-seed-producers [role key])
+        expected-consumer-sheet (get role-sheet-ids role)]
+    (and expected-producer
+         (if (empty? role-sheet-ids)
+           (and (= write-tick-id (:tick-id start))
+                (= (:sheet-id start) (:sheet-id write))
+                (= true (:tick-seed? write)))
+           (and (= expected-consumer-sheet (:sheet-id start))
+                (cond
+                  (= write-tick-id (:tick-id start))
+                  (and (= (:sheet-id start) (:sheet-id write))
+                       (= true (:tick-seed? write)))
+
+                  (= :run-root expected-producer)
+                  (and (= run-root-tick-id write-tick-id)
+                       (before-event? write start))
+
+                  :else
+                  (when-let [producer-start
+                             (exact-trace-start events write-tick-id)]
+                    (and (= run-root-tick-id (:parent-tick-id producer-start))
+                         (= (get role-sheet-ids expected-producer)
+                            (:sheet-id producer-start)
+                            (:sheet-id write))
+                         (before-event? write start)))))))))
+
+(defn- declared-seeds-resolve?
+  [ctx events run-root-tick-id start role]
+  (let [role-sheet-ids (published-role-sheet-ids events run-root-tick-id)
+        events-for-tick (memoize #(orc/value-log-read-tick-events
+                                   ctx (:tenant-id ctx) %))]
+    (and (some? role-sheet-ids)
+         (every?
+          (fn [[key _expected-producer]]
+            (when-let [write (resolve-value-log-write
+                              events-for-tick (get (:seed-sources start) key))]
+              (and (= key (:key write))
+                   (valid-seed-producer? events role-sheet-ids run-root-tick-id
+                                         start role key write))))
+          (get settlement-seed-producers role {})))))
+
+(defn- trace-terminal-owner-id
+  [ctx events run-root-tick-id trace-id expected-root-status role]
+  (when-let [start (exact-trace-start events trace-id)]
+    (let [terminals
+          (filter #(and (= :sheet/tree-tick-completed (:event/type %))
+                        (= trace-id (:tick-id %))
+                        (= (:sheet-id start) (:sheet-id %))
+                        (or (nil? expected-root-status)
+                            (= expected-root-status (:root-status %))))
+                  events)]
+      (and (declared-seeds-resolve? ctx events run-root-tick-id start role)
+           (= 1 (count terminals))
+           (:event/id (first terminals))))))
+
+(defn- trace-provenance-bounded?
+  [ctx events run-root-tick-id trace-id expected-root-status role cutoff-id]
+  (at-or-before? (trace-terminal-owner-id
+                  ctx events run-root-tick-id trace-id expected-root-status role)
+                 cutoff-id))
+
+(defn- run-owned-event? [run-id event]
+  (and (contains? (:event/tags event) [:evolution-run run-id])
+       (= run-id (or (:run-id event) (:run event)))))
+
+(defn- frontier-coordinate
+  [events run-id cutoff-id]
+  (let [run-events (filter #(run-owned-event? run-id %) events)
+        attempts (into {} (keep #(when (= :ontology/container-extraction-attempt-recorded
+                                             (:event/type %))
+                                   [(:attempt-id %) %])) events)
+        drafts (into {} (keep #(when (= :ontology/concept-draft-recorded
+                                          (:event/type %))
+                                [(:draft-id %) %])) events)
+        outputs (into {} (keep #(when (= :ontology/attributed-model-output-recorded
+                                           (:event/type %))
+                                 [(:model-output-id %) %])) events)
+        terminals (group-by :tick-id
+                            (filter #(= :sheet/tree-tick-completed (:event/type %))
+                                    events))
+        terminal-owner
+        (fn [trace-id]
+          (:event/id
+           (first (filter #(= :success (:root-status %))
+                          (get terminals trace-id)))))
+        owner-id
+        (fn [event]
+          (case (:event/type event)
+            :ontology/container-extraction-attempt-recorded
+            (terminal-owner (:execution-trace-id event))
+            :ontology/concept-draft-recorded
+            (terminal-owner (:execution-trace-id
+                             (get attempts (:attempt event))))
+            :ontology/draft-quarantined
+            (terminal-owner (:execution-trace event))
+            :ontology/accepted-draft-contribution-recorded
+            (terminal-owner (:execution-trace-id
+                             (get attempts (:attempt (get drafts (:draft event))))))
+            :ontology/attributed-relationship-draft-recorded
+            (terminal-owner (:execution-trace-id event))
+            :ontology/attributed-model-output-recorded
+            (terminal-owner (:acceptance-execution-trace-id event))
+            :ontology/candidate-axiom-input-recorded
+            (terminal-owner (:acceptance-execution-trace-id
+                             (get outputs (:model-output-id event))))
+            :ontology/producer-input-intake-failure-recorded
+            (or (terminal-owner (:execution-trace-id event)) (:event/id event))
+            :ontology/producer-input-intake-recovery-recorded
+            (or (terminal-owner (:recovery-execution-trace-id event)) (:event/id event))
+            (:event/id event)))]
+    (->> run-events
+         (filter #(contains? producer-frontier-coordinate-types (:event/type %)))
+         (filter #(at-or-before? (owner-id %) cutoff-id))
+         (sort-by :event/id)
+         vec)))
+
+(defn- coordinate-occurrence-ids [coordinate]
+  (into #{}
+        (keep (fn [event]
+                (case (:event/type event)
+                  :ontology/accepted-draft-contribution-recorded (:contribution-id event)
+                  :ontology/attributed-relationship-draft-recorded (:relationship-draft-id event)
+                  :ontology/candidate-axiom-input-recorded (:candidate-axiom-input-id event)
+                  nil)))
+        coordinate))
+
+(defn- tagged-id [event tag-name]
+  (some #(when (= tag-name (first %)) (second %)) (:event/tags event)))
+
+(defn- event-run-id [event]
+  (or (:run-id event) (:run event) (tagged-id event :evolution-run)))
+
+(defn- event-pass-id [event]
+  (or (:pass-id event) (:pass event) (tagged-id event :source-pass)))
+
+(defn- event-ontology-id [event]
+  (or (:ontology-id event) (tagged-id event :ontology)))
+
+(defn- same-owner? [left right]
+  (and right
+       (= (event-run-id left) (event-run-id right))
+       (or (nil? (event-pass-id left))
+           (= (event-pass-id left) (event-pass-id right)))
+       (or (nil? (event-ontology-id left))
+           (= (event-ontology-id left) (event-ontology-id right)))))
+
+(defn- coordinate-ownership-valid?
+  [coordinate settlement-events]
+  (let [by-id
+        (fn [type id-key]
+          (into {} (keep #(when (= type (:event/type %))
+                            [(id-key %) %])) settlement-events))
+        passes (by-id :ontology/evolution-source-pass-created :pass-id)
+        attempts (by-id :ontology/container-extraction-attempt-recorded :attempt-id)
+        drafts (by-id :ontology/concept-draft-recorded :draft-id)
+        outputs (by-id :ontology/attributed-model-output-recorded :model-output-id)
+        failures (by-id :ontology/producer-input-intake-failure-recorded
+                        :intake-failure-id)]
+    (every?
+     (fn [event]
+       (case (:event/type event)
+         :ontology/container-selection-recorded
+         (same-owner? event (get passes (:pass-id event)))
+
+         :ontology/container-extraction-attempt-recorded
+         (same-owner? event (get passes (:pass-id event)))
+
+         :ontology/concept-draft-recorded
+         (let [attempt (get attempts (:attempt event))]
+           (and (same-owner? event attempt)
+                (= (:pass event) (:pass-id attempt))))
+
+         :ontology/draft-quarantined
+         (let [draft (get drafts (or (:draft-id event) (:draft event)))
+               attempt (get attempts (:attempt event))]
+           (and (same-owner? event draft)
+                (same-owner? event attempt)
+                (= (:execution-trace event) (:execution-trace-id attempt))))
+
+         :ontology/accepted-draft-contribution-recorded
+         (same-owner? event (get drafts (:draft event)))
+
+         :ontology/attributed-relationship-draft-recorded
+         (let [attempt (get attempts (:attempt-id event))]
+           (and (same-owner? event attempt)
+                (= (:execution-trace-id event)
+                   (:execution-trace-id attempt))
+                (= (:container-key event) (:container-key attempt))))
+
+         :ontology/attributed-model-output-recorded
+         (same-owner? event (get passes (:pass-id event)))
+
+         :ontology/candidate-axiom-input-recorded
+         (same-owner? event (get outputs (:model-output-id event)))
+
+         :ontology/producer-input-intake-failure-recorded
+         (same-owner? event (get passes (:pass-id event)))
+
+         :ontology/producer-input-intake-recovery-recorded
+         (let [failure (get failures (:failure-id event))]
+           (and (same-owner? event failure)
+                (not= (:recovery-execution-trace-id event)
+                      (:execution-trace-id failure))))
+
+         true))
+     coordinate)))
+
+(defn- coordinate-settled?
+  [ctx coordinate settlement-events run-root-tick-id evaluation-trace-id cutoff-id]
+  (let [failures (filter #(= :ontology/producer-input-intake-failure-recorded
+                             (:event/type %)) coordinate)
+        recovered (set (keep #(when (= :ontology/producer-input-intake-recovery-recorded
+                                        (:event/type %))
+                                (:failure-id %)) coordinate))
+        recoveries (filter #(= :ontology/producer-input-intake-recovery-recorded
+                                (:event/type %)) coordinate)
+        passes (filter #(= :ontology/evolution-source-pass-created (:event/type %))
+                       coordinate)
+        selections (group-by :pass-id
+                             (filter #(= :ontology/container-selection-recorded
+                                          (:event/type %)) coordinate))
+        outputs (group-by :pass-id
+                          (filter #(= :ontology/attributed-model-output-recorded
+                                       (:event/type %)) coordinate))
+        attempts (filter #(= :ontology/container-extraction-attempt-recorded
+                             (:event/type %)) coordinate)
+        attempts-by-pass (group-by :pass-id attempts)
+        extraction-complete?
+        (and (seq attempts)
+             (some #(and (= :ontology/evolution-stage-completed (:event/type %))
+                         (= :extraction (:stage %)))
+                   coordinate))
+        drafts-by-attempt
+        (frequencies
+         (keep #(when (= :ontology/concept-draft-recorded (:event/type %))
+                  (:attempt %)) coordinate))]
+    (and (every? #(contains? recovered (:intake-failure-id %)) failures)
+         (coordinate-ownership-valid? coordinate settlement-events)
+         (trace-provenance-bounded?
+          ctx settlement-events run-root-tick-id evaluation-trace-id :success
+          :question-evaluation cutoff-id)
+         (every? #(trace-provenance-bounded?
+                   ctx settlement-events run-root-tick-id (:execution-trace-id %)
+                   nil nil cutoff-id)
+                 failures)
+         (every? #(trace-provenance-bounded?
+                   ctx settlement-events run-root-tick-id
+                   (:recovery-execution-trace-id %) :success nil cutoff-id)
+                 recoveries)
+         (every? #(trace-provenance-bounded?
+                   ctx settlement-events run-root-tick-id (:execution-trace-id %)
+                   (if (= :succeeded (:outcome %)) :success :failure)
+                   :extract cutoff-id)
+                 attempts)
+         (every? #(and (trace-provenance-bounded?
+                        ctx settlement-events run-root-tick-id
+                        (:authored-execution-trace-id %) :success
+                        :model-author cutoff-id)
+                       (trace-provenance-bounded?
+                        ctx settlement-events run-root-tick-id
+                        (:acceptance-execution-trace-id %) :success
+                        :model-acceptance cutoff-id))
+                 (mapcat val outputs))
+         (every? #(or (not= :succeeded (:outcome %))
+                      (= (:drafts-produced %)
+                         (get drafts-by-attempt (:attempt-id %) 0)))
+                 attempts)
+         (every? (fn [pass]
+                   (let [selected (:selected-containers
+                                   (last (get selections (:pass-id pass))))
+                         successful (filter #(= :succeeded (:outcome %))
+                                            (get attempts-by-pass (:pass-id pass)))]
+                     (and extraction-complete?
+                          (seq selected)
+                          (every? (fn [container-key]
+                                    (some #(= container-key (:container-key %))
+                                          successful))
+                                  selected)
+                          (= 1 (count (get outputs (:pass-id pass)))))))
+                 passes))))
+
+(defn- sha256 [value]
+  (let [digest (.digest (java.security.MessageDigest/getInstance "SHA-256")
+                        (.getBytes (pr-str value)
+                                   java.nio.charset.StandardCharsets/UTF_8))]
+    (apply str (map #(format "%02x" (bit-and % 0xff)) digest))))
+
+(defn- parse-behavior-uuid [value]
+  (try
+    (cond (uuid? value) value
+          (string? value) (java.util.UUID/fromString value)
+          :else nil)
+    (catch IllegalArgumentException _ nil)))
+
+(defn- parse-version [value]
+  (try
+    (cond (integer? value) value
+          (string? value) (Long/parseLong value)
+          :else nil)
+    (catch NumberFormatException _ nil)))
+
+(defn- published-behavior? [ctx {:keys [behavior-id behavior-version]}]
+  (let [sheet-id (parse-behavior-uuid behavior-id)
+        version (parse-version behavior-version)]
+    (and sheet-id version
+         (some? (orc/get-sheet ctx sheet-id))
+         (some? (orc/get-version ctx sheet-id version)))))
+
+(defn- governing-revision-for-pass [ctx run pass]
+  (let [current (rm/get-current-model-spec
+                 ctx (:ontology-id run)
+                 (source-identity/source-id (:source pass)))]
+    (when current
+      {:revision-id (:event-id current)
+       :revision current})))
+
+(defn- source-pass-inputs [pass]
+  (into [(str "source-pass/" (:pass-id pass))]
+        (map #(str "container/" (:pass-id pass) "/" %)
+             (:selected-containers pass))))
+
+(defn- extraction-inputs [pass revision-id container-name]
+  [(str "source-pass/" (:pass-id pass))
+   (str "container/" (:pass-id pass) "/" container-name)
+   (str "model-spec-revision/" revision-id)])
+
+(defn- root-behavior [ctx run]
+  (let [tick (orc/get-tick ctx (:execution-trace-id run))
+        sheet (orc/get-sheet ctx (:sheet-id tick))]
+    {:behavior-id (str (:sheet-id tick))
+     :behavior-version (str (:published-version sheet))}))
+
+(defn- default-question-producer-catalog [ctx run passes frontier behavior]
+  (let [remodel
+        (mapv (fn [pass]
+                (merge {:producer-kind :remodel-and-extract
+                        :scope {:kind :source-pass :pass (:pass-id pass)
+                                :container-names
+                                (vec (:selected-containers pass))}
+                        :input-references (source-pass-inputs pass)}
+                       behavior))
+              passes)
+        extraction
+        (into []
+              (mapcat
+               (fn [pass]
+                 (when-let [revision-id
+                            (or (:model-spec-revision-id pass)
+                                (:revision-id
+                                 (governing-revision-for-pass ctx run pass)))]
+                   (map (fn [container-name]
+                          (merge
+                           {:producer-kind :extract-under-revision
+                            :scope {:kind :container-set :pass (:pass-id pass)
+                                    :container-names [container-name]}
+                            :input-references
+                            (extraction-inputs pass revision-id container-name)}
+                           behavior))
+                        (:selected-containers pass))))
+               passes))
+        refs (fn [kinds]
+               (->> (:eligible-groups frontier)
+                    (filter #(contains? kinds (:kind %)))
+                    (mapcat :occurrence-references) vec))
+        reconcile-refs (refs #{:accepted-concept :attributed-relationship})
+        axiom-refs (refs #{:candidate-axiom})
+        graph-candidates
+        (cond-> []
+          (seq reconcile-refs)
+          (conj (merge behavior {:producer-kind :reconcile-attributed-inputs
+                                 :scope {:kind :graph-wide :pass nil :container-names []}
+                                 :input-references reconcile-refs}))
+          (seq axiom-refs)
+          (conj (merge behavior {:producer-kind :apply-axioms
+                                 :scope {:kind :graph-wide :pass nil :container-names []}
+                                 :input-references axiom-refs})))
+        exclusions
+        (cond-> []
+          (empty? reconcile-refs)
+          (conj {:producer-kind :reconcile-attributed-inputs
+                 :scope {:kind :graph-wide :pass nil :container-names []}
+                 :reason :no-attributed-inputs})
+          (empty? axiom-refs)
+          (conj {:producer-kind :apply-axioms
+                 :scope {:kind :graph-wide :pass nil :container-names []}
+                 :reason :no-durable-axiom-inputs}))]
+    {:candidates (vec (concat remodel extraction graph-candidates))
+     :exclusions exclusions}))
+
+(defn- expected-catalog-structure [ctx run passes frontier behavior]
+  (let [default (default-question-producer-catalog
+                 ctx run passes frontier behavior)]
+    {:candidate-coordinates
+     (mapv (fn [candidate]
+             [(:producer-kind candidate) (:scope candidate)
+              (:input-references candidate)])
+           (:candidates default))
+     :exclusion-coordinates
+     (mapv (fn [exclusion]
+             [(:producer-kind exclusion) (:scope exclusion) (:reason exclusion)])
+           (:exclusions default))}))
+
+(defn- candidate-shape [candidate]
+  [(:producer-kind candidate) (:scope candidate) (:input-references candidate)])
+
+(defn- exclusion-shape [exclusion]
+  [(:producer-kind exclusion) (:scope exclusion) (:reason exclusion)])
+
+(defn- descriptor-keys-exact? [result]
+  (and (= #{:candidates :exclusions} (set (keys result)))
+       (vector? (:candidates result)) (vector? (:exclusions result))
+       (every? #(= #{:producer-kind :scope :behavior-id :behavior-version
+                      :input-references}
+                    (set (keys %)))
+               (:candidates result))
+       (every? #(= #{:producer-kind :scope :reason} (set (keys %)))
+               (:exclusions result))))
+
+(defn- valid-catalog-result? [ctx run behavior passes frontier result]
+  (let [{:keys [candidate-coordinates exclusion-coordinates]}
+        (expected-catalog-structure ctx run passes frontier behavior)]
+    (and (descriptor-keys-exact? result)
+         (= candidate-coordinates (mapv candidate-shape (:candidates result)))
+         (= exclusion-coordinates (mapv exclusion-shape (:exclusions result)))
+         (every? #(= behavior (select-keys % [:behavior-id :behavior-version]))
+                 (:candidates result))
+         (every? #(published-behavior? ctx %) (:candidates result)))))
+
+(defn- evaluation-event [ctx evaluation-id]
+  (first
+   (into []
+         (es/read (:event-store ctx)
+                  {:tenant-id (:tenant-id ctx)
+                   :types #{:ontology/competency-question-evaluated}
+                   :tags #{[:competency-question-evaluation evaluation-id]}}))))
+
+(defn- evaluation-result [ctx event]
+  (let [evaluation
+        (some #(when (= (:evaluation-id event) (:evaluation-id %)) %)
+              (:evaluations
+               (rm/get-evolution-competency-question
+                ctx (:run-id event) (:question-id event))))]
+    {:run-id (:run-id event)
+     :question-id (:question-id event)
+     :evaluation-id (:evaluation-id event)
+     :producer-input-frontier (:producer-input-frontier evaluation)
+     :producer-catalog (:producer-catalog evaluation)}))
+
+(defn- evaluation-output [ctx trace-id question]
+  (let [values (trace-blackboard-values ctx trace-id [:cq-verdict :ontology-id])
+        matching (filter #(= (:question question) (:cq-text %))
+                         (:cq-verdict values))
+        verdict (first matching)
+        gaps (vec (:gaps verdict))]
+    (when (and (= 1 (count matching))
+               (contains? #{:pass :fail :unknown} (:verdict verdict))
+               (= 1 (count gaps))
+               (nonblank? (first gaps)))
+      {:verdict (:verdict verdict)
+       :evidence-gap (first gaps)
+       :claimed-ontology-id (:ontology-id values)})))
+
+(defn- catalog-event-tags
+  [run-id question-id evaluation-id catalog-id command-id trace-id]
+  #{[:evolution-run run-id] [:competency-question question-id]
+    [:competency-question-evaluation evaluation-id]
+    [:competency-question-producer-catalog catalog-id]
+    [:competency-question-evaluation-command command-id]
+    [:tick trace-id]})
+
+(defn- with-semantic-recipe
+  [run-id question-id evidence-gap frontier candidate]
+  (let [candidate
+        (assoc candidate
+               :semantic-recipe-version
+               rm/competency-question-producer-semantic-recipe-version)
+        body
+        (rm/competency-question-producer-semantic-recipe-body
+         (merge candidate
+                {:run run-id
+                 :question question-id
+                 :evidence-gap evidence-gap})
+         frontier)]
+    (when body
+      (assoc candidate :semantic-recipe-digest
+             (orc/canonical-content-hash body)))))
+
+(defn- before-competency-question-evaluation-append-noop! [] nil)
+
+(defcommand :ontology reconcile-competency-question-evaluation
+  {:authorized? tenant-scoped?}
+  "Freeze one exact evaluation and its complete Producer admission snapshot."
+  [{{:keys [run-id question-id execution-trace-id] command-id :command/id}
+    :command :as ctx}]
+  (let [evaluation-id
+        (stable-uuid-from
+         (str "competency-question-evaluation/" run-id "/" question-id "/"
+              execution-trace-id))
+        existing (evaluation-event ctx evaluation-id)]
+    (if existing
+      {:command-result/events []
+       :command-result/data (evaluation-result ctx existing)}
+      (let [snapshot (into [] (es/read (:event-store ctx)
+                                       {:tenant-id (:tenant-id ctx)
+                                        :types producer-frontier-initial-snapshot-types}))
+            terminal-fingerprint-a (terminal-fingerprint snapshot execution-trace-id)
+            question-state-fingerprint-a
+            (question-state-fingerprint snapshot run-id question-id)
+            cutoff-id (exact-success-cutoff terminal-fingerprint-a)
+            coordinate-a (when cutoff-id
+                           (frontier-coordinate snapshot run-id cutoff-id))
+            run (rm/get-evolver-run ctx run-id)
+            question (rm/get-evolution-competency-question ctx run-id question-id)
+            durable-question
+            (question-from-events snapshot run-id question-id)
+            tick (orc/get-tick ctx execution-trace-id)
+            output (when question (evaluation-output ctx execution-trace-id question))]
+        (cond
+          (nil? run)
+          (anomaly ::anom/not-found (str "Evolution run not found: " run-id))
+          (nil? question)
+          (anomaly ::anom/not-found (str "Competency question not found: " question-id))
+          (not= :running (:lifecycle run))
+          (anomaly ::anom/conflict "Only a running Evolution run can evaluate a Question")
+          (= false (:answerable-by-landed-graph question))
+          (anomaly ::anom/conflict "A closed Competency question cannot be evaluated")
+          (not (linked-child-trace? ctx execution-trace-id
+                                    (:execution-trace-id run)))
+          (anomaly ::anom/incorrect
+                   "Question evaluation trace must be a child of the Evolution run")
+          (not= :completed (:status tick))
+          (anomaly ::anom/incorrect "Question evaluation trace is not terminal")
+          (not= :success (:root-status tick))
+          (anomaly ::anom/incorrect "Question evaluation trace did not succeed")
+          (nil? cutoff-id)
+          (anomaly ::anom/conflict
+                   "Question evaluation trace must have one exact successful terminal")
+          (nil? output)
+          (anomaly ::anom/incorrect
+                   "Question evaluation trace must carry one exact verdict and Evidence gap")
+          (not= (:ontology-id run) (:claimed-ontology-id output))
+          (anomaly ::anom/incorrect
+                   "Question evaluation evidence belongs to another Ontology")
+          :else
+          (let [passes (vec (rm/get-source-passes ctx run-id))
+                occurrence-ids (coordinate-occurrence-ids coordinate-a)
+                ledger (rm/get-bounded-producer-input-ledger
+                        ctx run-id occurrence-ids)
+                coordinate-b (frontier-coordinate
+                              (into [] (es/read (:event-store ctx)
+                                               {:tenant-id (:tenant-id ctx)
+                                                :types producer-frontier-initial-snapshot-types}))
+                              run-id cutoff-id)
+                frontier-id
+                (stable-uuid-from
+                 (str "producer-input-frontier/" run-id "/" question-id "/"
+                      execution-trace-id))
+                frontier-body
+                {:version producer-input-frontier-version
+                 :run-id run-id :question-id question-id
+                 :evaluation-trace-id execution-trace-id
+                 :eligible-groups (:eligible-groups ledger)
+                 :ineligible-occurrences (:ineligible-occurrences ledger)}
+                public-frontier
+                {:frontier-id frontier-id :run run-id :question question-id
+                 :evaluation-trace execution-trace-id
+                 :eligible-groups (:eligible-groups ledger)
+                 :ineligible-occurrences (:ineligible-occurrences ledger)
+                 :frontier-digest (orc/canonical-content-hash frontier-body)}
+                outputs-by-pass (into {} (map (juxt :pass identity)
+                                              (rm/get-attributed-model-outputs ctx run-id)))
+                policy-passes
+                (mapv (fn [pass]
+                        {:pass-id (:pass-id pass)
+                         :selected-containers (vec (:selected-containers pass))
+                         :model-spec-revision-id
+                         (:model-spec-revision (get outputs-by-pass (:pass-id pass)))})
+                      passes)
+                capability (or (:ontology/competency-question-producer-catalog-fn ctx)
+                               (fn [input]
+                                 (default-question-producer-catalog
+                                  ctx run policy-passes public-frontier
+                                  (:behavior input))))
+                capability-input
+                {:policy-id (:question-producer-policy-id run)
+                 :policy-version (:question-producer-policy-version run)
+                 :run-id run-id
+                 :question {:question-id question-id
+                            :question (:question question)
+                            :evidence-gap (:evidence-gap output)}
+                 :behavior (root-behavior ctx run)
+                 :source-passes policy-passes
+                 :producer-input-frontier
+                 (select-keys public-frontier
+                              [:frontier-id :frontier-digest :eligible-groups
+                               :ineligible-occurrences])}]
+            (cond
+              (or (not (coordinate-settled?
+                        ctx coordinate-a snapshot (:execution-trace-id run)
+                        execution-trace-id cutoff-id))
+                  (not= coordinate-a coordinate-b)
+                  (:cognitect.anomalies/category ledger))
+              (anomaly ::anom/conflict
+                       "Producer-input frontier is not settled at its Causal cutoff")
+
+              :else
+              (let [catalog-result (capability capability-input)]
+               (if-not (valid-catalog-result? ctx run (:behavior capability-input)
+                                              policy-passes
+                                              public-frontier catalog-result)
+              (anomaly ::anom/incorrect
+                       "Producer catalog must be the complete canonical durable v1 snapshot")
+              (let [evaluated-at (now-str)
+                    public-frontier (assoc public-frontier :frozen-at evaluated-at)
+                    catalog-id (stable-uuid-from (str "producer-catalog/" evaluation-id))
+                    canonical-input
+                    capability-input
+                    candidates
+                    (mapv
+                     #(with-semantic-recipe
+                       run-id question-id (:evidence-gap output) public-frontier
+                       (assoc % :input-digest
+                              (sha256 [canonical-input (candidate-shape %)])))
+                     (:candidates catalog-result))
+                    exclusions
+                    (mapv #(assoc % :input-digest
+                                  (sha256 [canonical-input
+                                           (exclusion-shape %)]))
+                          (:exclusions catalog-result))
+                    input-digest (sha256 canonical-input)
+                    result-digest (sha256 {:candidates candidates
+                                           :exclusions exclusions})
+                    candidate-statuses
+                    (mapv
+                     (fn [candidate]
+                       (if (rm/competency-question-has-completed-exact-semantic-recipe?
+                            durable-question
+                            (merge candidate
+                                   {:run run-id
+                                    :question question-id
+                                    :evidence-gap (:evidence-gap output)})
+                            public-frontier)
+                         :completed
+                         :available))
+                     candidates)
+                    common-tags (catalog-event-tags
+                                 run-id question-id evaluation-id catalog-id
+                                 command-id execution-trace-id)
+                    evaluation
+                    (->event
+                     {:type :ontology/competency-question-evaluated
+                      :tags (conj common-tags [:ontology (:ontology-id run)])
+                      :body {:evaluation-id evaluation-id :run-id run-id
+                             :ontology-id (:ontology-id run)
+                             :question-id question-id
+                             :verdict (:verdict output)
+                             :evidence-gap (:evidence-gap output)
+                             :execution-trace-id execution-trace-id
+                             :evaluated-at evaluated-at}})
+                    frontier
+                    (->event
+                     {:type :ontology/producer-input-frontier-recorded
+                      :tags #{[:evolution-run run-id]
+                              [:competency-question question-id]
+                              [:competency-question-evaluation evaluation-id]
+                              [:competency-question-evaluation-command command-id]
+                              [:tick execution-trace-id]
+                              [:ontology (:ontology-id run)]
+                              [:producer-input-frontier frontier-id]}
+                      :body {:frontier-id frontier-id :run-id run-id
+                             :ontology-id (:ontology-id run)
+                             :question-id question-id
+                             :evaluation-trace-id execution-trace-id
+                             :eligible-groups (:eligible-groups ledger)
+                             :ineligible-occurrences (:ineligible-occurrences ledger)
+                             :frontier-digest-version producer-input-frontier-version
+                             :frontier-digest (:frontier-digest public-frontier)
+                             :frozen-at evaluated-at}})
+                    catalog
+                    (->event
+                     {:type :ontology/competency-question-producer-catalog-recorded
+                      :tags (conj common-tags [:ontology (:ontology-id run)])
+                      :body {:catalog-id catalog-id :run-id run-id
+                             :ontology-id (:ontology-id run)
+                             :question-id question-id :evaluation-id evaluation-id
+                             :input-frontier-id frontier-id
+                             :policy-id (:question-producer-policy-id run)
+                             :policy-version (:question-producer-policy-version run)
+                             :input-digest input-digest :result-digest result-digest
+                             :created-at evaluated-at}})
+                    producer-events
+                    (mapv
+                     (fn [candidate status]
+                       (let [producer-id
+                             (stable-uuid-from
+                              (str "question-producer/" evaluation-id "/"
+                                   (pr-str (candidate-shape candidate))))]
+                         (->event
+                          {:type :ontology/competency-question-producer-recorded
+                           :tags (conj common-tags
+                                       [:ontology (:ontology-id run)]
+                                       [:competency-question-producer producer-id])
+                           :body (merge
+                                  {:producer-id producer-id :run-id run-id
+                                   :ontology-id (:ontology-id run)
+                                   :question-id question-id
+                                   :evaluation-id evaluation-id :catalog-id catalog-id
+                                   :evidence-gap (:evidence-gap output)
+                                   :status status}
+                                  candidate)})))
+                     candidates candidate-statuses)
+                    exclusion-events
+                    (mapv
+                     (fn [exclusion]
+                       (let [exclusion-id
+                             (stable-uuid-from
+                              (str "question-producer-exclusion/" evaluation-id "/"
+                                   (pr-str (exclusion-shape exclusion))))]
+                         (->event
+                          {:type :ontology/competency-question-producer-excluded
+                           :tags (conj common-tags
+                                       [:ontology (:ontology-id run)]
+                                       [:competency-question-producer-exclusion exclusion-id])
+                           :body (merge
+                                  {:exclusion-id exclusion-id :run-id run-id
+                                   :ontology-id (:ontology-id run)
+                                   :question-id question-id
+                                   :evaluation-id evaluation-id :catalog-id catalog-id}
+                                  exclusion)})))
+                     exclusions)]
+                ((or (:ontology/before-competency-question-evaluation-append! ctx)
+                     before-competency-question-evaluation-append-noop!))
+                {:command-result/events
+                 (into [evaluation frontier catalog]
+                       (concat producer-events exclusion-events))
+                 :command-result/data
+                 {:run-id run-id :question-id question-id
+                  :evaluation-id evaluation-id
+                  :producer-input-frontier public-frontier
+                  :producer-catalog
+                  {:catalog-id catalog-id :run run-id :question question-id
+                   :evaluation evaluation-id :input-frontier-id frontier-id
+                   :policy-id (:question-producer-policy-id run)
+                   :policy-version (:question-producer-policy-version run)
+                   :input-digest input-digest :result-digest result-digest
+                   :created-at evaluated-at :input-frontier public-frontier
+                   :producers
+                   (mapv (fn [event]
+                           {:producer-id (:producer-id event)
+                            :run run-id :question question-id
+                            :evaluation evaluation-id :catalog catalog-id
+                            :evidence-gap (:evidence-gap event)
+                            :producer-kind (:producer-kind event)
+                            :behavior-id (:behavior-id event)
+                            :behavior-version (:behavior-version event)
+                            :scope (:scope event)
+                            :input-references (:input-references event)
+                            :input-digest (:input-digest event)
+                            :semantic-recipe-version
+                            (:semantic-recipe-version event)
+                            :semantic-recipe-digest
+                            (:semantic-recipe-digest event)
+                            :status (:status event)})
+                         producer-events)
+                   :exclusions
+                   (mapv (fn [event]
+                           {:exclusion-id (:exclusion-id event)
+                            :run run-id :question question-id
+                            :evaluation evaluation-id :catalog catalog-id
+                            :producer-kind (:producer-kind event)
+                            :scope (:scope event) :reason (:reason event)
+                            :input-digest (:input-digest event)})
+                         exclusion-events)}}
+                 :command-result/cas
+                 {:types (conj producer-frontier-coordinate-types
+                               :sheet/tree-tick-completed
+                               :ontology/competency-question-evaluated
+                               :ontology/producer-input-frontier-recorded
+                               :ontology/competency-question-intervention-completed
+                               :ontology/competency-question-unanswerable-recorded
+                               :ontology/competency-question-unanswerable-review-decision-recorded)
+                  :predicate-fn
+                  (fn [cas-events]
+                    (let [events (into [] cas-events)]
+                      (and (empty? (filter #(= evaluation-id (:evaluation-id %))
+                                           events))
+                           (not-any? #(and (= :ontology/producer-input-frontier-recorded
+                                              (:event/type %))
+                                           (= frontier-id (:frontier-id %)))
+                                     events)
+                           (not-any? #(and (= :ontology/evolution-run-terminal
+                                               (:event/type %))
+                                            (run-owned-event? run-id %))
+                                     events)
+                           (= coordinate-b
+                              (frontier-coordinate events run-id cutoff-id))
+                           (= question-state-fingerprint-a
+                              (question-state-fingerprint
+                               events run-id question-id))
+                           (= terminal-fingerprint-a
+                              (terminal-fingerprint events execution-trace-id)))))}}))))))))))
+
+(defn- before-intervention-start-append-noop! [] nil)
+
+(defcommand :ontology start-competency-question-intervention
+  {:authorized? tenant-scoped?}
+  "Freeze one available Question Producer into a reservation-bound intervention."
+  [{{:keys [run-id question-id producer-id reservation-id execution-trace-id]}
+    :command
+    :as ctx}]
+  (let [run (rm/get-evolver-run ctx run-id)
+        question (rm/get-evolution-competency-question ctx run-id question-id)
+        evaluation (peek (:evaluations question))
+        producer (some #(when (= producer-id (:producer-id %)) %)
+                       (get-in evaluation [:producer-catalog :producers]))
+        reservation (some #(when (= reservation-id (:reservation-id %)) %)
+                          (rm/get-budget-reservations ctx run-id))
+        focal-tick (orc/get-tick ctx execution-trace-id)
+        intervention-id
+        (stable-uuid-from
+         (str "question-intervention/" producer-id "/" reservation-id))
+        existing-intervention
+        (some #(when (= intervention-id (:intervention-id %)) %)
+              (:interventions question))
+        exact-replay?
+        (= {:run run-id
+            :question question-id
+            :producer producer-id
+            :reservation reservation-id
+            :execution-trace execution-trace-id}
+           (select-keys existing-intervention
+                        [:run :question :producer :reservation
+                         :execution-trace]))]
+    (cond
+      (nil? run)
+      (anomaly ::anom/not-found (str "Evolution run not found: " run-id))
+
+      (nil? question)
+      (anomaly ::anom/not-found
+               (str "Evolution competency question not found: " question-id))
+
+      exact-replay?
+      {:command-result/events []
+       :command-result/data {:intervention-id (:intervention-id
+                                               existing-intervention)
+                             :run-id run-id
+                             :question-id question-id
+                             :producer-id producer-id}}
+
+      existing-intervention
+      (anomaly ::anom/conflict
+               "Intervention identity conflicts with existing immutable facts")
+
+      (nil? producer)
+      (anomaly ::anom/not-found
+               (str "Competency-question Producer not found: " producer-id))
+
+      (nil? evaluation)
+      (anomaly ::anom/conflict
+               "Producer baseline evaluation is not publicly projected")
+
+      (nil? reservation)
+      (anomaly ::anom/not-found
+               (str "Evolution budget reservation not found: " reservation-id))
+
+      (or (not= :running (:lifecycle run))
+          (= false (:answerable-by-landed-graph question))
+          (not= :available (:status producer))
+          (not= :cq-interventions (:dimension reservation))
+          (not (pos? (:amount reservation)))
+          (not= execution-trace-id (:execution-trace-id reservation))
+          (not= :running (:status focal-tick))
+          (not= (:execution-trace-id run) (:parent-tick-id focal-tick)))
+      (anomaly ::anom/conflict
+               "Intervention start facts are not currently eligible")
+
+      :else
+      (do
+        ((or (:ontology/before-intervention-start-append! ctx)
+             before-intervention-start-append-noop!))
+        (let [started-at
+              (str ((or (:ontology/intervention-start-now ctx) time/now)))]
+        {:command-result/events
+         [(->event
+           {:type :ontology/competency-question-intervention-started
+            :tags #{[:ontology (:ontology-id run)]
+                    [:evolution-run run-id]
+                    [:competency-question question-id]
+                    [:competency-question-evaluation (:evaluation-id evaluation)]
+                    [:competency-question-producer producer-id]
+                    [:evolution-budget-reservation reservation-id]
+                    [:competency-question-intervention intervention-id]
+                    [:tick execution-trace-id]}
+            :body {:intervention-id intervention-id
+                   :run-id run-id
+                   :ontology-id (:ontology-id run)
+                   :question-id question-id
+                   :baseline-evaluation-id (:evaluation-id evaluation)
+                   :producer-id producer-id
+                   :reservation-id reservation-id
+                   :evidence-gap (:evidence-gap producer)
+                   :producer-kind (:producer-kind producer)
+                   :behavior-id (:behavior-id producer)
+                   :behavior-version (:behavior-version producer)
+                   :scope (:scope producer)
+                   :input-references (vec (:input-references producer))
+                   :input-digest (:input-digest producer)
+                   :semantic-recipe-version (:semantic-recipe-version producer)
+                   :semantic-recipe-digest (:semantic-recipe-digest producer)
+                   :baseline-verdict (:verdict evaluation)
+                   :resulting-verdict nil
+                   :new-distinct-concepts nil
+                   :execution-trace-id execution-trace-id
+                   :started-at started-at
+                   :completed-at nil}})]
+         :command-result/data {:intervention-id intervention-id
+                               :run-id run-id
+                               :question-id question-id
+                               :producer-id producer-id}
+         :command-result/cas
+         {:types #{:ontology/competency-question-producer-recorded
+                   :ontology/competency-question-intervention-started
+                   :ontology/competency-question-evaluated
+                   :ontology/competency-question-unanswerable-recorded
+                   :ontology/competency-question-unanswerable-review-decision-recorded
+                   :ontology/evolution-run-terminal
+                   :sheet/tree-tick-started
+                   :sheet/tree-tick-completed
+                   :sheet/tick-cancelled}
+          :predicate-fn
+          (fn [existing]
+            (let [events (into [] existing)
+                  focal-start
+                  (last
+                   (filter #(and (= :sheet/tree-tick-started (:event/type %))
+                                 (= execution-trace-id (:tick-id %)))
+                           events))
+                  latest-evaluation
+                  (last
+                   (filter #(and
+                             (= :ontology/competency-question-evaluated
+                                (:event/type %))
+                             (= run-id (:run-id %))
+                             (= question-id (:question-id %)))
+                           events))
+                  producer-fact
+                  (some #(when (and
+                                 (= :ontology/competency-question-producer-recorded
+                                    (:event/type %))
+                                 (= producer-id (:producer-id %))
+                                 (= (:evaluation-id evaluation)
+                                    (:evaluation-id %)))
+                           %)
+                        events)
+                  interventions
+                  (filter #(= :ontology/competency-question-intervention-started
+                              (:event/type %))
+                          events)]
+              (and (= execution-trace-id (:tick-id focal-start))
+                   (= (:execution-trace-id run) (:parent-tick-id focal-start))
+                   (not-any? #(and
+                               (contains? #{:sheet/tree-tick-completed
+                                            :sheet/tick-cancelled}
+                                          (:event/type %))
+                               (= execution-trace-id (:tick-id %)))
+                             events)
+                   (= (:evaluation-id evaluation)
+                      (:evaluation-id latest-evaluation))
+                   (= producer-id (:producer-id producer-fact))
+                   (not-any? #(and
+                               (= :ontology/evolution-run-terminal
+                                  (:event/type %))
+                               (= run-id (or (:run-id %) (:run %))))
+                             events)
+                   (not-any?
+                    #(and
+                      (contains?
+                       #{:ontology/competency-question-unanswerable-recorded
+                         :ontology/competency-question-unanswerable-review-decision-recorded}
+                       (:event/type %))
+                      (= run-id (:run-id %))
+                      (= question-id (:question-id %)))
+                    events)
+                   (not-any? #(or (= intervention-id (:intervention-id %))
+                                  (= reservation-id (:reservation-id %))
+                                  (= execution-trace-id (:execution-trace-id %))
+                                  (= producer-id (:producer-id %)))
+                             interventions))))}})))))
+
+(def intervention-completion-snapshot-types
+  #{:ontology/competency-question-intervention-started
+    :ontology/competency-question-intervention-completed
+    :ontology/competency-question-producer-recorded
+    :ontology/competency-question-evaluated
+    :ontology/execution-failure-recorded
+    :ontology/accepted-draft-contribution-recorded
+    :ontology/concept-draft-recorded
+    :ontology/container-extraction-attempt-recorded
+    :sheet/tree-tick-started
+    :sheet/tree-tick-completed
+    :sheet/tick-cancelled})
+
+(defn- one-matching
+  [pred facts]
+  (let [matches (filterv pred facts)]
+    (when (= 1 (count matches)) (first matches))))
+
+(defn- tick-starts-by-id
+  [facts]
+  (group-by :tick-id
+            (filter #(= :sheet/tree-tick-started (:event/type %)) facts)))
+
+(defn- raw-lineage
+  "Classify `trace-id` relative to `root-id` using unique durable Start facts.
+   Missing or multiply-authored lineage is ambiguous and therefore fail-closed."
+  [starts-by-id trace-id root-id]
+  (loop [current trace-id, seen #{}, strict? false]
+    (cond
+      (nil? current) :outside
+      (contains? seen current) :ambiguous
+      (= current root-id) (if strict? :descendant :same)
+      :else
+      (let [starts (get starts-by-id current)]
+        (if (= 1 (count starts))
+          (recur (:parent-tick-id (first starts)) (conj seen current) true)
+          :ambiguous)))))
+
+(defn- after-event-id?
+  [event earlier]
+  (and (:event/id event)
+       (:event/id earlier)
+       (pos? (compare (:event/id event) (:event/id earlier)))))
+
+(defn- completion-event-data
+  [event]
+  (select-keys event
+               [:intervention-id :run-id :question-id :resulting-verdict
+                :new-distinct-concepts :completed-at]))
+
+(defn- select-intervention-completion
+  "Pure fail-closed decision over one public Question and plain durable facts."
+  [{:keys [facts run question intervention-id execution-trace-id]}]
+  (let [run-id (:run-id run)
+        question-id (:question-id question)
+        intervention
+        (one-matching #(= intervention-id (:intervention-id %))
+                      (:interventions question))
+        producer
+        (one-matching #(= (:producer intervention) (:producer-id %))
+                      (:producers question))
+        starts-by-id (tick-starts-by-id facts)
+        start-fact
+        (one-matching
+         #(and (= :ontology/competency-question-intervention-started
+                   (:event/type %))
+               (= run-id (:run-id %))
+               (= question-id (:question-id %))
+               (= intervention-id (:intervention-id %))
+               (= (:producer intervention) (:producer-id %))
+               (= (:reservation intervention) (:reservation-id %))
+               (= execution-trace-id (:execution-trace-id %)))
+         facts)
+        focal-terminal
+        (one-matching
+         #(and (= :sheet/tree-tick-completed (:event/type %))
+               (= execution-trace-id (:tick-id %))
+               (not= :running (:root-status %)))
+         facts)
+        focal-cancelled?
+        (some #(and (= :sheet/tick-cancelled (:event/type %))
+                    (= execution-trace-id (:tick-id %)))
+              facts)
+        evaluations
+        (filterv
+         #(and (= :ontology/competency-question-evaluated (:event/type %))
+               (= run-id (:run-id %))
+               (= question-id (:question-id %))
+               (after-event-id? % focal-terminal)
+               (= :descendant
+                  (raw-lineage starts-by-id (:execution-trace-id %)
+                               execution-trace-id)))
+         facts)
+        all-question-focals (mapv :execution-trace (:interventions question))
+        failures
+        (filterv #(and (= :ontology/execution-failure-recorded (:event/type %))
+                       (= run-id (:run-id %)))
+                 facts)
+        failure-lineages
+        (mapv (fn [failure]
+                (mapv #(raw-lineage starts-by-id
+                                    (:execution-trace-id failure) %)
+                      all-question-focals))
+              failures)
+        ambiguous-failure? (some #(some #{:ambiguous} %) failure-lineages)
+        system-failure? (some #(some #{:same :descendant} %) failure-lineages)
+        contributions
+        (filterv #(and (= :ontology/accepted-draft-contribution-recorded
+                           (:event/type %))
+                       (= run-id (:run %)))
+                 facts)
+        drafts (filterv #(and (= :ontology/concept-draft-recorded
+                                  (:event/type %))
+                              (= run-id (:run %)))
+                        facts)
+        attempts (filterv #(and (= :ontology/container-extraction-attempt-recorded
+                                    (:event/type %))
+                                (= run-id (:run-id %)))
+                          facts)
+        contribution-joins
+        (mapv (fn [contribution]
+                (let [draft-matches
+                      (filterv #(= (:draft contribution) (:draft-id %)) drafts)
+                      draft (when (= 1 (count draft-matches))
+                              (first draft-matches))
+                      attempt-matches
+                      (when draft
+                        (filterv #(= (:attempt draft) (:attempt-id %)) attempts))
+                      attempt (when (= 1 (count attempt-matches))
+                                (first attempt-matches))]
+                  (if (and draft attempt)
+                    {:concept (:concept contribution)
+                     :lineage (raw-lineage starts-by-id
+                                           (:execution-trace-id attempt)
+                                           execution-trace-id)}
+                    {:lineage :ambiguous})))
+              contributions)
+        ambiguous-contribution?
+        (some #(= :ambiguous (:lineage %)) contribution-joins)
+        concepts
+        (into #{}
+              (keep #(when (= :descendant (:lineage %)) (:concept %)))
+              contribution-joins)]
+    (cond
+      (nil? intervention) {:reason :intervention-not-found}
+      (not= execution-trace-id (:execution-trace intervention))
+      {:reason :wrong-focal-trace}
+      (some? (:completed-at intervention)) {:reason :already-completed}
+      (not= :claimed (:status producer)) {:reason :producer-not-claimed}
+      (nil? start-fact) {:reason :ambiguous-start}
+      (or (nil? focal-terminal)
+          focal-cancelled?
+          (not= :success (:root-status focal-terminal)))
+      {:reason :focal-not-successful}
+      (not= 1 (count evaluations)) {:reason :ambiguous-resulting-evaluation}
+      ambiguous-failure? {:reason :ambiguous-failure-lineage}
+      system-failure? {:reason :question-system-failure}
+      ambiguous-contribution? {:reason :ambiguous-contribution-lineage}
+      :else
+      {:completable? true
+       :intervention intervention
+       :producer producer
+       :evaluation (first evaluations)
+       :new-distinct-concepts (count concepts)})))
+
+(defn- event-run-id [event]
+  (or (:run-id event) (:run event)))
+
+(defn- trace-in-run?
+  [starts-by-id trace-id run-root-id]
+  (contains? #{:same :descendant}
+             (raw-lineage starts-by-id trace-id run-root-id)))
+
+(defn- completion-coordinate
+  "CAS fingerprint for run-owned facts and its complete durable tick subtree."
+  [facts run-id run-root-id]
+  (let [starts-by-id (tick-starts-by-id facts)
+        run-traces
+        (into #{run-root-id}
+              (keep (fn [event]
+                      (let [trace-id (:tick-id event)]
+                        (when (and trace-id
+                                   (trace-in-run? starts-by-id trace-id run-root-id))
+                          trace-id))))
+              facts)]
+    (->> facts
+         (filter (fn [event]
+                   (if (contains? #{:sheet/tree-tick-started
+                                    :sheet/tree-tick-completed
+                                    :sheet/tick-cancelled}
+                                  (:event/type event))
+                     (contains? run-traces (:tick-id event))
+                     (= run-id (event-run-id event)))))
+         (sort-by :event/id)
+         (mapv #(dissoc % :event/timestamp)))))
+
+(defn- before-intervention-completion-append-noop! [] nil)
+
+(defcommand :ontology complete-competency-question-intervention
+  {:authorized? tenant-scoped?}
+  "Complete one Intervention from uniquely attributable durable evidence."
+  [{{:keys [run-id question-id intervention-id execution-trace-id]
+     command-id :command/id} :command
+    :as ctx}]
+  (let [facts
+        (into [] (es/read (:event-store ctx)
+                          {:tenant-id (:tenant-id ctx)
+                           :types intervention-completion-snapshot-types}))
+        command-events
+        (filterv
+         #(and (= :ontology/competency-question-intervention-completed
+                   (:event/type %))
+               (contains? (:event/tags %) [:command command-id]))
+         facts)
+        existing-command (when (= 1 (count command-events))
+                           (first command-events))
+        exact-replay?
+        (and existing-command
+             (= {:run-id run-id
+                 :question-id question-id
+                 :intervention-id intervention-id
+                 :execution-trace-id execution-trace-id}
+                (select-keys existing-command
+                             [:run-id :question-id :intervention-id
+                              :execution-trace-id])))
+        run (rm/get-evolver-run ctx run-id)
+        question (rm/get-evolution-competency-question ctx run-id question-id)]
+    (cond
+      exact-replay?
+      {:command-result/events []
+       :command-result/data (completion-event-data existing-command)}
+
+      (seq command-events)
+      (anomaly ::anom/conflict
+               "Completion command identity conflicts with existing immutable facts")
+
+      (nil? run)
+      (anomaly ::anom/not-found (str "Evolution run not found: " run-id))
+
+      (nil? question)
+      (anomaly ::anom/not-found
+               (str "Evolution competency question not found: " question-id))
+
+      :else
+      (let [decision (select-intervention-completion
+                      {:facts facts :run run :question question
+                       :intervention-id intervention-id
+                       :execution-trace-id execution-trace-id})]
+        (if-not (:completable? decision)
+          (anomaly ::anom/conflict
+                   (str "Intervention completion evidence is not eligible: "
+                        (name (:reason decision))))
+          (let [intervention (:intervention decision)
+                producer (:producer decision)
+                evaluation (:evaluation decision)
+                completed-at
+                (str ((or (:ontology/intervention-completion-now ctx) time/now)))
+                coordinate
+                (completion-coordinate facts run-id (:execution-trace-id run))]
+            ((or (:ontology/before-intervention-completion-append! ctx)
+                 before-intervention-completion-append-noop!))
+            {:command-result/events
+             [(->event
+               {:type :ontology/competency-question-intervention-completed
+                :tags #{[:ontology (:ontology-id run)]
+                        [:evolution-run run-id]
+                        [:competency-question question-id]
+                        [:competency-question-producer (:producer-id producer)]
+                        [:evolution-budget-reservation
+                         (:reservation intervention)]
+                        [:competency-question-intervention intervention-id]
+                        [:competency-question-evaluation
+                         (:evaluation-id evaluation)]
+                        [:command command-id]
+                        [:tick execution-trace-id]}
+                :body
+                {:intervention-id intervention-id
+                 :run-id run-id
+                 :ontology-id (:ontology-id run)
+                 :question-id question-id
+                 :producer-id (:producer-id producer)
+                 :reservation-id (:reservation intervention)
+                 :execution-trace-id execution-trace-id
+                 :resulting-evaluation-id (:evaluation-id evaluation)
+                 :resulting-verdict (:verdict evaluation)
+                 :new-distinct-concepts (:new-distinct-concepts decision)
+                 :completed-at completed-at}})]
+             :command-result/data
+             {:intervention-id intervention-id
+              :run-id run-id
+              :question-id question-id
+              :resulting-verdict (:verdict evaluation)
+              :new-distinct-concepts (:new-distinct-concepts decision)
+              :completed-at completed-at}
+             :command-result/cas
+             {:types intervention-completion-snapshot-types
+              :predicate-fn
+              (fn [cas-events]
+                (= coordinate
+                   (completion-coordinate (into [] cas-events) run-id
+                                          (:execution-trace-id run))))}}))))))
+
+(def automatic-close-snapshot-types
+  (into (conj producer-frontier-coordinate-types
+              :sheet/tree-tick-started
+              :sheet/tree-tick-completed
+              :sheet/tick-cancelled
+              :ontology/competency-question-unanswerable-recorded)
+        rm/question-evidence-events))
+
+(defn- automatic-close-event-data
+  [event]
+  (select-keys event
+               [:run-id :question-id :intervention-id
+                :resulting-evaluation-id :answerable-by-landed-graph]))
+
+(defn- verdict-improved?
+  [baseline-verdict resulting-verdict]
+  (and (not= :pass baseline-verdict)
+       (= :pass resulting-verdict)))
+
+(defn- producer-public-shape-from-event
+  [event]
+  {:producer-id (:producer-id event)
+   :run (:run-id event)
+   :question (:question-id event)
+   :evaluation (:evaluation-id event)
+   :catalog (:catalog-id event)
+   :evidence-gap (:evidence-gap event)
+   :producer-kind (:producer-kind event)
+   :behavior-id (:behavior-id event)
+   :behavior-version (:behavior-version event)
+   :scope (:scope event)
+   :input-references (vec (:input-references event))
+   :input-digest (:input-digest event)
+   :semantic-recipe-version (:semantic-recipe-version event)
+   :semantic-recipe-digest (:semantic-recipe-digest event)})
+
+(defn- exclusion-public-shape-from-event
+  [event]
+  {:exclusion-id (:exclusion-id event)
+   :run (:run-id event)
+   :question (:question-id event)
+   :evaluation (:evaluation-id event)
+   :catalog (:catalog-id event)
+   :producer-kind (:producer-kind event)
+   :scope (:scope event)
+   :reason (:reason event)
+   :input-digest (:input-digest event)})
+
+(defn- catalog-result-candidate-from-producer
+  [producer]
+  (when (contains? producer-kind-order (:producer-kind producer))
+    (let [coordinate
+          {:producer-kind (:producer-kind producer)
+           :scope (:scope producer)
+           :input-references (vec (:input-references producer))}
+          behavior
+          {:behavior-id (:behavior-id producer)
+           :behavior-version (:behavior-version producer)}
+          candidate
+          (if (contains? #{:reconcile-attributed-inputs :apply-axioms}
+                         (:producer-kind producer))
+            (merge behavior coordinate)
+            (merge coordinate behavior))]
+      (assoc candidate
+             :input-digest (:input-digest producer)
+             :semantic-recipe-version (:semantic-recipe-version producer)
+             :semantic-recipe-digest (:semantic-recipe-digest producer)))))
+
+(defn- catalog-result-exclusion-from-public
+  [exclusion]
+  (when (contains? producer-kind-order (:producer-kind exclusion))
+    {:producer-kind (:producer-kind exclusion)
+     :scope (:scope exclusion)
+     :reason (:reason exclusion)
+     :input-digest (:input-digest exclusion)}))
+
+(defn- exact-latest-producer-catalog?
+  [facts question evaluation]
+  (let [run-id (:run question)
+        question-id (:question-id question)
+        evaluation-id (:evaluation-id evaluation)
+        catalog (:producer-catalog evaluation)
+        catalog-id (:catalog-id catalog)
+        frontier (:producer-input-frontier evaluation)
+        producers (vec (:producers evaluation))
+        exclusions (vec (:producer-exclusions evaluation))
+        question-catalog
+        (one-matching #(= catalog-id (:catalog-id %))
+                      (:producer-catalogs question))
+        evaluation-fact
+        (one-matching #(and (= :ontology/competency-question-evaluated
+                               (:event/type %))
+                            (= run-id (:run-id %))
+                            (= question-id (:question-id %))
+                            (= evaluation-id (:evaluation-id %)))
+                      facts)
+        frontier-fact
+        (one-matching #(and (= :ontology/producer-input-frontier-recorded
+                               (:event/type %))
+                            (= run-id (:run-id %))
+                            (= question-id (:question-id %))
+                            (= (:frontier-id frontier) (:frontier-id %))
+                            (= (:execution-trace evaluation)
+                               (:evaluation-trace-id %)))
+                      facts)
+        catalog-fact
+        (one-matching #(and
+                        (= :ontology/competency-question-producer-catalog-recorded
+                           (:event/type %))
+                        (= run-id (:run-id %))
+                        (= question-id (:question-id %))
+                        (= evaluation-id (:evaluation-id %))
+                        (= catalog-id (:catalog-id %))
+                        (= (:frontier-id frontier) (:input-frontier-id %)))
+                      facts)
+        producer-ids (mapv :producer-id producers)
+        producer-facts
+        (mapv
+         (fn [producer]
+           (one-matching
+            #(and (= :ontology/competency-question-producer-recorded
+                     (:event/type %))
+                  (= (:producer-id producer) (:producer-id %)))
+            facts))
+         producers)
+        exclusion-facts
+        (mapv
+         (fn [exclusion]
+           (one-matching
+            #(and (= :ontology/competency-question-producer-excluded
+                     (:event/type %))
+                  (= (:exclusion-id exclusion) (:exclusion-id %)))
+            facts))
+         exclusions)
+        result-candidates
+        (mapv catalog-result-candidate-from-producer producers)
+        result-exclusions
+        (mapv catalog-result-exclusion-from-public exclusions)]
+    (and evaluation-fact frontier frontier-fact catalog catalog-fact
+         question-catalog
+         (seq producers)
+         (= (count producer-ids) (count (set producer-ids)))
+         (= producers (:producers catalog) (:producers question-catalog))
+         (= exclusions (:exclusions catalog) (:exclusions question-catalog))
+         (every? #(and (= run-id (:run %))
+                       (= question-id (:question %))
+                       (= evaluation-id (:evaluation %))
+                       (= catalog-id (:catalog %))
+                       (= :completed (:status %)))
+                 producers)
+         (every? some? producer-facts)
+         (every? true?
+                 (map (fn [producer fact]
+                        (and (= (dissoc producer :status)
+                                (producer-public-shape-from-event fact))
+                             (contains? #{:available :completed} (:status fact))))
+                      producers producer-facts))
+         (every? some? exclusion-facts)
+         (every? true?
+                 (map (fn [exclusion fact]
+                        (= exclusion (exclusion-public-shape-from-event fact)))
+                      exclusions exclusion-facts))
+         (every? some? result-candidates)
+         (every? some? result-exclusions)
+         (= (:result-digest catalog)
+            (sha256 {:candidates result-candidates
+                     :exclusions result-exclusions}))
+         (= {:evaluation-id evaluation-id
+             :run-id run-id
+             :question-id question-id
+             :verdict (:verdict evaluation)
+             :evidence-gap (:evidence-gap evaluation)
+             :execution-trace-id (:execution-trace evaluation)
+             :evaluated-at (:evaluated-at evaluation)}
+            (select-keys evaluation-fact
+                         [:evaluation-id :run-id :question-id :verdict
+                          :evidence-gap :execution-trace-id :evaluated-at]))
+         (= {:frontier-id (:frontier-id frontier)
+             :run-id run-id
+             :question-id question-id
+             :evaluation-trace-id (:execution-trace evaluation)
+             :eligible-groups (:eligible-groups frontier)
+             :ineligible-occurrences (:ineligible-occurrences frontier)
+             :frontier-digest (:frontier-digest frontier)
+             :frozen-at (:frozen-at frontier)}
+            (select-keys frontier-fact
+                         [:frontier-id :run-id :question-id
+                          :evaluation-trace-id :eligible-groups
+                          :ineligible-occurrences :frontier-digest :frozen-at]))
+         (= {:catalog-id catalog-id
+             :run-id run-id
+             :question-id question-id
+             :evaluation-id evaluation-id
+             :input-frontier-id (:frontier-id frontier)
+             :policy-id (:policy-id catalog)
+             :policy-version (:policy-version catalog)
+             :input-digest (:input-digest catalog)
+             :result-digest (:result-digest catalog)
+             :created-at (:created-at catalog)}
+            (select-keys catalog-fact
+                         [:catalog-id :run-id :question-id :evaluation-id
+                          :input-frontier-id :policy-id :policy-version
+                          :input-digest :result-digest :created-at])))))
+
+(defn- question-system-failure-status
+  [facts run-id question]
+  (let [starts-by-id (tick-starts-by-id facts)
+        focal-traces (mapv :execution-trace (:interventions question))
+        failures (filterv #(and (= :ontology/execution-failure-recorded
+                                   (:event/type %))
+                                (= run-id (:run-id %)))
+                          facts)
+        lineages
+        (mapcat
+         (fn [failure]
+           (if (or (nil? (:execution-trace-id failure))
+                   (empty? focal-traces))
+             [:ambiguous]
+             (map #(raw-lineage starts-by-id
+                                (:execution-trace-id failure) %)
+                  focal-traces)))
+         failures)]
+    (cond
+      (some #{:ambiguous} lineages) :ambiguous
+      (some #{:same :descendant} lineages) :present
+      :else :absent)))
+
+(def ^:private producer-input-work-roles
+  #{:model-author :model-acceptance :extract})
+
+(defn- automatic-close-successful-intake-status
+  "Classify successful Producer-input work against the Intervention focal cutoff."
+  [ctx facts run focal-terminal]
+  (let [run-id (:run-id run)
+        run-root-id (:execution-trace-id run)
+        cutoff-id (:event/id focal-terminal)
+        role-sheet-ids (published-role-sheet-ids facts run-root-id)
+        starts
+        (filterv #(= :sheet/tree-tick-started (:event/type %)) facts)
+        starts-by-trace (group-by :tick-id starts)
+        terminals-by-trace
+        (group-by :tick-id
+                  (filter #(= :sheet/tree-tick-completed (:event/type %)) facts))
+        fallback-role
+        (fn [start]
+          (let [trace-id (:tick-id start)
+                account-roles
+                (cond-> #{}
+                  (some #(and
+                          (= :ontology/container-extraction-attempt-recorded
+                             (:event/type %))
+                          (= run-id (:run-id %))
+                          (= trace-id (:execution-trace-id %))
+                          (= :succeeded (:outcome %)))
+                        facts)
+                  (conj :extract)
+
+                  (some #(and
+                          (= :ontology/attributed-model-output-recorded
+                             (:event/type %))
+                          (= run-id (:run-id %))
+                          (= trace-id (:authored-execution-trace-id %)))
+                        facts)
+                  (conj :model-author)
+
+                  (some #(and
+                          (= :ontology/attributed-model-output-recorded
+                             (:event/type %))
+                          (= run-id (:run-id %))
+                          (= trace-id (:acceptance-execution-trace-id %)))
+                        facts)
+                  (conj :model-acceptance))
+                seed-keys (set (keys (:seed-sources start)))
+                matches
+                (filterv
+                 #(and (contains? account-roles %)
+                       (every? seed-keys
+                               (keys (get settlement-seed-producers %))))
+                 producer-input-work-roles)
+                max-key-count
+                (when (seq matches)
+                  (apply max
+                         (map #(count (get settlement-seed-producers %))
+                              matches)))
+                most-specific
+                (filterv #(= max-key-count
+                             (count (get settlement-seed-producers %)))
+                         matches)]
+            (when (= 1 (count most-specific)) (first most-specific))))
+        work-starts
+        (when (some? role-sheet-ids)
+          (into []
+                (mapcat
+                 (fn [role]
+                   (map #(assoc % ::producer-input-role role)
+                        (filter (fn [start]
+                                  (and (= run-root-id (:parent-tick-id start))
+                                       (if (seq role-sheet-ids)
+                                         (= (get role-sheet-ids role)
+                                            (:sheet-id start))
+                                         (= role (fallback-role start)))))
+                                starts))))
+                producer-input-work-roles))
+        malformed-before-cutoff?
+        (or (nil? role-sheet-ids)
+            (some
+             (fn [start]
+               (let [trace-id (:tick-id start)
+                     terminals (get terminals-by-trace trace-id)]
+                 (and (at-or-before? (:event/id start) cutoff-id)
+                      (or (not= 1 (count (get starts-by-trace trace-id)))
+                          (not= 1 (count terminals))))))
+             work-starts))
+        successful-work
+        (when-not malformed-before-cutoff?
+          (into []
+                (keep
+                 (fn [start]
+                   (let [terminal (first (get terminals-by-trace
+                                              (:tick-id start)))
+                         role (::producer-input-role start)]
+                     (when (and (at-or-before? (:event/id terminal) cutoff-id)
+                                (= :success (:root-status terminal)))
+                       (when (and (= :completed (or (:status terminal)
+                                                    :completed))
+                                  (declared-seeds-resolve?
+                                   ctx facts run-root-id start role))
+                         {:role role :start start :terminal terminal}))))
+                work-starts)))
+        unresolved-provenance?
+        (and (not malformed-before-cutoff?)
+             (some
+              (fn [start]
+                (let [terminal (first (get terminals-by-trace
+                                           (:tick-id start)))]
+                  (and (at-or-before? (:event/id terminal) cutoff-id)
+                       (= :success (:root-status terminal))
+                       (not (declared-seeds-resolve?
+                             ctx facts run-root-id start
+                             (::producer-input-role start))))))
+              work-starts))
+        passes
+        (group-by :pass-id
+                  (filter #(and (= :ontology/evolution-source-pass-created
+                                   (:event/type %))
+                                (= run-id (:run-id %)))
+                          facts))
+        selections
+        (group-by :pass-id
+                  (filter #(and (= :ontology/container-selection-recorded
+                                   (:event/type %))
+                                (= run-id (:run-id %)))
+                          facts))
+        attempts
+        (group-by :execution-trace-id
+                  (filter #(= :ontology/container-extraction-attempt-recorded
+                               (:event/type %))
+                          facts))
+        model-outputs-by-author
+        (group-by :authored-execution-trace-id
+                  (filter #(= :ontology/attributed-model-output-recorded
+                               (:event/type %))
+                          facts))
+        model-outputs-by-acceptance
+        (group-by :acceptance-execution-trace-id
+                  (filter #(= :ontology/attributed-model-output-recorded
+                               (:event/type %))
+                          facts))
+        successful-by-trace
+        (into {} (map (juxt (comp :tick-id :start) identity)) successful-work)
+        terminal-before-cutoff?
+        (fn [trace-id]
+          (some #(at-or-before? (:event/id %) cutoff-id)
+                (get terminals-by-trace trace-id)))
+        unowned-success-account?
+        (some
+         (fn [account]
+           (let [traces
+                 (case (:event/type account)
+                   :ontology/container-extraction-attempt-recorded
+                   (when (= :succeeded (:outcome account))
+                     [[:extract (:execution-trace-id account)]])
+
+                   :ontology/attributed-model-output-recorded
+                   [[:model-author (:authored-execution-trace-id account)]
+                    [:model-acceptance
+                     (:acceptance-execution-trace-id account)]])]
+             (some (fn [[role trace-id]]
+                     (and (or (at-or-before? (:event/id account) cutoff-id)
+                              (terminal-before-cutoff? trace-id))
+                          (not= role
+                                (:role (get successful-by-trace trace-id)))))
+                   traces)))
+         (concat (filter #(= run-id (:run-id %)) (mapcat val attempts))
+                 (filter #(= run-id (:run-id %))
+                         (mapcat val model-outputs-by-author))))
+        account-status
+        (fn [{:keys [role start]}]
+          (let [trace-id (:tick-id start)
+                accounts
+                (case role
+                  :extract (get attempts trace-id)
+                  :model-author (get model-outputs-by-author trace-id)
+                  :model-acceptance (get model-outputs-by-acceptance trace-id))]
+            (cond
+              (not= 1 (count accounts))
+              (if (empty? accounts) :unresolved :ambiguous)
+
+              :else
+              (let [account (first accounts)
+                    pass-events (get passes (:pass-id account))
+                    pass-selections (get selections (:pass-id account))
+                    account-before? (at-or-before? (:event/id account) cutoff-id)
+                    ownership-valid?
+                    (and (= run-id (:run-id account))
+                         (= 1 (count pass-events))
+                         (= 1 (count pass-selections))
+                         (case role
+                           :extract
+                           (and (= :succeeded (:outcome account))
+                                (contains?
+                                 (set (:selected-containers
+                                       (first pass-selections)))
+                                 (:container-key account)))
+
+                           :model-author
+                           (and (= :model-author
+                                   (:role
+                                    (get successful-by-trace
+                                         (:authored-execution-trace-id account))))
+                                (= :model-acceptance
+                                   (:role
+                                    (get successful-by-trace
+                                         (:acceptance-execution-trace-id account)))))
+
+                           :model-acceptance
+                           (and (= :model-author
+                                   (:role
+                                    (get successful-by-trace
+                                         (:authored-execution-trace-id account))))
+                                (= :model-acceptance
+                                   (:role
+                                    (get successful-by-trace
+                                         (:acceptance-execution-trace-id account)))))))]
+                (cond
+                  (not ownership-valid?) :ambiguous
+                  (not account-before?) :unresolved
+                  :else :settled)))))
+        account-statuses (mapv account-status successful-work)]
+    (cond
+      malformed-before-cutoff? :ambiguous
+      unresolved-provenance? :ambiguous
+      unowned-success-account? :ambiguous
+      (some #{:ambiguous} account-statuses) :ambiguous
+      (some #{:unresolved} account-statuses) :unresolved
+      :else :settled)))
+
+(defn- automatic-close-intake-status
+  [ctx facts run focal-terminal]
+  (let [run-id (:run-id run)
+        run-root-id (:execution-trace-id run)
+        cutoff-id (:event/id focal-terminal)
+        failures
+        (filterv #(and (= :ontology/producer-input-intake-failure-recorded
+                          (:event/type %))
+                       (= run-id (:run-id %)))
+                 facts)
+        recoveries
+        (filterv #(and (= :ontology/producer-input-intake-recovery-recorded
+                          (:event/type %))
+                       (= run-id (:run-id %)))
+                 facts)
+        owner-id
+        (fn [event expected-root-status trace-key]
+          (trace-terminal-owner-id ctx facts run-root-id
+                                   (trace-key event)
+                                   expected-root-status nil))
+        failure-owner-ids
+        (mapv #(owner-id % nil :execution-trace-id) failures)
+        recovery-owner-ids
+        (mapv #(owner-id % :success :recovery-execution-trace-id) recoveries)
+        ambiguous?
+        (or (some true?
+                  (map (fn [event owner]
+                         (and (nil? owner)
+                              (at-or-before? (:event/id event) cutoff-id)))
+                       failures failure-owner-ids))
+            (some true?
+                  (map (fn [event owner]
+                         (and (nil? owner)
+                              (at-or-before? (:event/id event) cutoff-id)))
+                       recoveries recovery-owner-ids)))
+        relevant-failures
+        (into [] (keep identity)
+              (map (fn [event owner]
+                     (when (at-or-before? owner cutoff-id) event))
+                   failures failure-owner-ids))
+        relevant-recoveries
+        (into [] (keep identity)
+              (map (fn [event owner]
+                     (when (at-or-before? owner cutoff-id) event))
+                   recoveries recovery-owner-ids))
+        failure-ids (set (map :intake-failure-id relevant-failures))
+        recovered-failure-ids (set (map :failure-id relevant-recoveries))
+        successful-status
+        (automatic-close-successful-intake-status
+         ctx facts run focal-terminal)]
+    (cond
+      ambiguous? :ambiguous
+      (not (every? #(contains? failure-ids (:failure-id %))
+                   relevant-recoveries)) :ambiguous
+      (= :ambiguous successful-status) :ambiguous
+      (not (every? #(contains? recovered-failure-ids (:intake-failure-id %))
+                   relevant-failures)) :unrecovered
+      (= :unresolved successful-status) :unresolved
+      :else :settled)))
+
+(defn- select-automatic-close
+  "Pure fail-closed automatic Close decision over one immutable snapshot."
+  [{:keys [ctx facts run question intervention-id]}]
+  (let [run-id (:run-id run)
+        question-id (:question-id question)
+        intervention
+        (one-matching #(= intervention-id (:intervention-id %))
+                      (:interventions question))
+        completion-facts
+        (filterv #(and (= :ontology/competency-question-intervention-completed
+                          (:event/type %))
+                       (= intervention-id (:intervention-id %)))
+                 facts)
+        completion (when (= 1 (count completion-facts))
+                     (first completion-facts))
+        completion-agrees?
+        (and intervention completion
+             (= {:intervention-id intervention-id
+                 :run-id run-id
+                 :question-id question-id
+                 :producer-id (:producer intervention)
+                 :reservation-id (:reservation intervention)
+                 :execution-trace-id (:execution-trace intervention)
+                 :resulting-verdict (:resulting-verdict intervention)
+                 :new-distinct-concepts (:new-distinct-concepts intervention)
+                 :completed-at (:completed-at intervention)}
+                (select-keys completion
+                             [:intervention-id :run-id :question-id
+                              :producer-id :reservation-id :execution-trace-id
+                              :resulting-verdict :new-distinct-concepts
+                              :completed-at])))
+        starts-by-id (tick-starts-by-id facts)
+        focal-terminal
+        (when intervention
+          (one-matching #(and (= :sheet/tree-tick-completed (:event/type %))
+                              (= (:execution-trace intervention) (:tick-id %))
+                              (= :success (:root-status %)))
+                        facts))
+        post-focal-evaluation-facts
+        (when focal-terminal
+          (filterv #(and (= :ontology/competency-question-evaluated
+                            (:event/type %))
+                         (= run-id (:run-id %))
+                         (= question-id (:question-id %))
+                         (after-event-id? % focal-terminal))
+                   facts))
+        evaluation-lineages
+        (when intervention
+          (mapv #(raw-lineage starts-by-id (:execution-trace-id %)
+                              (:execution-trace intervention))
+                post-focal-evaluation-facts))
+        causal-evaluation-facts
+        (into [] (keep identity)
+              (map (fn [event lineage]
+                     (when (= :descendant lineage) event))
+                   post-focal-evaluation-facts evaluation-lineages))
+        causal-evaluation-fact
+        (when (= 1 (count causal-evaluation-facts))
+          (first causal-evaluation-facts))
+        latest-evaluation (peek (:evaluations question))
+        failure-status (question-system-failure-status facts run-id question)
+        intake-status (when focal-terminal
+                        (automatic-close-intake-status
+                         ctx facts run focal-terminal))]
+    (cond
+      (not= :running (:lifecycle run)) {:reason :run-not-running}
+      (not= run-id (:run question)) {:reason :question-run-mismatch}
+      (nil? intervention) {:reason :intervention-not-found-or-ambiguous}
+      (not= run-id (:run intervention)) {:reason :intervention-run-mismatch}
+      (not= question-id (:question intervention))
+      {:reason :intervention-question-mismatch}
+      (not= 1 (count completion-facts))
+      {:reason :completion-not-found-or-ambiguous}
+      (not completion-agrees?) {:reason :completion-snapshot-mismatch}
+      (= false (:answerable-by-landed-graph question))
+      {:reason :question-already-unanswerable}
+      (not= 0 (:new-distinct-concepts intervention))
+      {:reason :new-distinct-concepts}
+      (verdict-improved? (:baseline-verdict intervention)
+                         (:resulting-verdict intervention))
+      {:reason :question-verdict-improved}
+      (nil? focal-terminal) {:reason :focal-terminal-not-unique-success}
+      (some #(and (= :sheet/tick-cancelled (:event/type %))
+                  (= (:execution-trace intervention) (:tick-id %)))
+            facts)
+      {:reason :focal-cancelled}
+      (some #{:ambiguous} evaluation-lineages)
+      {:reason :ambiguous-resulting-evaluation-lineage}
+      (not= 1 (count causal-evaluation-facts))
+      {:reason :resulting-evaluation-not-unique}
+      (not= (:resulting-evaluation-id completion)
+            (:evaluation-id causal-evaluation-fact))
+      {:reason :completion-resulting-evaluation-mismatch}
+      (not= (:resulting-evaluation-id completion)
+            (:evaluation-id latest-evaluation))
+      {:reason :resulting-evaluation-not-latest}
+      (some #(= :claimed (:status %)) (:producers question))
+      {:reason :question-has-claimed-producer}
+      (not (exact-latest-producer-catalog? facts question latest-evaluation))
+      {:reason :latest-producer-catalog-not-frozen-and-exhausted}
+      (= :ambiguous failure-status) {:reason :ambiguous-failure-lineage}
+      (= :present failure-status) {:reason :question-system-failure}
+      (= :ambiguous intake-status) {:reason :ambiguous-producer-input-intake}
+      (= :unrecovered intake-status)
+      {:reason :unrecovered-producer-input-intake-failure}
+      (not= :settled intake-status) {:reason :unresolved-producer-input-intake}
+      :else
+      {:closable? true
+       :intervention intervention
+       :evaluation latest-evaluation})))
+
+(defn- before-unanswerable-close-append-noop! [] nil)
+
+(defcommand :ontology close-unanswerable-competency-question
+  {:authorized? tenant-scoped?}
+  "Record one immutable automatic unanswerability account."
+  [{{:keys [run-id question-id intervention-id]
+     command-id :command/id} :command
+    :as ctx}]
+  (let [facts
+        (into [] (es/read (:event-store ctx)
+                          {:tenant-id (:tenant-id ctx)
+                           :types automatic-close-snapshot-types}))
+        command-events
+        (filterv #(and
+                   (= :ontology/competency-question-unanswerable-recorded
+                      (:event/type %))
+                   (contains? (:event/tags %) [:command command-id]))
+                 facts)
+        question-close-events
+        (filterv #(and
+                   (= :ontology/competency-question-unanswerable-recorded
+                      (:event/type %))
+                   (= run-id (:run-id %))
+                   (= question-id (:question-id %)))
+                 facts)
+        existing-command (when (= 1 (count command-events))
+                           (first command-events))
+        exact-replay?
+        (and existing-command
+             (= 1 (count question-close-events))
+             (= (:event/id existing-command)
+                (:event/id (first question-close-events)))
+             (= {:run-id run-id :question-id question-id
+                 :intervention-id intervention-id
+                 :answerable-by-landed-graph false}
+                (select-keys existing-command
+                             [:run-id :question-id :intervention-id
+                              :answerable-by-landed-graph])))
+        run (rm/get-evolver-run ctx run-id)
+        question (question-from-events facts run-id question-id)]
+    (cond
+      exact-replay?
+      {:command-result/events []
+       :command-result/data (automatic-close-event-data existing-command)}
+
+      (seq command-events)
+      (anomaly ::anom/conflict
+               "Automatic Close command identity conflicts with existing immutable facts")
+
+      (seq question-close-events)
+      (anomaly ::anom/conflict
+               "Competency question already has an immutable automatic Close account")
+
+      (nil? run)
+      (anomaly ::anom/not-found (str "Evolution run not found: " run-id))
+
+      (nil? question)
+      (anomaly ::anom/not-found
+               (str "Evolution competency question not found: " question-id))
+
+      :else
+      (let [decision
+            (select-automatic-close
+             {:ctx ctx :facts facts :run run :question question
+              :intervention-id intervention-id})]
+        (if-not (:closable? decision)
+          (anomaly ::anom/conflict
+                   (str "Competency question is not eligible for automatic Close: "
+                        (name (:reason decision))))
+          (let [evaluation (:evaluation decision)
+                resulting-evaluation-id (:evaluation-id evaluation)
+                coordinate
+                (completion-coordinate facts run-id (:execution-trace-id run))]
+            ((or (:ontology/before-unanswerable-close-append! ctx)
+                 before-unanswerable-close-append-noop!))
+            {:command-result/events
+             [(->event
+               {:type :ontology/competency-question-unanswerable-recorded
+                :tags #{[:ontology (:ontology-id run)]
+                        [:evolution-run run-id]
+                        [:competency-question question-id]
+                        [:competency-question-intervention intervention-id]
+                        [:competency-question-evaluation resulting-evaluation-id]
+                        [:command command-id]}
+                :body {:run-id run-id
+                       :ontology-id (:ontology-id run)
+                       :question-id question-id
+                       :intervention-id intervention-id
+                       :resulting-evaluation-id resulting-evaluation-id
+                       :answerable-by-landed-graph false}})]
+             :command-result/data
+             {:run-id run-id
+              :question-id question-id
+              :intervention-id intervention-id
+              :resulting-evaluation-id resulting-evaluation-id
+              :answerable-by-landed-graph false}
+             :command-result/cas
+             {:types automatic-close-snapshot-types
+              :predicate-fn
+              (fn [cas-events]
+                (= coordinate
+                   (completion-coordinate (into [] cas-events) run-id
+                                          (:execution-trace-id run))))}}))))))
+
+(def question-review-snapshot-types
+  (conj automatic-close-snapshot-types
+        :ontology/competency-question-unanswerable-review-decision-recorded))
+
+(defn- question-review-coordinate
+  [facts run-id decision-id run-root-id]
+  {:run (completion-coordinate facts run-id run-root-id)
+   :decision-identities
+   (->> facts
+        (filter #(and
+                  (= :ontology/competency-question-unanswerable-review-decision-recorded
+                     (:event/type %))
+                  (= decision-id (:decision-id %))))
+        (sort-by :event/id)
+        (mapv #(dissoc % :event/timestamp)))})
+
+(defn- before-question-review-append-noop! [] nil)
+
+(defn- exact-question-review-replay?
+  [decision run-id question-id reviewer-id reason]
+  (= {:run-id run-id
+      :question-id question-id
+      :reviewer reviewer-id
+      :decision :unanswerable
+      :reason reason}
+     (select-keys decision
+                  [:run-id :question-id :reviewer :decision :reason])))
+
+(defn- question-review-replay-data
+  [decision]
+  {:decision-id (:decision-id decision)
+   :run-id (:run-id decision)
+   :question-id (:question-id decision)
+   :reviewer (:reviewer decision)
+   :decision (:decision decision)
+   :reason (:reason decision)
+   :decided-at (:decided-at decision)
+   :answerable-by-landed-graph false
+   :replayed? true})
+
+(defn- record-competency-question-unanswerable-review-decision
+  [ctx facts command-id run-id question-id reason reviewer-id
+   ontology-review-authorized? tenant-id]
+  (let [run (rm/get-evolver-run ctx run-id)
+        question (question-from-events facts run-id question-id)
+        auth-request
+        (when (and run question)
+          {:tenant-id tenant-id
+           :reviewer-id reviewer-id
+           :ontology-id (:ontology-id run)
+           :run-id run-id
+           :question-id question-id
+           :action :ontology/declare-competency-question-unanswerable})
+        authorized?
+        (and reviewer-id ontology-review-authorized? auth-request
+             (true? (ontology-review-authorized? auth-request)))
+        failure-status
+        (when question
+          (question-system-failure-status facts run-id question))]
+    (cond
+      (or (nil? reviewer-id) (nil? ontology-review-authorized?))
+      (anomaly ::anom/forbidden "Ontology Review authorization is required")
+
+      (nil? run)
+      (anomaly ::anom/not-found (str "Evolution run not found: " run-id))
+
+      (nil? question)
+      (anomaly ::anom/not-found
+               (str "Evolution competency question not found: " question-id))
+
+      (not authorized?)
+      (anomaly ::anom/forbidden
+               "Reviewer is not authorized for this competency Question")
+
+      (not (schemas/nonblank-review-reason? reason))
+      (anomaly ::anom/incorrect "Question Review reason must be nonblank")
+
+      (not= run-id (:run question))
+      (anomaly ::anom/conflict
+               "Competency Question does not belong to the Evolution run")
+
+      (not= :absent failure-status)
+      (anomaly ::anom/conflict
+               "Competency Question has attributed system failure evidence")
+
+      (some #(= :claimed (:status %)) (:producers question))
+      (anomaly ::anom/conflict
+               "Competency Question has claimed Producer work")
+
+      (= false (:answerable-by-landed-graph question))
+      (anomaly ::anom/conflict
+               "Competency Question is already unanswerable")
+
+      :else
+      (let [decided-at
+            (str ((or (:ontology/question-review-now ctx) time/now)))
+            ontology-id (:ontology-id run)
+            coordinate
+            (question-review-coordinate
+             facts run-id command-id (:execution-trace-id run))
+            event
+            (->event
+             {:type
+              :ontology/competency-question-unanswerable-review-decision-recorded
+              :tags #{[:ontology ontology-id]
+                      [:evolution-run run-id]
+                      [:competency-question question-id]
+                      [:competency-question-review-decision command-id]
+                      [:ontology-reviewer reviewer-id]
+                      [:command command-id]}
+              :body {:decision-id command-id
+                     :run-id run-id
+                     :ontology-id ontology-id
+                     :question-id question-id
+                     :reviewer reviewer-id
+                     :decision :unanswerable
+                     :reason reason
+                     :decided-at decided-at
+                     :answerable-by-landed-graph false}})]
+        ((or (:ontology/before-question-review-append! ctx)
+             before-question-review-append-noop!))
+        {:command-result/events [event]
+         :command-result/data
+         {:decision-id command-id
+          :run-id run-id
+          :question-id question-id
+          :reviewer reviewer-id
+          :decision :unanswerable
+          :reason reason
+          :decided-at decided-at
+          :answerable-by-landed-graph false
+          :replayed? false}
+         :command-result/cas
+         {:types question-review-snapshot-types
+          :predicate-fn
+          (fn [cas-events]
+            (= coordinate
+               (question-review-coordinate
+                (into [] cas-events) run-id command-id
+                (:execution-trace-id run))))}}))))
+
+(defcommand :ontology declare-competency-question-unanswerable
+  {:authorized? tenant-scoped?}
+  "Authorize one reviewer against the exact run-owned Question."
+  [{{:keys [run-id question-id reason] command-id :command/id} :command
+    :keys [reviewer-id ontology-review-authorized? tenant-id]
+    :as ctx}]
+  (let [existing-decisions
+        (filterv #(and
+                   (= :ontology/competency-question-unanswerable-review-decision-recorded
+                      (:event/type %))
+                   (= command-id (:decision-id %)))
+                 (es/read
+                  (:event-store ctx)
+                  {:tenant-id tenant-id
+                   :types
+                   #{:ontology/competency-question-unanswerable-review-decision-recorded}}))]
+    (cond
+      (empty? existing-decisions)
+      (let [facts
+            (into [] (es/read (:event-store ctx)
+                              {:tenant-id tenant-id
+                               :types question-review-snapshot-types}))]
+        (record-competency-question-unanswerable-review-decision
+         ctx facts command-id run-id question-id reason reviewer-id
+         ontology-review-authorized? tenant-id))
+
+      (> (count existing-decisions) 1)
+      (anomaly ::anom/conflict
+               "Question Review decision identity already exists")
+
+      (not (exact-question-review-replay?
+            (first existing-decisions) run-id question-id reviewer-id reason))
+      (anomaly ::anom/conflict
+               "Question Review decision identity already exists")
+
+      :else
+      {:command-result/data
+       (question-review-replay-data (first existing-decisions))})))
+
+(def producer-failure-snapshot-types
+  (conj intervention-completion-snapshot-types
+        :ontology/competency-question-producer-failed))
+
+(defn- select-producer-failure
+  "Pure fail-closed join from one claimed Producer to one durable focal failure."
+  [{:keys [facts run question producer-id intervention-id failure-id]}]
+  (let [run-id (:run-id run)
+        question-id (:question-id question)
+        producer (one-matching #(= producer-id (:producer-id %))
+                               (:producers question))
+        intervention
+        (one-matching #(= intervention-id (:intervention-id %))
+                      (:interventions question))
+        start-fact
+        (one-matching
+         #(and (= :ontology/competency-question-intervention-started
+                   (:event/type %))
+               (= run-id (:run-id %))
+               (= question-id (:question-id %))
+               (= producer-id (:producer-id %))
+               (= intervention-id (:intervention-id %)))
+         facts)
+        failure
+        (one-matching
+         #(and (= :ontology/execution-failure-recorded (:event/type %))
+               (= failure-id (:failure-id %)))
+         facts)
+        intervention-terminal?
+        (some #(and (= :ontology/competency-question-intervention-completed
+                        (:event/type %))
+                    (= intervention-id (:intervention-id %)))
+              facts)
+        producer-terminal?
+        (some #(and (= :ontology/competency-question-producer-failed
+                        (:event/type %))
+                    (= producer-id (:producer-id %)))
+              facts)
+        starts-by-id (tick-starts-by-id facts)
+        lineage (when (and intervention failure)
+                  (raw-lineage starts-by-id
+                               (:execution-trace-id failure)
+                               (:execution-trace intervention)))]
+    (cond
+      (nil? producer) {:reason :producer-not-found}
+      (nil? intervention) {:reason :intervention-not-found}
+      (not= run-id (:run intervention)) {:reason :intervention-run-mismatch}
+      (not= question-id (:question intervention))
+      {:reason :intervention-question-mismatch}
+      (not= producer-id (:producer intervention))
+      {:reason :intervention-producer-mismatch}
+      (or (some? (:completed-at intervention)) intervention-terminal?)
+      {:reason :intervention-completed}
+      (not= :claimed (:status producer)) {:reason :producer-not-claimed}
+      producer-terminal? {:reason :producer-already-terminal}
+      (nil? start-fact) {:reason :ambiguous-intervention-start}
+      (not= (:execution-trace intervention)
+            (:execution-trace-id start-fact))
+      {:reason :intervention-focal-mismatch}
+      (nil? failure) {:reason :failure-not-found}
+      (not= run-id (:run-id failure)) {:reason :failure-run-mismatch}
+      (not (contains? #{:same :descendant} lineage))
+      {:reason :failure-outside-focal}
+      :else
+      {:recordable? true
+       :producer producer
+       :intervention intervention
+       :failure failure})))
+
+(defcommand :ontology record-competency-question-producer-failure
+  {:authorized? tenant-scoped?}
+  "Advance one claimed Producer from its exact durable focal failure."
+  [{{:keys [run-id question-id producer-id intervention-id failure-id]
+     command-id :command/id} :command
+    :as ctx}]
+  (let [facts
+        (into [] (es/read (:event-store ctx)
+                          {:tenant-id (:tenant-id ctx)
+                           :types producer-failure-snapshot-types}))
+        run (rm/get-evolver-run ctx run-id)
+        question (rm/get-evolution-competency-question ctx run-id question-id)]
+    (cond
+      (nil? run)
+      (anomaly ::anom/not-found (str "Evolution run not found: " run-id))
+
+      (nil? question)
+      (anomaly ::anom/not-found
+               (str "Evolution competency question not found: " question-id))
+
+      :else
+      (let [decision
+            (select-producer-failure
+             {:facts facts :run run :question question
+              :producer-id producer-id :intervention-id intervention-id
+              :failure-id failure-id})]
+        (if-not (:recordable? decision)
+          (anomaly ::anom/conflict
+                   (str "Producer failure evidence is not eligible: "
+                        (name (:reason decision))))
+          (let [intervention (:intervention decision)
+                failure (:failure decision)
+                execution-trace-id (:execution-trace intervention)
+                coordinate
+                (completion-coordinate facts run-id (:execution-trace-id run))]
+            {:command-result/events
+             [(->event
+               {:type :ontology/competency-question-producer-failed
+                :tags #{[:ontology (:ontology-id run)]
+                        [:evolution-run run-id]
+                        [:competency-question question-id]
+                        [:competency-question-producer producer-id]
+                        [:competency-question-intervention intervention-id]
+                        [:execution-failure failure-id]
+                        [:tick execution-trace-id]
+                        [:command command-id]}
+                :body {:run-id run-id
+                       :ontology-id (:ontology-id run)
+                       :question-id question-id
+                       :producer-id producer-id
+                       :intervention-id intervention-id
+                       :failure-id (:failure-id failure)
+                       :execution-trace-id execution-trace-id}})]
+             :command-result/data
+             {:run-id run-id
+              :question-id question-id
+              :producer-id producer-id
+              :intervention-id intervention-id
+              :failure-id failure-id}
+             :command-result/cas
+             {:types producer-failure-snapshot-types
+              :predicate-fn
+              (fn [cas-events]
+                (= coordinate
+                   (completion-coordinate (into [] cas-events) run-id
+                                          (:execution-trace-id run))))}}))))))
+
+(defn- event-with-tag
+  [ctx type tag]
+  (first
+   (into []
+         (es/read (:event-store ctx)
+                  {:tenant-id (:tenant-id ctx)
+                   :types #{type}
+                   :tags #{tag}}))))
+
+(defcommand :ontology record-container-selection
+  "Record the first accepted ordered Container-key set for a Source pass."
+  {:authorized? tenant-scoped?}
+  [{{:keys [pass-id selected-containers] command-id :command/id} :command
+    :as ctx}]
+  (let [pass (rm/get-source-pass ctx pass-id)
+        run (when pass (rm/get-evolver-run ctx (:run-id pass)))
+        names (mapv :name selected-containers)
+        existing-command (event-with-tag
+                          ctx :ontology/container-selection-recorded
+                          [:container-selection-command command-id])]
+    (cond
+      (and existing-command
+           (= {:pass-id pass-id :selected-containers names}
+              (select-keys existing-command [:pass-id :selected-containers])))
+      {:command-result/events []
+       :command-result/data {:run-id (:run-id existing-command)
+                             :pass-id (:pass-id existing-command)}}
+
+      existing-command
+      (anomaly ::anom/conflict
+               "Container selection command identity belongs to different facts")
+
+      (nil? pass)
+      (anomaly ::anom/not-found (str "Source pass not found: " pass-id))
+
+      (nil? run)
+      (anomaly ::anom/not-found (str "Evolution run not found: " (:run-id pass)))
+
+      (not= :running (:lifecycle run))
+      (anomaly ::anom/conflict "Only a running Evolution run can select Containers")
+
+      (:selection-recorded pass)
+      (anomaly ::anom/conflict "Container selection is already recorded")
+
+      (some #(not (nonblank? %)) names)
+      (anomaly ::anom/incorrect "Every selected Container requires a nonblank string :name")
+
+      (not= (count names) (count (distinct names)))
+      (anomaly ::anom/incorrect "Selected Container names must be unique")
+
+      :else
+      (let [selection-id (stable-uuid-from (str "container-selection:" pass-id))
+            selection-event
+            (->event
+             {:type :ontology/container-selection-recorded
+              :tags #{[:ontology (:ontology-id run)]
+                      [:evolution-run (:run-id pass)]
+                      [:source-pass pass-id]
+                      [:container-selection selection-id]
+                      [:container-selection-command command-id]}
+              :body {:ontology-id (:ontology-id run)
+                     :run-id (:run-id pass)
+                     :pass-id pass-id
+                     :selected-containers names
+                     :recorded-at (now-str)}})
+            refusal-event
+            (when (empty? names)
+              (->event
+               {:type :ontology/source-refused
+                :tags #{[:ontology (:ontology-id run)]
+                        [:evolution-run (:run-id pass)]
+                        [:source-pass pass-id]
+                        [:source-refusal selection-id]}
+                :body {:ontology-id (:ontology-id run)
+                       :run-id (:run-id pass)
+                       :pass-id pass-id
+                       :source-id (source-identity/source-id (:source pass))
+                       :reason :no-addressable-containers
+                       :evidence {:declared-entity-types []
+                                  :detail "The accepted Container listing contained no addressable Containers."}
+                       :reask-count 0
+                       :refused-at (now-str)}}))]
+        {:command-result/events
+         (cond-> [selection-event] refusal-event (conj refusal-event))
+         :command-result/data {:run-id (:run-id pass) :pass-id pass-id}
+         :command-result/cas
+         {:types #{:ontology/container-selection-recorded}
+          :tags #{[:source-pass pass-id]}
+          :predicate-fn (fn [existing] (empty? (into [] existing)))}}))))
+
+(defn- tick-events
+  [ctx trace-id]
+  (into []
+        (es/read (:event-store ctx)
+                 {:tenant-id (:tenant-id ctx)
+                  :tags #{[:tick trace-id]}})))
+
+(defn- tick-evidence
+  [ctx trace-id]
+  (let [events (tick-events ctx trace-id)
+        started (first (filter #(= :sheet/tree-tick-started (:event/type %)) events))
+        completed (last (filter #(and (= :sheet/tree-tick-completed (:event/type %))
+                                      (not= :running (:root-status %)))
+                                events))
+        failed-node (first (filter #(and (= :sheet/node-execution-completed
+                                                (:event/type %))
+                                         (= :failure (:status %)))
+                                   events))
+        rejected-concept-drafts?
+        (boolean
+         (some #(and (= :sheet/execution-value-rejected (:event/type %))
+                     (= :concept-drafts (:key %)))
+               events))]
+    (when (and started completed)
+      (let [relationship-completions
+            (filterv #(and (= :sheet/node-execution-completed (:event/type %))
+                           (= :success (:status %))
+                           (some #{:relationship-drafts} (:write-keys %)))
+                     events)
+            relationship-values
+            (when (= 1 (count relationship-completions))
+              (orc/value-log-resolve-writes
+               ctx (:tenant-id ctx) trace-id
+               (first relationship-completions)))]
+       {:parent-tick-id (:parent-tick-id started)
+       :root-status (:root-status completed)
+       :started-at (str (:event/timestamp started))
+       :completed-at (str (:event/timestamp completed))
+       :failed-node (when failed-node
+                      {:node-id (:node-id failed-node)
+                       :reason (:error failed-node)
+                       :failed-at (str (:event/timestamp failed-node))})
+       :rejected-concept-drafts? rejected-concept-drafts?
+       :relationship-output-count (count relationship-completions)
+       :values (let [bb (orc/get-tick-blackboard ctx trace-id)]
+                 (cond-> (orc/value-log-resolve-values
+                          ctx (:tenant-id ctx) trace-id bb (keys bb))
+                   relationship-values
+                   (assoc :relationship-drafts
+                          (:relationship-drafts relationship-values))))}))))
+
+(declare output-write-event)
+
+(defn- bounded-intake-tick-evidence
+  "Read terminal extraction scope separately from its possibly corrupt output."
+  [ctx trace-id]
+  (let [events (tick-events ctx trace-id)
+        started (first (filter #(= :sheet/tree-tick-started (:event/type %))
+                               events))
+        completed (last (filter #(and (= :sheet/tree-tick-completed
+                                          (:event/type %))
+                                      (not= :running (:root-status %)))
+                                events))
+        failed-node (first (filter #(and (= :sheet/node-execution-completed
+                                             (:event/type %))
+                                         (= :failure (:status %))) events))
+        relationship-completions
+        (filterv #(and (= :sheet/node-execution-completed (:event/type %))
+                       (= :success (:status %))
+                       (some #{:relationship-drafts} (:write-keys %)))
+                 events)
+        concept-only-completions
+        (filterv #(and (= :sheet/node-execution-completed (:event/type %))
+                       (= :success (:status %))
+                       (some #{:concept-drafts} (:write-keys %))
+                       (not (some #{:relationship-drafts} (:write-keys %))))
+                 events)]
+    (when (and started completed)
+      (let [completion (when (= 1 (count relationship-completions))
+                         (first relationship-completions))
+            write-event (when completion
+                          (output-write-event ctx trace-id completion
+                                              :relationship-drafts))
+            scope-resolution
+            (try
+              {:values
+               (orc/value-log-resolve-values
+                ctx (:tenant-id ctx) trace-id
+                (:blackboard (orc/get-tick-execution-context ctx trace-id))
+                [:source-pass-id :container-key])}
+              (catch Throwable error {:error error}))
+            relationship-resolution
+            (when completion
+              (try
+                {:values (orc/value-log-resolve-writes
+                          ctx (:tenant-id ctx) trace-id completion)}
+                (catch Throwable error {:error error})))
+            concept-only-resolution
+            (when (= 1 (count concept-only-completions))
+              (try
+                {:values (orc/value-log-resolve-writes
+                          ctx (:tenant-id ctx) trace-id
+                          (first concept-only-completions))}
+                (catch Throwable error {:error error})))]
+        {:parent-tick-id (:parent-tick-id started)
+         :root-status (:root-status completed)
+         :started-at (str (:event/timestamp started))
+         :completed-at (str (:event/timestamp completed))
+         :failed-node (when failed-node
+                        {:node-id (:node-id failed-node)
+                         :reason (:error failed-node)
+                         :failed-at (str (:event/timestamp failed-node))})
+         :rejected-concept-drafts?
+         (boolean
+          (some #(and (= :sheet/execution-value-rejected (:event/type %))
+                      (= :concept-drafts (:key %))) events))
+         :relationship-output-count (count relationship-completions)
+         :relationship-completion completion
+         :relationship-write-event write-event
+         :scope-hydration-error (:error scope-resolution)
+         :inputs-content-hash
+         (get-in started [:execution-request :inputs-content-hash])
+         :relationship-hydration-error (:error relationship-resolution)
+         :values (cond-> (:values scope-resolution)
+                   (:values concept-only-resolution)
+                   (merge (:values concept-only-resolution))
+                   (:values relationship-resolution)
+                   (merge (:values relationship-resolution)))}))))
+
+(def ^:private canonical-payload-prefix "base64:nippy-canonical-v1:")
+
+(defn- relationship-invalidity [draft]
+  (cond
+    (not (contains? draft :source-uri)) :missing-source
+    (not (contains? draft :target-uri)) :missing-target
+    (not (contains? draft :predicate)) :missing-predicate
+    (not (nonblank? (:source-uri draft))) :invalid-source
+    (not (nonblank? (:target-uri draft))) :invalid-target
+    (not (nonblank? (:predicate draft))) :invalid-predicate
+    :else nil))
+
+(defn- attributed-relationship-event
+  [run pass-id container-key trace-id attempt-id command-id recorded-at
+   ordinal draft]
+  (let [bytes (orc/canonical-content-bytes draft)
+        invalidity (relationship-invalidity draft)
+        relationship-draft-id
+        (stable-uuid-from
+         (str "attributed-relationship-draft:" attempt-id ":" ordinal))]
+    (->event
+     {:type :ontology/attributed-relationship-draft-recorded
+      :tags #{[:ontology (:ontology-id run)]
+              [:evolution-run (:run-id run)]
+              [:source-pass pass-id]
+              [:tick trace-id]
+              [:container-extraction-attempt attempt-id]
+              [:relationship-draft relationship-draft-id]
+              [:container-attempt-command command-id]}
+      :body {:relationship-draft-id relationship-draft-id
+             :ontology-id (:ontology-id run)
+             :run-id (:run-id run)
+             :pass-id pass-id
+             :attempt-id attempt-id
+             :container-key container-key
+             :execution-trace-id trace-id
+             :authored-ordinal ordinal
+             :canonical-payload
+             (str canonical-payload-prefix
+                  (.encodeToString (Base64/getEncoder) bytes))
+             :payload-hash (orc/canonical-content-hash draft)
+             :well-formed (nil? invalidity)
+             :invalidity-reason invalidity
+             :recorded-at recorded-at}})))
+
+(defn- extraction-attempt-events
+  [ctx pass-id]
+  (into []
+        (es/read (:event-store ctx)
+                 {:tenant-id (:tenant-id ctx)
+                  :types #{:ontology/container-extraction-attempt-recorded}
+                  :tags #{[:source-pass pass-id]}})))
+
+(defn- execution-failure-event
+  [ctx run-id stage trace-id node-id]
+  (let [failure-id (stable-uuid-from
+                    (str "execution-failure:" run-id ":" stage ":"
+                         trace-id ":" node-id))]
+    (event-with-tag
+     ctx :ontology/execution-failure-recorded
+     [:execution-failure failure-id])))
+
+(defcommand :ontology record-pre-attempt-execution-failure
+  "Record exact failed-node evidence for source-scoped work before a Container
+   attempt exists."
+  {:authorized? tenant-scoped?}
+  [{{:keys [pass-id stage execution-trace-id failed-node-id]
+     command-id :command/id} :command
+    :as ctx}]
+  (let [pass (rm/get-source-pass ctx pass-id)
+        run (when pass (rm/get-evolver-run ctx (:run-id pass)))
+        evidence (tick-evidence ctx execution-trace-id)
+        failed-node (:failed-node evidence)
+        failure-id (stable-uuid-from
+                    (str "execution-failure:" (:run-id pass) ":" stage ":"
+                         execution-trace-id ":" failed-node-id))
+        existing-command
+        (event-with-tag ctx :ontology/execution-failure-recorded
+                        [:execution-failure-command command-id])
+        existing-failure
+        (when run
+          (execution-failure-event ctx (:run-id pass) stage
+                                   execution-trace-id failed-node-id))]
+    (cond
+      (and existing-command
+           (= {:pass-id pass-id :stage stage
+               :execution-trace-id execution-trace-id
+               :failed-node-id failed-node-id}
+              (select-keys existing-command
+                           [:pass-id :stage :execution-trace-id
+                            :failed-node-id])))
+      {:command-result/events []
+       :command-result/data {:run-id (:run-id existing-command)
+                             :pass-id pass-id}}
+
+      existing-command
+      (anomaly ::anom/conflict
+               "Execution failure command identity belongs to different facts")
+
+      (nil? pass)
+      (anomaly ::anom/not-found (str "Source pass not found: " pass-id))
+
+      (nil? run)
+      (anomaly ::anom/not-found (str "Evolution run not found: " (:run-id pass)))
+
+      (not= :running (:lifecycle run))
+      (anomaly ::anom/conflict
+               "Only a running Evolution run can record an Execution failure")
+
+      (contains? (:completed-stages run) stage)
+      (anomaly ::anom/conflict
+               "A completed Evolution stage cannot record a later failure")
+
+      (not (linked-child-trace? ctx execution-trace-id
+                                (:execution-trace-id run)))
+      (anomaly ::anom/conflict
+               "Execution trace is not a child of this Evolution run")
+
+      (not= pass-id (:source-pass-id (:values evidence)))
+      (anomaly ::anom/conflict "Child Source-pass evidence does not match")
+
+      (not= stage (:evolution-stage (:values evidence)))
+      (anomaly ::anom/conflict "Child Evolution-stage evidence does not match")
+
+      (or (nil? failed-node)
+          (not= failed-node-id (:node-id failed-node)))
+      (anomaly ::anom/conflict "Exact failed-node evidence does not match")
+
+      existing-failure
+      (anomaly ::anom/conflict "Execution failure already exists")
+
+      :else
+      (let [failure-body {:failure-id failure-id
+                          :ontology-id (:ontology-id run)
+                          :run-id (:run-id pass)
+                          :pass-id pass-id
+                          :attempt-id nil
+                          :stage stage
+                          :execution-trace-id execution-trace-id
+                          :failed-node-id failed-node-id
+                          :reason (:reason failed-node)
+                          :failed-at (:failed-at failed-node)}
+            stage-failure-id
+            (stable-uuid-from (str "evolution-stage-failure:" failure-id))
+            mandatory? (contains? (:mandatory-stages run) stage)]
+        {:command-result/events
+         (cond->
+          [(->event
+            {:type :ontology/execution-failure-recorded
+             :tags #{[:ontology (:ontology-id run)]
+                     [:evolution-run (:run-id pass)]
+                     [:source-pass pass-id]
+                     [:tick execution-trace-id]
+                     [:execution-failure failure-id]
+                     [:execution-failure-command command-id]}
+             :body failure-body})
+           (->event
+            {:type :ontology/evolution-stage-failed
+             :tags #{[:ontology (:ontology-id run)]
+                     [:evolution-run (:run-id pass)]
+                     [:source-pass pass-id]
+                     [:tick execution-trace-id]
+                     [:execution-failure failure-id]
+                     [:evolution-stage-failure stage-failure-id]}
+             :body failure-body})]
+           mandatory?
+           (conj
+            (->event
+             {:type :ontology/evolution-root-failure-requested
+              :tags #{[:ontology (:ontology-id run)]
+                      [:evolution-run (:run-id pass)]
+                      [:tick (:execution-trace-id run)]
+                      [:execution-failure failure-id]
+                      [:evolution-root-failure-request failure-id]}
+              :body {:run-id (:run-id pass)
+                     :failure-id failure-id
+                     :stage stage
+                     :execution-trace-id (:execution-trace-id run)
+                     :failure-execution-trace-id execution-trace-id
+                     :requested-at (now-str)}}))
+           (not mandatory?)
+           (conj
+            (->event
+             {:type :ontology/optional-stage-degraded
+              :tags #{[:ontology (:ontology-id run)]
+                      [:evolution-run (:run-id pass)]
+                      [:execution-failure failure-id]
+                      [:optional-stage-degradation failure-id]}
+              :body {:run-id (:run-id pass)
+                     :failure-id failure-id
+                     :stage stage
+                     :degraded-at (now-str)}})))
+         :command-result/data {:run-id (:run-id pass) :pass-id pass-id}
+         :command-result/cas
+         {:types #{:ontology/execution-failure-recorded
+                   :ontology/evolution-stage-failed
+                   :ontology/evolution-stage-completed
+                   :ontology/evolution-run-terminal}
+          :tags #{[:evolution-run (:run-id pass)]}
+          :predicate-fn
+          (fn [existing]
+            (let [events (into [] existing)]
+              (and (not-any? #(= :ontology/evolution-run-terminal
+                                 (:event/type %)) events)
+                   (not-any? #(and (= :ontology/evolution-stage-completed
+                                      (:event/type %))
+                                   (= stage (:stage %)))
+                             events)
+                   (not-any? #(or (contains? (:event/tags %)
+                                            [:execution-failure failure-id])
+                                  (contains? (:event/tags %)
+                                             [:evolution-stage-failure
+                                              stage-failure-id]))
+                             events))))}}))))
+
+(defn- extraction-wave-event
+  [ctx frontier-id]
+  (event-with-tag ctx :ontology/extraction-wave-reconciled
+                  [:extraction-wave frontier-id]))
+
+(defn- attempt-event-by-id [ctx attempt-id]
+  (event-with-tag ctx :ontology/container-extraction-attempt-recorded
+                  [:container-extraction-attempt attempt-id]))
+
+(defcommand :ontology request-container-extraction-retry
+  "Persist one retry cause for a failed Container attempt below its per-key
+   ceiling. The cause is the crash-safe handoff to child execution."
+  {:authorized? tenant-scoped?}
+  [{{:keys [pass-id attempt-id] command-id :command/id} :command :as ctx}]
+  (let [pass (rm/get-source-pass ctx pass-id)
+        run (when pass (rm/get-evolver-run ctx (:run-id pass)))
+        attempt (attempt-event-by-id ctx attempt-id)
+        attempts (when pass (extraction-attempt-events ctx pass-id))
+        container-attempts
+        (when attempt
+          (filter #(= (:container-key attempt) (:container-key %)) attempts))
+        successful-container-attempt?
+        (some #(= :succeeded (:outcome %)) container-attempts)
+        failure (event-with-tag ctx :ontology/execution-failure-recorded
+                                [:container-extraction-attempt attempt-id])
+        stage-failure-id
+        (stable-uuid-from (str "evolution-stage-failure:" attempt-id))
+        existing-stage-failure
+        (event-with-tag ctx :ontology/evolution-stage-failed
+                        [:evolution-stage-failure stage-failure-id])
+        existing-command
+        (event-with-tag ctx :ontology/container-extraction-retry-requested
+                        [:container-retry-command command-id])
+        existing-cause
+        (event-with-tag ctx :ontology/container-extraction-retry-requested
+                        [:container-retry attempt-id])]
+    (cond
+      (and existing-command (= attempt-id (:prior-attempt-id existing-command)))
+      {:command-result/events []
+       :command-result/data {:run-id (:run-id existing-command)
+                             :pass-id pass-id}}
+
+      existing-command
+      (anomaly ::anom/conflict "Container retry command belongs to different facts")
+
+      (or (nil? pass) (nil? run) (nil? attempt))
+      (anomaly ::anom/not-found "Container retry evidence was not found")
+
+      (not= (:run-id pass) (:run-id attempt))
+      (anomaly ::anom/conflict "Container retry attempt is outside the Source pass")
+
+      (not= :running (:lifecycle run))
+      (anomaly ::anom/conflict "Only a running Evolution run can retry extraction")
+
+      (not= :failed (:outcome attempt))
+      (anomaly ::anom/conflict "Only a failed Container attempt can be retried")
+
+      (nil? failure)
+      (anomaly ::anom/conflict "A failed Container attempt requires its Execution failure")
+
+      successful-container-attempt?
+      {:command-result/events []
+       :command-result/data {:run-id (:run-id pass) :pass-id pass-id}}
+
+      existing-stage-failure
+      {:command-result/events []
+       :command-result/data {:run-id (:run-id pass) :pass-id pass-id}}
+
+      (>= (count container-attempts)
+          (:max-container-extraction-attempts run))
+      (let [failed-attempts [(last (filter #(= :failed (:outcome %))
+                                           container-attempts))]
+            frontier-id
+            (stable-uuid-from
+             (str "extraction-ceiling-frontier:" pass-id ":"
+                  (:container-key attempt) ":"
+                  (str/join "," (sort (map :attempt-id failed-attempts)))))
+            mandatory? (contains? (:mandatory-stages run) :extraction)
+            events
+            (mapcat
+             (fn [failed-attempt]
+               (let [failed-attempt-id (:attempt-id failed-attempt)
+                     linked-failure
+                     (event-with-tag
+                      ctx :ontology/execution-failure-recorded
+                      [:container-extraction-attempt failed-attempt-id])
+                     failure-id (:failure-id linked-failure)
+                     stage-failure-id
+                     (stable-uuid-from
+                      (str "evolution-stage-failure:" failed-attempt-id))
+                     stage-event
+                     (->event
+                      {:type :ontology/evolution-stage-failed
+                       :tags #{[:ontology (:ontology-id run)]
+                               [:evolution-run (:run-id pass)]
+                               [:source-pass pass-id]
+                               [:execution-failure failure-id]
+                               [:evolution-stage-failure stage-failure-id]
+                               [:extraction-ceiling-frontier frontier-id]}
+                       :body {:ontology-id (:ontology-id run)
+                              :failure-id failure-id
+                              :run-id (:run-id pass)
+                              :pass-id pass-id
+                              :attempt-id failed-attempt-id
+                              :stage :extraction
+                              :execution-trace-id
+                              (:execution-trace-id failed-attempt)
+                              :failed-node-id (:failed-node-id linked-failure)
+                              :reason (:reason linked-failure)
+                              :failed-at (:failed-at linked-failure)}})
+                     policy-event
+                     (if mandatory?
+                       (->event
+                        {:type :ontology/evolution-root-failure-requested
+                         :tags #{[:ontology (:ontology-id run)]
+                                 [:evolution-run (:run-id pass)]
+                                 [:tick (:execution-trace-id run)]
+                                 [:execution-failure failure-id]
+                                 [:evolution-root-failure-request failure-id]
+                                 [:extraction-ceiling-frontier frontier-id]}
+                         :body {:run-id (:run-id pass)
+                                :failure-id failure-id
+                                :stage :extraction
+                                :execution-trace-id (:execution-trace-id run)
+                                :failure-execution-trace-id
+                                (:execution-trace-id failed-attempt)
+                                :requested-at (now-str)}})
+                       (->event
+                        {:type :ontology/optional-stage-degraded
+                         :tags #{[:ontology (:ontology-id run)]
+                                 [:evolution-run (:run-id pass)]
+                                 [:execution-failure failure-id]
+                                 [:optional-stage-degradation failure-id]
+                                 [:extraction-ceiling-frontier frontier-id]}
+                         :body {:run-id (:run-id pass)
+                                :failure-id failure-id
+                                :stage :extraction
+                                :degraded-at (now-str)}}))]
+                 [stage-event policy-event]))
+             failed-attempts)]
+        {:command-result/events
+         (vec events)
+         :command-result/data {:run-id (:run-id pass) :pass-id pass-id}
+         :command-result/cas
+         {:types #{:ontology/evolution-stage-failed}
+          :tags #{[:extraction-ceiling-frontier frontier-id]}
+          :predicate-fn
+          (fn [existing]
+            (empty? (into [] existing)))}})
+
+      existing-cause
+      (anomaly ::anom/conflict "Container extraction retry already exists")
+
+      :else
+      {:command-result/events
+       [(->event
+         {:type :ontology/container-extraction-retry-requested
+          :tags #{[:ontology (:ontology-id run)]
+                  [:evolution-run (:run-id pass)]
+                  [:source-pass pass-id]
+                  [:container-retry attempt-id]
+                  [:container-retry-command command-id]}
+          :body {:ontology-id (:ontology-id run)
+                 :run-id (:run-id pass)
+                 :pass-id pass-id
+                 :container-key (:container-key attempt)
+                 :prior-attempt-id attempt-id
+                 :prior-execution-trace-id (:execution-trace-id attempt)
+                 :requested-at (now-str)}})]
+       :command-result/data {:run-id (:run-id pass) :pass-id pass-id}
+       :command-result/cas
+       {:types #{:ontology/container-extraction-retry-requested
+                 :ontology/evolution-run-terminal}
+        :tags #{[:evolution-run (:run-id pass)]}
+        :predicate-fn
+        (fn [existing]
+          (let [events (into [] existing)]
+            (and (not-any? #(= :ontology/evolution-run-terminal
+                               (:event/type %)) events)
+                 (not-any? #(contains? (:event/tags %)
+                                       [:container-retry attempt-id])
+                           events))))}})))
+
+(defcommand :ontology reconcile-zero-draft-extraction-wave
+  "Turn one immutable all-success/zero-draft frontier into either bounded
+   recovery causes or the existing empty-extraction Source refusal."
+  {:authorized? tenant-scoped?}
+  [{{:keys [pass-id frontier-attempt-ids]} :command :as ctx}]
+  (let [pass (rm/get-source-pass ctx pass-id)
+        run (when pass (rm/get-evolver-run ctx (:run-id pass)))
+        attempts (when pass (extraction-attempt-events ctx pass-id))
+        current-frontier (->> attempts (map :attempt-id) sort vec)
+        frontier-attempts (mapv #(attempt-event-by-id ctx %) frontier-attempt-ids)
+        all-zero-success?
+        (and (seq frontier-attempts)
+             (every? some? frontier-attempts)
+             (every? #(and (= :succeeded (:outcome %))
+                           (zero? (:drafts-produced %)))
+                     frontier-attempts))
+        count-for (fn [attempt]
+                    (count (filter #(= (:container-key attempt)
+                                       (:container-key %)) attempts)))
+        recoverable? (and all-zero-success?
+                          (every? #(< (count-for %)
+                                      (:max-container-extraction-attempts run))
+                                  frontier-attempts))
+        exhausted? (and all-zero-success?
+                        (every? #(>= (count-for %)
+                                     (:max-container-extraction-attempts run))
+                                frontier-attempts))
+        refusal-id (stable-uuid-from (str "empty-extraction-refusal:" pass-id))]
+    (cond
+      (or (nil? pass) (nil? run))
+      (anomaly ::anom/not-found "Zero-draft wave scope was not found")
+
+      (not= :running (:lifecycle run))
+      (anomaly ::anom/conflict "Only a running Evolution run can recover extraction")
+
+      (not= current-frontier (vec frontier-attempt-ids))
+      (anomaly ::anom/conflict "Extraction wave frontier is stale")
+
+      (not all-zero-success?)
+      {:command-result/events []
+       :command-result/data {:run-id (:run-id pass) :pass-id pass-id}}
+
+      recoverable?
+      (let [events
+            (mapv
+             (fn [attempt]
+               (->event
+                {:type :ontology/container-extraction-recovery-requested
+                 :tags #{[:ontology (:ontology-id run)]
+                         [:evolution-run (:run-id pass)]
+                         [:source-pass pass-id]
+                         [:container-recovery (:attempt-id attempt)]}
+                 :body {:ontology-id (:ontology-id run)
+                        :run-id (:run-id pass)
+                        :pass-id pass-id
+                        :container-key (:container-key attempt)
+                        :prior-attempt-id (:attempt-id attempt)
+                        :prior-execution-trace-id (:execution-trace-id attempt)
+                        :requested-at (now-str)}}))
+             frontier-attempts)]
+        {:command-result/events events
+         :command-result/data {:run-id (:run-id pass) :pass-id pass-id}
+         :command-result/cas
+         {:types #{:ontology/container-extraction-recovery-requested
+                   :ontology/evolution-run-terminal}
+          :tags #{[:evolution-run (:run-id pass)]}
+          :predicate-fn
+          (fn [existing]
+            (let [events* (into [] existing)]
+              (and (not-any? #(= :ontology/evolution-run-terminal
+                                 (:event/type %)) events*)
+                   (every? (fn [attempt]
+                             (not-any? #(contains? (:event/tags %)
+                                                  [:container-recovery
+                                                   (:attempt-id attempt)])
+                                       events*))
+                           frontier-attempts))))}})
+
+      exhausted?
+      (let [evidence (tick-evidence ctx (:execution-trace-id (last frontier-attempts)))
+            model-spec (get-in evidence [:values :model-spec])]
+        {:command-result/events
+         [(->event
+           {:type :ontology/source-refused
+            :tags #{[:ontology (:ontology-id run)]
+                    [:evolution-run (:run-id pass)]
+                    [:source-pass pass-id]
+                    [:source-refusal refusal-id]}
+            :body {:ontology-id (:ontology-id run)
+                   :run-id (:run-id pass)
+                   :pass-id pass-id
+                   :source-id (source-identity/source-id (:source pass))
+                   :reason :empty-extraction
+                   :evidence {:declared-entity-types
+                              (mapv :type (:entity-types model-spec))
+                              :detail "Bounded Container extraction recovery completed successfully but authored no schema-valid drafts."}
+                   :reask-count 1
+                   :refused-at (now-str)}})]
+         :command-result/data {:run-id (:run-id pass) :pass-id pass-id}
+         :command-result/cas
+         {:types #{:ontology/source-refused
+                   :ontology/evolution-run-terminal}
+          :tags #{[:evolution-run (:run-id pass)]}
+          :predicate-fn
+          (fn [existing]
+            (let [events (into [] existing)]
+              (and (not-any? #(= :ontology/evolution-run-terminal
+                                 (:event/type %)) events)
+                   (not-any? #(contains? (:event/tags %)
+                                         [:source-refusal refusal-id])
+                             events))))}})
+
+      :else
+      (anomaly ::anom/conflict
+               "Zero-draft wave has inconsistent per-Container attempt counts"))))
+
+(defn- attributed-child-terminal?
+  [ctx root-trace-id pass-id selected-container-keys started]
+  (let [trace-id (:tick-id started)]
+    (if-not (linked-child-trace? ctx trace-id root-trace-id)
+      true
+      (let [bb (orc/get-tick-blackboard ctx trace-id)
+            values (when (seq bb)
+                    (orc/value-log-resolve-values
+                     ctx (:tenant-id ctx) trace-id bb
+                     [:source-pass-id :container-key]))]
+        (or (not (and (= pass-id (:source-pass-id values))
+                      (contains? selected-container-keys (:container-key values))))
+            (some? (tick-evidence ctx trace-id)))))))
+
+(defn- all-attributed-child-work-terminal?
+  [ctx run pass]
+  (let [started (into []
+                      (es/read (:event-store ctx)
+                               {:tenant-id (:tenant-id ctx)
+                                :types #{:sheet/tree-tick-started}}))]
+    (every? #(attributed-child-terminal?
+              ctx (:execution-trace-id run) (:pass-id pass)
+              (set (:selected-containers pass)) %)
+            started)))
+
+(declare extraction-intake-failure-event
+         intake-recovery-event
+         stable-producer-input-container-id
+         producer-input-evidence-limits
+         valid-producer-input-evidence-limits?
+         immutable-value-corruption?)
+
+(defcommand :ontology reconcile-container-extraction-attempt
+  "Derive one Container attempt from exact durable child evidence."
+  {:authorized? tenant-scoped?}
+  [{{:keys [pass-id container-key execution-trace-id]
+     command-id :command/id} :command
+    :as ctx}]
+  (let [pass (rm/get-source-pass ctx pass-id)
+        run (when pass (rm/get-evolver-run ctx (:run-id pass)))
+        evidence (delay (bounded-intake-tick-evidence ctx execution-trace-id))
+        values (delay (:values @evidence))
+        attempts (when pass (extraction-attempt-events ctx pass-id))
+        tuple-id (stable-uuid-from
+                  (str "container-extraction-attempt:" pass-id ":"
+                       container-key ":" execution-trace-id))
+        existing-command (event-with-tag
+                          ctx :ontology/container-extraction-attempt-recorded
+                          [:container-attempt-command command-id])
+        existing-tuple (event-with-tag
+                        ctx :ontology/container-extraction-attempt-recorded
+                        [:container-extraction-attempt tuple-id])
+        per-key-count (count (filter #(= container-key (:container-key %)) attempts))
+        drafts (delay (get @values :concept-drafts))
+        drafts-valid? (delay (m/validate schemas/concept-drafts-schema @drafts))
+        hydration-error (delay (:relationship-hydration-error @evidence))
+        scope-hash-valid?
+        (delay
+          (= (:inputs-content-hash @evidence)
+             (orc/canonical-content-hash
+              {:source-pass-id pass-id :container-key container-key})))
+        limits (producer-input-evidence-limits ctx)
+        failed-node (delay (:failed-node @evidence))
+        failed? (delay (= :failure (:root-status @evidence)))
+        successful? (delay (= :success (:root-status @evidence)))]
+    (cond
+      (and existing-command
+           (= {:pass-id pass-id :container-key container-key
+               :execution-trace-id execution-trace-id}
+              (select-keys existing-command
+                           [:pass-id :container-key :execution-trace-id])))
+      {:command-result/events []
+       :command-result/data {:run-id (:run-id existing-command)
+                             :pass-id (:pass-id existing-command)}}
+
+      existing-command
+      (anomaly ::anom/conflict
+               "Container attempt command identity belongs to different facts")
+
+      (nil? pass)
+      (anomaly ::anom/not-found (str "Source pass not found: " pass-id))
+
+      (nil? run)
+      (anomaly ::anom/not-found (str "Evolution run not found: " (:run-id pass)))
+
+      existing-tuple
+      (if (= {:pass-id pass-id :container-key container-key
+              :execution-trace-id execution-trace-id}
+             (select-keys existing-tuple
+                          [:pass-id :container-key :execution-trace-id]))
+        (let [attempt (some #(when (= tuple-id (:attempt-id %)) %)
+                            (:extraction-attempts pass))]
+          {:command-result/events []
+           :command-result/data
+           {:run-id (:run-id existing-tuple)
+            :pass-id pass-id
+            :attempt attempt
+            :attributed-relationship-drafts
+            (filterv #(= tuple-id (:attempt %))
+                     (rm/get-attributed-relationship-drafts
+                      ctx (:run-id existing-tuple)))}})
+        (anomaly ::anom/conflict "Container extraction attempt already exists"))
+
+      (not= :running (:lifecycle run))
+      (anomaly ::anom/conflict "Only a running Evolution run can record an attempt")
+
+      (not (:selection-recorded pass))
+      (anomaly ::anom/conflict "Container selection has not been recorded")
+
+      (not (some #{container-key} (:selected-containers pass)))
+      (anomaly ::anom/conflict "Container key is not in the accepted selection")
+
+      (nil? @evidence)
+      (anomaly ::anom/conflict "Execution trace is missing or nonterminal")
+
+      (not (or @successful? (and @failed? @failed-node)))
+      (anomaly ::anom/unsupported
+               "Container failure requires exact failed-node evidence")
+
+      (:rejected-concept-drafts? @evidence)
+      (anomaly ::anom/incorrect
+               "Schema-rejected authored drafts cannot become an attempt")
+
+      (not (linked-child-trace? ctx execution-trace-id
+                                (:execution-trace-id run)))
+      (anomaly ::anom/conflict
+               "Execution trace is not a child of this Evolution run")
+
+      (not (or (= pass-id (:source-pass-id @values))
+               @scope-hash-valid?))
+      (anomaly ::anom/conflict "Child Source-pass evidence does not match")
+
+      (not (or (= container-key (:container-key @values))
+               @scope-hash-valid?))
+      (anomaly ::anom/conflict "Child Container-key evidence does not match")
+
+      (not (valid-producer-input-evidence-limits? limits))
+      (anomaly ::anom/incorrect
+               "Producer-input evidence limits must be positive integers and intake must not be smaller than occurrence")
+
+      (and @hydration-error
+           (not (immutable-value-corruption? @hydration-error)))
+      (anomaly ::anom/unavailable
+               (str "Container Relationship output evidence is unavailable: "
+                    (.getMessage ^Throwable @hydration-error)))
+
+      (and @successful? (nil? @hydration-error) (not @drafts-valid?))
+      (anomaly ::anom/incorrect "Child authored drafts are not schema-valid")
+
+      (>= per-key-count (:max-container-extraction-attempts run))
+      (anomaly ::anom/conflict "Container extraction attempt bound is exhausted")
+
+      :else
+      (let [recorded-at (now-str)
+            corrupt-output? (and @successful?
+                                 (some? @hydration-error)
+                                 (immutable-value-corruption?
+                                  @hydration-error))
+            relationship-output?
+            (some? (:relationship-completion @evidence))
+            raw-relationship-drafts (:relationship-drafts @values)
+            relationship-envelope-valid?
+            (and relationship-output?
+                 (vector? raw-relationship-drafts)
+                 (every? map? raw-relationship-drafts))
+            relationship-occurrence-sizes
+            (when relationship-envelope-valid?
+              (mapv (comp alength orc/canonical-content-bytes)
+                    raw-relationship-drafts))
+            relationship-intake-size
+            (when relationship-occurrence-sizes
+              (reduce + 0 relationship-occurrence-sizes))
+            intake-failure-reason
+            (when (and @successful?
+                       (or relationship-output? corrupt-output?))
+              (cond
+                corrupt-output? :immutable-evidence-corrupt
+                (not relationship-envelope-valid?) :invalid-output-envelope
+                (some #(> % (:max-occurrence-bytes limits))
+                      relationship-occurrence-sizes)
+                :occurrence-too-large
+                (> relationship-intake-size (:max-intake-bytes limits))
+                :intake-too-large))
+            relationship-drafts (if (and @successful?
+                                         (nil? intake-failure-reason))
+                                  raw-relationship-drafts
+                                  [])
+            attempt-event
+            (->event
+             {:type :ontology/container-extraction-attempt-recorded
+              :tags #{[:ontology (:ontology-id run)]
+                      [:evolution-run (:run-id pass)]
+                      [:source-pass pass-id]
+                      [:tick execution-trace-id]
+                      [:container-extraction-attempt tuple-id]
+                      [:container-attempt-command command-id]}
+              :body {:attempt-id tuple-id
+                     :ontology-id (:ontology-id run)
+                     :run-id (:run-id pass)
+                     :pass-id pass-id
+                     :container-key container-key
+                     :execution-trace-id execution-trace-id
+                     :outcome (if @failed? :failed :succeeded)
+                     :drafts-produced (if (or @failed? intake-failure-reason)
+                                        0 (count @drafts))
+                     :failure-reason (when @failed? (:reason @failed-node))
+                     :started-at (:started-at @evidence)
+                     :completed-at (:completed-at @evidence)}})
+            relationship-events
+            (mapv #(attributed-relationship-event
+                    run pass-id container-key execution-trace-id tuple-id
+                    command-id recorded-at %1 %2)
+                  (range) relationship-drafts)
+            intake-failure-event
+            (when intake-failure-reason
+              (let [write-event (:relationship-write-event @evidence)]
+                (extraction-intake-failure-event
+                 run pass-id tuple-id container-key execution-trace-id
+                 (:relationship-completion @evidence) write-event
+                 intake-failure-reason
+                 (cond
+                   corrupt-output?
+                   (when-let [byte-size
+                              (get-in write-event
+                                      [:value-reference :byte-size])]
+                     {:value-source-bytes byte-size})
+
+                   (contains? #{:occurrence-too-large :intake-too-large}
+                              intake-failure-reason)
+                   {:occurrence-bytes relationship-occurrence-sizes
+                    :intake-bytes relationship-intake-size}
+
+                   :else nil)
+                 limits)))
+            container-id
+            (stable-producer-input-container-id pass-id container-key)
+            unresolved-extraction-failures
+            (when (and @successful? (nil? intake-failure-reason))
+              (filterv
+               #(and (= pass-id (:pass %))
+                     (= :extraction-output (:intake-kind %))
+                     (empty? (:recoveries %))
+                     (when-let [failure-event
+                                (event-with-tag
+                                 ctx
+                                 :ontology/producer-input-intake-failure-recorded
+                                 [:producer-input-intake-failure
+                                  (:intake-failure-id %)])]
+                       (contains? (:event/tags failure-event)
+                                  [:producer-input-container container-id])))
+               (rm/get-producer-input-intake-failures ctx (:run-id pass))))
+            recovery-events
+            (mapv
+             #(intake-recovery-event
+               run pass-id (:intake-failure-id %) execution-trace-id
+               #{[:container-extraction-attempt tuple-id]
+                 [:producer-input-container container-id]})
+             unresolved-extraction-failures)
+            failure-event
+            (when @failed?
+              (->event
+               {:type :ontology/execution-failure-recorded
+                :tags #{[:ontology (:ontology-id run)]
+                        [:evolution-run (:run-id pass)]
+                        [:source-pass pass-id]
+                        [:tick execution-trace-id]
+                        [:container-extraction-attempt tuple-id]
+                        [:execution-failure tuple-id]}
+                :body {:failure-id tuple-id
+                       :ontology-id (:ontology-id run)
+                       :run-id (:run-id pass)
+                       :pass-id pass-id
+                       :attempt-id tuple-id
+                       :stage :extraction
+                       :execution-trace-id execution-trace-id
+                       :failed-node-id (:node-id @failed-node)
+                       :reason (:reason @failed-node)
+                       :failed-at (:failed-at @failed-node)}}))
+            ceiling-reached?
+            (and @failed?
+                 (= (inc per-key-count)
+                    (:max-container-extraction-attempts run))
+                 (not-any? #(= :succeeded (:outcome %))
+                           (filter #(= container-key (:container-key %)) attempts)))
+            stage-failure-id
+            (stable-uuid-from (str "evolution-stage-failure:" tuple-id))
+            stage-event
+            (when ceiling-reached?
+              (->event
+               {:type :ontology/evolution-stage-failed
+                :tags #{[:ontology (:ontology-id run)]
+                        [:evolution-run (:run-id pass)]
+                        [:source-pass pass-id]
+                        [:execution-failure tuple-id]
+                        [:evolution-stage-failure stage-failure-id]}
+                :body {:ontology-id (:ontology-id run)
+                       :failure-id tuple-id
+                       :run-id (:run-id pass)
+                       :pass-id pass-id
+                       :attempt-id tuple-id
+                       :stage :extraction
+                       :execution-trace-id execution-trace-id
+                       :failed-node-id (:node-id @failed-node)
+                       :reason (:reason @failed-node)
+                       :failed-at (:failed-at @failed-node)}}))
+            policy-event
+            (when ceiling-reached?
+              (if (contains? (:mandatory-stages run) :extraction)
+                (->event
+                 {:type :ontology/evolution-root-failure-requested
+                  :tags #{[:ontology (:ontology-id run)]
+                          [:evolution-run (:run-id pass)]
+                          [:tick (:execution-trace-id run)]
+                          [:execution-failure tuple-id]
+                          [:evolution-root-failure-request tuple-id]}
+                  :body {:run-id (:run-id pass)
+                         :failure-id tuple-id
+                         :stage :extraction
+                         :execution-trace-id (:execution-trace-id run)
+                         :failure-execution-trace-id execution-trace-id
+                         :requested-at (now-str)}})
+                (->event
+                 {:type :ontology/optional-stage-degraded
+                  :tags #{[:ontology (:ontology-id run)]
+                          [:evolution-run (:run-id pass)]
+                          [:execution-failure tuple-id]
+                          [:optional-stage-degradation tuple-id]}
+                  :body {:run-id (:run-id pass)
+                         :failure-id tuple-id
+                         :stage :extraction
+                         :degraded-at (now-str)}})))]
+      {:command-result/events
+       (cond-> (into (cond-> [attempt-event]
+                       intake-failure-event (conj intake-failure-event)
+                       (seq recovery-events) (into recovery-events))
+                     relationship-events)
+         failure-event (conj failure-event)
+         stage-event (conj stage-event)
+         policy-event (conj policy-event))
+       :command-result/data {:run-id (:run-id pass) :pass-id pass-id
+                             :execution-trace-id execution-trace-id}
+       :command-result/cas
+       {:types #{:ontology/container-extraction-attempt-recorded
+                 :ontology/producer-input-intake-failure-recorded
+                 :ontology/producer-input-intake-recovery-recorded
+                 :ontology/evolution-run-terminal}
+        :tags #{[:evolution-run (:run-id pass)]}
+        :predicate-fn
+        (fn [existing]
+          (let [events (into [] existing)
+                attempt-events (filter #(= :ontology/container-extraction-attempt-recorded
+                                            (:event/type %)) events)
+                recovery-failure-ids
+                (set (map :intake-failure-id
+                          unresolved-extraction-failures))]
+            (and (not-any? #(= :ontology/evolution-run-terminal (:event/type %)) events)
+                 (not-any? #(contains? (:event/tags %)
+                                       [:container-extraction-attempt tuple-id])
+                           attempt-events)
+                 (< (count (filter #(and (= pass-id (:pass-id %))
+                                         (= container-key (:container-key %)))
+                                   attempt-events))
+                    (:max-container-extraction-attempts run))
+                 (not-any?
+                  #(and (= :ontology/producer-input-intake-recovery-recorded
+                            (:event/type %))
+                         (contains? recovery-failure-ids (:failure-id %)))
+                  events))))}}))))
+
+(defcommand :ontology reconcile-extraction-wave
+  "Emit the pass-owned aggregation stimulus once every selected Container has
+   an attempt and every attributed child tick is terminal."
+  {:authorized? tenant-scoped?}
+  [{{:keys [pass-id]} :command :as ctx}]
+  (let [pass (rm/get-source-pass ctx pass-id)
+        run (when pass (rm/get-evolver-run ctx (:run-id pass)))
+        attempts (when pass (extraction-attempt-events ctx pass-id))
+        frontier-attempt-ids (->> attempts (map :attempt-id) sort vec)
+        frontier-id (stable-uuid-from
+                     (str "extraction-wave:" pass-id ":"
+                          (str/join "," frontier-attempt-ids)))
+        existing-wave (extraction-wave-event ctx frontier-id)]
+    (cond
+      existing-wave
+      {:command-result/events []
+       :command-result/data {:run-id (:run-id existing-wave) :pass-id pass-id}}
+
+      (nil? pass)
+      (anomaly ::anom/not-found (str "Source pass not found: " pass-id))
+
+      (nil? run)
+      (anomaly ::anom/not-found (str "Evolution run not found: " (:run-id pass)))
+
+      (not (:selection-recorded pass))
+      (anomaly ::anom/conflict "Container selection has not been recorded")
+
+      (not (every? (fn [selected-key]
+                     (some #(= selected-key (:container-key %)) attempts))
+                   (:selected-containers pass)))
+      (anomaly ::anom/conflict "Not every selected Container has an attempt")
+
+      (not (all-attributed-child-work-terminal? ctx run pass))
+      (anomaly ::anom/conflict "Attributed Container child work is still running")
+
+      :else
+      {:command-result/events
+       [(->event
+         {:type :ontology/extraction-wave-reconciled
+          :tags #{[:ontology (:ontology-id run)]
+                  [:evolution-run (:run-id pass)]
+                  [:source-pass pass-id]
+                  [:extraction-wave frontier-id]}
+          :body {:ontology-id (:ontology-id run)
+                 :run-id (:run-id pass)
+                 :pass-id pass-id
+                 :frontier-attempt-ids frontier-attempt-ids
+                 :reconciled-at (now-str)}})]
+       :command-result/data {:run-id (:run-id pass) :pass-id pass-id}
+       :command-result/cas
+        {:types #{:ontology/extraction-wave-reconciled}
+         :tags #{[:source-pass pass-id]}
+        :predicate-fn
+        (fn [existing]
+          (not-any? #(contains? (:event/tags %)
+                                [:extraction-wave frontier-id])
+                    (into [] existing)))}})))
+
+(defcommand :ontology link-evolution-execution
+  "Link a running Evolution record to its immutable ORC tick/trace identity."
+  {:authorized? tenant-scoped?}
+  [{{:keys [run-id execution-trace-id execution-id]} :command
+    :as ctx}]
+  (let [run (rm/get-evolver-run ctx run-id)]
+    (cond
+      (nil? run)
+      (anomaly ::anom/not-found (str "Evolution run not found: " run-id))
+
+      (not= :running (:lifecycle run))
+      (anomaly ::anom/conflict "Only a running Evolution run can be linked")
+
+      (some? (:execution-trace-id run))
+      (anomaly ::anom/conflict "Evolution run is already linked to an execution")
+
+      (not= execution-trace-id execution-id)
+      (anomaly ::anom/incorrect
+               "ORC's trace ID is the canonical execution identity")
+
+      (not= execution-trace-id (evolution-trace-id run-id))
+      (anomaly ::anom/conflict
+               "ORC execution is not owned by this Evolution run")
+
+      (nil? (orc/get-tick ctx execution-trace-id))
+      (anomaly ::anom/not-found
+               (str "ORC execution not found: " execution-trace-id))
+
+      :else
+      (let [link-id (stable-uuid-from
+                     (str "evolution-execution-link:"
+                          run-id ":" execution-trace-id))]
+        {:command-result/events
+         [(->event
+           {:type :ontology/evolution-execution-linked
+            :tags #{[:ontology (:ontology-id run)] [:evolution-run run-id]
+                    [:tick execution-trace-id]
+                    [:evolution-execution-link link-id]}
+            :body {:run-id run-id
+                   :execution-trace-id execution-trace-id
+                   :execution-id execution-id
+                   :linked-at (now-str)}})]
+         :command-result/data {:run-id run-id
+                               :execution-trace-id execution-trace-id}
+         :command-result/cas
+         {:types #{:ontology/evolution-execution-linked}
+          :tags #{[:evolution-execution-link link-id]}
+          :predicate-fn (fn [existing] (empty? (into [] existing)))}}))))
+
+(defcommand :ontology record-evolution-stage
+  "Record a completed stage as an append-idempotent set fact on one running
+   Evolution record."
+  {:authorized? tenant-scoped?}
+  [{{:keys [run-id stage]} :command
+    :as ctx}]
+  (let [run (rm/get-evolver-run ctx run-id)
+        passes (when run (rm/get-source-passes ctx run-id))
+        run-policy-events
+        (when run
+          (into []
+                (es/read (:event-store ctx)
+                         {:tenant-id (:tenant-id ctx)
+                          :types #{:ontology/evolution-stage-failed
+                                   :ontology/optional-stage-degraded}
+                          :tags #{[:evolution-run run-id]}})))
+        extraction-guard-failure
+        (when (and run (= :extraction stage))
+          (cond
+            (not-every? :selection-recorded passes) :selection-not-recorded
+            (not-every? #(seq (:selected-containers %)) passes)
+            :empty-selected-containers
+            (not-every?
+             (fn [pass]
+               (every? (fn [container-key]
+                         (some #(and (= container-key (:container-key %))
+                                     (= :succeeded (:outcome %)))
+                               (:extraction-attempts pass)))
+                       (:selected-containers pass)))
+             passes)
+            :missing-successful-key-attempt
+            (not-every? #(all-attributed-child-work-terminal? ctx run %) passes)
+            :container-work-not-terminal
+            (not-every? #(some (fn [attempt]
+                                 (pos? (:drafts-produced attempt)))
+                               (:extraction-attempts %))
+                        passes)
+            :no-positive-draft-attempt
+            (not-every? #(nil? (:refusal-reason %)) passes) :source-refusal
+            (some #(and (= :ontology/evolution-stage-failed (:event/type %))
+                        (= :extraction (:stage %)))
+                  run-policy-events)
+            :extraction-stage-failure
+            (some #(and (= :ontology/optional-stage-degraded (:event/type %))
+                        (= :extraction (:stage %)))
+                  run-policy-events)
+            :optional-degradation))]
+    (cond
+      (nil? run)
+      (anomaly ::anom/not-found (str "Evolution run not found: " run-id))
+
+      (not= :running (:lifecycle run))
+      (anomaly ::anom/conflict
+               "Only a running Evolution run can record a completed stage")
+
+      extraction-guard-failure
+      (anomaly ::anom/conflict
+               (str "Extraction completion guard failed: "
+                    (name extraction-guard-failure)))
+
+      (contains? (:completed-stages run) stage)
+      {:command-result/events []
+       :command-result/data {:run-id run-id :stage stage}}
+
+      :else
+      (let [stage-completion-id
+            (stable-uuid-from
+             (str "evolution-stage-completion:" run-id ":" stage))]
+        {:command-result/events
+         [(->event
+           {:type :ontology/evolution-stage-completed
+            :tags #{[:ontology (:ontology-id run)] [:evolution-run run-id]
+                    [:evolution-stage-completion stage-completion-id]}
+            :body {:run-id run-id
+                   :stage stage
+                   :completed-at (now-str)}})]
+         :command-result/data {:run-id run-id :stage stage}
+         :command-result/cas
+         {:types #{:ontology/evolution-stage-completed
+                   :ontology/evolution-stage-failed
+                   :ontology/optional-stage-degraded}
+          :tags #{[:evolution-run run-id]}
+          :predicate-fn
+          (fn [existing]
+            (let [events (into [] existing)]
+              (and (not-any? #(and (= :ontology/evolution-stage-completed
+                                      (:event/type %))
+                                   (= stage (:stage %)))
+                             events)
+                   (or (not= :extraction stage)
+                       (and (not-any? #(and (= :ontology/evolution-stage-failed
+                                              (:event/type %))
+                                           (= :extraction (:stage %)))
+                                         events)
+                            (not-any? #(and (= :ontology/optional-stage-degraded
+                                              (:event/type %))
+                                           (= :extraction (:stage %)))
+                                      events))))))}}))))
+
+(defcommand :ontology record-fragmentation-finding
+  "Record one immutable, run-owned Fragmentation finding on a running Evolution run."
+  {:authorized? tenant-scoped?}
+  [{{:keys [run-id identity-scheme confidence evidence]
+     finding-id :command/id} :command
+    :as ctx}]
+  (let [run (rm/get-evolver-run ctx run-id)
+        existing (event-with-tag ctx :ontology/fragmentation-finding-recorded
+                                 [:fragmentation-finding finding-id])]
+    (cond
+      (and existing
+           (not= {:run-id run-id
+                  :identity-scheme identity-scheme
+                  :confidence confidence
+                  :evidence evidence}
+                 (select-keys existing [:run-id :identity-scheme
+                                        :confidence :evidence])))
+      (anomaly ::anom/conflict
+               "Fragmentation finding identity belongs to different immutable data")
+
+      existing
+      {:command-result/data
+       (select-keys existing [:finding-id :run-id :identity-scheme
+                              :confidence :evidence :detected-at])}
+
+      (nil? run)
+      (anomaly ::anom/not-found (str "Evolution run not found: " run-id))
+
+      (not= :running (:lifecycle run))
+      (anomaly ::anom/conflict
+               "Only a running Evolution run can record a Fragmentation finding")
+
+      :else
+      (let [detected-at (now-str)]
+        {:command-result/events
+         [(->event
+           {:type :ontology/fragmentation-finding-recorded
+            :tags #{[:ontology (:ontology-id run)]
+                    [:evolution-run run-id]
+                    [:fragmentation-finding finding-id]}
+            :body {:finding-id finding-id
+                   :run-id run-id
+                   :identity-scheme identity-scheme
+                   :confidence confidence
+                   :evidence evidence
+                   :detected-at detected-at}})]
+         :command-result/data {:finding-id finding-id
+                               :run-id run-id
+                               :detected-at detected-at}
+         :command-result/cas
+         {:types #{:ontology/fragmentation-finding-recorded
+                   :ontology/evolution-run-terminal}
+          :tags #{[:evolution-run run-id]}
+          :predicate-fn
+          (fn [events]
+            (let [events (into [] events)]
+              (and
+               (not-any? #(= :ontology/evolution-run-terminal
+                              (:event/type %))
+                         events)
+               (not-any? #(and (= :ontology/fragmentation-finding-recorded
+                                   (:event/type %))
+                                (= finding-id (:finding-id %)))
+                         events))))}}))))
+
+(defcommand :ontology reconcile-evolution-stage-failure
+  "Apply mandatory-stage policy to one durable Execution failure."
+  {:authorized? tenant-scoped?}
+  [{{:keys [run-id failure-id]} :command :as ctx}]
+  (let [run (rm/get-evolver-run ctx run-id)
+        failure (event-with-tag ctx :ontology/evolution-stage-failed
+                                [:execution-failure failure-id])
+        request (event-with-tag ctx :ontology/evolution-root-failure-requested
+                                [:evolution-root-failure-request failure-id])
+        degradation (event-with-tag ctx :ontology/optional-stage-degraded
+                                    [:optional-stage-degradation failure-id])
+        mandatory? (and run failure
+                        (contains? (:mandatory-stages run) (:stage failure)))]
+    (cond
+      (nil? run)
+      (anomaly ::anom/not-found (str "Evolution run not found: " run-id))
+
+      (nil? failure)
+      (anomaly ::anom/not-found (str "Evolution stage failure not found: " failure-id))
+
+      (or (not= run-id (:run-id failure))
+          (not= failure-id (:failure-id failure)))
+      (anomaly ::anom/conflict "Execution failure is outside this Evolution run")
+
+      (and mandatory? request)
+      {:command-result/events []
+       :command-result/data {:run-id run-id :failure-id failure-id}}
+
+      (and (not mandatory?) degradation)
+      {:command-result/events []
+       :command-result/data {:run-id run-id :failure-id failure-id}}
+
+      (not= :running (:lifecycle run))
+      (anomaly ::anom/conflict "Evolution run is already terminal")
+
+      (and (not mandatory?)
+           (contains? (:completed-stages run) (:stage failure)))
+      (anomaly ::anom/conflict
+               "A completed Evolution stage cannot be degraded")
+
+      (not mandatory?)
+      (let [degraded-at (now-str)]
+        {:command-result/events
+         [(->event
+           {:type :ontology/optional-stage-degraded
+            :tags #{[:ontology (:ontology-id run)] [:evolution-run run-id]
+                    [:execution-failure failure-id]
+                    [:optional-stage-degradation failure-id]}
+            :body {:run-id run-id
+                   :failure-id failure-id
+                   :stage (:stage failure)
+                   :degraded-at degraded-at}})]
+         :command-result/data {:run-id run-id :failure-id failure-id}
+         :command-result/cas
+         {:types #{:ontology/optional-stage-degraded
+                   :ontology/evolution-stage-completed
+                   :ontology/evolution-run-terminal}
+          :tags #{[:evolution-run run-id]}
+          :predicate-fn
+          (fn [existing]
+            (let [events (into [] existing)]
+              (and (not-any? #(= :ontology/evolution-run-terminal
+                                 (:event/type %)) events)
+                   (not-any? #(and (= :ontology/evolution-stage-completed
+                                      (:event/type %))
+                                   (= (:stage failure) (:stage %)))
+                             events)
+                   (not-any? #(contains? (:event/tags %)
+                                         [:optional-stage-degradation failure-id])
+                             events))))}})
+
+      :else
+      (let [requested-at (now-str)]
+        {:command-result/events
+         [(->event
+           {:type :ontology/evolution-root-failure-requested
+            :tags #{[:ontology (:ontology-id run)] [:evolution-run run-id]
+                    [:tick (:execution-trace-id run)]
+                    [:execution-failure failure-id]
+                    [:evolution-root-failure-request failure-id]}
+            :body {:run-id run-id
+                   :failure-id failure-id
+                   :stage (:stage failure)
+                   :execution-trace-id (:execution-trace-id run)
+                   :failure-execution-trace-id (:execution-trace-id failure)
+                   :requested-at requested-at}})]
+         :command-result/data {:run-id run-id :failure-id failure-id}
+         :command-result/cas
+         {:types #{:ontology/evolution-root-failure-requested
+                   :ontology/evolution-run-terminal}
+          :tags #{[:evolution-run run-id]}
+          :predicate-fn
+          (fn [existing]
+            (let [events (into [] existing)]
+              (and (not-any? #(= :ontology/evolution-run-terminal
+                                 (:event/type %)) events)
+                   (not-any? #(contains? (:event/tags %)
+                                         [:evolution-root-failure-request
+                                          failure-id])
+                             events))))}}))))
+
+(defcommand :ontology confirm-evolution-root-failure
+  "Confirm one requested mandatory failure from the exact linked terminal root."
+  {:authorized? tenant-scoped?}
+  [{{:keys [run-id failure-id]} :command :as ctx}]
+  (let [run (rm/get-evolver-run ctx run-id)
+        request (event-with-tag ctx :ontology/evolution-root-failure-requested
+                                [:evolution-root-failure-request failure-id])
+        failure (event-with-tag ctx :ontology/evolution-stage-failed
+                                [:execution-failure failure-id])
+        confirmation
+        (event-with-tag ctx :ontology/evolution-root-failure-confirmed
+                        [:evolution-root-failure-confirmation failure-id])
+        root-trace-id (:execution-trace-id request)
+        root-tick (when root-trace-id (orc/get-tick ctx root-trace-id))]
+    (cond
+      (nil? run)
+      (anomaly ::anom/not-found (str "Evolution run not found: " run-id))
+
+      confirmation
+      {:command-result/events []
+       :command-result/data {:run-id run-id :failure-id failure-id}}
+
+      (or (nil? request) (nil? failure))
+      (anomaly ::anom/conflict "Mandatory root-failure request is not durable")
+
+      (or (not= run-id (:run-id request))
+          (not= run-id (:run-id failure))
+          (not= root-trace-id (:execution-trace-id run))
+          (not= (:execution-trace-id failure)
+                (:failure-execution-trace-id request)))
+      (anomaly ::anom/conflict "Mandatory root-failure correlation does not match")
+
+      (not (linked-child-trace? ctx (:execution-trace-id failure) root-trace-id))
+      (anomaly ::anom/conflict "Execution failure is not linked to the Evolution root")
+
+      (not (and (= :completed (:status root-tick))
+                (= :failure (:root-status root-tick))))
+      (anomaly ::anom/conflict "Evolution root is not durably failed")
+
+      :else
+      (let [confirmed-at (now-str)]
+        {:command-result/events
+         [(->event
+           {:type :ontology/evolution-root-failure-confirmed
+            :tags #{[:ontology (:ontology-id run)] [:evolution-run run-id]
+                    [:tick root-trace-id] [:execution-failure failure-id]
+                    [:evolution-root-failure-confirmation failure-id]}
+            :body {:run-id run-id
+                   :failure-id failure-id
+                   :stage (:stage failure)
+                   :execution-trace-id root-trace-id
+                   :failure-execution-trace-id (:execution-trace-id failure)
+                   :confirmed-at confirmed-at}})]
+         :command-result/data {:run-id run-id :failure-id failure-id}
+         :command-result/cas
+         {:types #{:ontology/evolution-root-failure-confirmed
+                   :ontology/evolution-run-terminal}
+          :tags #{[:evolution-run run-id]}
+          :predicate-fn
+          (fn [existing]
+            (let [events (into [] existing)]
+              (and (not-any? #(= :ontology/evolution-run-terminal
+                                 (:event/type %)) events)
+                   (not-any? #(contains? (:event/tags %)
+                                         [:evolution-root-failure-confirmation
+                                          failure-id])
+                             events))))}}))))
+
+(defcommand :ontology reserve-evolution-budget
+  "Reserve positive spend from one running Evolution parent's enforced ledger.
+   The CAS predicate is the authoritative capacity and lifecycle check, so
+   concurrent callers cannot overdraw or reserve after terminalization."
+  {:authorized? tenant-scoped?}
+  [{{:keys [run-id dimension amount execution-trace-id]
+     command-id :command/id} :command
+    :as ctx}]
+  (let [run (rm/get-evolver-run ctx run-id)
+        limit (when run (enforced-evolution-budget-limit run dimension))
+        existing-total
+        (reduce + 0
+                (map :amount
+                     (filter #(= dimension (:dimension %))
+                             (reservation-events ctx run-id))))
+        existing-command (reservation-command-event ctx command-id)
+        existing-focal
+        (some #(when (and (= run-id (:run-id %))
+                          (= dimension (:dimension %))
+                          (= execution-trace-id (:execution-trace-id %)))
+                 %)
+              (reservation-events ctx run-id))
+        same-command-facts?
+        (= {:run-id run-id
+            :dimension dimension
+            :amount amount
+            :execution-trace-id execution-trace-id}
+           (select-keys existing-command
+                        [:run-id :dimension :amount :execution-trace-id]))]
+    (cond
+      (nil? run)
+      (anomaly ::anom/not-found (str "Evolution run not found: " run-id))
+
+      (and existing-command same-command-facts?)
+      {:command-result/events []
+       :command-result/data {:reservation-id command-id
+                             :run-id run-id}}
+
+      existing-command
+      (assoc (anomaly ::anom/conflict
+                      "Reservation command identity belongs to different facts")
+             :ontology/reservation-conflict :identity-facts-mismatch)
+
+      existing-focal
+      (assoc (anomaly ::anom/conflict
+                      "Focal Evolution budget spend is already reserved")
+             :ontology/reservation-conflict :focal-spend-already-reserved)
+
+      (not= :running (:lifecycle run))
+      (anomaly ::anom/conflict
+               "Only a running Evolution run can reserve budget")
+
+      (not (pos? amount))
+      (anomaly ::anom/incorrect "Evolution budget reservation must be positive")
+
+      (nil? limit)
+      (anomaly ::anom/unsupported
+               "Evolution budget dimension has no enforced parent limit")
+
+      (> (+ existing-total amount) limit)
+      (assoc (anomaly ::anom/conflict "Evolution parent budget is exhausted")
+             :ontology/reservation-conflict :capacity-exhausted)
+
+      (not (linked-child-trace? ctx execution-trace-id
+                                (:execution-trace-id run)))
+      (anomaly ::anom/conflict
+               "Reservation trace is not a child of this Evolution run")
+
+      :else
+      (let [reserved-at (now-str)]
+        {:command-result/events
+         [(->event
+           {:type :ontology/evolution-budget-reserved
+            :tags #{[:ontology (:ontology-id run)]
+                    [:evolution-run run-id]
+                    [:tick execution-trace-id]
+                    [:evolution-budget-reservation command-id]}
+            :body {:reservation-id command-id
+                   :run-id run-id
+                   :dimension dimension
+                   :amount amount
+                   :execution-trace-id execution-trace-id
+                   :reserved-at reserved-at}})]
+         :command-result/data {:reservation-id command-id
+                               :run-id run-id
+                               :dimension dimension
+                               :amount amount
+                               :execution-trace-id execution-trace-id
+                               :reserved-at reserved-at}
+         :command-result/cas
+         {:types #{:ontology/evolution-budget-reserved
+                   :ontology/evolution-run-terminal}
+          :predicate-fn
+          (fn [existing]
+            (let [events (into [] existing)
+                  reservations (filter #(= :ontology/evolution-budget-reserved
+                                            (:event/type %))
+                                       events)
+                  run-reservations (filter #(= run-id (:run-id %))
+                                           reservations)
+                  terminal? (some #(and (= run-id (:run-id %))
+                                        (= :ontology/evolution-run-terminal
+                                           (:event/type %)))
+                                  events)
+                  duplicate? (some #(contains?
+                                      (:event/tags %)
+                                      [:evolution-budget-reservation command-id])
+                                   reservations)
+                  focal-duplicate?
+                  (some #(and (= run-id (:run-id %))
+                              (= dimension (:dimension %))
+                              (= execution-trace-id (:execution-trace-id %)))
+                        reservations)
+                  total (reduce + 0
+                                (map :amount
+                                     (filter #(= dimension (:dimension %))
+                                             run-reservations)))]
+              (and (not terminal?)
+                   (not duplicate?)
+                   (not focal-duplicate?)
+                   (<= (+ total amount) limit))))}}))))
+
+(defcommand :ontology record-evolution-budget-exhaustion
+  "Record the first server-derived failed reservation cause for a run."
+  {:authorized? tenant-scoped?}
+  [{{:keys [run-id dimension attempted-amount execution-trace-id]} :command
+    :as ctx}]
+  (let [run (rm/get-evolver-run ctx run-id)
+        root-tick (when-let [root-trace-id (:execution-trace-id run)]
+                    (orc/get-tick ctx root-trace-id))
+        limit (when run (enforced-evolution-budget-limit run dimension))
+        total (reduce + 0
+                      (map :amount
+                           (filter #(= dimension (:dimension %))
+                                   (reservation-events ctx run-id))))
+        exhaustion-id
+        (stable-uuid-from (str "evolution-budget-exhaustion:" run-id))]
+    (cond
+      (nil? run)
+      (anomaly ::anom/not-found (str "Evolution run not found: " run-id))
+
+      (not= :running (:lifecycle run))
+      (anomaly ::anom/conflict "Evolution run is already terminal")
+
+      (not= :running (:status root-tick))
+      (anomaly ::anom/conflict
+               "Linked ORC execution is no longer running")
+
+      (nil? limit)
+      (anomaly ::anom/unsupported
+               "Evolution budget dimension has no enforced parent limit")
+
+      (not (pos? attempted-amount))
+      (anomaly ::anom/incorrect "Attempted reservation must be positive")
+
+      (<= (+ total attempted-amount) limit)
+      (anomaly ::anom/conflict "Evolution budget still has remaining capacity")
+
+      (not (linked-child-trace? ctx execution-trace-id
+                                (:execution-trace-id run)))
+      (anomaly ::anom/conflict
+               "Exhaustion trace is not a child of this Evolution run")
+
+      :else
+      (let [exhausted-at (now-str)]
+        {:command-result/events
+         [(->event
+           {:type :ontology/evolution-budget-exhausted
+            :tags #{[:ontology (:ontology-id run)]
+                    [:evolution-run run-id]
+                    [:tick (:execution-trace-id run)]
+                    [:evolution-budget-exhaustion exhaustion-id]}
+            :body {:run-id run-id
+                   :dimension dimension
+                   :attempted-amount attempted-amount
+                   :execution-trace-id execution-trace-id
+                   :root-execution-trace-id (:execution-trace-id run)
+                   :exhausted-at exhausted-at}})]
+         :command-result/data {:run-id run-id
+                               :dimension dimension
+                               :execution-trace-id execution-trace-id
+                               :root-execution-trace-id
+                               (:execution-trace-id run)
+                               :exhausted-at exhausted-at}
+         :command-result/cas
+         {:types #{:ontology/evolution-budget-exhausted
+                   :ontology/evolution-run-terminal}
+          :tags #{[:evolution-run run-id]}
+          :predicate-fn (fn [existing] (empty? (into [] existing)))}}))))
+
+(defn- durable-tick-cancellation [ctx trace-id]
+  (last
+   (into []
+         (es/read (:event-store ctx)
+                  {:tenant-id (:tenant-id ctx)
+                   :types #{:sheet/tick-cancelled}
+                   :tags #{[:tick trace-id]}}))))
+
+(defn- durable-budget-exhaustion [ctx run-id]
+  (last
+   (into []
+         (es/read (:event-store ctx)
+                  {:tenant-id (:tenant-id ctx)
+                   :types #{:ontology/evolution-budget-exhausted}
+                   :tags #{[:evolution-run run-id]}}))))
+
+(defn- event-precedes?
+  [earlier later]
+  (and (:event/id earlier)
+       (:event/id later)
+       (neg? (compare (:event/id earlier) (:event/id later)))))
+
+(defn budget-exhaustion-caused-execution-failure?
+  "True only when a run's durable exhaustion cause is followed by execution of
+   the Evolution-owned wrapper's explicit exhausted branch, that wrapper child
+   fails, and the linked root subsequently fails. An earlier cause attached to
+   an ordinary child is not sufficient evidence of causation."
+  [ctx run-id root-trace-id]
+  (let [exhaustion (durable-budget-exhaustion ctx run-id)
+        child-trace-id (:execution-trace-id exhaustion)
+        child-context (when child-trace-id
+                        (orc/get-tick-execution-context ctx child-trace-id))
+        nodes (vals (:nodes-by-id child-context))
+        exhausted-node-id
+        (:id (some #(when (= "reservation-exhausted" (:name %)) %) nodes))
+        fail-node-id
+        (:id (some #(when (= "fail-after-durable-budget-exhaustion" (:name %)) %)
+                   nodes))
+        child-events
+        (when child-trace-id
+          (into []
+                (es/read (:event-store ctx)
+                         {:tenant-id (:tenant-id ctx)
+                          :types #{:sheet/node-execution-completed
+                                   :sheet/tree-tick-completed}
+                          :tags #{[:tick child-trace-id]}})))
+        exhausted-completion
+        (last (filter #(and (= :sheet/node-execution-completed
+                              (:event/type %))
+                            (= exhausted-node-id (:node-id %))
+                            (= :success (:status %)))
+                      child-events))
+        fail-completion
+        (last (filter #(and (= :sheet/node-execution-completed
+                              (:event/type %))
+                            (= fail-node-id (:node-id %))
+                            (= :failure (:status %)))
+                      child-events))
+        child-completion
+        (last (filter #(and (= :sheet/tree-tick-completed (:event/type %))
+                            (= :failure (:root-status %)))
+                      child-events))
+        root-completion
+        (last
+         (into []
+               (es/read (:event-store ctx)
+                        {:tenant-id (:tenant-id ctx)
+                         :types #{:sheet/tree-tick-completed}
+                         :tags #{[:tick root-trace-id]}})))]
+    (boolean
+     (and exhaustion
+          (= root-trace-id (:root-execution-trace-id exhaustion))
+          (linked-child-trace? ctx child-trace-id root-trace-id)
+          exhausted-node-id
+          fail-node-id
+          exhausted-completion
+          fail-completion
+          child-completion
+          (= :completed (:status (orc/get-tick ctx child-trace-id)))
+          (= :failure (:root-status (orc/get-tick ctx child-trace-id)))
+          (= :completed (:status (orc/get-tick ctx root-trace-id)))
+          (= :failure (:root-status (orc/get-tick ctx root-trace-id)))
+          (event-precedes? exhaustion exhausted-completion)
+          (event-precedes? exhausted-completion fail-completion)
+          (event-precedes? fail-completion child-completion)
+          (event-precedes? child-completion root-completion)))))
+
+(defn execution-safety-cap-reached?
+  "Recognize only ORC's durable max-tick terminal shape: the linked tick is
+   completed/failure at its configured cap and the root node's final result was
+   still :running. Ordinary node failure, cancellation, and timeout do not
+   satisfy this evidence predicate."
+  [ctx trace-id]
+  (let [tick (orc/get-tick ctx trace-id)
+        tick-ctx (orc/get-tick-execution-context ctx trace-id)
+        ;; Ontology roots persist the execution-time effective cap before
+        ;; dispatch. Historical reconciliation must never reinterpret an
+        ;; existing execution using this process's current dynamic default.
+        max-ticks (get-in tick-ctx [:options :max-ticks])
+        root-node-id (:root-node-id tick-ctx)
+        final-root-completion
+        (last
+         (into []
+               (es/read (:event-store ctx)
+                        {:tenant-id (:tenant-id ctx)
+                         :types #{:sheet/node-execution-completed}
+                         :tags #{[:tick trace-id] [:node root-node-id]}})))]
+    (and (integer? max-ticks)
+         (= :completed (:status tick))
+         (= :failure (:root-status tick))
+         (>= (:iteration tick 0) max-ticks)
+         (= :running (:status final-root-completion)))))
+
+(defcommand :ontology request-evolution-cancellation
+  "Record one durable caller cause for the linked execution of a running run."
+  {:authorized? tenant-scoped?}
+  [{{:keys [run-id execution-trace-id]} :command :as ctx}]
+  (let [run (rm/get-evolver-run ctx run-id)]
+    (cond
+      (nil? run)
+      (anomaly ::anom/not-found (str "Evolution run not found: " run-id))
+
+      (not= :running (:lifecycle run))
+      (anomaly ::anom/conflict "Evolution run is already terminal")
+
+      (not= execution-trace-id (:execution-trace-id run))
+      (anomaly ::anom/conflict "Cancellation trace is not linked to this run")
+
+      (:cancellation-request run)
+      {:command-result/events []
+       :command-result/data (:cancellation-request run)}
+
+      :else
+      (let [request-id (stable-uuid-from
+                        (str "evolution-cancellation-request:"
+                             run-id ":" execution-trace-id))
+            requested-at (now-str)]
+        {:command-result/events
+         [(->event
+           {:type :ontology/evolution-cancellation-requested
+            :tags #{[:ontology (:ontology-id run)] [:evolution-run run-id]
+                    [:tick execution-trace-id]
+                    [:evolution-cancellation-request request-id]}
+            :body {:run-id run-id
+                   :execution-trace-id execution-trace-id
+                   :request-id request-id
+                   :status :requested
+                   :requested-at requested-at
+                   :resolved-at nil}})]
+         :command-result/data {:run-id run-id
+                               :execution-trace-id execution-trace-id
+                               :request-id request-id
+                               :status :requested
+                               :requested-at requested-at
+                               :resolved-at nil}
+         :command-result/cas
+         {:types #{:ontology/evolution-cancellation-requested}
+          :tags #{[:evolution-cancellation-request request-id]}
+          :predicate-fn (fn [existing] (empty? (into [] existing)))}}))))
+
+(defcommand :ontology resolve-evolution-cancellation
+  "Resolve a caller cause that lost the race to an already-terminal execution."
+  {:authorized? tenant-scoped?}
+  [{{:keys [run-id execution-trace-id request-id status]} :command :as ctx}]
+  (let [run (rm/get-evolver-run ctx run-id)
+        request (:cancellation-request run)]
+    (cond
+      (or (nil? request)
+          (not= request-id (:request-id request))
+          (not= execution-trace-id (:execution-trace-id request)))
+      (anomaly ::anom/conflict "Cancellation request does not match the linked run")
+
+      (not= :requested (:status request))
+      {:command-result/events [] :command-result/data request}
+
+      :else
+      (let [resolved-at (now-str)
+            resolution-id (stable-uuid-from
+                           (str "evolution-cancellation-resolution:" request-id))]
+        {:command-result/events
+         [(->event
+           {:type :ontology/evolution-cancellation-resolved
+            :tags #{[:ontology (:ontology-id run)] [:evolution-run run-id]
+                    [:tick execution-trace-id]
+                    [:evolution-cancellation-request request-id]
+                    [:evolution-cancellation-resolution resolution-id]}
+            :body {:run-id run-id
+                   :execution-trace-id execution-trace-id
+                   :request-id request-id
+                   :status status
+                   :resolved-at resolved-at}})]
+         :command-result/data {:request-id request-id
+                               :status status
+                               :resolved-at resolved-at}
+         :command-result/cas
+         {:types #{:ontology/evolution-cancellation-resolved}
+          :tags #{[:evolution-cancellation-resolution resolution-id]}
+          :predicate-fn (fn [existing] (empty? (into [] existing)))}}))))
+
+(defcommand :ontology finalize-evolution-terminal
+  "Derive the first immutable Terminal account from durable cause evidence."
+  {:authorized? tenant-scoped?}
+  [{{:keys [run-id execution-trace-id cause request-id failure-id hold-id]} :command :as ctx}]
+  (let [run (rm/get-evolver-run ctx run-id)
+        cancellation (durable-tick-cancellation ctx execution-trace-id)
+        timeout? (= "Execution timed out" (:reason cancellation))
+        request (:cancellation-request run)
+        budget-cause? (= cause :evolution-budget-exhaustion)
+        safety-cause? (= cause :execution-safety-cap)
+        mandatory-cause? (= cause :mandatory-stage-failure)
+        review-cause? (= cause :review-hold)
+        natural-cause? (= cause :natural-completion)
+        hold-confirmation (when hold-id
+                            (event-with-tag ctx :ontology/review-hold-confirmed
+                                            [:review-hold hold-id]))
+        failure (when failure-id
+                  (event-with-tag ctx :ontology/evolution-stage-failed
+                                  [:execution-failure failure-id]))
+        root-confirmation
+        (when failure-id
+          (event-with-tag ctx :ontology/evolution-root-failure-confirmed
+                          [:evolution-root-failure-confirmation failure-id]))
+        natural-completion
+        (when natural-cause?
+          (event-with-tag ctx :sheet/tree-tick-completed
+                          [:tick execution-trace-id]))
+            natural-confirmed-fragmentation?
+        (and natural-cause?
+             (some #(= :confirmed (:confidence %))
+                   (:fragmentation-findings run)))
+        confirmed-fragmentation-frontier
+        (into #{}
+              (keep #(when (= :confirmed (:confidence %))
+                       (:finding-id %)))
+              (:fragmentation-findings run))
+        natural-unreconciled?
+        (and natural-cause?
+             (or
+              (some #(contains? #{:open :correction-in-progress} (:status %))
+                    (evolution-review/get-review-cases ctx run-id))
+              (some #(not= :reconciled (:outcome %))
+                    (rm/get-source-passes ctx run-id))
+              ;; A reconciliation command is atomic.  If a collision or other
+              ;; fail-closed condition rejects its batch, attributed attempts
+              ;; remain durable while no corresponding Draft facts land.  A
+              ;; successful ORC root must not turn that gap into `complete`.
+              (let [produced
+                    (reduce + 0
+                            (for [pass (rm/get-source-passes ctx run-id)
+                                  attempt (:extraction-attempts pass)
+                                  :when (= :succeeded (:outcome attempt))]
+                              (:drafts-produced attempt)))
+                    reconciled
+                    (count (evolution-review/get-concept-drafts ctx run-id))]
+                (< reconciled produced))))
+        natural-missing-mandatory-stage
+        (when natural-cause?
+          (first
+           (filter #(and (contains? (:mandatory-stages run) %)
+                         (not (contains? (:completed-stages run) %)))
+                   canonical-evolution-stage-order)))
+        natural-missing-mandatory-stage?
+        (and natural-missing-mandatory-stage
+             (not natural-confirmed-fragmentation?)
+             (not natural-unreconciled?))
+        cancellation-cause? (contains? #{:caller-cancellation
+                                         :execution-timeout}
+                                       cause)]
+    (cond
+      (nil? run)
+      (anomaly ::anom/not-found (str "Evolution run not found: " run-id))
+
+      (= :terminal (:lifecycle run))
+      {:command-result/events []
+       :command-result/data (select-keys run [:run-id :lifecycle :outcome
+                                              :termination-reason :failed-stage
+                                              :completed-at])}
+
+      (not= execution-trace-id (:execution-trace-id run))
+      (anomaly ::anom/conflict "Terminal cause is not linked to this run")
+
+      (and cancellation-cause? (nil? cancellation))
+      (anomaly ::anom/conflict "ORC execution is not durably cancelled")
+
+      (and (= cause :caller-cancellation)
+           (or timeout?
+               (nil? request)
+               (not= request-id (:request-id request))
+               (not= :requested (:status request))))
+      (anomaly ::anom/conflict "Caller cancellation cause is not confirmed")
+
+      (and (= cause :execution-timeout) (not timeout?))
+      (anomaly ::anom/conflict "ORC execution has no durable timeout cause")
+
+      (and budget-cause?
+           (not (budget-exhaustion-caused-execution-failure?
+                 ctx run-id execution-trace-id)))
+      (anomaly ::anom/conflict
+               "Linked ORC execution was not failed by its durable budget-exhaustion branch")
+
+      (and safety-cause?
+           (not (execution-safety-cap-reached? ctx execution-trace-id)))
+      (anomaly ::anom/conflict
+               "ORC execution has no durable safety-cap cause")
+
+      (and mandatory-cause?
+           (or (nil? failure)
+               (nil? root-confirmation)
+               (not= run-id (:run-id failure))
+               (not= run-id (:run-id root-confirmation))
+               (not= execution-trace-id
+                     (:execution-trace-id root-confirmation))
+               (not= failure-id (:failure-id root-confirmation))))
+      (anomaly ::anom/conflict
+               "Mandatory stage failure is not durably root-confirmed")
+
+      (and review-cause?
+           (or (nil? hold-confirmation)
+               (not= run-id (:run hold-confirmation))
+               (not= execution-trace-id
+                     (:execution-trace-id hold-confirmation))))
+      (anomaly ::anom/conflict "Review hold is not durably root-confirmed")
+
+      (and natural-cause?
+           (not= :success (:root-status natural-completion)))
+      (anomaly ::anom/conflict
+               "Linked ORC execution has no durable natural completion")
+
+      :else
+      (let [completed-at (now-str)
+            outcome (cond
+                      natural-confirmed-fragmentation? :partial
+                      natural-unreconciled? :partial
+                      natural-missing-mandatory-stage? :failed
+                      natural-cause? :complete
+                      budget-cause? :partial
+                      review-cause? :partial
+                      mandatory-cause? :failed
+                      safety-cause? :failed
+                      timeout? :failed
+                      :else :cancelled)
+            termination-reason (cond
+                                 natural-confirmed-fragmentation? :confirmed-fragmentation
+                                 natural-unreconciled? :unreconciled-source
+                                 natural-missing-mandatory-stage? :mandatory-stage-failed
+                                 natural-cause? :goal-satisfied
+                                 budget-cause? :evolution-budget-exhausted
+                                 review-cause? :review-required
+                                 mandatory-cause? :mandatory-stage-failed
+                                 safety-cause? :execution-safety-cap-reached
+                                 timeout? :execution-timed-out
+                                 :else :cancelled-by-caller)
+            terminal-id (stable-uuid-from (str "evolution-terminal:" run-id))]
+        {:command-result/events
+         [(->event
+           {:type :ontology/evolution-run-terminal
+            :tags #{[:ontology (:ontology-id run)] [:evolution-run run-id]
+                    [:tick execution-trace-id] [:evolution-terminal terminal-id]}
+            :body {:run-id run-id
+                   :execution-trace-id execution-trace-id
+                   :execution-id execution-trace-id
+                   :lifecycle :terminal
+                   :outcome outcome
+                   :termination-reason termination-reason
+                   :failed-stage (if natural-missing-mandatory-stage?
+                                   natural-missing-mandatory-stage
+                                   (when mandatory-cause? (:stage failure)))
+                   :completed-at completed-at
+                   :failure-id (when mandatory-cause? failure-id)
+                   :request-id (when request (:request-id request))}})]
+         :command-result/data {:run-id run-id
+                               :lifecycle :terminal
+                               :outcome outcome
+                               :termination-reason termination-reason
+                               :failed-stage (if natural-missing-mandatory-stage?
+                                               natural-missing-mandatory-stage
+                                               (when mandatory-cause? (:stage failure)))
+                               :completed-at completed-at}
+         :command-result/cas
+         {:types #{:ontology/fragmentation-finding-recorded
+                   :ontology/evolution-run-terminal}
+          :tags #{[:evolution-run run-id]}
+          :predicate-fn
+          (fn [existing]
+            (let [events (into [] existing)
+                  current-confirmed-frontier
+                  (into #{}
+                        (keep #(when (and (= :ontology/fragmentation-finding-recorded
+                                             (:event/type %))
+                                          (= :confirmed (:confidence %)))
+                                 (:finding-id %)))
+                        events)]
+              (and
+               (not-any? #(= :ontology/evolution-run-terminal
+                              (:event/type %))
+                         events)
+               (= confirmed-fragmentation-frontier
+                  current-confirmed-frontier))))}}))))
+
+;; =============================================================================
+;; EV-8 — attributed Draft reconciliation
+;; =============================================================================
+
+(def ^:private max-producer-input-occurrence-bytes 262144)
+(def ^:private max-producer-input-intake-bytes 4194304)
+(def ^:private accepted-model-output-digest-version
+  "accepted-model-output-v1")
+(def ^:private producer-input-intake-failure-digest-version
+  "producer-input-intake-failure-evidence-v1")
+(def ^:private default-producer-input-evidence-limits
+  {:max-occurrence-bytes max-producer-input-occurrence-bytes
+   :max-intake-bytes max-producer-input-intake-bytes})
+(def ^:private attributed-model-output-event-types
+  #{:ontology/attributed-model-output-recorded
+    :ontology/candidate-axiom-input-recorded})
+
+(defn- trace-events
+  [ctx trace-id types]
+  (into []
+        (es/read (:event-store ctx)
+                 {:tenant-id (:tenant-id ctx)
+                  :types types
+                  :tags #{[:tick trace-id]}})))
+
+(defn- trace-seed-fingerprint
+  "Identify one immutable tick seed without hydrating unrelated value objects."
+  [ctx trace-id seed-key]
+  (let [started (first (filter :execution-snapshot
+                               (trace-events
+                                ctx trace-id #{:sheet/tree-tick-started})))
+        source (get-in started [:seed-sources seed-key])]
+    (loop [{:keys [tick-id event-id] :as source} source
+           seen #{}]
+      (when (and tick-id event-id (not (contains? seen source)))
+        (when-let [event
+                   (some #(when (or (= event-id (:event/id %))
+                                    (= event-id (:value-id %)))
+                            %)
+                         (trace-events
+                          ctx tick-id #{:sheet/execution-value-written
+                                        :sheet/execution-value-referenced}))]
+          (if (= :sheet/execution-value-referenced (:event/type event))
+            (recur (:source event) (conj seen source))
+            (if-let [reference (:value-reference event)]
+              [:file-store
+               (select-keys reference [:byte-size :content-hash :format])]
+              [:event-store (:value event)])))))))
+
+(defn- successful-output-completion
+  [ctx trace-id output-key]
+  (first
+   (filter #(and (= :success (:status %))
+                 (some #{output-key} (:write-keys %)))
+           (trace-events ctx trace-id #{:sheet/node-execution-completed}))))
+
+(defn- trace-output-values
+  [ctx trace-id output-key]
+  (when-let [completion (successful-output-completion ctx trace-id output-key)]
+    (orc/value-log-resolve-writes
+     ctx (:tenant-id ctx) trace-id completion)))
+
+(defn- output-write-event
+  [ctx trace-id completion output-key]
+  (let [execution-key (orc/value-log-execution-key completion)]
+    (first
+     (filter #(and (= output-key (:key %))
+                   (= execution-key (orc/value-log-execution-key %)))
+             (trace-events ctx trace-id #{:sheet/execution-value-written})))))
+
+(defn- terminal-completion-descriptor
+  [completion]
+  {:sheet-id (:sheet-id completion)
+   :tick-id (:tick-id completion)
+   :node-id (:node-id completion)
+   :node-execution-id (:node-execution-id completion)
+   :exec-context (:exec-context completion)
+   :execution-key (orc/value-log-execution-key completion)
+   :status (:status completion)
+   :write-keys (vec (:write-keys completion))
+   :write-sources (vec (:write-sources completion))})
+
+(defn- value-source-descriptor
+  [write-event]
+  (merge
+   {:sheet-id (:sheet-id write-event)
+    :tick-id (:tick-id write-event)
+    :node-id (:node-id write-event)
+    :exec-context (:exec-context write-event)
+    :execution-key (orc/value-log-execution-key write-event)
+    :output-key (:key write-event)
+    :value-id (:value-id write-event)
+    :value-profile (:value-profile write-event)}
+   (if-let [reference (:value-reference write-event)]
+     {:storage :file-store :descriptor reference}
+     {:storage :event-store
+      :content-hash (orc/canonical-content-hash (:value write-event))})))
+
+(defn- producer-input-evidence-limits
+  [ctx]
+  (or (:ontology/producer-input-evidence-limits ctx)
+      default-producer-input-evidence-limits))
+
+(defn- valid-producer-input-evidence-limits?
+  [{:keys [max-occurrence-bytes max-intake-bytes] :as limits}]
+  (and (= #{:max-occurrence-bytes :max-intake-bytes} (set (keys limits)))
+       (pos-int? max-occurrence-bytes)
+       (pos-int? max-intake-bytes)
+       (<= max-occurrence-bytes max-intake-bytes)))
+
+(defn- immutable-value-corruption?
+  [error]
+  (let [message (or (.getMessage ^Throwable error) "")]
+    (or (str/includes? message "object size mismatch")
+        (str/includes? message "object hash mismatch")
+        (str/includes? message "Unknown Orc execution value format")
+        (str/includes? message "Unable to read stored Orc execution value"))))
+
+(defn- stable-intake-failure-id
+  [run-id pass-id intake-kind execution-trace-id]
+  (stable-uuid-from
+   (str "producer-input-intake-failure:" run-id "/" pass-id "/"
+        (name intake-kind) "/" execution-trace-id)))
+
+(defn- stable-intake-recovery-id
+  [failure-id recovery-execution-trace-id]
+  (stable-uuid-from
+   (str "producer-input-intake-recovery:" failure-id "/"
+        recovery-execution-trace-id)))
+
+(defn- intake-recovery-event
+  [run pass-id failure-id recovery-execution-trace-id extra-tags]
+  (let [recovery-id
+        (stable-intake-recovery-id failure-id
+                                   recovery-execution-trace-id)]
+    (->event
+     {:type :ontology/producer-input-intake-recovery-recorded
+      :tags (into #{[:ontology (:ontology-id run)]
+                    [:evolution-run (:run-id run)]
+                    [:source-pass pass-id]
+                    [:tick recovery-execution-trace-id]
+                    [:producer-input-intake-failure failure-id]
+                    [:producer-input-intake-recovery recovery-id]}
+                  extra-tags)
+      :body {:recovery-id recovery-id
+             :failure-id failure-id
+             :ontology-id (:ontology-id run)
+             :run-id (:run-id run)
+             :pass-id pass-id
+             :recovery-execution-trace-id recovery-execution-trace-id
+             :recovered-at (now-str)}})))
+
+(defn- model-intake-failure-digest
+  [run-id pass-id authored-id acceptance-id completion write-event reason
+   observed-sizes limits]
+  (orc/canonical-content-hash
+   {:version producer-input-intake-failure-digest-version
+    :provenance {:run-id run-id
+                 :pass-id pass-id
+                 :intake-kind :model-output
+                 :authored-execution-trace-id authored-id
+                 :failed-execution-trace-id acceptance-id}
+    :terminal-completion (terminal-completion-descriptor completion)
+    :value-source (value-source-descriptor write-event)
+    :output-key :candidate-axioms
+    :reason reason
+    :observed-sizes observed-sizes
+    :effective-limits limits}))
+
+(defn- extraction-intake-failure-digest
+  [run pass-id attempt-id container-key execution-trace-id completion
+   write-event reason observed-sizes limits]
+  (orc/canonical-content-hash
+   {:version producer-input-intake-failure-digest-version
+    :provenance {:ontology-id (:ontology-id run)
+                 :run-id (:run-id run)
+                 :pass-id pass-id
+                 :attempt-id attempt-id
+                 :container-key container-key
+                 :failed-execution-trace-id execution-trace-id}
+    :terminal-completion (terminal-completion-descriptor completion)
+    :value-source (value-source-descriptor write-event)
+    :output-key :relationship-drafts
+    :reason reason
+    :observed-sizes observed-sizes
+    :effective-limits limits}))
+
+(defn- stable-producer-input-container-id [pass-id container-key]
+  (stable-uuid-from
+   (str "producer-input-container:" pass-id "/" container-key)))
+
+(defn- extraction-intake-failure-event
+  [run pass-id attempt-id container-key execution-trace-id completion
+   write-event reason observed-sizes limits]
+  (let [failure-id
+        (stable-intake-failure-id (:run-id run) pass-id :extraction-output
+                                  execution-trace-id)
+        container-id (stable-producer-input-container-id pass-id container-key)]
+    (->event
+     {:type :ontology/producer-input-intake-failure-recorded
+      :tags #{[:ontology (:ontology-id run)]
+              [:evolution-run (:run-id run)]
+              [:source-pass pass-id]
+              [:container-extraction-attempt attempt-id]
+              [:producer-input-container container-id]
+              [:tick execution-trace-id]
+              [:producer-input-intake-failure failure-id]}
+      :body {:intake-failure-id failure-id
+             :ontology-id (:ontology-id run)
+             :run-id (:run-id run)
+             :pass-id pass-id
+             :intake-kind :extraction-output
+             :execution-trace-id execution-trace-id
+             :reason reason
+             :evidence-digest
+             (extraction-intake-failure-digest
+              run pass-id attempt-id container-key execution-trace-id
+              completion write-event reason observed-sizes limits)
+             :failed-at (now-str)}})))
+
+(defn- model-intake-failure-event
+  [run pass-id authored-id acceptance-id completion write-event reason
+   observed-sizes limits]
+  (let [run-id (:run-id run)
+        failure-id (stable-intake-failure-id
+                    run-id pass-id :model-output acceptance-id)]
+    (->event
+     {:type :ontology/producer-input-intake-failure-recorded
+      :tags #{[:ontology (:ontology-id run)]
+              [:evolution-run run-id]
+              [:source-pass pass-id]
+              [:tick authored-id]
+              [:tick acceptance-id]
+              [:producer-input-intake-failure failure-id]}
+      :body {:intake-failure-id failure-id
+             :ontology-id (:ontology-id run)
+             :run-id run-id
+             :pass-id pass-id
+             :intake-kind :model-output
+             :execution-trace-id acceptance-id
+             :reason reason
+             :evidence-digest
+             (model-intake-failure-digest
+              run-id pass-id authored-id acceptance-id completion write-event
+              reason observed-sizes limits)
+             :failed-at (now-str)}})))
+
+(defn- model-intake-failure-result
+  [run pass-id authored-id acceptance-id completion write-event reason
+   observed-sizes limits]
+  (let [failure-event
+        (model-intake-failure-event
+         run pass-id authored-id acceptance-id completion write-event reason
+         observed-sizes limits)
+        failure-id (:intake-failure-id failure-event)]
+    {:command-result/events [failure-event]
+     :command-result/data {:intake-failure-id failure-id}
+     :command-result/cas
+     {:types #{:ontology/producer-input-intake-failure-recorded
+               :ontology/attributed-model-output-recorded
+               :ontology/evolution-run-terminal}
+      :tags #{[:source-pass pass-id]}
+      :predicate-fn
+      (fn [events]
+        (let [events (into [] events)]
+          (and
+           (not-any? #(= :ontology/evolution-run-terminal (:event/type %))
+                     events)
+           (not-any? #(contains? (:event/tags %)
+                                 [:producer-input-intake-failure failure-id])
+                     events)
+           (not-any? #(= :ontology/attributed-model-output-recorded
+                         (:event/type %)) events))))}}))
+
+(defn replayed-model-intake-failure
+  "Resolve an exact durable failure coordinate without entering Grain append.
+   Returns nil when no failure exists and a conflict anomaly for changed facts."
+  [ctx pass-id authored-id acceptance-id]
+  (when-let [pass (rm/get-source-pass ctx pass-id)]
+    (let [run-id (:run-id pass)
+          failure-id (stable-intake-failure-id
+                      run-id pass-id :model-output acceptance-id)
+          event (event-with-tag
+                 ctx :ontology/producer-input-intake-failure-recorded
+                 [:producer-input-intake-failure failure-id])]
+      (when event
+        (if (and (= pass-id (:pass-id event))
+                 (= acceptance-id (:execution-trace-id event))
+                 (contains? (:event/tags event) [:tick authored-id]))
+          {:events []
+           :intake-failure
+           (some #(when (= failure-id (:intake-failure-id %)) %)
+                 (rm/get-producer-input-intake-failures ctx run-id))}
+          (anomaly ::anom/conflict
+                   "Producer-input intake failure identity belongs to different facts"))))))
+
+(defn- framed-canonical-payload
+  [value]
+  (str "base64:nippy-canonical-v1:"
+       (.encodeToString (Base64/getEncoder)
+                        (orc/canonical-content-bytes value))))
+
+(defn- accepted-model-output-row
+  [model-output-id run-id pass-id authored-id acceptance-id revision-id
+   digest accepted-at candidates]
+  {:model-output-id model-output-id
+   :run run-id
+   :pass pass-id
+   :authored-model-trace authored-id
+   :acceptance-trace acceptance-id
+   :model-spec-revision revision-id
+   :output-digest digest
+   :accepted-at accepted-at
+   :candidate-axiom-inputs candidates})
+
+(defcommand :ontology reconcile-accepted-model-output
+  "Copy one exact terminal accepted Model output into immutable domain facts."
+  {:authorized? tenant-scoped?}
+  [{{:keys [pass-id authored-execution-trace-id
+            acceptance-execution-trace-id]} :command :as ctx}]
+  (let [pass (rm/get-source-pass ctx pass-id)
+        run (when pass (rm/get-evolver-run ctx (:run-id pass)))
+        existing (rm/get-attributed-model-output-for-pass ctx pass-id)
+        run-id (:run-id pass)
+        failure-id (when pass
+                     (stable-intake-failure-id
+                      run-id pass-id :model-output
+                      acceptance-execution-trace-id))
+        existing-failure
+        (when failure-id
+          (event-with-tag
+           ctx :ontology/producer-input-intake-failure-recorded
+           [:producer-input-intake-failure failure-id]))]
+    (cond
+      (nil? pass)
+      (anomaly ::anom/not-found "Source pass not found")
+
+      (and existing
+           (= authored-execution-trace-id (:authored-model-trace existing))
+           (= acceptance-execution-trace-id (:acceptance-trace existing)))
+      {:command-result/events []
+       :command-result/data {:model-output existing
+                             :candidate-axiom-inputs
+                             (:candidate-axiom-inputs existing)}}
+
+      existing
+      (anomaly ::anom/conflict
+               "Source pass already owns a different accepted Model output")
+
+      (and existing-failure
+           (= pass-id (:pass-id existing-failure))
+           (= acceptance-execution-trace-id
+              (:execution-trace-id existing-failure))
+           (contains? (:event/tags existing-failure)
+                      [:tick authored-execution-trace-id]))
+      {:command-result/events []
+       :command-result/data
+       {:intake-failure
+        (some #(when (= failure-id (:intake-failure-id %)) %)
+              (rm/get-producer-input-intake-failures ctx run-id))}}
+
+      existing-failure
+      (anomaly ::anom/conflict
+               "Producer-input intake failure identity belongs to different facts")
+
+      (not= :running (:lifecycle run))
+      (anomaly ::anom/conflict "Evolution run is not reconcilable")
+
+      :else
+      (let [root-id (:execution-trace-id run)
+            authored-tick (orc/get-tick ctx authored-execution-trace-id)
+            acceptance-tick (orc/get-tick ctx acceptance-execution-trace-id)
+            common-parent-id (:parent-tick-id authored-tick)
+            common-parent-tick (when (and common-parent-id
+                                          (not= root-id common-parent-id))
+                                 (orc/get-tick ctx common-parent-id))
+            supported-common-parent?
+            (or (= root-id common-parent-id)
+                (= root-id (:parent-tick-id common-parent-tick)))
+            sibling-traces?
+            (= common-parent-id (:parent-tick-id acceptance-tick))
+            distinct-traces?
+            (= 3 (count (set [root-id authored-execution-trace-id
+                              acceptance-execution-trace-id])))
+            authored-pass-seed
+            (delay
+              (trace-seed-fingerprint
+               ctx authored-execution-trace-id :source-pass-id))
+            acceptance-pass-seed
+            (delay
+              (trace-seed-fingerprint
+               ctx acceptance-execution-trace-id :source-pass-id))
+            acceptance-provenance
+            (delay
+              (orc/value-log-resolve-values
+               ctx (:tenant-id ctx) acceptance-execution-trace-id
+               (:blackboard
+                (orc/get-tick-execution-context
+                 ctx acceptance-execution-trace-id))
+               [:source-pass-id :authored-execution-trace-id]))]
+        (cond
+          (or (not distinct-traces?)
+              (not sibling-traces?)
+              (not supported-common-parent?)
+              (= common-parent-id authored-execution-trace-id)
+              (= common-parent-id acceptance-execution-trace-id)
+              (not= :completed (:status authored-tick))
+              (not= :success (:root-status authored-tick)))
+          (anomaly ::anom/conflict
+                   "Authored Model trace is not a successful supported sibling")
+
+          (not= :completed (:status acceptance-tick))
+          (anomaly ::anom/conflict
+                   "Acceptance trace is not a terminal supported sibling")
+
+          (or (not= pass-id (:source-pass-id @acceptance-provenance))
+              (not= authored-execution-trace-id
+                    (:authored-execution-trace-id @acceptance-provenance)))
+          (anomaly ::anom/conflict
+                   "Acceptance trace provenance does not match the authored Model output")
+
+          (or (nil? @authored-pass-seed)
+              (not= @acceptance-pass-seed @authored-pass-seed))
+          (anomaly ::anom/conflict
+                   "Authored Model trace provenance does not match the Source pass")
+
+          :else
+          (let [limits (producer-input-evidence-limits ctx)]
+            (if-not (valid-producer-input-evidence-limits? limits)
+              (anomaly ::anom/incorrect
+                       "Producer-input evidence limits must be positive integers and intake must not be smaller than occurrence")
+              (try
+                (let [authored-completion
+                      (successful-output-completion
+                       ctx authored-execution-trace-id :candidate-axioms)
+                      authored-write-event
+                      (when authored-completion
+                        (output-write-event
+                         ctx authored-execution-trace-id authored-completion
+                         :candidate-axioms))
+                      authored-resolution
+                      (when authored-completion
+                        (try
+                          {:values
+                           (orc/value-log-resolve-writes
+                            ctx (:tenant-id ctx)
+                            authored-execution-trace-id
+                            authored-completion)}
+                          (catch Throwable error {:error error})))
+                      authored-values (:values authored-resolution)
+                      authored-error (:error authored-resolution)
+                      envelope (:candidate-axioms authored-values)
+                      candidates (:axioms envelope)]
+                  (cond
+                authored-error
+                (if (immutable-value-corruption? authored-error)
+                  (model-intake-failure-result
+                   run pass-id authored-execution-trace-id
+                   acceptance-execution-trace-id authored-completion
+                   authored-write-event :immutable-evidence-corrupt nil limits)
+                  (anomaly ::anom/unavailable
+                           (str "Accepted Model output evidence is unavailable: "
+                                (.getMessage ^Throwable authored-error))))
+
+                (nil? authored-values)
+                (anomaly ::anom/conflict
+                         "Authored Model trace has no successful Candidate output")
+
+                (or (not= pass-id (:source-pass-id authored-values))
+                    (not (map? envelope))
+                    (not= #{:axioms} (set (keys envelope)))
+                    (not (vector? candidates))
+                    (not (every? map? candidates)))
+                (model-intake-failure-result
+                 run pass-id authored-execution-trace-id
+                 acceptance-execution-trace-id authored-completion
+                 authored-write-event :invalid-output-envelope nil limits)
+
+                :else
+                (let [canonical-bytes
+                      (mapv orc/canonical-content-bytes candidates)
+                      occurrence-sizes (mapv alength canonical-bytes)
+                      intake-size (reduce + 0 occurrence-sizes)]
+                  (cond
+                    (some #(> % (:max-occurrence-bytes limits))
+                          occurrence-sizes)
+                    (model-intake-failure-result
+                     run pass-id authored-execution-trace-id
+                     acceptance-execution-trace-id authored-completion
+                     authored-write-event :occurrence-too-large
+                     {:occurrence-bytes occurrence-sizes
+                      :intake-bytes intake-size}
+                     limits)
+
+                    (> intake-size (:max-intake-bytes limits))
+                    (model-intake-failure-result
+                     run pass-id authored-execution-trace-id
+                     acceptance-execution-trace-id authored-completion
+                     authored-write-event :intake-too-large
+                     {:occurrence-bytes occurrence-sizes
+                      :intake-bytes intake-size}
+                     limits)
+
+                    (not= :success (:root-status acceptance-tick))
+                    (anomaly ::anom/conflict
+                             "Acceptance trace is not a successful supported sibling")
+
+                    :else
+                    (let [acceptance-values
+                          (trace-output-values
+                           ctx acceptance-execution-trace-id
+                           :carry-forward-status)
+                          revision-id (:model-spec-revision-id acceptance-values)
+                          revision (when revision-id
+                                     (rm/get-model-spec-revision ctx revision-id))
+                          source-id (source-identity/source-id (:source pass))]
+                      (cond
+                        (nil? acceptance-values)
+                        (anomaly ::anom/conflict
+                                 "Acceptance trace has no successful accepted output")
+
+                        (or (not= pass-id (:source-pass-id acceptance-values))
+                            (not= authored-execution-trace-id
+                                  (:authored-execution-trace-id acceptance-values))
+                            (not= true (:carry-forward-reconciled? acceptance-values))
+                            (not= :validated (:carry-forward-status acceptance-values)))
+                        (anomaly ::anom/conflict
+                                 "Acceptance evidence does not match the authored Model output")
+
+                        (or (nil? revision)
+                            (not= (:ontology-id run) (:ontology-id revision))
+                            (not= source-id (:source-id revision))
+                            (not= (get-in revision [:revision :body])
+                                  (:model-spec acceptance-values))
+                            (not= (:model-spec authored-values)
+                                  (:model-spec acceptance-values)))
+                        (anomaly ::anom/conflict
+                                 "Accepted Model-spec revision does not belong to this Source pass")
+
+                        :else
+                        (let [run-id (:run-id pass)
+                              model-output-id
+                              (stable-uuid-from
+                               (str "attributed-model-output:" run-id ":" pass-id
+                                    ":" acceptance-execution-trace-id))
+                              accepted-at (:completed-at acceptance-tick)
+                          recorded-at (now-str)
+                          digest
+                          (orc/canonical-content-hash
+                           {:version accepted-model-output-digest-version
+                            :model-spec-revision-id revision-id
+                            :model-spec-revision-body
+                            (get-in revision [:revision :body])
+                            :candidate-axioms (vec candidates)})
+                          candidate-rows
+                          (mapv
+                           (fn [ordinal candidate]
+                             {:candidate-axiom-input-id
+                              (stable-uuid-from
+                               (str "candidate-axiom-input:" model-output-id
+                                    ":" ordinal))
+                              :run run-id
+                              :pass pass-id
+                              :model-output model-output-id
+                              :authored-ordinal ordinal
+                              :canonical-payload
+                              (framed-canonical-payload candidate)
+                              :payload-hash
+                              (orc/canonical-content-hash candidate)
+                              :recorded-at recorded-at})
+                           (range) candidates)
+                          output-row
+                          (accepted-model-output-row
+                           model-output-id run-id pass-id
+                           authored-execution-trace-id
+                           acceptance-execution-trace-id revision-id digest
+                           accepted-at candidate-rows)
+                          unresolved-failures
+                          (filterv
+                           #(and (= pass-id (:pass %))
+                                 (= :model-output (:intake-kind %))
+                                 (empty? (:recoveries %)))
+                           (rm/get-producer-input-intake-failures ctx run-id))
+                          recovery-events
+                          (mapv
+                           #(intake-recovery-event
+                             run pass-id (:intake-failure-id %)
+                             acceptance-execution-trace-id #{})
+                           unresolved-failures)
+                          output-event
+                          (->event
+                           {:type :ontology/attributed-model-output-recorded
+                            :tags #{[:ontology (:ontology-id run)]
+                                    [:evolution-run run-id]
+                                    [:source-pass pass-id]
+                                    [:tick authored-execution-trace-id]
+                                    [:tick acceptance-execution-trace-id]
+                                    [:attributed-model-output model-output-id]}
+                            :body {:model-output-id model-output-id
+                                   :ontology-id (:ontology-id run)
+                                   :run-id run-id
+                                   :pass-id pass-id
+                                   :authored-execution-trace-id
+                                   authored-execution-trace-id
+                                   :acceptance-execution-trace-id
+                                   acceptance-execution-trace-id
+                                   :model-spec-revision-id revision-id
+                                   :output-digest digest
+                                   :accepted-at accepted-at}})
+                          candidate-events
+                          (mapv
+                           (fn [row]
+                             (->event
+                              {:type :ontology/candidate-axiom-input-recorded
+                               :tags #{[:ontology (:ontology-id run)]
+                                       [:evolution-run run-id]
+                                       [:source-pass pass-id]
+                                       [:tick authored-execution-trace-id]
+                                       [:tick acceptance-execution-trace-id]
+                                       [:attributed-model-output model-output-id]
+                                       [:candidate-axiom-input
+                                        (:candidate-axiom-input-id row)]}
+                               :body {:candidate-axiom-input-id
+                                      (:candidate-axiom-input-id row)
+                                      :ontology-id (:ontology-id run)
+                                      :run-id run-id
+                                      :pass-id pass-id
+                                      :model-output-id model-output-id
+                                      :authored-ordinal (:authored-ordinal row)
+                                      :canonical-payload (:canonical-payload row)
+                                      :payload-hash (:payload-hash row)
+                                      :recorded-at (:recorded-at row)}}))
+                           candidate-rows)]
+                          {:command-result/events
+                           (into (conj recovery-events output-event)
+                                 candidate-events)
+                           :command-result/data
+                           {:model-output output-row
+                            :candidate-axiom-inputs candidate-rows}
+                           :command-result/cas
+                           {:types (into attributed-model-output-event-types
+                                         #{:ontology/producer-input-intake-failure-recorded
+                                           :ontology/producer-input-intake-recovery-recorded
+                                           :ontology/evolution-run-terminal})
+                            :tags #{[:source-pass pass-id]}
+                            :predicate-fn
+                            (fn [events]
+                              (let [events (into [] events)
+                                    unresolved-ids
+                                    (set (map :intake-failure-id
+                                              unresolved-failures))]
+                                (and
+                                 (not-any?
+                                  #(contains?
+                                    #{:ontology/attributed-model-output-recorded
+                                      :ontology/evolution-run-terminal}
+                                    (:event/type %))
+                                  events)
+                                 (not-any?
+                                  #(and
+                                    (= :ontology/producer-input-intake-recovery-recorded
+                                       (:event/type %))
+                                    (contains? unresolved-ids (:failure-id %)))
+                                  events))))}})))))))
+                (catch Throwable error
+                  (anomaly ::anom/unavailable
+                           (str "Accepted Model output evidence is unavailable: "
+                                (.getMessage error))))))))))))
+
+(defn- attempt-scope [ctx attempt-id]
+  (some (fn [[_ passes]]
+          (some (fn [pass]
+                  (when-let [attempt (some #(when (= attempt-id (:attempt-id %)) %)
+                                           (:extraction-attempts pass))]
+                    {:pass pass :attempt attempt}))
+                passes))
+        (rmp/project ctx :ontology/evolution-source-passes)))
+
+(defn- attributed-drafts [ctx attempt]
+  (if-let [resolver (:ontology/attributed-concept-drafts-fn ctx)]
+    (resolver {:tenant-id (:tenant-id ctx)
+               :attempt-id (:attempt-id attempt)
+               :execution-trace-id (:execution-trace-id attempt)})
+    (let [trace-id (:execution-trace-id attempt)
+          blackboard (orc/get-tick-blackboard ctx trace-id)]
+      (:concept-drafts
+       (orc/value-log-resolve-values
+        ctx (:tenant-id ctx) trace-id blackboard [:concept-drafts])))))
+
+(defn- attributed-revision-values [ctx attempt]
+  (let [trace-id (:execution-trace-id attempt)
+        blackboard (orc/get-tick-blackboard ctx trace-id)]
+    (orc/value-log-resolve-values
+     ctx (:tenant-id ctx) trace-id blackboard
+     [:model-spec-revision-id :model-spec])))
+
+(defn- attempt-draft-events [ctx attempt-id]
+  (into []
+        (es/read (:event-store ctx)
+                 {:tenant-id (:tenant-id ctx)
+                  :types #{:ontology/concept-draft-recorded}
+                  :tags #{[:container-extraction-attempt attempt-id]}})))
+
+(defn- draft-id-for [attempt-id ordinal]
+  (stable-uuid-from (str "concept-draft:" attempt-id ":" ordinal)))
+
+(defn- ev8-records-for-draft
+  [ctx run pass attempt revision-id model-spec ordinal authored now]
+  (let [draft-id (draft-id-for (:attempt-id attempt) ordinal)
+        payload-hash (orc/canonical-content-hash authored)
+        uri (:uri authored)
+        entity-type (:entity-type authored)
+        declaration (some #(when (= entity-type (:type %)) %)
+                          (:entity-types model-spec))
+        keying-scheme (when (seq (:uri-keying-fields declaration))
+                        (vec (:uri-keying-fields declaration)))
+        observation? (= "observation" (:kind declaration))
+        kind (if observation? :observation :entity)
+        declared-grain (when observation? keying-scheme)
+        well-formed (and (nonblank? uri)
+                         (nonblank? entity-type)
+                         (some? keying-scheme))
+        identity-verdict (when well-formed
+                           (identity-resolution/resolve-draft
+                            (rmp/project ctx :ontology/blocking-index)
+                            (:ontology-id run) authored [] {}))
+        requires-review? (boolean (seq (:requires-review identity-verdict)))
+        identity-resolved (and well-formed (not requires-review?))
+        draft-body {:draft-id draft-id
+                    :run (:run-id pass)
+                    :pass (:pass-id pass)
+                    :attempt (:attempt-id attempt)
+                    :model-spec-revision revision-id
+                    :authored-ordinal ordinal
+                    :uri uri
+                    :entity-type entity-type
+                    :kind kind
+                    :keying-scheme keying-scheme
+                    :declared-grain declared-grain
+                    :identity-resolved identity-resolved
+                    :well-formed (boolean well-formed)
+                    :resolution (when requires-review? :requires-review)
+                    :payload-hash payload-hash}
+        base-tags #{[:ontology (:ontology-id run)]
+                    [:evolution-run (:run-id pass)]
+                    [:source-pass (:pass-id pass)]
+                    [:container-extraction-attempt (:attempt-id attempt)]
+                    [:tick (:execution-trace-id attempt)]
+                    [:concept-draft draft-id]}
+        draft-event (->event {:type :ontology/concept-draft-recorded
+                              :tags base-tags
+                              :body draft-body})]
+    (if (or (not well-formed) requires-review?)
+      (let [quarantine-id (stable-uuid-from (str "draft-quarantine:" draft-id))
+            review-case-id (stable-uuid-from (str "review-case:" quarantine-id))
+            sample (pr-str authored)
+            quarantine-body {:quarantine-id quarantine-id
+                             :draft draft-id
+                             :draft-id draft-id
+                             :run (:run-id pass)
+                             :pass (:pass-id pass)
+                             :attempt (:attempt-id attempt)
+                             :container-key (:container-key attempt)
+                             :execution-trace (:execution-trace-id attempt)
+                             :model-spec-revision revision-id
+                             :reason (if requires-review?
+                                       :identity-requires-review
+                                       :structurally-malformed)
+                             :reason-detail
+                             (if requires-review?
+                               "Deterministic zero-budget Identity resolution requires review"
+                               "Draft is missing a URI, entity type, or accepted Identity keying scheme")
+                             :guard-version (if requires-review?
+                                              "identity-resolution-v1"
+                                              "well-formedness-v1")
+                             :payload-hash payload-hash
+                             :payload-reference nil
+                             :bounded-payload-sample
+                             (subs sample 0 (min 512 (count sample)))
+                             :quarantined-at now}
+            review-body {:review-case-id review-case-id
+                         :quarantine quarantine-id
+                         :run (:run-id pass)
+                         :status :open
+                         :resolution nil
+                         :decided-by nil
+                         :opened-at now
+                         :resolved-at nil}]
+        [draft-event
+         (->event {:type :ontology/draft-quarantined
+                   :tags (conj base-tags [:draft-quarantine quarantine-id])
+                   :body quarantine-body})
+         (->event {:type :ontology/review-case-opened
+                   :tags (conj base-tags
+                               [:draft-quarantine quarantine-id]
+                               [:review-case review-case-id])
+                   :body review-body})])
+      (let [concept-id (stable-uuid-from (str "accepted-draft-concept:" draft-id))
+            contribution-id (stable-uuid-from
+                             (str "accepted-draft-contribution:" draft-id))
+            source-id (source-identity/source-id (:source pass))]
+        [draft-event
+         (->event {:type :ontology/concept-created
+                   :tags #{[:ontology (:ontology-id run)] [:concept concept-id]}
+                   :body {:ontology-id (:ontology-id run)
+                          :concept-id concept-id
+                          :uri uri
+                          :label (or (:label authored) uri)
+                          :description (or (:description authored)
+                                           (str "Extracted concept " uri))
+                          :scope :custom
+                          :broader []
+                          :indicators []
+                          :kind (name kind)
+                          :type entity-type
+                          :provenance {:kind :source-extracted
+                                       :source-reference source-id
+                                       :trace-id (:execution-trace-id attempt)}
+                          :minting-revision-id revision-id
+                          :created-at now}})
+         (->event {:type :ontology/accepted-draft-contribution-recorded
+                   :tags (conj base-tags
+                               [:concept concept-id]
+                               [:accepted-draft-contribution contribution-id])
+                   :body {:contribution-id contribution-id
+                          :draft draft-id
+                          :concept concept-id
+                          :model-spec-revision revision-id
+                          :accepted-at now
+                          :run (:run-id pass)}})]))))
+
+(defn- unique-ev8-records
+  [id-key records]
+  (vals (reduce (fn [by-id record]
+                  (assoc by-id (get record id-key) record))
+                {}
+                records)))
+
+(defn- complete-source-pass-malformation
+  "Return pass-wide malformedness counts only after every successful selected
+   attempt's immutable authored population has been durably reconciled.  The
+   optional events are the atomic batch currently being admitted."
+  [ctx run pass pending-events]
+  (let [selected-keys (set (map #(if (map? %) (:name %) %)
+                                (:selected-containers pass)))
+        selected-attempts
+        (filter #(contains? selected-keys (:container-key %))
+                (:extraction-attempts pass))
+        successful-attempts (filter #(= :succeeded (:outcome %))
+                                    selected-attempts)
+        successful-attempt-ids (set (map :attempt-id successful-attempts))
+        pending-drafts (filter #(= :ontology/concept-draft-recorded
+                                   (:event/type %))
+                               pending-events)
+        pending-quarantines (filter #(= :ontology/draft-quarantined
+                                        (:event/type %))
+                                    pending-events)
+        pending-contributions
+        (filter #(= :ontology/accepted-draft-contribution-recorded
+                    (:event/type %))
+                pending-events)
+        drafts (->> (concat (evolution-review/get-concept-drafts
+                             ctx (:run-id pass))
+                            pending-drafts)
+                    (filter #(contains? successful-attempt-ids (:attempt %)))
+                    (unique-ev8-records :draft-id))
+        draft-ids (set (map :draft-id drafts))
+        quarantines (->> (concat (evolution-review/get-draft-quarantines
+                                  ctx (:run-id pass))
+                                 pending-quarantines)
+                         (filter #(and (contains? draft-ids (:draft-id %))
+                                       (= :structurally-malformed (:reason %))))
+                         (unique-ev8-records :quarantine-id))
+        contributions
+        (->> (concat (evolution-review/get-accepted-draft-contributions
+                      ctx (:run-id pass))
+                     pending-contributions)
+             (filter #(contains? draft-ids (:draft %)))
+             (unique-ev8-records :contribution-id))
+        accepted-concept-ids (set (map :concept contributions))
+        reconciled-by-attempt (frequencies (map :attempt drafts))
+        settled?
+        (and (seq selected-keys)
+             (every? #(some (fn [attempt]
+                              (and (= % (:container-key attempt))
+                                   (= :succeeded (:outcome attempt))))
+                            selected-attempts)
+                     selected-keys)
+             (all-attributed-child-work-terminal? ctx run pass)
+             (every? #(= (:drafts-produced %)
+                         (get reconciled-by-attempt (:attempt-id %) 0))
+                     successful-attempts))
+        evaluated (count drafts)
+        malformed (count quarantines)]
+    (when settled?
+      {:evaluated evaluated
+       :malformed malformed
+       :concepts-committed (count accepted-concept-ids)
+       :systemic? (and (>= evaluated 50)
+                       (> (* 2 malformed) evaluated))})))
+
+(defn- source-pass-systemic-event
+  [run pass {:keys [evaluated malformed systemic?]} now]
+  (when systemic?
+    (->event
+     {:type :ontology/source-pass-systemic-malformation-failed
+      :tags #{[:ontology (:ontology-id run)]
+              [:evolution-run (:run-id pass)]
+              [:source-pass (:pass-id pass)]}
+      :body {:run-id (:run-id pass)
+             :pass-id (:pass-id pass)
+             :outcome :failed
+             :reason :systemic-malformed-drafts
+             :evaluated-drafts evaluated
+             :malformed-drafts malformed
+             :failed-at now}})))
+
+(defn- source-pass-reconciliation-event
+  [run pass {:keys [evaluated concepts-committed systemic?]} now]
+  (when (and (= :running (:lifecycle run))
+             (= :pending (:outcome pass))
+             (not systemic?)
+             (pos-int? concepts-committed))
+    (->event
+     {:type :ontology/source-pass-reconciled
+      :tags #{[:ontology (:ontology-id run)]
+              [:evolution-run (:run-id pass)]
+              [:source-pass (:pass-id pass)]}
+      :body {:run-id (:run-id pass)
+             :pass-id (:pass-id pass)
+             :outcome :reconciled
+             :drafts-extracted evaluated
+             :concepts-committed concepts-committed
+             :reconciled-at now}})))
+
+(def ^:private source-pass-settlement-cas-types
+  #{:ontology/container-extraction-attempt-recorded
+    :ontology/concept-draft-recorded
+    :ontology/source-refused
+    :ontology/source-pass-systemic-malformation-failed
+    :ontology/source-pass-reconciled
+    :ontology/evolution-run-terminal})
+
+(defn- competing-source-pass-settlement?
+  [run-id pass-id event]
+  (case (:event/type event)
+    :ontology/evolution-run-terminal
+    (= run-id (:run-id event))
+
+    :ontology/source-refused
+    (= pass-id (:pass-id event))
+
+    :ontology/source-pass-systemic-malformation-failed
+    (= pass-id (:pass-id event))
+
+    :ontology/source-pass-reconciled
+    (= pass-id (:pass-id event))
+
+    false))
+
+(defn- pass-coordinate-unchanged?
+  [run-id pass-id expected-attempt-ids expected-draft-ids events]
+  (and (not-any? #(competing-source-pass-settlement? run-id pass-id %)
+                 events)
+       (= expected-attempt-ids
+          (->> events
+               (filter #(and (= :ontology/container-extraction-attempt-recorded
+                                (:event/type %))
+                             (= pass-id (:pass-id %))))
+               (map :attempt-id)
+               set))
+       (= expected-draft-ids
+          (->> events
+               (filter #(and (= :ontology/concept-draft-recorded
+                                (:event/type %))
+                             (= pass-id (:pass %))))
+               (map :draft-id)
+               set))))
+
+(defcommand :ontology reconcile-attributed-concept-drafts
+  "Reconcile the exact terminal attributed child value at one attempt."
+  {:authorized? tenant-scoped?}
+  [{{:keys [attempt-id]} :command :as ctx}]
+  (let [{:keys [pass attempt]} (attempt-scope ctx attempt-id)
+        run (when pass (rm/get-evolver-run ctx (:run-id pass)))
+        {:keys [model-spec-revision-id model-spec]}
+        (when attempt (attributed-revision-values ctx attempt))
+        revision (when model-spec-revision-id
+                   (rm/get-model-spec-revision ctx model-spec-revision-id))
+        source-id (when pass (source-identity/source-id (:source pass)))
+        authored (when attempt (attributed-drafts ctx attempt))
+        existing (when attempt (attempt-draft-events ctx attempt-id))]
+    (cond
+      (nil? attempt)
+      (anomaly ::anom/not-found "Attributed Container attempt not found")
+
+      (not= :succeeded (:outcome attempt))
+      (anomaly ::anom/conflict "Attributed Container attempt did not succeed")
+
+      (or (nil? run) (not= :running (:lifecycle run)))
+      (anomaly ::anom/conflict "Evolution run is not reconcilable")
+
+      (or (not (:selection-recorded pass))
+          (not-any? #(= (:container-key attempt)
+                        (if (map? %) (:name %) %))
+                    (:selected-containers pass)))
+      (anomaly ::anom/conflict "Container attempt is outside accepted Source selection")
+
+      (or (nil? revision)
+          (not= (:ontology-id run) (:ontology-id revision))
+          (not= source-id (:source-id revision))
+          (not= model-spec (get-in revision [:revision :body])))
+      (anomaly ::anom/conflict "Attributed Model-spec revision is missing or mismatched")
+
+      (not (vector? authored))
+      (anomaly ::anom/incorrect "Attributed concept-drafts must be a vector")
+
+      (seq existing)
+      (let [old (mapv :payload-hash (sort-by :authored-ordinal existing))
+            current (mapv orc/canonical-content-hash authored)
+            expected-attempt-ids (set (map :attempt-id
+                                            (:extraction-attempts pass)))
+            expected-draft-ids
+            (->> (evolution-review/get-concept-drafts ctx (:run-id pass))
+                 (filter #(= (:pass-id pass) (:pass %)))
+                 (map :draft-id)
+                 set)
+            systemic-already? (event-with-tag
+                                ctx
+                                :ontology/source-pass-systemic-malformation-failed
+                                [:source-pass (:pass-id pass)])
+            reconciliation-already? (event-with-tag
+                                      ctx
+                                      :ontology/source-pass-reconciled
+                                      [:source-pass (:pass-id pass)])
+            settlement (when (= old current)
+                         (complete-source-pass-malformation ctx run pass []))
+            now (now-str)
+            systemic-event
+            (when (and (= old current) (not systemic-already?))
+              (source-pass-systemic-event
+               run pass settlement now))
+            reconciliation-event
+            (when (and (= old current) (not reconciliation-already?))
+              (source-pass-reconciliation-event
+               run pass settlement now))
+            settlement-event (or systemic-event reconciliation-event)]
+        (if (= old current)
+          (cond->
+           {:command-result/data {:run-id (:run-id pass) :attempt-id attempt-id}}
+            settlement-event
+            (assoc :command-result/events [settlement-event]
+                   :command-result/cas
+                   {:types source-pass-settlement-cas-types
+                    :tags #{[:evolution-run (:run-id pass)]}
+                    :predicate-fn
+                    (fn [prior]
+                      (pass-coordinate-unchanged?
+                       (:run-id pass) (:pass-id pass)
+                       expected-attempt-ids expected-draft-ids
+                       (into [] prior)))}))
+          (anomaly ::anom/conflict
+                   "Attributed Draft payload changed at an existing coordinate")))
+
+      :else
+      (let [now (now-str)
+            durable-pass-attempt-ids
+            (set (map :attempt-id (:extraction-attempts pass)))
+            durable-pass-draft-ids
+            (->> (evolution-review/get-concept-drafts ctx (:run-id pass))
+                 (filter #(= (:pass-id pass) (:pass %)))
+                 (map :draft-id)
+                 set)
+            events (vec
+                    (mapcat (fn [ordinal draft]
+                              (ev8-records-for-draft
+                               ctx run pass attempt model-spec-revision-id model-spec
+                               ordinal draft now))
+                            (range) authored))
+            settlement
+            (complete-source-pass-malformation ctx run pass events)
+            systemic-event
+            (source-pass-systemic-event
+             run pass settlement now)
+            reconciliation-event
+            (source-pass-reconciliation-event
+             run pass settlement now)
+            settlement-event (or systemic-event reconciliation-event)]
+        {:command-result/events (cond-> (vec events)
+                                  settlement-event (conj settlement-event))
+         :command-result/data {:run-id (:run-id pass) :attempt-id attempt-id}
+         :command-result/cas
+         {:types source-pass-settlement-cas-types
+          :tags #{[:evolution-run (:run-id pass)]}
+          :predicate-fn
+          (fn [prior]
+            (pass-coordinate-unchanged?
+             (:run-id pass) (:pass-id pass)
+             durable-pass-attempt-ids durable-pass-draft-ids
+             (into [] prior)))}}))))
+
+(defcommand :ontology request-review-hold
+  "Record one authorized case-scoped hold intent for a live Evolution run."
+  {:authorized? tenant-scoped?}
+  [{{:keys [review-case-id reason]} :command
+    :keys [reviewer-id ontology-review-authorized? tenant-id] :as ctx}]
+  (let [review (evolution-review/get-review-case ctx review-case-id)
+        run (when review (rm/get-evolver-run ctx (:run review)))
+        auth-request (when run
+                       {:tenant-id tenant-id
+                        :reviewer-id reviewer-id
+                        :ontology-id (:ontology-id run)
+                        :review-case-id review-case-id
+                        :action :ontology/request-review-hold})
+        authorized? (and reviewer-id ontology-review-authorized?
+                         auth-request
+                         (true? (ontology-review-authorized? auth-request)))
+        outstanding (when run
+                      (some #(when (= :requested (:status %)) %)
+                            (evolution-review/get-review-holds ctx (:run-id run))))]
+    (cond
+      (or (nil? reviewer-id) (nil? ontology-review-authorized?))
+      (anomaly ::anom/forbidden "Ontology Review authorization is required")
+
+      (nil? review)
+      (anomaly ::anom/not-found "Review case not found")
+
+      (not authorized?)
+      (anomaly ::anom/forbidden "Reviewer is not authorized for this case")
+
+      (not= :open (:status review))
+      (anomaly ::anom/conflict "Review case is not open")
+
+      (not= :running (:lifecycle run))
+      {:command-result/events []
+       :command-result/data {:run-id (:run-id run)
+                             :reason :run-already-finished}}
+
+      (str/blank? reason)
+      (anomaly ::anom/incorrect "Review hold reason must be nonblank")
+
+      outstanding
+      (anomaly ::anom/conflict "Evolution run already has an outstanding Review hold")
+
+      :else
+      (let [hold-id (stable-uuid-from (str "review-hold:" review-case-id))
+            now (now-str)]
+        {:command-result/events
+         [(->event {:type :ontology/review-hold-requested
+                    :tags #{[:ontology (:ontology-id run)]
+                            [:evolution-run (:run-id run)]
+                            [:review-case review-case-id]
+                            [:review-hold hold-id]}
+                    :body {:hold-id hold-id
+                           :review review-case-id
+                           :review-case-id review-case-id
+                           :run (:run-id run)
+                           :reviewer reviewer-id
+                           :reason reason
+                           :status :requested
+                           :requested-at now
+                           :resolved-at nil}})]
+         :command-result/data {:hold-id hold-id :run-id (:run-id run)}
+         :command-result/cas
+         {:types #{:ontology/review-hold-requested}
+          :tags #{[:evolution-run (:run-id run)]}
+          :predicate-fn
+          (fn [events]
+            (not-any? #(= :requested (:status %)) (into [] events)))}}))))
+
+(defcommand :ontology confirm-review-hold
+  "Confirm only exact durable terminal ORC block evidence for a requested hold."
+  {:authorized? tenant-scoped?}
+  [{{:keys [run-id execution-trace-id review-case-id hold-id]} :command :as ctx}]
+  (let [run (rm/get-evolver-run ctx run-id)
+        hold (some #(when (= hold-id (:hold-id %)) %)
+                   (evolution-review/get-review-holds ctx run-id))
+        completion
+        (last
+         (into []
+               (es/read (:event-store ctx)
+                        {:tenant-id (:tenant-id ctx)
+                         :types #{:sheet/tree-tick-completed}
+                         :tags #{[:tick execution-trace-id]}})))
+        expected-payload {:kind :ontology-review-hold
+                          :run-id run-id
+                          :review-case-id review-case-id
+                          :hold-id hold-id}]
+    (cond
+      (nil? run) (anomaly ::anom/not-found "Evolution run not found")
+      (not= execution-trace-id (:execution-trace-id run))
+      (anomaly ::anom/conflict "Review block is not the linked Evolution root")
+      (or (nil? hold)
+          (not= :requested (:status hold))
+          (not= review-case-id (:review hold)))
+      (anomaly ::anom/conflict "Review hold is not outstanding for this case")
+      (or (not= :blocked (:root-status completion))
+          (not= expected-payload (:block-payload completion)))
+      (anomaly ::anom/conflict "Exact terminal Review block evidence is absent")
+      :else
+      (let [now (now-str)]
+        {:command-result/events
+         [(->event {:type :ontology/review-hold-confirmed
+                    :tags #{[:ontology (:ontology-id run)]
+                            [:evolution-run run-id]
+                            [:tick execution-trace-id]
+                            [:review-case review-case-id]
+                            [:review-hold hold-id]}
+                    :body {:hold-id hold-id
+                           :review review-case-id
+                           :review-case-id review-case-id
+                           :run run-id
+                           :execution-trace-id execution-trace-id
+                           :status :confirmed
+                           :resolved-at now}})]
+         :command-result/data {:hold-id hold-id :status :confirmed}
+         :command-result/cas
+         {:types #{:ontology/review-hold-confirmed}
+          :tags #{[:review-hold hold-id]}
+         :predicate-fn (fn [events] (empty? (into [] events)))}}))))
+
+(defcommand :ontology record-review-hold-lost-race
+  "Resolve an outstanding hold only after another immutable terminal cause won."
+  {:authorized? tenant-scoped?}
+  [{{:keys [run-id execution-trace-id review-case-id hold-id]} :command :as ctx}]
+  (let [run (rm/get-evolver-run ctx run-id)
+        hold (some #(when (= hold-id (:hold-id %)) %)
+                   (evolution-review/get-review-holds ctx run-id))]
+    (cond
+      (nil? run) (anomaly ::anom/not-found "Evolution run not found")
+      (not= execution-trace-id (:execution-trace-id run))
+      (anomaly ::anom/conflict "Review hold is not linked to this Evolution root")
+      (or (nil? hold) (not= review-case-id (:review hold)))
+      (anomaly ::anom/conflict "Review hold is not owned by this case")
+      (= :lost-race (:status hold))
+      {:command-result/events []
+       :command-result/data {:hold-id hold-id :status :lost-race}}
+      (not= :requested (:status hold))
+      (anomaly ::anom/conflict "Review hold is not outstanding")
+      (or (not= :terminal (:lifecycle run))
+          (= :review-required (:termination-reason run)))
+      (anomaly ::anom/conflict "Another terminal cause has not won")
+      :else
+      (let [now (now-str)]
+        {:command-result/events
+         [(->event {:type :ontology/review-hold-lost-race
+                    :tags #{[:ontology (:ontology-id run)]
+                            [:evolution-run run-id]
+                            [:tick execution-trace-id]
+                            [:review-case review-case-id]
+                            [:review-hold hold-id]}
+                    :body {:hold-id hold-id
+                           :review review-case-id
+                           :review-case-id review-case-id
+                           :run run-id
+                           :execution-trace-id execution-trace-id
+                           :status :lost-race
+                           :resolved-at now}})]
+         :command-result/data {:hold-id hold-id :status :lost-race}
+         :command-result/cas
+         {:types #{:ontology/review-hold-confirmed
+                   :ontology/review-hold-lost-race}
+          :tags #{[:review-hold hold-id]}
+          :predicate-fn
+          (fn [events]
+            (not-any? #(contains? #{:ontology/review-hold-confirmed
+                                    :ontology/review-hold-lost-race}
+                                  (:event/type %))
+                      (into [] events)))}}))))
+
+(defcommand :ontology dismiss-review-case
+  "Close one exact open Review case by an authorized reviewer."
+  {:authorized? tenant-scoped?}
+  [{{:keys [review-case-id reason]} :command
+    :keys [reviewer-id ontology-review-authorized? tenant-id] :as ctx}]
+  (let [review (evolution-review/get-review-case ctx review-case-id)
+        run (when review (rm/get-evolver-run ctx (:run review)))
+        auth-request (when run
+                       {:tenant-id tenant-id
+                        :reviewer-id reviewer-id
+                        :ontology-id (:ontology-id run)
+                        :review-case-id review-case-id
+                        :action :ontology/dismiss-review-case})
+        authorized? (and reviewer-id ontology-review-authorized? auth-request
+                         (true? (ontology-review-authorized? auth-request)))]
+    (cond
+      (or (nil? reviewer-id) (nil? ontology-review-authorized?))
+      (anomaly ::anom/forbidden "Ontology Review authorization is required")
+
+      (nil? review)
+      (anomaly ::anom/not-found "Review case not found")
+
+      (not authorized?)
+      (anomaly ::anom/forbidden "Reviewer is not authorized for this case")
+
+      (not= :open (:status review))
+      (anomaly ::anom/conflict "Review case is not open")
+
+      (str/blank? reason)
+      (anomaly ::anom/incorrect "Review dismissal reason must be nonblank")
+
+      :else
+      (let [now (now-str)]
+        {:command-result/events
+         [(->event {:type :ontology/review-case-dismissed
+                    :tags #{[:ontology (:ontology-id run)]
+                            [:evolution-run (:run-id run)]
+                            [:review-case review-case-id]}
+                    :body {:review-case-id review-case-id
+                           :run (:run-id run)
+                           :status :dismissed
+                           :resolution reason
+                           :decided-by reviewer-id
+                           :resolved-at now}})]
+         :command-result/data {:review-case-id review-case-id}
+         :command-result/cas
+         {:types #{:ontology/review-case-dismissed
+                   :ontology/review-case-resolved
+                   :ontology/review-correction-started}
+          :tags #{[:review-case review-case-id]}
+          :predicate-fn (fn [events] (empty? (into [] events)))}}))))
+
+(defcommand :ontology approve-review-correction
+  "Authorize one stable corrective run without resolving its owning case."
+  {:authorized? tenant-scoped?}
+  [{{:keys [review-case-id approval-id corrected-source fresh-budget]} :command
+    :keys [reviewer-id ontology-review-authorized? tenant-id] :as ctx}]
+  (let [review (evolution-review/get-review-case ctx review-case-id)
+        original-run (when review (rm/get-evolver-run ctx (:run review)))
+        quarantine (when review
+                     (some #(when (= (:quarantine review) (:quarantine-id %)) %)
+                           (evolution-review/get-draft-quarantines
+                            ctx (:run review))))
+        pass (when quarantine (rm/get-source-pass ctx (:pass quarantine)))
+        reviewed-source (:source pass)
+        existing-corrections
+        (when original-run
+          (evolution-review/get-review-corrections ctx (:run-id original-run)))
+        replay (some #(when (= approval-id (:approval-id %)) %) existing-corrections)
+        exact-replay?
+        (and replay
+             (= {:approval-id approval-id
+                 :review review-case-id
+                 :review-case-id review-case-id
+                 :run (:run-id original-run)
+                 :reviewer reviewer-id
+                 :corrected-source corrected-source
+                 :fresh-budget fresh-budget}
+                (select-keys replay
+                             [:approval-id :review :review-case-id :run :reviewer
+                              :corrected-source :fresh-budget])))
+        active (some #(when (and (= review-case-id (:review-case-id %))
+                                 (= :active (:status %)))
+                        %)
+                     existing-corrections)
+        auth-request (when original-run
+                       {:tenant-id tenant-id
+                        :reviewer-id reviewer-id
+                        :ontology-id (:ontology-id original-run)
+                        :review-case-id review-case-id
+                        :action :ontology/approve-review-correction})
+        authorized? (and reviewer-id ontology-review-authorized? auth-request
+                         (true? (ontology-review-authorized? auth-request)))
+        limits (:limits fresh-budget)
+        dimensions (mapv :dimension limits)
+        retained (vec (remove #(= reviewed-source %) (:sources original-run)))
+        correction-run-params
+        (fn [correction]
+          {:command/id (:corrective-run correction)
+           :ontology-id (:ontology-id original-run)
+           :goal (:goal original-run)
+           :sources (mapv #(if (= reviewed-source %)
+                             (:corrected-source correction)
+                             %)
+                          (:sources original-run))
+           :budget (:fresh-budget correction)
+           :retrieval-profile (:retrieval-profile original-run)
+           :mandatory-stages (:mandatory-stages original-run)
+           :max-container-extraction-attempts
+           (:max-container-extraction-attempts original-run)})]
+    (cond
+      (or (nil? reviewer-id) (nil? ontology-review-authorized?))
+      (anomaly ::anom/forbidden "Ontology Review authorization is required")
+
+      (nil? review) (anomaly ::anom/not-found "Review case not found")
+      (not authorized?)
+      (anomaly ::anom/forbidden "Reviewer is not authorized for this case")
+
+      exact-replay?
+      {:command-result/events []
+       :command-result/data {:correction-id (:correction-id replay)
+                             :corrective-run-id (:corrective-run replay)
+                             :replayed? true
+                             :run-params (correction-run-params replay)}}
+
+      replay
+      (anomaly ::anom/conflict
+               "Approval identity conflicts with an existing correction")
+
+      (not= :open (:status review))
+      (anomaly ::anom/conflict "Review case is not open")
+
+      (not= :terminal (:lifecycle original-run))
+      (anomaly ::anom/conflict "Original Evolution run is not terminal")
+
+      (some #(= :requested (:status %))
+            (evolution-review/get-review-holds ctx (:run-id original-run)))
+      (anomaly ::anom/conflict "Original Review hold is not reconciled")
+
+      active
+      (anomaly ::anom/conflict "Review case already has an active correction")
+
+      (not (valid-source-input? corrected-source))
+      (anomaly ::anom/incorrect
+               "Corrected Source input requires a supported type and nonblank path or content")
+
+      (= reviewed-source corrected-source)
+      (anomaly ::anom/conflict "Corrected Source must replace the reviewed Source")
+
+      (some #(= corrected-source %) retained)
+      (anomaly ::anom/conflict "Corrected Source collides with a retained Source")
+
+      (or (empty? limits) (some #(not (pos? (:amount %))) limits))
+      (anomaly ::anom/incorrect "Fresh corrective budget limits must be positive")
+
+      (unrepresentable-evolution-safety-cap? fresh-budget)
+      (anomaly ::anom/incorrect
+               "The Evolution CQ budget cannot represent its strictly larger execution safety cap")
+
+      (not= (count dimensions) (count (distinct dimensions)))
+      (anomaly ::anom/incorrect "Fresh corrective budget dimensions must be unique")
+
+      (some #(not (supported-evolution-limit? %)) limits)
+      (anomaly ::anom/unsupported
+               "An enforced Evolution budget dimension is unsupported")
+
+      :else
+      (let [correction-id
+            (stable-uuid-from (str "review-correction:" review-case-id ":" approval-id))
+            corrective-run-id
+            (stable-uuid-from (str "corrective-evolution-run:" correction-id))
+            now (now-str)]
+        {:command-result/events
+         [(->event {:type :ontology/review-correction-started
+                    :tags #{[:ontology (:ontology-id original-run)]
+                            [:evolution-run (:run-id original-run)]
+                            [:corrective-evolution-run corrective-run-id]
+                            [:review-case review-case-id]
+                            [:review-correction correction-id]}
+                    :body {:correction-id correction-id
+                           :approval-id approval-id
+                           :review review-case-id
+                           :review-case-id review-case-id
+                           :run (:run-id original-run)
+                           :corrective-run corrective-run-id
+                           :reviewer reviewer-id
+                           :corrected-source corrected-source
+                           :fresh-budget fresh-budget
+                           :status :active
+                           :authorized-at now
+                           :completed-at nil}})]
+         :command-result/data
+         {:correction-id correction-id
+          :corrective-run-id corrective-run-id
+          :run-params
+          (correction-run-params
+           {:corrective-run corrective-run-id
+            :corrected-source corrected-source
+            :fresh-budget fresh-budget})}
+         :command-result/cas
+         {:types #{:ontology/review-correction-started
+                   :ontology/review-correction-accepted
+                   :ontology/review-correction-unsuccessful
+                   :ontology/review-case-dismissed
+                   :ontology/review-case-resolved}
+          :tags #{[:review-case review-case-id]}
+          :predicate-fn
+          (fn [events]
+            (let [history (into [] events)
+                  terminal-corrections
+                  (into #{}
+                        (keep #(when (contains?
+                                      #{:ontology/review-correction-accepted
+                                        :ontology/review-correction-unsuccessful}
+                                      (:event/type %))
+                                 (:correction-id %)))
+                        history)]
+              (and (not-any? #(contains?
+                               #{:ontology/review-case-dismissed
+                                 :ontology/review-case-resolved}
+                               (:event/type %))
+                             history)
+                   (not-any? #(and (= :ontology/review-correction-started
+                                      (:event/type %))
+                                   (not (contains? terminal-corrections
+                                                   (:correction-id %))))
+                             history))))}}))))
+
+(defcommand :ontology reconcile-review-correction-terminal
+  "Resolve or reopen the owning case from one exact corrective terminal fact."
+  {:authorized? tenant-scoped?}
+  [{{:keys [correction-id run-id execution-trace-id]} :command :as ctx}]
+  (let [started (event-with-tag ctx :ontology/review-correction-started
+                                [:review-correction correction-id])
+        original-run-id (:run started)
+        correction
+        (when original-run-id
+          (some #(when (= correction-id (:correction-id %)) %)
+                (evolution-review/get-review-corrections ctx original-run-id)))
+        original-run (when original-run-id
+                       (rm/get-evolver-run ctx original-run-id))
+        review (when started
+                 (evolution-review/get-review-case ctx (:review started)))
+        quarantine
+        (when review
+          (some #(when (= (:quarantine review) (:quarantine-id %)) %)
+                (evolution-review/get-draft-quarantines ctx original-run-id)))
+        pass (when quarantine (rm/get-source-pass ctx (:pass quarantine)))
+        reviewed-source (:source pass)
+        corrective-run (rm/get-evolver-run ctx run-id)
+        expected-corrective-run
+        (when (and correction original-run pass
+                   (some #(= reviewed-source %) (:sources original-run)))
+          {:run-id (:corrective-run correction)
+           :ontology-id (:ontology-id original-run)
+           :goal (:goal original-run)
+           :sources (mapv #(if (= reviewed-source %)
+                             (:corrected-source correction)
+                             %)
+                          (:sources original-run))
+           :budget (:fresh-budget correction)
+           :retrieval-profile (:retrieval-profile original-run)
+           :mandatory-stages (:mandatory-stages original-run)
+           :max-container-extraction-attempts
+           (:max-container-extraction-attempts original-run)})
+        terminal (event-with-tag ctx :ontology/evolution-run-terminal
+                                 [:evolution-run run-id])]
+    (cond
+      (nil? started) (anomaly ::anom/not-found "Review correction not found")
+      (nil? correction) (anomaly ::anom/not-found "Review correction is not projected")
+      (contains? #{:accepted :unsuccessful} (:status correction))
+      {:command-result/events []
+       :command-result/data {:correction-id correction-id
+                             :status (:status correction)}}
+      (not= :active (:status correction))
+      (anomaly ::anom/conflict "Review correction is not active")
+      (or (nil? review)
+          (not= correction-id (:correction-id started))
+          (not= (:review started) (:review-case-id review))
+          (not= :correction-in-progress (:status review)))
+      (anomaly ::anom/conflict "Review case does not own this active correction")
+      (or (nil? corrective-run)
+          (nil? expected-corrective-run)
+          (not= run-id (:corrective-run started))
+          (not= expected-corrective-run
+                (select-keys corrective-run
+                             [:run-id :ontology-id :goal :sources :budget
+                              :retrieval-profile :mandatory-stages
+                              :max-container-extraction-attempts]))
+          (not= :terminal (:lifecycle corrective-run))
+          (not= (evolution-trace-id run-id) execution-trace-id)
+          (not= execution-trace-id (:execution-trace-id corrective-run))
+          (not= execution-trace-id (:execution-trace-id terminal))
+          (not= run-id (:run-id terminal)))
+      (anomaly ::anom/conflict "Corrective terminal is not exactly linked and durable")
+      :else
+      (let [accepted? (= :complete (:outcome corrective-run))
+            completed-at (now-str)
+            correction-type (if accepted?
+                              :ontology/review-correction-accepted
+                              :ontology/review-correction-unsuccessful)
+            case-type (if accepted?
+                        :ontology/review-case-resolved
+                        :ontology/review-case-reopened)
+            case-body
+            (if accepted?
+              {:review-case-id (:review started)
+               :run original-run-id
+               :correction-id correction-id
+               :status :resolved
+               :resolution :correction-accepted
+               :decided-by (:reviewer started)
+               :resolved-at completed-at}
+              {:review-case-id (:review started)
+               :run original-run-id
+               :correction-id correction-id
+               :status :open
+               :resolution nil
+               :decided-by nil
+               :resolved-at nil})]
+        {:command-result/events
+         [(->event {:type correction-type
+                    :tags #{[:ontology (:ontology-id corrective-run)]
+                            [:evolution-run original-run-id]
+                            [:corrective-evolution-run run-id]
+                            [:review-case (:review started)]
+                            [:review-correction correction-id]}
+                    :body {:correction-id correction-id
+                           :review (:review started)
+                           :review-case-id (:review started)
+                           :run original-run-id
+                           :corrective-run run-id
+                           :status (if accepted? :accepted :unsuccessful)
+                           :completed-at completed-at}})
+          (->event {:type case-type
+                    :tags #{[:ontology (:ontology-id corrective-run)]
+                            [:evolution-run original-run-id]
+                            [:review-case (:review started)]
+                            [:review-correction correction-id]}
+                    :body case-body})]
+         :command-result/data {:correction-id correction-id
+                               :status (if accepted? :accepted :unsuccessful)}
+         :command-result/cas
+         {:types #{:ontology/review-correction-accepted
+                   :ontology/review-correction-unsuccessful}
+          :tags #{[:review-correction correction-id]}
+          :predicate-fn (fn [events] (empty? (into [] events)))}}))))
+
+(defcommand :ontology record-keying-proposal
+  "Record and surface one explicit, justified Identity-keying exception request
+   on its producer-owned Source pass. This records no acceptance decision."
+  {:authorized? tenant-scoped?}
+  [{{:keys [pass-id proposal]} :command
+    :as ctx}]
+  (let [pass (rm/get-source-pass ctx pass-id)
+        run (when pass (rm/get-evolver-run ctx (:run-id pass)))
+        entity-type (:entity-type proposal)
+        proposed-entity-type (get-in proposal [:proposed-keying :entity-type])
+        keying-fields (get-in proposal [:proposed-keying :keying-fields])]
+    (cond
+      (nil? pass)
+      (anomaly ::anom/not-found (str "Source pass not found: " pass-id))
+
+      (nil? run)
+      (anomaly ::anom/not-found
+               (str "Evolution run not found for Source pass: " pass-id))
+
+      (or (not (nonblank? entity-type))
+          (not (nonblank? (:justification proposal)))
+          (not= entity-type proposed-entity-type)
+          (not (set? keying-fields))
+          (empty? keying-fields)
+          (some (complement nonblank?) keying-fields))
+      (anomaly ::anom/incorrect
+               "A Keying proposal requires matching nonblank entity types, a nonblank justification, and a nonempty set of nonblank keying fields")
+
+      :else
+      {:command-result/events
+       [(->event
+         {:type :ontology/keying-proposal-recorded
+          :tags #{[:ontology (:ontology-id run)]
+                  [:evolution-run (:run-id pass)]
+                  [:source-pass pass-id]}
+          :body {:ontology-id (:ontology-id run)
+                 :run-id (:run-id pass)
+                 :pass-id pass-id
+                 :proposal proposal
+                 :surfaced true
+                 :recorded-at (now-str)}})]
+       :command-result/data {:pass-id pass-id}})))
+
+(defcommand :ontology offer-prior-model-spec
+  "Offer the exact current Model-spec revision to its tenant-owned Source pass.
+   Absence is explicit and appends no placeholder fact."
+  {:authorized? tenant-scoped?}
+  [{{:keys [pass-id]} :command
+    :as ctx}]
+  (let [pass (rm/get-source-pass ctx pass-id)
+        run (when pass (rm/get-evolver-run ctx (:run-id pass)))
+        source-id (when pass (source-identity/source-id (:source pass)))
+        revision (when (and run (nonblank? source-id))
+                   (rm/get-current-model-spec ctx (:ontology-id run) source-id))]
+    (cond
+      (nil? pass)
+      (anomaly ::anom/not-found (str "Source pass not found: " pass-id))
+
+      (nil? run)
+      (anomaly ::anom/not-found
+               (str "Evolution run not found for Source pass: " pass-id))
+
+      (nil? revision)
+      {:command-result/events []
+       :command-result/data {:pass-id pass-id :reason :no-prior}}
+
+      :else
+      {:command-result/events
+       [(->event
+         {:type :ontology/prior-model-spec-offered
+          :tags #{[:ontology (:ontology-id run)]
+                  [:evolution-run (:run-id pass)]
+                  [:source-pass pass-id]
+                  [:model-spec-revision (:event-id revision)]}
+          :body {:ontology-id (:ontology-id run)
+                 :run-id (:run-id pass)
+                 :pass-id pass-id
+                 :prior-revision-id (:event-id revision)
+                 :prior-revision revision
+                 :offered-at (now-str)}})]
+       :command-result/data {:pass-id pass-id
+                             :prior-revision-id (:event-id revision)}})))
+
+(def ^:private carry-forward-outcomes
+  {:keep :kept
+   :update :updated
+   :retire :retired
+   :uncertain :retained})
+
+(defcommand :ontology record-carry-forward-decisions
+  "Record one exhaustive decision for every type in the exact offered revision."
+  {:authorized? tenant-scoped?}
+  [{{:keys [pass-id prior-revision-id decisions]} :command
+    :as ctx}]
+  (let [pass (rm/get-source-pass ctx pass-id)
+        run (when pass (rm/get-evolver-run ctx (:run-id pass)))
+        resolved (rm/get-model-spec-revision ctx prior-revision-id)
+        revision (:revision resolved)
+        prior-types (mapv :type (get-in revision [:body :entity-types]))
+        decision-types (mapv :entity-type decisions)
+        source-id (when pass (source-identity/source-id (:source pass)))
+        current (when (and run (nonblank? source-id))
+                  (rm/get-current-model-spec ctx (:ontology-id run) source-id))]
+    (cond
+      (nil? pass)
+      (anomaly ::anom/not-found (str "Source pass not found: " pass-id))
+
+      (nil? run)
+      (anomaly ::anom/not-found
+               (str "Evolution run not found for Source pass: " pass-id))
+
+      (or (nil? resolved)
+          (not= (:ontology-id run) (:ontology-id resolved))
+          (not= source-id (:source-id resolved))
+          (not= prior-revision-id (:event-id current))
+          (not= prior-revision-id (:prior-model-spec-revision-id pass)))
+      (anomaly ::anom/conflict
+               "Carry-forward decisions require the exact offered current revision")
+
+      (or (empty? decisions)
+          (not= (count decision-types) (count (set decision-types)))
+          (not= (set prior-types) (set decision-types))
+          (some #(not (contains? carry-forward-outcomes (:decision %))) decisions))
+      (anomaly ::anom/incorrect
+               "Carry-forward requires exactly one valid decision for every prior entity type")
+
+      :else
+      (let [projected-decisions
+            (mapv (fn [{:keys [decision] :as item}]
+                    (assoc item :outcome (get carry-forward-outcomes decision)))
+                  decisions)]
+        {:command-result/events
+         [(->event
+           {:type :ontology/carry-forward-decisions-recorded
+            :tags #{[:ontology (:ontology-id run)]
+                    [:evolution-run (:run-id pass)]
+                    [:source-pass pass-id]
+                    [:model-spec-revision prior-revision-id]}
+            :body {:ontology-id (:ontology-id run)
+                   :run-id (:run-id pass)
+                   :pass-id pass-id
+                   :prior-revision-id prior-revision-id
+                   :decisions projected-decisions
+                   :recorded-at (now-str)}})]
+         :command-result/data {:pass-id pass-id
+                               :prior-revision-id prior-revision-id}}))))

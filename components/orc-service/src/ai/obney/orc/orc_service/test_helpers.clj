@@ -221,41 +221,105 @@
           (delete-dir-recursively (.getPath child))))
       (.delete f))))
 
+(defn merge-suppressed!
+  "Attach `failures` to `primary` once each by object identity.
+
+   Failures already reachable from primary's suppressed graph before the merge
+   are preserved in place rather than attached again. Repeated candidate
+   identities are also ignored. The remaining failures are attached in
+   occurrence order, and the primary is never allowed to suppress itself."
+  [^Throwable primary failures]
+  (let [seen (java.util.IdentityHashMap.)]
+    (letfn [(remember! [^Throwable failure]
+              (when-not (.containsKey seen failure)
+                (.put seen failure true)
+                (doseq [suppressed (.getSuppressed failure)]
+                  (remember! suppressed))))]
+      (remember! primary)
+      (doseq [^Throwable failure failures]
+        (when-not (.containsKey seen failure)
+          (.addSuppressed primary failure)
+          ;; Mark the attachment itself so a repeated occurrence is ignored.
+          ;; Do not recursively mark its children here: callers intentionally
+          ;; flatten a newly encountered cleanup failure and its suppressed
+          ;; failures into stable occurrence order.
+          (.put seen failure true))))
+  primary))
+
+(defn- run-cleanups!
+  "Run every zero-argument cleanup in order. Preserve `primary` when present;
+   otherwise the first cleanup failure becomes primary. Later distinct
+   failures are attached in occurrence order. Throws the resulting failure."
+  [primary cleanups]
+  (let [failure
+        (reduce (fn [failure cleanup]
+                  (try
+                    (cleanup)
+                    failure
+                    (catch Throwable cleanup-failure
+                      (if failure
+                        (do
+                          (merge-suppressed! failure [cleanup-failure])
+                          failure)
+                        cleanup-failure))))
+                primary
+                cleanups)]
+    (when failure
+      (throw failure))))
+
 (defn create-test-context
   "Create a fresh test context with in-memory event store and LMDB cache."
   []
   (rmp/l1-clear!)
   (let [dir (str "/tmp/sheet-test-" (random-uuid))
-        event-store (es/start {:conn {:type :in-memory}
-                               :event-pubsub nil
-                               :logger nil})
-        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir dir :db-name "test"}))]
-    {:event-store event-store
-     :cache cache
-     :tenant-id #uuid "00000000-0000-0000-0000-000000000000"
-     :command-registry (cp/global-command-registry)
-     :query-registry (qp/global-query-registry)
-     ::cache-dir dir}))
+        acquired (volatile! [(fn [] (delete-dir-recursively dir))])]
+    (try
+      (let [event-store (es/start {:conn {:type :in-memory}
+                                   :event-pubsub nil
+                                   :logger nil})
+            _ (vswap! acquired conj #(es/stop event-store))
+            cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir dir :db-name "test"}))
+            _ (vswap! acquired conj #(kv/stop cache))]
+        {:event-store event-store
+         :cache cache
+         :tenant-id #uuid "00000000-0000-0000-0000-000000000000"
+         :command-registry (cp/global-command-registry)
+         :query-registry (qp/global-query-registry)
+         ::cache-dir dir})
+      (catch Throwable primary
+        (run-cleanups! primary (reverse @acquired))))))
 
 (defn stop-context
   "Stop and clean up test context."
   [ctx]
-  (rmp/l1-clear!)
-  (when-let [cache (:cache ctx)]
-    (kv/stop cache))
-  (when-let [event-store (:event-store ctx)]
-    (es/stop event-store))
-  (when-let [dir (::cache-dir ctx)]
-    (delete-dir-recursively dir)))
+  (run-cleanups!
+   nil
+   [(fn [] (rmp/l1-clear!))
+    (fn [] (when-let [cache (:cache ctx)] (kv/stop cache)))
+    (fn [] (when-let [event-store (:event-store ctx)] (es/stop event-store)))
+    (fn [] (when-let [dir (::cache-dir ctx)] (delete-dir-recursively dir)))]))
 
 (defmacro with-test-context
   "Execute body with a fresh test context, cleaning up afterward."
   [[ctx-sym] & body]
-  `(let [~ctx-sym (create-test-context)]
+  `(let [~ctx-sym (create-test-context)
+         primary# (volatile! nil)]
      (try
-       ~@body
+       (try
+         ~@body
+         (catch Throwable t#
+           (vreset! primary# t#)
+           (throw t#)))
        (finally
-         (stop-context ~ctx-sym)))))
+         (try
+           (stop-context ~ctx-sym)
+           (catch Throwable cleanup-failure#
+             (if-let [body-failure# @primary#]
+               (merge-suppressed!
+                body-failure#
+                (cons cleanup-failure#
+                      (.getSuppressed ^Throwable cleanup-failure#)))
+               (throw cleanup-failure#))))))))
 
 ;; =============================================================================
 ;; Async Test Context (with PubSub + Todo Processors)
@@ -273,79 +337,103 @@
                      captures the context by value."
   ([] (create-async-test-context {}))
   ([{:keys [count-cache? context]}]
-  (rmp/l1-clear!)
-  (let [dir (str "/tmp/sheet-async-test-" (random-uuid))
-        ps (pubsub/start {:type :core-async
-                           :topic-fn :event/type})
-        event-store (es/start {:conn {:type :in-memory}
-                               :event-pubsub ps
-                               :logger nil})
-        cache (cond-> (kv/start (lmdb/->KV-Store-LMDB {:storage-dir dir :db-name "test"}))
-                count-cache? counting-kv)
-        base-ctx (merge {:event-store event-store
-                         :cache cache
-                         :tenant-id #uuid "00000000-0000-0000-0000-000000000000"
-                         ;; Effect processors capture base-ctx by value. Custom
-                         ;; evaluators sub-execute workflows and therefore need
-                         ;; the same pubsub handle as top-level executions.
-                         :event-pubsub ps
-                         :command-registry (cp/global-command-registry)
-                         :query-registry (qp/global-query-registry)
-                         :llm-provider :openrouter
-                         ::cache-dir dir}
-                        context)
-        ;; Start a todo processor for each registered processor
-        processors (reduce-kv
-                    (fn [acc proc-name {:keys [handler-fn topics]}]
-                      (assoc acc proc-name
-                             ;; Evaluation processors return :result/effect and
-                             ;; therefore require a stable processor identity
-                             ;; for Grain's checkpointed effect path. This
-                             ;; mirrors production and the evaluation
-                             ;; component's own integration harness. Pure
-                             ;; processors remain unnamed because naming them
-                             ;; would opt them into checkpoint semantics they
-                             ;; do not use.
-                             (tp/start
-                              (cond-> {:event-pubsub ps
-                                       :topics topics
-                                       :handler-fn handler-fn
-                                       :context base-ctx}
-                                (= "evaluation" (namespace proc-name))
-                                (assoc :processor-name proc-name)))))
-                    {}
-                    @tp/processor-registry*)]
-    (assoc base-ctx
-           :event-pubsub ps
-           :processors processors))))
+   (rmp/l1-clear!)
+   (let [dir (str "/tmp/sheet-async-test-" (random-uuid))
+         acquired (volatile! [(fn [] (delete-dir-recursively dir))])]
+     (try
+       (let [ps (pubsub/start {:type :core-async
+                               :topic-fn :event/type})
+             _ (vswap! acquired conj #(pubsub/stop ps))
+             event-store (es/start {:conn {:type :in-memory}
+                                    :event-pubsub ps
+                                    :logger nil})
+             _ (vswap! acquired conj #(es/stop event-store))
+             raw-cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir dir :db-name "test"}))
+             ;; kv/start transfers ownership before optional decoration. Record
+             ;; that ownership immediately so a decorator failure cannot leak
+             ;; the already-started LMDB environment.
+             _ (vswap! acquired conj #(kv/stop raw-cache))
+             cache (cond-> raw-cache
+                     count-cache? counting-kv)
+             base-ctx (merge {:event-store event-store
+                              :cache cache
+                              :tenant-id #uuid "00000000-0000-0000-0000-000000000000"
+                              ;; Effect processors capture base-ctx by value. Custom
+                              ;; evaluators sub-execute workflows and therefore need
+                              ;; the same pubsub handle as top-level executions.
+                              :event-pubsub ps
+                              :command-registry (cp/global-command-registry)
+                              :query-registry (qp/global-query-registry)
+                              :llm-provider :openrouter
+                              ::cache-dir dir}
+                             context)
+             ;; Start a todo processor for each registered processor
+             processors (reduce-kv
+                         (fn [acc proc-name {:keys [handler-fn topics]}]
+                           (let [processor
+                                 ;; Evaluation processors return :result/effect and
+                                 ;; therefore require a stable processor identity
+                                 ;; for Grain's checkpointed effect path. This
+                                 ;; mirrors production and the evaluation
+                                 ;; component's own integration harness. Pure
+                                 ;; processors remain unnamed because naming them
+                                 ;; would opt them into checkpoint semantics they
+                                 ;; do not use.
+                                 (tp/start
+                                  (cond-> {:event-pubsub ps
+                                           :topics topics
+                                           :handler-fn handler-fn
+                                           :context base-ctx}
+                                    (= "evaluation" (namespace proc-name))
+                                    (assoc :processor-name proc-name)))]
+                             (vswap! acquired conj #(tp/stop processor))
+                             (assoc acc proc-name processor)))
+                         {}
+                         @tp/processor-registry*)]
+         (assoc base-ctx
+                :event-pubsub ps
+                :processors processors))
+       (catch Throwable primary
+         (run-cleanups! primary (reverse @acquired)))))))
 
 (defn stop-async-context
   "Stop and clean up async test context."
   [ctx]
   ;; Stop processors first, then pubsub, then event store, then cache
-  (doseq [[_ processor] (:processors ctx)]
-    (tp/stop processor))
-  (when-let [ps (:event-pubsub ctx)]
-    (pubsub/stop ps))
-  ;; Clear L1 cache after processors stopped to prevent stale writes
-  (rmp/l1-clear!)
-  (when-let [es (:event-store ctx)]
-    (es/stop es))
-  (when-let [cache (:cache ctx)]
-    (kv/stop cache))
-  (when-let [dir (::cache-dir ctx)]
-    (delete-dir-recursively dir)))
+  (run-cleanups!
+   nil
+   (concat
+    (mapv (fn [[_ processor]] #(tp/stop processor)) (:processors ctx))
+    [(fn [] (when-let [ps (:event-pubsub ctx)] (pubsub/stop ps)))
+     ;; Clear L1 cache after processors stopped to prevent stale writes
+     (fn [] (rmp/l1-clear!))
+     (fn [] (when-let [event-store (:event-store ctx)] (es/stop event-store)))
+     (fn [] (when-let [cache (:cache ctx)] (kv/stop cache)))
+     (fn [] (when-let [dir (::cache-dir ctx)] (delete-dir-recursively dir)))])))
 
 (defmacro with-async-test-context
   "Execute body with an async test context (pubsub + todo processors).
    Cleans up afterward. An optional opts map is passed to
    create-async-test-context (e.g. {:count-cache? true})."
   [[ctx-sym & [opts]] & body]
-  `(let [~ctx-sym (create-async-test-context (or ~opts {}))]
+  `(let [~ctx-sym (create-async-test-context (or ~opts {}))
+         primary# (volatile! nil)]
      (try
-       ~@body
+       (try
+         ~@body
+         (catch Throwable t#
+           (vreset! primary# t#)
+           (throw t#)))
        (finally
-         (stop-async-context ~ctx-sym)))))
+         (try
+           (stop-async-context ~ctx-sym)
+           (catch Throwable cleanup-failure#
+             (if-let [body-failure# @primary#]
+               (merge-suppressed!
+                body-failure#
+                (cons cleanup-failure#
+                      (.getSuppressed ^Throwable cleanup-failure#)))
+               (throw cleanup-failure#))))))))
 
 (defn settle-until!
   "Block until `pred` returns truthy, or the timeout elapses. Returns true if
@@ -690,7 +778,7 @@
   "Create a set-node-executor command.
    executor-type: :ai, :code, or :tool
    opts: {:model \"...\", :fn \"...\", :tools [...], :options {...}}"
-  [sheet-id node-id executor-type & {:keys [model fn tools options]}]
+  [sheet-id node-id executor-type & {:keys [model fn tools options tool-caller-fn]}]
   (cond-> {:command/name :sheet/set-node-executor
            :command/id (random-uuid)
            :command/timestamp (time/now)
@@ -700,7 +788,8 @@
     model (assoc :model model)
     fn (assoc :fn fn)
     tools (assoc :tools tools)
-    options (assoc :options options)))
+    options (assoc :options options)
+    tool-caller-fn (assoc :tool-caller-fn tool-caller-fn)))
 
 (defn make-set-node-retry-command
   "Create a set-node-retry command."
@@ -746,7 +835,7 @@
            :item-key item-key
            :output-key output-key}
     max-concurrency (assoc :max-concurrency max-concurrency)
-    preserve-failures? (assoc :preserve-failures? preserve-failures?)))
+    (some? preserve-failures?) (assoc :preserve-failures? preserve-failures?)))
 
 (defn make-set-llm-condition-config-command
   "Create a set-llm-condition-config command."
@@ -762,7 +851,7 @@
 
 (defn make-set-repl-researcher-config-command
   "Create a set-repl-researcher-config command."
-  [sheet-id node-id instruction reads writes mcp-tools & {:keys [model max-iterations browser-tools rlm timeout-ms options]}]
+  [sheet-id node-id instruction reads writes mcp-tools & {:keys [model max-iterations browser-tools rlm timeout-ms options tool-caller-fn]}]
   (cond-> {:command/name :sheet/set-repl-researcher-config
            :command/id (random-uuid)
            :command/timestamp (time/now)
@@ -777,7 +866,8 @@
     browser-tools (assoc :browser-tools (vec browser-tools))
     (some? rlm) (assoc :rlm rlm)
     timeout-ms (assoc :timeout-ms timeout-ms)
-    options (assoc :options options)))
+    options (assoc :options options)
+    tool-caller-fn (assoc :tool-caller-fn tool-caller-fn)))
 
 (defn make-set-delegate-config-command
   "Create a set-delegate-config command.

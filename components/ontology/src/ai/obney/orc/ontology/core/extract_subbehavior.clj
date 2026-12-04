@@ -80,6 +80,7 @@
             [ai.obney.orc.ontology.core.vocabulary-binding :as vb]
             [ai.obney.orc.ontology.core.model-subbehavior :as model]
             [ai.obney.orc.ontology.core.survey-subbehavior :as survey]
+            [ai.obney.orc.ontology.interface.schemas :as schemas]
             [clojure.edn :as edn]
             [clojure.string :as str]))
 
@@ -229,10 +230,7 @@
    concrete `[:vector [:map …]]` (NOT a bare `:map`/`:any`) documents the shape +
    keeps the contract robust across `:delegate`. `{:closed false}` + `:any` leaf
    values tolerate the model-variable per-draft shape (attributes/evidence)."
-  [:vector [:map {:closed false}
-            [:uri {:optional true} :string]
-            [:label {:optional true} :string]
-            [:description {:optional true} :string]]])
+  schemas/concept-drafts-schema)
 
 (def relationship-drafts-schema
   "STRUCTURED Malli schema for the `:relationship-drafts` write — a VECTOR of
@@ -2447,7 +2445,7 @@
                  ;; resolve the child's written values from the value log.
                  bb (dsl/get-tick-blackboard child-ctx child-tick-id)
                  resolved (dsl/value-log-resolve-values
-                           (:event-store child-ctx) (:tenant-id child-ctx) child-tick-id bb
+                           child-ctx (:tenant-id child-ctx) child-tick-id bb
                            [:concept-drafts :relationship-drafts :extraction-report :diagnosis])
                  concept-drafts (vec (get resolved :concept-drafts))
                  relationship-drafts (vec (get resolved :relationship-drafts))

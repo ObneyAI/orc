@@ -71,6 +71,14 @@
                                   started-events))]
       (:inputs matching))))
 
+(defn- execution-node
+  "Resolve a node from the tick's immutable execution context when present.
+   Snapshot-less legacy/UI events retain the established live-sheet lookup."
+  [ctx sheet-id tick-id node-id]
+  (or (get-in (orc/get-tick-execution-context ctx tick-id)
+              [:nodes-by-id node-id])
+      (orc/get-node ctx sheet-id node-id)))
+
 (defn- find-tick-repl-researcher-source
   "Gap-7b: given an :rlm/tree-generated event's tick-id, locate the
    matching :sheet/node-execution-started event for the host
@@ -93,7 +101,8 @@
           candidates (filter #(= tick-id (:tick-id %)) started-events)
           matching (first (filter (fn [evt]
                                     (= :repl-researcher
-                                       (:type (orc/get-node ctx (:sheet-id evt) (:node-id evt)))))
+                                       (:type (execution-node ctx (:sheet-id evt)
+                                                              tick-id (:node-id evt)))))
                                   candidates))]
       (when matching
         {:sheet-id (:sheet-id matching)
@@ -114,7 +123,8 @@
   (let [sheet-id (:sheet-id event)
         tick-id (:tick-id event)
         node-id (:node-id event)
-        node (when (and sheet-id node-id) (orc/get-node ctx sheet-id node-id))
+        node (when (and sheet-id node-id)
+               (execution-node ctx sheet-id tick-id node-id))
         direct-inputs (:inputs event)
         reached-inputs (when (empty? direct-inputs)
                          (find-started-inputs ctx sheet-id tick-id node-id))]
@@ -645,6 +655,39 @@
        (filterv #(applies-to? (:judge-config %) completion-kind)
                 all-effective)))))
 
+(defn- get-effective-judges-for-execution
+  "Resolve attachments and declarations from one tick-scoped snapshot. When a
+   tick has no execution context, preserve the public resolver's live behavior."
+  [ctx sheet-id tick-id node-id completion-kind]
+  (if-let [tick-context (orc/get-tick-execution-context ctx tick-id)]
+    (let [node (get-in tick-context [:nodes-by-id node-id])
+          declared (:judges-schema tick-context)
+          all-effective
+          (cond
+            (nil? node)
+            []
+
+            (contains? node :judges)
+            (vec
+             (keep (fn [judge-name]
+                     (when-let [judge-config
+                                (or (get declared judge-name)
+                                    (get declared (keyword judge-name)))]
+                       {:judge-name judge-name
+                        :judge-config judge-config}))
+                   (:judges node)))
+
+            (and (= :repl-researcher (:type node))
+                 (living-description-enabled? ctx))
+            default-judges
+
+            :else [])]
+      (if (= ::all-kinds completion-kind)
+        all-effective
+        (filterv #(applies-to? (:judge-config %) completion-kind)
+                 all-effective)))
+    (get-effective-judges-for-node ctx sheet-id node-id completion-kind)))
+
 ;; =============================================================================
 ;; Processor — async judge execution + command-only emission
 ;; =============================================================================
@@ -777,7 +820,8 @@
           ;; doesn't match. Backwards-compat: events without the field
           ;; pass nil → resolver returns all candidates.
           completion-kind (:completion-kind event)
-          effective (get-effective-judges-for-node context sheet-id node-id completion-kind)]
+          effective (get-effective-judges-for-execution
+                     context sheet-id (:tick-id event) node-id completion-kind)]
       (when (seq effective)
         ;; Snapshot trace-data on the handler thread (cheap: reads the
         ;; event + at most one event-store lookup), but run the slow
@@ -868,8 +912,9 @@
                    :else (find-tick-repl-researcher-source context tick-id))]
       (when (and tick-id raw-dsl source)
         (let [{:keys [sheet-id node-id inputs]} source
-              node (orc/get-node context sheet-id node-id)
-              effective (get-effective-judges-for-node context sheet-id node-id)
+              node (execution-node context sheet-id tick-id node-id)
+              effective (get-effective-judges-for-execution
+                         context sheet-id tick-id node-id ::all-kinds)
               tree-shape-effective (filterv #(contains? tree-shape-judge-types
                                                        (:type (:judge-config %)))
                                             effective)]

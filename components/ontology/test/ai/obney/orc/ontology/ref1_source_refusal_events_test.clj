@@ -34,14 +34,58 @@
             [ai.obney.grain.kv-store-lmdb.interface :as lmdb]
             [ai.obney.grain.read-model-processor-v2.interface :as rmp]))
 
+(def ^:private cache-dir-key ::cache-dir)
+
+(defn- delete-dir-recursively! [^java.io.File file]
+  (when (.exists file)
+    (when (.isDirectory file)
+      (doseq [child (.listFiles file)]
+        (delete-dir-recursively! child)))
+    (.delete file)))
+
+(defn- stop-context! [{:keys [event-pubsub event-store cache]
+                       ::keys [cache-dir]}]
+  (let [failure (volatile! nil)
+        attempt! (fn [f]
+                   (try
+                     (f)
+                     (catch Throwable t
+                       (if-let [first-failure @failure]
+                         (.addSuppressed ^Throwable first-failure t)
+                         (vreset! failure t)))))]
+    (attempt! #(when event-pubsub (pubsub/stop event-pubsub)))
+    (attempt! #(rmp/l1-clear!))
+    (attempt! #(when event-store (es/stop event-store)))
+    (attempt! #(when cache (kv/stop cache)))
+    (attempt! #(when cache-dir (delete-dir-recursively! (java.io.File. cache-dir))))
+    (when-let [t @failure]
+      (throw t))))
+
 (defn- create-context []
   (rmp/l1-clear!)
-  (let [ps (pubsub/start {:type :core-async :topic-fn :event/type})
-        event-store (es/start {:conn {:type :in-memory} :event-pubsub ps :logger nil})
-        cache-dir (str "/tmp/ref1-test-" (random-uuid))
-        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test"}))]
-    {:event-store event-store :event-pubsub ps :cache cache
-     :tenant-id (random-uuid)}))
+  (let [owned (volatile! {cache-dir-key (str "/tmp/ref1-test-" (random-uuid))})]
+    (try
+      (let [ps (pubsub/start {:type :core-async :topic-fn :event/type})
+            _ (vswap! owned assoc :event-pubsub ps)
+            event-store (es/start {:conn {:type :in-memory} :event-pubsub ps :logger nil})
+            _ (vswap! owned assoc :event-store event-store)
+            cache (kv/start (lmdb/->KV-Store-LMDB
+                             {:storage-dir (cache-dir-key @owned) :db-name "test"}))]
+        (vswap! owned assoc :cache cache :tenant-id (random-uuid))
+        @owned)
+      (catch Throwable t
+        (try
+          (stop-context! @owned)
+          (catch Throwable cleanup-failure
+            (.addSuppressed t cleanup-failure)))
+        (throw t)))))
+
+(defmacro ^:private with-context [[ctx-sym] & body]
+  `(let [~ctx-sym (create-context)]
+     (try
+       ~@body
+       (finally
+         (stop-context! ~ctx-sym)))))
 
 ;; ---------------------------------------------------------------------------
 ;; Fixtures — generic names only (domain-agnostic).
@@ -82,51 +126,51 @@
 (deftest a-keying-disagreement-is-recorded-as-a-refusal
   (testing "the refusal is read back FROM THE PROJECTION — the reason must survive
             the run, not live only on the returned map"
-    (let [ctx (create-context)
-          oid (random-uuid)]
-      (run-mx ctx oid disagreeing-spec [{:uri "thing/1"}] nil)
-      (let [refusals (ontology/get-source-refusals ctx oid)]
-        (is (= 1 (count refusals)) "exactly one refusal recorded")
-        (is (= :keying-disagreement (:reason (first refusals)))
-            "and it names WHICH of the four reasons refused the source")))))
+    (with-context [ctx]
+      (let [oid (random-uuid)]
+        (run-mx ctx oid disagreeing-spec [{:uri "thing/1"}] nil)
+        (let [refusals (ontology/get-source-refusals ctx oid)]
+          (is (= 1 (count refusals)) "exactly one refusal recorded")
+          (is (= :keying-disagreement (:reason (first refusals)))
+              "and it names WHICH of the four reasons refused the source"))))))
 
 (deftest an-empty-extraction-is-recorded-as-a-refusal
   (testing "every refusal reason records — not just the keying one. Four siblings
             share this seam and a forensic must not have blind spots"
-    (let [ctx (create-context)
-          oid (random-uuid)]
-      (run-mx ctx oid conforming-spec [] nil)
-      (let [refusals (ontology/get-source-refusals ctx oid)]
-        (is (= 1 (count refusals)))
-        (is (= :empty-extraction (:reason (first refusals))))))))
+    (with-context [ctx]
+      (let [oid (random-uuid)]
+        (run-mx ctx oid conforming-spec [] nil)
+        (let [refusals (ontology/get-source-refusals ctx oid)]
+          (is (= 1 (count refusals)))
+          (is (= :empty-extraction (:reason (first refusals)))))))))
 
 (deftest a-landed-rekey-is-recorded-as-a-refusal
   (testing "the landed-keying refusal records too"
-    (let [ctx (create-context)
-          oid (random-uuid)]
-      (run-mx ctx oid disagreeing-spec [{:uri "thing/1"}]
-              {:landed-model-spec conforming-spec :landed-types #{"Thing"}})
-      (let [refusals (ontology/get-source-refusals ctx oid)]
-        (is (seq refusals) "a refusal was recorded")
-        (is (contains? #{:landed-keying-immutable :keying-disagreement}
-                       (:reason (first refusals)))
-            "recorded under a landed/keying reason — the gate decides precedence")))))
+    (with-context [ctx]
+      (let [oid (random-uuid)]
+        (run-mx ctx oid disagreeing-spec [{:uri "thing/1"}]
+                {:landed-model-spec conforming-spec :landed-types #{"Thing"}})
+        (let [refusals (ontology/get-source-refusals ctx oid)]
+          (is (seq refusals) "a refusal was recorded")
+          (is (contains? #{:landed-keying-immutable :keying-disagreement}
+                         (:reason (first refusals)))
+              "recorded under a landed/keying reason — the gate decides precedence"))))))
 
 ;; obligation: entity-fields.RefusalEvidence, value-equality.RefusalEvidence
 (deftest the-refusal-carries-the-deciding-evidence
   (testing "the recorded refusal EXPLAINS ITSELF — a reader must not need the
             pipeline in their head to interpret it"
-    (let [ctx (create-context)
-          oid (random-uuid)]
-      (run-mx ctx oid disagreeing-spec [{:uri "thing/1"}] nil)
-      (let [{:keys [evidence reask-count refused-at]} (first (ontology/get-source-refusals ctx oid))]
-        (is (some? evidence) "evidence is present")
-        (is (= "Thing" (:entity-type evidence)) "it names the deciding entity-type")
-        (is (some? (:expected-keying evidence)) "the keying the vocabulary declared")
-        (is (some? (:proposed-keying evidence)) "and the keying the Model proposed")
-        (is (number? reask-count)
-            "the re-ask count is carried — 'how many chances did the Model get' is measurable")
-        (is (some? refused-at) "and when it happened")))))
+    (with-context [ctx]
+      (let [oid (random-uuid)]
+        (run-mx ctx oid disagreeing-spec [{:uri "thing/1"}] nil)
+        (let [{:keys [evidence reask-count refused-at]} (first (ontology/get-source-refusals ctx oid))]
+          (is (some? evidence) "evidence is present")
+          (is (= "Thing" (:entity-type evidence)) "it names the deciding entity-type")
+          (is (some? (:expected-keying evidence)) "the keying the vocabulary declared")
+          (is (some? (:proposed-keying evidence)) "and the keying the Model proposed")
+          (is (number? reask-count)
+              "the re-ask count is carried — 'how many chances did the Model get' is measurable")
+          (is (some? refused-at) "and when it happened"))))))
 
 ;; obligation: invariant.EveryFailedSourceHasARecordedRefusal
 (deftest a-failed-source-always-has-a-recorded-refusal
@@ -135,18 +179,18 @@
     (doseq [[label spec drafts extra]
             [["keying"  disagreeing-spec [{:uri "thing/1"}] nil]
              ["empty"   conforming-spec  []                 nil]]]
-      (let [ctx (create-context)
-            oid (random-uuid)
-            out (run-mx ctx oid spec drafts extra)]
-        (is (not= :success (:status out)) (str label " — the source did fail"))
-        (is (seq (ontology/get-source-refusals ctx oid))
-            (str label " — and its refusal IS recorded"))))))
+      (with-context [ctx]
+        (let [oid (random-uuid)
+              out (run-mx ctx oid spec drafts extra)]
+          (is (not= :success (:status out)) (str label " — the source did fail"))
+          (is (seq (ontology/get-source-refusals ctx oid))
+              (str label " — and its refusal IS recorded")))))))
 
 (deftest a-successful-source-records-no-refusal
   (testing "REGRESSION GUARD — a clean run writes no refusal. A refusal log that
             fills up on success is noise, not evidence"
-    (let [ctx (create-context)
-          oid (random-uuid)
-          out (run-mx ctx oid conforming-spec [{:uri "thing/1"}] nil)]
-      (is (= :success (:status out)))
-      (is (empty? (ontology/get-source-refusals ctx oid))))))
+    (with-context [ctx]
+      (let [oid (random-uuid)
+            out (run-mx ctx oid conforming-spec [{:uri "thing/1"}] nil)]
+        (is (= :success (:status out)))
+        (is (empty? (ontology/get-source-refusals ctx oid)))))))

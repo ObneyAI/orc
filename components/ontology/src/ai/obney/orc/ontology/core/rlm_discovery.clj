@@ -1726,7 +1726,10 @@
       ;; index self-describe and the cross-kind KEEP-guard sees them on a
       ;; cross-source candidate. Additive — omitted when the draft carries none.
       (:kind draft) (assoc :kind (:kind draft))
-      (:type draft) (assoc :type (:type draft)))))
+      (:type draft) (assoc :type (:type draft))
+      (:provenance draft) (assoc :provenance (:provenance draft))
+      (contains? draft :minting-revision-id)
+      (assoc :minting-revision-id (:minting-revision-id draft)))))
 
 (defn- concept-draft->update-command
   "Turn an occurrence-merged draft for an existing URI into the explicit

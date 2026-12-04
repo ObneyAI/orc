@@ -46,6 +46,25 @@
    [:failure-reasons [:map-of :int :string]]
    [:failure-input-profiles {:optional true} [:map-of :int :map]]])
 
+(def structured-failure-kind
+  [:enum :transport-failure :missing-forced-tool-call
+   :tool-call-parsing-failed :schema-validation-failed
+   :empty-provider-response])
+
+(def provider-failure-evidence
+  [:map
+   [:provider :string]
+   [:model {:optional true} [:maybe :string]]
+   [:response-id {:optional true} [:maybe :string]]
+   [:finish-reason {:optional true} [:maybe :string]]
+   [:tool-call-present? {:optional true} :boolean]
+   [:tool-call-name {:optional true} [:maybe :string]]
+   [:usage {:optional true} [:maybe [:map
+                                     [:prompt-tokens {:optional true} :int]
+                                     [:completion-tokens {:optional true} :int]
+                                     [:total-tokens {:optional true} :int]]]]
+   [:output-truncated? {:optional true} :boolean]])
+
 ;; Legacy field-type enum - kept for migration from old format
 (def field-type
   "Supported field types for blackboard values (legacy)"
@@ -230,6 +249,13 @@
     [:started-at :any]
     [:completed-at {:optional true} :any]
     [:duration-ms {:optional true} :int]
+    [:provider-attempt {:optional true} :int]
+    [:max-provider-attempts {:optional true} :int]
+    [:node-attempt {:optional true} :int]
+    [:max-node-attempts {:optional true} :int]
+    [:provider-timeout-ms {:optional true} [:maybe :int]]
+    [:execution-deadline-ms {:optional true} [:maybe :int]]
+    [:execution-budget-remaining-ms {:optional true} [:maybe :int]]
     ;; Shape, not values — the values are durable in this tick's
     ;; :sheet/execution-value-written events. Fetch them with the
     ;; :sheet/node-trace-detail query, which rehydrates on demand.
@@ -239,6 +265,8 @@
     [:input-profile {:optional true} [:map-of :keyword :map]]
     [:output-profile {:optional true} [:map-of :keyword :map]]
     [:rejected-output-profile {:optional true} [:map-of :keyword :map]]
+    [:failure-kind {:optional true} structured-failure-kind]
+    [:provider-evidence {:optional true} provider-failure-evidence]
     [:error {:optional true} :string]]
 
    ::execution-trace
@@ -437,6 +465,7 @@
     [:max-iterations {:optional true} :int]             ;; Default 10
     [:rlm {:optional true} [:or :boolean :map]]         ;; Enable RLM mode (true or {:debug? true})
     [:options {:optional true} :map]                    ;; Per-node executor/ORC LLM options
+    [:tool-caller-fn {:optional true} :string]
     [:timeout-ms {:optional true} :int]]                ;; D-003: total Phase-1+Phase-2 budget
 
    :sheet/set-delegate-config
@@ -590,6 +619,8 @@
     ;; for declared writes). Persisted so (node-output <node-id>) can
     ;; retrieve the full text post-hoc.
     [:raw-response {:optional true} :string]
+    [:failure-kind {:optional true} structured-failure-kind]
+    [:provider-evidence {:optional true} provider-failure-evidence]
     ;; Gap-7: carry through to the event body. See :completion-kind on
     ;; :sheet/node-execution-completed.
     [:completion-kind {:optional true} [:enum :tree-iteration :terminal]]
@@ -937,6 +968,7 @@
     [:max-iterations {:optional true} :int]
     [:rlm {:optional true} [:or :boolean :map]]
     [:options {:optional true} :map]
+    [:tool-caller-fn {:optional true} :string]
     [:timeout-ms {:optional true} :int]                            ;; D-003
     [:previous-instruction {:optional true} :string]
     [:previous-reads {:optional true} [:vector :keyword]]
@@ -1035,6 +1067,7 @@
     [:seed-sources {:optional true} [:map-of :keyword
                                      [:map [:tick-id :uuid] [:event-id :uuid]]]]
     [:execution-snapshot {:optional true} :map]
+    [:execution-request {:optional true} :map]
     [:version-number {:optional true} :int]
     [:options {:optional true} :map]
     ;; G1 (ADR 0018): opaque per-tick tool context, surfaced back at the leaf
@@ -1092,6 +1125,8 @@
     ;; completions. Source for the (node-output <node-id>) drill-down
     ;; when a failed LLM leaf has no successful writes to show.
     [:raw-response {:optional true} :string]
+    [:failure-kind {:optional true} structured-failure-kind]
+    [:provider-evidence {:optional true} provider-failure-evidence]
     ;; Optional per-node token usage when the node was an LLM call.
     [:usage {:optional true}
      [:map

@@ -226,7 +226,10 @@
             old :concept-count :gt 0 gate)"
     (let [def* (extract/extract-per-container-def {:resilient? true})
           checks (keep :check (all-maps def*))]
-      (is (some #(= {:key :extraction-sane :op :equals :value true} %) checks)
+      (is (some #(= {:key :extraction-sane :op :equals :value true
+                     :on-fail :failure}
+                    %)
+                checks)
           "the gate checks the flat :extraction-sane boolean")
       (is (not-any? #(= {:key :concept-count :op :gt :value 0} %) checks)
           "the old concept-count gate is REPLACED (subsumed), not duplicated")))
@@ -276,5 +279,8 @@
             explicit nil defeated it)"
     (let [def* (extract/extract-per-container-def {:resilient? nil})
           checks (keep :check (all-maps def*))]
-      (is (some #(= {:key :extraction-sane :op :equals :value true} %) checks)
+      (is (some #(= {:key :extraction-sane :op :equals :value true
+                     :on-fail :failure}
+                    %)
+                checks)
           "explicit nil → the gate is present (default-true honored)"))))

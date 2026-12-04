@@ -129,3 +129,74 @@ _Avoid_: land-then-reconcile (the superseded ordering), pre-check
 **Well-formedness guard**:
 The structural check, applied during identity resolution, that a draft's normalized type / URI-prefix is admissible: at least two characters, not equal to nor a trivial affix of a real source column-header, and resolving to the model-spec vocabulary. A violator can resolve no valid identity, so it is quarantined and surfaced in provenance (never silently dropped, never silently repaired); a systemic malformed fraction fails the source loudly. All checks are structural or relational — never a banned-word list.
 _Avoid_: type validation (bare), sanitizer, phrase filter
+
+### Evolution competency questions
+
+**Competency question**:
+A run-owned question used to evaluate whether the landed graph satisfies one stated information need. Equal question text in different Evolution runs denotes different question occurrences.
+_Avoid_: global CQ, latest CQ
+
+**Question evaluation**:
+An immutable verdict and Evidence gap for one run-owned Competency question at one point in its Evolution history. It embeds the exact Producer-input frontier and Producer catalog frozen for that evaluation; later evidence belongs to a later evaluation.
+_Avoid_: CQ status, latest verdict
+
+**Evidence gap**:
+The specific missing evidence named by a Question evaluation and targeted by an intervention.
+_Avoid_: generic failure, missing data (bare)
+
+**Producer catalog snapshot**:
+The immutable, canonically ordered result of applying an Evolution run's pinned Producer policy to one Question evaluation. The initial policy exhaustively evaluates structurally relevant recipe coordinates without semantically filtering on the free-text Evidence gap. It records the policy identity/version, exact durable inputs, admitted Producer candidates, deterministic Producer exclusions, and input/result digests; an LLM may use the gap to rank admitted members but cannot add, remove, or rewrite them.
+_Avoid_: route list, current producers, LLM-generated candidates
+
+**Producer exclusion**:
+An immutable settled-catalog admission result explaining why graph-wide reconciliation or Axiom application was not executable from the frozen inputs. Its closed reasons are no attributable inputs and no durable Axiom inputs. Empty Container selection is an EV-7 refusal/settlement blocker, and a missing governing revision is a P2/BeginExtract blocker; neither reaches a successful catalog as an exclusion. A Producer exclusion is not a Producer candidate, and budget shortage is never an exclusion.
+_Avoid_: refused Producer, unavailable route, filtered candidate
+
+**Producer scope**:
+The closed structural extent of one Producer candidate: `graph-wide`, one `source-pass`, or one explicit `container-set` within a Source pass. Each form carries only the durable references valid for that extent; nullable combinations do not define scope.
+_Avoid_: optional scope, source/container hints
+
+**Producer candidate**:
+One server-derived, evaluation-scoped member of a Producer catalog snapshot: an executable recipe for addressing a Competency question's Evidence gap, bound to an exact published behavior, one explicit Producer scope, ordered durable input references, and an evaluation-bound input digest. A separate explicit versioned semantic recipe identity compares exact canonical recipe bytes across evaluations; its digest is only an index and integrity check. The canonical body binds the run, Question, Evidence gap, Producer kind, behavior identity/version, closed scope, ordered references, and each referenced ledger occurrence's frozen kind, canonical payload, eligibility, and ineligibility reason. Producer identity and catalog membership remain evaluation-scoped. Completion carries forward only to a later available occurrence with the same semantic recipe version and byte-identical reconstructed body; unresolved references fail closed, claimed or failed work is never overwritten, and changed semantic input remains available. The initial policy recognizes `remodel-and-extract`, `extract-under-revision`, `reconcile-attributed-inputs`, and `apply-axioms`. Budget availability never determines membership, and `terminate` is not a Producer candidate.
+_Avoid_: route, tool, producer (bare)
+
+**Attributed Relationship draft**:
+One immutable Relationship-draft occurrence authored by an exact run-owned Container extraction attempt. It retains the Source pass, Container, Execution trace, authored ordinal, canonical payload and validity result even when the same semantic Relationship was authored elsewhere or the occurrence is ineligible for reconciliation.
+_Avoid_: landed Relationship, inferred edge ownership, deduplicated draft
+
+**Attributed Model output**:
+The one accepted Model output for a Source pass, joining its authored Model trace to the deterministic acceptance trace and accepted Model-spec revision. It owns the exact pre-grounding Candidate axiom inputs authored in that output; a rejected Model proposal is not an Attributed Model output.
+_Avoid_: latest Model-spec, model response (bare), accepted Axiom set
+
+**Candidate axiom input**:
+One immutable pre-grounding axiom candidate occurrence owned by an Attributed Model output. It remains evidence whether later axiom processing emits, rejects, cannot ground, or does not support it.
+_Avoid_: accepted Axiom, held axiom, inferred candidate
+
+**Producer input ledger**:
+The current, unbounded, run-owned, versioned, canonically ordered public evidence view over accepted Concept contributions, their exact tenant-scoped durable Concept-creation facts, Attributed Relationship drafts, and Candidate axiom inputs. It preserves every occurrence and ineligibility reason while grouping eligible entries by kind plus canonical payload value for single semantic execution with complete provenance. It is derived without a second ledger fact and never substitutes a later mutable Concept projection for creation semantics. Its meaning is always current rather than evaluation-bounded; a Producer-input frontier names the bounded evidence instead.
+_Avoid_: current graph scan, endpoint attribution, transient inputs
+
+**Causal cutoff**:
+The durable order identity of the unique successful terminal event for one Question evaluation trace. It bounds which causally owned evidence can enter that evaluation's Producer-input frontier. Its terminal fingerprint is the ordered exact tenant-scoped set of terminal rows for that trace, including their durable identities and terminal/root statuses; initially that set is the one successful cutoff row and it must remain exact until the frontier lands. It is an internal completeness boundary, never a timestamp, trace-identifier ordering rule, public frontier field, or digest input.
+_Avoid_: evaluation time, trace UUID order, latest event
+
+**Producer-input frontier**:
+The immutable eligible groups, ineligible occurrences, canonical ordering and digest from the settled Producer input evidence causally owned through one Question evaluation trace's Causal cutoff. It is the catalog's exact input boundary, not an independently queried aggregate. Genuinely later Producer inputs belong to a later frontier and cannot rewrite an existing Producer catalog snapshot.
+_Avoid_: latest inputs, catalog cache, empty-input assumption
+
+**Producer-input intake failure**:
+Durable evidence that immutable Model or extraction output was provably missing, corrupt, structurally invalid, or over its configured evidence bound at the server-owned intake boundary. It blocks Question evaluation and unanswerability until a separate recovery fact names valid new Execution evidence; the failure itself is never rewritten or converted into a no-input Producer exclusion.
+An absent external value object is not "provably missing" unless its storage authority supplies durable deletion or tombstone evidence. A bytes-or-absent read alone is transient unavailability and creates no failure fact.
+_Avoid_: empty input, Producer exclusion, transient storage outage
+
+**Producer-input intake recovery**:
+The immutable causal fact that one unresolved Producer-input intake failure was superseded by a valid later Execution. It reopens downstream progress while preserving the original failure unchanged and cannot be created by repairing bytes under the failed Execution's identity.
+_Avoid_: failure deletion, retry flag, repaired evidence
+
+**CQ intervention**:
+One budget-reserved attempt by a Producer candidate to address the exact Evidence gap of a run-owned Competency question. Progress compares its baseline and causally resulting Question evaluations; closure uses the resulting evaluation only while it remains latest.
+_Avoid_: retry, CQ loop iteration
+
+**CQ review decision**:
+An authorized, durable human judgment that one exact run-owned Competency question is unanswerable. It cannot rewrite evaluations, Producer history, or Execution failures.
+_Avoid_: Review case, override, manual verdict

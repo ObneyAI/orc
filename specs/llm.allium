@@ -29,9 +29,33 @@ contract StructuredPrediction {
         -- structured contract, including nested values, unions, literals,
         -- canonical enum spellings, optional values, and images.
 
+    @invariant TruthfulStructuredPrompts
+        -- Prompt and tool-schema representations preserve every declared
+        -- union branch and every field or reference-sibling description;
+        -- provider guidance never narrows or erases the caller's contract.
+
+    @invariant ConsistentCollectionCardinalityRepair
+        -- When a declared vector receives one scalar value, the marker,
+        -- streaming, and function-call parsing paths apply the same singleton
+        -- collection repair. Existing vectors are not wrapped again, null
+        -- remains null where allowed, and recursive element-depth or final-map
+        -- salvage remains a distinct caller-owned responsibility.
+
     @invariant PredictionMetadata
         -- A metadata-bearing blocking result preserves parsed outputs, token
-        -- usage, resolved model identity, and the verbatim provider response.
+        -- usage, resolved model identity, and available response text. When a
+        -- structured response cannot be decoded, the failure preserves a
+        -- sanitized provider-neutral evidence record captured before parsing:
+        -- provider and model identity, response identifier, finish reason,
+        -- token usage, truncation status, and whether a tool call and its name
+        -- were present. Arbitrary provider payloads and tool arguments are not
+        -- exposed as diagnostic metadata.
+
+    @invariant StructuredFailureClassification
+        -- A forced tool response with no tool call, malformed tool arguments,
+        -- schema-invalid decoded arguments, an empty provider response, and a
+        -- transport failure remain distinguishable by stable failure kinds.
+        -- Existing successful result shapes and values remain unchanged.
 
     @invariant OneInvocationPerPrediction
         -- One prediction attempt performs at most one provider invocation;
@@ -42,8 +66,11 @@ contract StructuredPrediction {
         -- exactly one success or error terminal event before closing.
 
     @invariant InvalidResultsFail
-        -- Provider errors and requested validation failures remain failures;
-        -- unvalidated data is never relabelled as a successful result.
+        -- Provider errors, missing required outputs, nested validation errors,
+        -- and requested validation failures remain failures; unvalidated data
+        -- is never relabelled as a successful result. Dependency-level
+        -- collection validation may accept absent top-level fields, but this
+        -- boundary must reject them before returning success.
 }
 
 ------------------------------------------------------------
@@ -63,4 +90,9 @@ surface OrcLlmBoundary {
     @guarantee ProviderAgnosticContract
         -- Callers select a configured provider without depending on the
         -- structured-I/O or transport implementation chosen behind this boundary.
+
+    @guarantee ExplicitProviderOptionHandling
+        -- Provider request controls accepted at this boundary reach the selected
+        -- provider with equivalent meaning, or the prediction fails explicitly;
+        -- accepted controls are never silently discarded.
 }

@@ -104,6 +104,20 @@
    :relationships (count (filter #(= oid (:ontology-id %)) (rm/get-relationships ctx)))})
 
 ;; =============================================================================
+;; Survey-profile reuse (the pseo unblock)
+;;
+;; The pseo survey SESSION is 100%-reproducibly lost after its Phase-2 child
+;; tick completes (see the session-death guard in -main), but those child
+;; ticks each COMPLETED :success with a full-contract profile already durably
+;; event-sourced on their completion events. Rather than re-run the doomed
+;; survey, recover that profile VERBATIM from the store and inject it through
+;; run-central-evolver!'s :survey-fn seam (nil-safe: `(or survey-fn
+;; delegate-survey!)`). Read directly from the event store — the profile
+;; contains model-minted keywords with spaces (e.g. `:Degree Level`) that do
+;; not survive a printed-EDN round-trip.
+;; =============================================================================
+
+;; =============================================================================
 ;; -main
 ;; =============================================================================
 
@@ -117,8 +131,51 @@
   ;; 25) absorbs a slow-provider evening; the ceiling still bounds a genuine
   ;; hang. Runner-level override — the component default stays 60s.
   (alter-var-root #'ce/default-per-container-budget-ms (constantly 120000))
+  ;; Overnight slow-provider window (2026-07-21 evening): three survey
+  ;; timeouts at exactly the 600s LLM-delegate ceiling, with 13 live HTTPS
+  ;; calls witnessed mid-survey — genuinely slow roundtrips, not a hang.
+  ;; 30 min absorbs the window; a truly-stuck survey still bounds at 30 min.
+  (alter-var-root #'ce/default-llm-delegate-timeout-ms (constantly 1800000))
+  ;; PROOF RUN (post-fix-wave): the overnight forensic wrappers (request-size
+  ;; log, the harness session-death Throwable guard, the delivery trace) and the
+  ;; recovered-profile :survey-fn injection are REMOVED. The survey-hang was
+  ;; root-caused (the O(store) node-trace scan — fixed with an :after cursor) and
+  ;; the silent worker-death is now handled IN the component (W6: every
+  ;; fire-and-forget node-executor future catches Throwable → honest
+  ;; fail-node-execution). The model authors the survey/observation grain live —
+  ;; this run is the behavioral proof of the fix wave.
   (println "per-container extract budget (runner override): 120s → ceiling"
            (ce/model-extract-timeout-ms {}) "ms")
+  ;; FRAMEWORK TELEMETRY (stall forensics): Grain's todo-processor logs every
+  ;; anomaly / uncaught-exception / drop through mulog (u/log) — but with NO
+  ;; publisher started those diagnostics vanish. The intermittent tick-advance
+  ;; stall (a completion event consumed but the advance never dispatched —
+  ;; witnessed 2026-07-27, crosswalk survey central tick) is precisely the class
+  ;; those logs would explain: the at-most-once anomaly path CHECKPOINTS a
+  ;; failed event as processed and never retries, silently. One line makes all
+  ;; of it visible.
+  ;; PRUNED (2026-07-29): the naive publisher wrote 5.9 GB in one onet run —
+  ;; u/trace attaches the FULL event/command payload (multi-MB extraction
+  ;; events) to every line, and serializing them likely contributed to the
+  ;; 12g heap OOM. The :transform truncates any attribute whose printed form
+  ;; exceeds ~2 KB — the diagnostics (log-line name, processor, event-id,
+  ;; anomaly category) survive; the payloads don't.
+  (require '[com.brunobonacci.mulog :as mulog])
+  ((resolve 'com.brunobonacci.mulog/start-publisher!)
+   {:type :simple-file :filename "/tmp/grain-mulog.log"
+    :transform
+    (fn [events]
+      (map (fn [e]
+             (into {}
+                   (map (fn [[k v]]
+                          (let [s (try (pr-str v) (catch Throwable _ "<unprintable>"))]
+                            [k (if (> (count s) 2000)
+                                 (str (subs s 0 2000) "…<truncated "
+                                      (count s) " chars>")
+                                 v)])))
+                   e))
+           events))})
+  (println "mulog telemetry (pruned) → /tmp/grain-mulog.log")
   (let [dry-run? (boolean (some #{"--dry-run"} args))
         manifest (read-manifest)
         src (next-source (h/sources) (:completed-sources manifest))]
@@ -182,6 +239,9 @@
               (System/exit 0))
           (try
             (let [t0 (System/currentTimeMillis)
+                  ;; PROOF RUN: the model runs the SURVEY live (the recovered-profile
+                  ;; injection is gone — the survey-hang is fixed). This is the
+                  ;; behavioral proof that the source is modeled correctly end-to-end.
                   result (ce/run-central-evolver!
                           ctx {:ontology-id oid
                                :sources [(select-keys src [:type :path])]

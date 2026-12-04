@@ -36,6 +36,60 @@
   [{:keys [] :as ctx}]
   {:query/result (rm/list-ontologies ctx)})
 
+(defquery :ontology get-budget-reservations
+  {:authorized? tenant-scoped?}
+  "Return the durable parent-budget reservation ledger for one Evolution run."
+  [{{:keys [run-id]} :query :as ctx}]
+  {:query/result (rm/get-budget-reservations ctx run-id)})
+
+(defquery :ontology get-attributed-relationship-drafts
+  {:authorized? tenant-scoped?}
+  "Return ordered raw Relationship-draft occurrences owned by one run."
+  [{{:keys [run-id]} :query :as ctx}]
+  {:query/result (rm/get-attributed-relationship-drafts ctx run-id)})
+
+(defquery :ontology get-attributed-model-outputs
+  {:authorized? tenant-scoped?}
+  "Return accepted Model evidence in the owning run's Source-pass order."
+  [{{:keys [run-id]} :query :as ctx}]
+  (if (rm/get-evolver-run ctx run-id)
+    {:query/result (rm/get-attributed-model-outputs ctx run-id)}
+    {::anom/category ::anom/not-found
+     ::anom/message (str "Evolution run not found: " run-id)}))
+
+(defquery :ontology get-producer-input-ledger
+  {:authorized? tenant-scoped?}
+  "Return the canonical composed Producer input ledger for one run."
+  [{{:keys [run-id]} :query :as ctx}]
+  (if (rm/get-evolver-run ctx run-id)
+    (let [ledger (rm/get-producer-input-ledger ctx run-id)]
+      (if (::anom/category ledger)
+        ledger
+        {:query/result ledger}))
+    {::anom/category ::anom/not-found
+     ::anom/message (str "Evolution run not found: " run-id)}))
+
+(defquery :ontology get-producer-input-intake-failures
+  {:authorized? tenant-scoped?}
+  "Return immutable Producer-input failures in Source-pass/causal order."
+  [{{:keys [run-id]} :query :as ctx}]
+  {:query/result (rm/get-producer-input-intake-failures ctx run-id)})
+
+(defquery :ontology get-evolution-competency-questions
+  {:authorized? tenant-scoped?}
+  "Return the ordered Questions owned by one Evolution run."
+  [{{:keys [run-id]} :query :as ctx}]
+  {:query/result (rm/get-evolution-competency-questions ctx run-id)})
+
+(defquery :ontology get-evolution-competency-question
+  {:authorized? tenant-scoped?}
+  "Return one run-owned Question and its immutable evidence graph."
+  [{{:keys [run-id question-id]} :query :as ctx}]
+  (if-let [question (rm/get-evolution-competency-question ctx run-id question-id)]
+    {:query/result question}
+    {::anom/category ::anom/not-found
+     ::anom/message (str "Competency question not found: " question-id)}))
+
 (defquery :ontology get-concepts
   "Get concepts from the ontology, optionally filtered by scope, broader-uri
    and (S02) ontology-id / ontology-ids."

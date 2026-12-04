@@ -26,9 +26,12 @@
             [ai.obney.orc.ontology.core.field-analyzer-workflow :as fa-workflow]
             [ai.obney.orc.ontology.core.discovery :as discovery]
             [ai.obney.orc.ontology.core.rule-extraction :as rule-extraction]
-            [ai.obney.orc.ontology.core.commands] ;; Register defcommand handlers for tree profiles
+            [ai.obney.orc.ontology.core.commands :as commands] ;; Register defcommand handlers for tree profiles
+            [ai.obney.orc.ontology.core.queries] ;; Register public Grain query handlers
             [ai.obney.orc.ontology.core.evolutionary-commands] ;; Register defcommand handlers for evolutionary builder
             [ai.obney.orc.ontology.core.todo-processors :as todo-processors] ;; Register todo processors for auto-learning
+            [ai.obney.orc.ontology.core.extraction-attribution] ;; EV-7A terminal child reconciliation
+            [ai.obney.orc.ontology.core.evolution-review :as evolution-review]
             ;; S10 — lint registry + EDN-SHACL interpreter
             [ai.obney.orc.ontology.core.lints.read-models] ;; Register lint read-models
             [ai.obney.orc.ontology.core.lints.commands]    ;; Register register-shape + run-validation
@@ -50,10 +53,13 @@
             ;; ColBERT is resolved lazily via `colbert-fn` (optional Layer-5
             ;; upgrade) — no direct compile-time require (see main's packaging).
             [ai.obney.orc.ontology.interface.schemas :as ontology-schemas]
+            [ai.obney.orc.orc-service.interface :as orc]
             [ai.obney.grain.event-store-v3.interface :as event-store]
             [ai.obney.grain.command-processor-v2.interface :as cp]
+            [ai.obney.grain.query-processor.interface :as qp]
             [ai.obney.grain.time.interface :as time]
             [ai.obney.grain.read-model-processor-v2.interface :as rmp]
+            [cognitect.anomalies :as anom]
             [com.brunobonacci.mulog :as u]))
 
 (defn- colbert-fn
@@ -120,11 +126,12 @@
                        (merge {:command/id command-id
                                :command/timestamp (or (:command/timestamp params) (time/now))
                                :command/name command-name}
-                              (dissoc params :command/id :command/timestamp))))]
+                              (dissoc params :command/id :command/timestamp
+                                      :command/name))))]
     (if (:cognitect.anomalies/category result)
       result
       (merge (:command-result/data result)
-             {:events (:command-result/events result)}))))
+             {:events (or (:command-result/events result) [])}))))
 
 (defn create-ontology! [ctx params]
   (process-ontology-command ctx :ontology/create-ontology params))
@@ -145,6 +152,1041 @@
 
 (defn create-relationship! [ctx relationship]
   (process-ontology-command ctx :ontology/create-relationship relationship))
+
+;; =============================================================================
+;; EV-4 — Canonical Evolution workflow boundary
+;; =============================================================================
+
+(def canonical-evolution-workflow-name
+  "The prebuilt, versioned workflow the canonical operation resolves."
+  commands/canonical-evolution-workflow-name)
+
+(defn get-evolver-run
+  "Return one projected Evolution record by stable run identity."
+  [ctx run-id]
+  (rm/get-evolver-run ctx run-id))
+
+(defn evaluate-evolution-exit!
+  "Evaluate one Evolution run's exit from durable projected causes."
+  [ctx run-id]
+  (if (nil? (:tenant-id ctx))
+    {::anom/category ::anom/forbidden
+     ::anom/message "A tenant-scoped context is required"}
+    (process-ontology-command
+     ctx :ontology/evaluate-evolution-exit {:run-id run-id})))
+
+(defn get-budget-reservations
+  "Return the durable reservation ledger for one Evolution run."
+  [ctx run-id]
+  (let [result
+        (qp/process-query
+         (assoc ctx :query {:query/name :ontology/get-budget-reservations
+                            :query/id (random-uuid)
+                            :query/timestamp (time/now)
+                            :run-id run-id}))]
+    (if (::anom/category result)
+      result
+      (:query/result result))))
+
+(defn reconcile-derived-competency-questions!
+  "Reconcile one exact terminal Question-derivation child into run-owned state."
+  [ctx params]
+  (let [result (process-ontology-command
+                ctx :ontology/reconcile-derived-competency-questions params)]
+    (if (::anom/category result) result (assoc result :events []))))
+
+(defn reconcile-competency-question-evaluation!
+  "Reconcile one exact terminal Question-evaluation child and frozen catalog."
+  [ctx params]
+  (let [result (process-ontology-command
+                ctx :ontology/reconcile-competency-question-evaluation params)]
+    (if (::anom/category result) result (dissoc result :events))))
+
+(defn start-competency-question-intervention!
+  "Start one reservation-bound intervention from an available Producer."
+  [ctx params]
+  (if (nil? (:tenant-id ctx))
+    {::anom/category ::anom/forbidden
+     ::anom/message "A tenant-scoped context is required"}
+    (process-ontology-command
+     ctx :ontology/start-competency-question-intervention params)))
+
+(defonce ^:private intervention-completion-locks
+  ;; Bound in-process duplicate clock/seam effects; the event-store CAS remains
+  ;; the cross-process authority. Fixed stripes avoid retaining domain IDs.
+  (vec (repeatedly 64 #(Object.))))
+
+(defn- intervention-completion-lock
+  [ctx params]
+  (nth intervention-completion-locks
+       (bit-and 63
+                (hash [(:tenant-id ctx) (:run-id params)
+                       (:question-id params) (:intervention-id params)]))))
+
+(defn complete-competency-question-intervention!
+  "Complete one Intervention from durable focal evidence."
+  [ctx params]
+  (if (nil? (:tenant-id ctx))
+    {::anom/category ::anom/forbidden
+     ::anom/message "A tenant-scoped context is required"}
+    (locking (intervention-completion-lock ctx params)
+      (process-ontology-command
+       ctx :ontology/complete-competency-question-intervention params))))
+
+(defn close-unanswerable-competency-question!
+  "Close one unanswerable Question from its completed Intervention."
+  [ctx params]
+  (if (nil? (:tenant-id ctx))
+    {::anom/category ::anom/forbidden
+     ::anom/message "A tenant-scoped context is required"}
+    (process-ontology-command
+     ctx :ontology/close-unanswerable-competency-question params)))
+
+(defn declare-competency-question-unanswerable!
+  "Declare one Question unanswerable through an authorized Review decision."
+  [ctx params]
+  (if (nil? (:tenant-id ctx))
+    {::anom/category ::anom/forbidden
+     ::anom/message "A tenant-scoped context is required"}
+    (process-ontology-command
+     ctx :ontology/declare-competency-question-unanswerable params)))
+
+(defn record-competency-question-producer-failure!
+  "Record one exact Intervention-attributed execution failure for its Producer."
+  [ctx params]
+  (if (nil? (:tenant-id ctx))
+    {::anom/category ::anom/forbidden
+     ::anom/message "A tenant-scoped context is required"}
+    (let [command-id (or (:command/id params) (random-uuid))
+          result
+          (process-ontology-command
+           ctx :ontology/record-competency-question-producer-failure
+           (assoc params :command/id command-id))]
+      (if (or (::anom/category result) (empty? (:events result)))
+        result
+        (assoc result :events
+               (into []
+                     (event-store/read
+                      (:event-store ctx)
+                      {:tenant-id (:tenant-id ctx)
+                       :types #{:ontology/competency-question-producer-failed}
+                       :tags #{[:command command-id]}})))))))
+
+(defn- process-ontology-query
+  [ctx query-name params]
+  (let [result
+        (qp/process-query
+         (assoc ctx :query
+                (merge {:query/name query-name
+                        :query/id (random-uuid)
+                        :query/timestamp (time/now)}
+                       params)))]
+    (if (::anom/category result)
+      result
+      (:query/result result))))
+
+(defn get-evolution-competency-questions
+  "Return the ordered projected Questions owned by one Evolution run."
+  [ctx run-id]
+  (process-ontology-query
+   ctx :ontology/get-evolution-competency-questions {:run-id run-id}))
+
+(defn get-attributed-relationship-drafts
+  "Return ordered raw Relationship-draft occurrences owned by one run."
+  [ctx run-id]
+  (if (nil? (:tenant-id ctx))
+    {::anom/category ::anom/forbidden
+     ::anom/message "A tenant-scoped context is required"}
+    (process-ontology-query
+     ctx :ontology/get-attributed-relationship-drafts {:run-id run-id})))
+
+(defn get-attributed-model-outputs
+  "Return accepted Model evidence in the run's Source-pass order."
+  [ctx run-id]
+  (if (nil? (:tenant-id ctx))
+    {::anom/category ::anom/forbidden
+     ::anom/message "A tenant-scoped context is required"}
+    (process-ontology-query
+     ctx :ontology/get-attributed-model-outputs {:run-id run-id})))
+
+(defn get-producer-input-ledger
+  "Return the canonical composed Producer input ledger for one run."
+  [ctx run-id]
+  (if (nil? (:tenant-id ctx))
+    {::anom/category ::anom/forbidden
+     ::anom/message "A tenant-scoped context is required"}
+    (process-ontology-query
+     ctx :ontology/get-producer-input-ledger {:run-id run-id})))
+
+(defn get-producer-input-intake-failures
+  "Return immutable Producer-input intake failures and nested recoveries."
+  [ctx run-id]
+  (if (nil? (:tenant-id ctx))
+    {::anom/category ::anom/forbidden
+     ::anom/message "A tenant-scoped context is required"}
+    (process-ontology-query
+     ctx :ontology/get-producer-input-intake-failures {:run-id run-id})))
+
+(defn get-evolution-competency-question
+  "Return one projected run-owned Question and its immutable evidence graph."
+  [ctx run-id question-id]
+  (process-ontology-query
+   ctx :ontology/get-evolution-competency-question
+   {:run-id run-id :question-id question-id}))
+
+(defn- stable-evolution-uuid [value]
+  (java.util.UUID/nameUUIDFromBytes
+   (.getBytes (str value) java.nio.charset.StandardCharsets/UTF_8)))
+
+(defn- await-linked-evolver-run
+  [ctx run-id]
+  (let [deadline (+ (System/currentTimeMillis) 5000)]
+    (loop []
+      (let [run (rm/get-evolver-run ctx run-id)]
+        (if (or (:execution-trace-id run)
+                (>= (System/currentTimeMillis) deadline))
+          run
+          (do (Thread/sleep 5) (recur)))))))
+
+(declare reserve-evolution-budget!)
+
+(defn reserve-parent-evolution-budget-node
+  "Code-node seam used as the first step in an Evolution budget wrapper.
+   It derives caller identity from the real wrapper child tick; callers cannot
+   supply a trace/root identity through the blackboard."
+  [{:keys [inputs tick-id node] :as ctx}]
+  (let [run-id (:evolution-run-id inputs)
+        {:evolution-budget/keys [dimension amount]} (:options node)
+        _ (await-linked-evolver-run ctx run-id)
+        command-id (stable-evolution-uuid
+                    (str "evolution-budget-reservation/" run-id "/" tick-id
+                         "/" dimension "/" amount))
+        result (reserve-evolution-budget!
+                ctx {:command/id command-id
+                     :run-id run-id
+                     :dimension dimension
+                     :amount amount
+                     :execution-trace-id tick-id})
+        ;; The event store is the authoritative immediate read after append;
+        ;; projection delivery may still be in flight on the code-node thread.
+        iterations-used
+        (if (= :cq-interventions dimension)
+          (reduce + 0
+                  (map :amount
+                       (filter
+                        #(= :cq-interventions (:dimension %))
+                        (into []
+                              (event-store/read
+                               (:event-store ctx)
+                               {:tenant-id (:tenant-id ctx)
+                                :types #{:ontology/evolution-budget-reserved}
+                                :tags #{[:evolution-run run-id]}})))))
+          (or (:iterations-used (rm/get-evolver-run ctx run-id)) 0))]
+    (cond
+      (nil? (::anom/category result))
+      {:budget-reserved true
+       :budget-reservation-id (:reservation-id result)
+       :iterations-used iterations-used}
+
+      (seq (:exhaustion-events result))
+      {:budget-reserved false
+       :budget-reservation-id command-id
+       :budget-exhausted true
+       :iterations-used iterations-used}
+
+      :else
+      {:budget-reserved false
+       :budget-reservation-id command-id
+       :budget-exhausted false
+       :iterations-used iterations-used})))
+
+(defn reserve-parent-evolution-budget-workflow-node
+  "Normalize the reservation result to the complete workflow write contract.
+   The underlying public seam retains its accepted-result compatibility map."
+  [ctx]
+  (let [result (reserve-parent-evolution-budget-node ctx)]
+    (assoc result :budget-exhausted (true? (:budget-exhausted result)))))
+
+(defn evolution-budgeted-stage-workflow
+  "Construct one versioned Evolution wrapper:
+     reserve parent budget -> delegate reusable stage.
+
+   The returned value is an ordinary ORC workflow definition and must be built
+   and published by the consumer like any other independently-versioned tree."
+  [{:keys [name target-sheet-id dimension amount blackboard-schema
+           reads writes timeout-ms]}]
+  (let [reservation-node
+        (assoc
+         (orc/code "reserve-parent-evolution-budget"
+           :fn "ai.obney.orc.ontology.interface/reserve-parent-evolution-budget-workflow-node"
+           :reads [:evolution-run-id]
+           :writes [:budget-reserved :budget-reservation-id
+                    :budget-exhausted :iterations-used])
+         :options {:evolution-budget/dimension dimension
+                   :evolution-budget/amount amount})]
+    (orc/workflow
+     name
+     (orc/blackboard
+      (merge (or blackboard-schema {})
+             {:evolution-run-id :uuid
+              :budget-reserved :boolean
+              :budget-reservation-id :uuid
+              :budget-exhausted :boolean
+              :iterations-used :int}))
+     (orc/sequence
+      "reserve-before-stage-work"
+      reservation-node
+      (orc/fallback
+       "route-parent-budget-reservation"
+       (orc/sequence
+        "run-reserved-stage"
+        (orc/condition
+         "reservation-accepted"
+         :check {:key :budget-reserved
+                 :op :equals
+                 :value true})
+        (orc/delegate "reusable-domain-stage"
+          :target-sheet-id target-sheet-id
+          :reads (or reads [])
+          :writes (or writes [])
+          :timeout-ms (or timeout-ms 300000)))
+       (orc/sequence
+        "fail-exhausted-stage"
+        (orc/condition
+         "reservation-exhausted"
+         :check {:key :budget-exhausted
+                 :op :equals
+                 :value true})
+        (orc/condition
+         "fail-after-durable-budget-exhaustion"
+         :check {:key :budget-reserved
+                 :op :equals
+                 :value true})))))))
+
+(defn get-source-passes
+  "Return the Source passes the run producer created, in request order."
+  [ctx run-id]
+  (rm/get-source-passes ctx run-id))
+
+(defn get-concept-drafts [ctx run-id]
+  (evolution-review/get-concept-drafts ctx run-id))
+
+(defn get-draft-quarantines [ctx run-id]
+  (evolution-review/get-draft-quarantines ctx run-id))
+
+(defn get-accepted-draft-contributions [ctx run-id]
+  (evolution-review/get-accepted-draft-contributions ctx run-id))
+
+(defn get-review-cases [ctx run-id]
+  (evolution-review/get-review-cases ctx run-id))
+
+(defn get-review-holds [ctx run-id]
+  (evolution-review/get-review-holds ctx run-id))
+
+(defn get-review-corrections [ctx run-id]
+  (evolution-review/get-review-corrections ctx run-id))
+
+(defn reconcile-attributed-concept-drafts! [ctx params]
+  (let [result (process-ontology-command
+                ctx :ontology/reconcile-attributed-concept-drafts params)]
+    ;; Two identical deliveries may both validate before either append becomes
+    ;; visible.  Re-enter the command after the losing CAS so its existing-
+    ;; coordinate hash check decides replay versus corruption.
+    (if (and (= ::anom/conflict (::anom/category result))
+             (= "CAS failed" (::anom/message result)))
+      (process-ontology-command
+       ctx :ontology/reconcile-attributed-concept-drafts params)
+      result)))
+
+(defn reconcile-accepted-model-output!
+  "Copy one exact terminal accepted Model output into immutable domain facts."
+  [ctx params]
+  (let [replay (commands/replayed-model-intake-failure
+                ctx (:pass-id params)
+                (:authored-execution-trace-id params)
+                (:acceptance-execution-trace-id params))
+        result (or replay
+                   (process-ontology-command
+                    ctx :ontology/reconcile-accepted-model-output params))]
+    (if (and (= ::anom/conflict (::anom/category result))
+             (= "CAS failed" (::anom/message result)))
+      (process-ontology-command
+       ctx :ontology/reconcile-accepted-model-output params)
+      result)))
+
+(defn attributed-model-stage-mode-node
+  "Code-node helper that writes one builder-owned explicit stage mode."
+  [{:keys [node]}]
+  {:mode (get-in node [:options :ontology/stage-mode])})
+
+(defn attributed-model-child-trace-node
+  "Derive one direct child trace by its ordered occurrence in this builder tick."
+  [{:keys [event-store tenant-id tick-id node]}]
+  (let [ordinal (get-in node [:options :ontology/child-ordinal])
+        output-key (get-in node [:options :ontology/output-key])
+        starts (into []
+                     (filter #(= tick-id (:parent-tick-id %)))
+                     (event-store/read
+                      event-store
+                      {:tenant-id tenant-id
+                       :types #{:sheet/tree-tick-started}}))
+        trace-id (:tick-id (nth starts ordinal nil))]
+    (when-not (uuid? trace-id)
+      (throw (ex-info "Expected direct delegated child trace is not durable"
+                      {:builder-trace-id tick-id :ordinal ordinal
+                       :direct-child-count (count starts)})))
+    {output-key trace-id}))
+
+(defn- attributed-model-reconcile-readback-node*
+  "Reconcile accepted Model evidence and release only an exact projected row."
+  [{:keys [inputs node] :as ctx}]
+  (let [{:keys [source-pass-id authored-execution-trace-id
+                acceptance-execution-trace-id]} inputs
+        timeout-ms (get-in node [:options :ontology/readback-timeout-ms])
+        result (reconcile-accepted-model-output!
+                ctx {:pass-id source-pass-id
+                     :authored-execution-trace-id
+                     authored-execution-trace-id
+                     :acceptance-execution-trace-id
+                     acceptance-execution-trace-id})]
+    (when (::anom/category result)
+      (throw (ex-info "Accepted Model output reconciliation failed" result)))
+    (let [pass (rm/get-source-pass ctx source-pass-id)
+          run-id (:run-id pass)
+          unresolved?
+          (some #(and (= source-pass-id (:pass %))
+                      (= :model-output (:intake-kind %))
+                      (empty? (:recoveries %)))
+                (get-producer-input-intake-failures ctx run-id))]
+      (if unresolved?
+        {:accepted-model-output-readable? false}
+        (let [deadline (+ (System/currentTimeMillis) timeout-ms)
+          exact-row?
+          (fn [row]
+            (= {:run run-id
+                :pass source-pass-id
+                :authored-model-trace authored-execution-trace-id
+                :acceptance-trace acceptance-execution-trace-id}
+               (select-keys row [:run :pass :authored-model-trace
+                                 :acceptance-trace])))
+          ;; Keep the effects seam outside the event write. Projection delivery
+          ;; may be asynchronous, so first wait until the real public read can
+          ;; see the just-recorded row; the injected capability then controls
+          ;; whether that exact durable row releases Extract.
+          _ (loop []
+              (let [rows (get-attributed-model-outputs ctx run-id)]
+                (cond
+                  (some exact-row? rows) true
+                  (>= (System/currentTimeMillis) deadline)
+                  (throw (ex-info "Attributed Model output projection timed out"
+                                  {:run-id run-id :pass-id source-pass-id}))
+                  :else (do (Thread/sleep 5) (recur)))))
+          readback-fn
+          (or (:ontology/attributed-model-output-readback-fn ctx)
+              get-attributed-model-outputs)
+          rows (readback-fn ctx run-id)]
+          {:accepted-model-output-readable?
+           (boolean (some exact-row? rows))})))))
+
+(defn attributed-model-reconcile-readback-node
+  "Reconcile accepted Model evidence and release only an exact projected row."
+  ([ctx]
+   (attributed-model-reconcile-readback-node* ctx))
+  ([ctx inputs]
+   (let [{:keys [source-pass-id authored-execution-trace-id
+                 acceptance-execution-trace-id]} inputs
+         pass (rm/get-source-pass ctx source-pass-id)
+         run-id (:run-id pass)
+         failures (get-producer-input-intake-failures ctx run-id)
+         unresolved?
+         (some #(and (= source-pass-id (:pass %))
+                     (= :model-output (:intake-kind %))
+                     (empty? (:recoveries %)))
+               failures)
+         exact-row?
+         (fn [row]
+           (= {:run run-id
+               :pass source-pass-id
+               :authored-model-trace authored-execution-trace-id
+               :acceptance-trace acceptance-execution-trace-id}
+              (select-keys row [:run :pass :authored-model-trace
+                                :acceptance-trace])))]
+     {:accepted-model-output-readable?
+      (and (not unresolved?)
+           (boolean (some exact-row?
+                          (get-attributed-model-outputs ctx run-id))))})))
+
+(defn attributed-model-extraction-workflow
+  "Build Model author -> acceptance -> durable readback -> Extract composition."
+  [{:keys [name blackboard-schema model-author model-acceptance extract
+           readback-timeout-ms]}]
+  (let [mode-node
+        (fn [stage descriptor]
+          (when (contains? descriptor :mode)
+            (assoc
+             (orc/code (str "set " stage " mode")
+               :fn "ai.obney.orc.ontology.interface/attributed-model-stage-mode-node"
+               :reads [] :writes [:mode])
+             :options {:ontology/stage-mode (:mode descriptor)})))
+        delegate-node
+        (fn [stage descriptor]
+          (orc/delegate stage
+            :target-sheet-id (:target-sheet-id descriptor)
+            :reads (cond-> (vec (:reads descriptor))
+                     (contains? descriptor :mode) (conj :mode))
+            :writes (:writes descriptor)
+            :timeout-ms (:timeout-ms descriptor)))
+        trace-node
+        (fn [stage ordinal output-key]
+          (assoc
+           (orc/code (str "derive " stage " trace")
+             :fn "ai.obney.orc.ontology.interface/attributed-model-child-trace-node"
+             :reads [] :writes [output-key])
+           :options {:ontology/child-ordinal ordinal
+                     :ontology/output-key output-key}))
+        children
+        (remove nil?
+                [(mode-node "Model author" model-author)
+                 (delegate-node "Model author" model-author)
+                 (trace-node "Model author" 0
+                             :authored-execution-trace-id)
+                 (mode-node "Model acceptance" model-acceptance)
+                 (delegate-node "Model acceptance" model-acceptance)
+                 (trace-node "Model acceptance" 1
+                             :acceptance-execution-trace-id)
+                 (assoc
+                  (orc/code "reconcile and await accepted Model output"
+                    :fn "ai.obney.orc.ontology.interface/attributed-model-reconcile-readback-node"
+                    :reads [:source-pass-id :authored-execution-trace-id
+                            :acceptance-execution-trace-id]
+                    :writes [:accepted-model-output-readable?])
+                  :options {:ontology/readback-timeout-ms
+                            (or readback-timeout-ms 5000)})
+                 (orc/condition "accepted Model output is durably readable"
+                   :check {:key :accepted-model-output-readable?
+                           :op :equals :value true})
+                 (delegate-node "Extract" extract)])]
+    (orc/workflow
+     name
+     (orc/blackboard
+      (merge (or blackboard-schema {})
+             {:source-pass-id :uuid
+              :authored-execution-trace-id :uuid
+              :acceptance-execution-trace-id :uuid
+              :accepted-model-output-readable? :boolean}))
+     (apply orc/sequence "accepted Model output before Extract" children))))
+
+(defn request-review-hold! [ctx params]
+  (process-ontology-command ctx :ontology/request-review-hold params))
+
+(declare run-evolution!)
+
+(defn approve-review-correction! [ctx params]
+  (let [approval (process-ontology-command
+                  ctx :ontology/approve-review-correction params)]
+    (cond
+      (::anom/category approval) approval
+      :else
+      (let [run-result (run-evolution! ctx (:run-params approval))]
+        (if (::anom/category run-result)
+          run-result
+          (merge (dissoc approval :run-params)
+                 {:corrective-run-id (:run-id run-result)
+                  :corrective-result run-result}))))))
+
+(defn dismiss-review-case! [ctx params]
+  (process-ontology-command ctx :ontology/dismiss-review-case params))
+
+(defn review-hold-checkpoint
+  [{:keys [inputs] :as ctx}]
+  (when-let [{:keys [run review hold-id status]}
+             (first (filter #(= :requested (:status %))
+                            (get-review-holds ctx (:evolution-run-id inputs))))]
+    (orc/block! {:kind :ontology-review-hold
+                 :run-id run
+                 :review-case-id review
+                 :hold-id hold-id}))
+  {})
+
+(defn record-container-selection!
+  "Record the first accepted ordered Container selection for a Source pass."
+  [ctx params]
+  (if (nil? (:tenant-id ctx))
+    {::anom/category ::anom/forbidden
+     ::anom/message "A tenant-scoped context is required"}
+    (process-ontology-command ctx :ontology/record-container-selection params)))
+
+(defn reconcile-container-extraction-attempt!
+  "Reconcile exact durable ORC child evidence into one Container attempt."
+  [ctx params]
+  (if (nil? (:tenant-id ctx))
+    {::anom/category ::anom/forbidden
+     ::anom/message "A tenant-scoped context is required"}
+    (let [result (process-ontology-command
+                  ctx :ontology/reconcile-container-extraction-attempt params)]
+      (let [result (if (and (= ::anom/conflict (::anom/category result))
+                            (= "CAS failed" (::anom/message result)))
+                     (process-ontology-command
+                      ctx :ontology/reconcile-container-extraction-attempt params)
+                     result)]
+        (if (seq (:events result))
+          (assoc result :events
+                 (into []
+                       (event-store/read
+                        (:event-store ctx)
+                        {:tenant-id (:tenant-id ctx)
+                         :tags #{[:container-attempt-command
+                                  (:command/id params)]}})))
+          result)))))
+
+(defn record-pre-attempt-execution-failure!
+  "Record one exact failed stage node before Container attempt work exists."
+  [ctx params]
+  (if (nil? (:tenant-id ctx))
+    {::anom/category ::anom/forbidden
+     ::anom/message "A tenant-scoped context is required"}
+    (process-ontology-command
+     ctx :ontology/record-pre-attempt-execution-failure params)))
+
+(defn record-keying-proposal!
+  "Record and surface an explicit Identity-keying exception request on one
+   tenant-owned Source pass. The pass derives its run and Ontology scope."
+  [ctx params]
+  (if (nil? (:tenant-id ctx))
+    {::anom/category ::anom/forbidden
+     ::anom/message "A tenant-scoped context is required"}
+    (process-ontology-command ctx :ontology/record-keying-proposal params)))
+
+(defn- durable-reservation-command-event
+  [ctx command-id]
+  (first
+   (into []
+         (event-store/read
+          (:event-store ctx)
+          {:tenant-id (:tenant-id ctx)
+           :types #{:ontology/evolution-budget-reserved}
+           :tags #{[:evolution-budget-reservation command-id]}}))))
+
+(defn reserve-evolution-budget!
+  "Reserve one attributable child spend against the run's enforced parent
+   budget. Caller command identity is preserved for append idempotency."
+  [ctx params]
+  (cond
+    (nil? (:tenant-id ctx))
+    {::anom/category ::anom/forbidden
+     ::anom/message "A tenant-scoped context is required"}
+
+    (not (uuid? (:command/id params)))
+    {::anom/category ::anom/incorrect
+     ::anom/message "Evolution budget reservation requires a UUID :command/id"}
+
+    :else
+    (let [result (process-ontology-command
+                  ctx :ontology/reserve-evolution-budget params)
+          run (rm/get-evolver-run ctx (:run-id params))
+          reservations
+          (into []
+                (event-store/read
+                 (:event-store ctx)
+                 {:tenant-id (:tenant-id ctx)
+                  :types #{:ontology/evolution-budget-reserved}
+                  :tags #{[:evolution-run (:run-id params)]}}))
+          landed-event
+          (when (uuid? (:command/id params))
+            (durable-reservation-command-event ctx (:command/id params)))
+          landed-same-facts?
+          (= (select-keys params [:run-id :dimension :amount
+                                  :execution-trace-id])
+             (select-keys landed-event [:run-id :dimension :amount
+                                        :execution-trace-id]))
+          duplicate-landed?
+          (and (= ::anom/conflict (::anom/category result))
+               landed-event
+               landed-same-facts?)
+          focal-landed?
+          (some #(and (= (:run-id params) (:run-id %))
+                      (= (:dimension params) (:dimension %))
+                      (= (:execution-trace-id params)
+                         (:execution-trace-id %)))
+                reservations)
+          enforced-limit
+          (some #(when (and (= (:dimension params) (:dimension %))
+                            (= :enforced (:enforcement %)))
+                   (:amount %))
+                (get-in run [:budget :limits]))
+          reserved-total
+          (reduce + 0
+                  (map :amount
+                       (filter #(= (:dimension params) (:dimension %))
+                               reservations)))
+          conflict-cause
+          (when (= ::anom/conflict (::anom/category result))
+            (or (:ontology/reservation-conflict result)
+                (when (and landed-event (not landed-same-facts?))
+                  :identity-facts-mismatch)
+                (when focal-landed? :focal-spend-already-reserved)
+                (when (and (= :running (:lifecycle run))
+                           enforced-limit
+                           (> (+ reserved-total (:amount params))
+                              enforced-limit))
+                  :capacity-exhausted)))
+          classified-result
+          (cond-> result
+            conflict-cause
+            (assoc :ontology/reservation-conflict conflict-cause))
+          exhaustion
+          (when (= :capacity-exhausted
+                   conflict-cause)
+            (process-ontology-command
+             ctx :ontology/record-evolution-budget-exhaustion
+             {:command/id (:command/id params)
+              :run-id (:run-id params)
+              :dimension (:dimension params)
+              :attempted-amount (:amount params)
+              :execution-trace-id (:execution-trace-id params)}))]
+      ;; Two simultaneous deliveries of the same caller-owned command can race
+      ;; before either sees the other's event. The CAS rejects the loser; once
+      ;; the identical fact is durable that conflict is an idempotent retry.
+      (if duplicate-landed?
+        {:reservation-id (:command/id params)
+         :run-id (:run-id params)
+         :events []}
+        (cond-> classified-result
+          (seq (:events exhaustion))
+          (assoc :exhaustion-events (:events exhaustion)))))))
+
+(defn offer-prior-model-spec!
+  "Offer the exact current EV-1 revision to one tenant-owned Source pass."
+  [ctx params]
+  (if (nil? (:tenant-id ctx))
+    {::anom/category ::anom/forbidden
+     ::anom/message "A tenant-scoped context is required"}
+    (process-ontology-command ctx :ontology/offer-prior-model-spec params)))
+
+(defn record-carry-forward-decisions!
+  "Record exhaustive carry-forward decisions for an exact offered revision."
+  [ctx params]
+  (if (nil? (:tenant-id ctx))
+    {::anom/category ::anom/forbidden
+     ::anom/message "A tenant-scoped context is required"}
+    (process-ontology-command
+     ctx :ontology/record-carry-forward-decisions params)))
+
+(defn- evolution-anomaly [category message]
+  {::anom/category category ::anom/message message})
+
+(defn- canonical-workflow [ctx]
+  (let [sheet (orc/get-sheet-by-name ctx canonical-evolution-workflow-name)]
+    (when (and sheet
+               (some? (:published-version sheet)))
+      sheet)))
+
+(def ^:private default-evolution-execution-timeout-ms 300000)
+(def ^:private evolution-run-projection-timeout-ms 5000)
+
+(defn- await-accepted-evolver-run [ctx run-id]
+  (let [deadline (+ (System/currentTimeMillis)
+                    evolution-run-projection-timeout-ms)]
+    (loop []
+      (or (rm/get-evolver-run ctx run-id)
+          (when (< (System/currentTimeMillis) deadline)
+            (Thread/sleep 10)
+            (recur))))))
+
+(defn- canonical-inputs [ctx sheet run-id params]
+  (let [sheet-id (:id sheet)
+        version (orc/get-version ctx sheet-id (:published-version sheet))
+        declared-keys (set (keys (get-in version [:snapshot :blackboard-schema])))
+        inputs {:evolution-run-id run-id
+                :ontology-id (:ontology-id params)
+                :goal (:goal params)
+                :sources (:sources params)
+                :budget (:budget params)
+                :retrieval-profile (:retrieval-profile params)
+                :mandatory-stages (:mandatory-stages params)}]
+    (cond-> inputs
+      (contains? declared-keys :iterations-used)
+      (assoc :iterations-used 0))))
+
+(defn- accepted-run-params [run]
+  (select-keys run [:ontology-id :goal :sources :budget :retrieval-profile
+                    :mandatory-stages :max-container-extraction-attempts]))
+
+(defn- enforced-budget-amount [params dimension]
+  (some #(when (and (= dimension (:dimension %))
+                    (= :enforced (:enforcement %)))
+           (:amount %))
+        (get-in params [:budget :limits])))
+
+(defn- existing-evolution-result [ctx run]
+  (let [trace-id (:execution-trace-id run)
+        tick (orc/get-tick ctx trace-id)
+        blackboard (orc/get-tick-blackboard ctx trace-id)
+        outputs (when (seq blackboard)
+                  (orc/value-log-resolve-values
+                   ctx (:tenant-id ctx) trace-id blackboard
+                   (keys blackboard)))]
+    (cond-> {:run-id (:run-id run)
+             :trace-id trace-id
+             :events []}
+      (:root-status tick) (assoc :status (:root-status tick))
+      (= :cancelled (:status tick)) (assoc :status :failure :cancelled? true)
+      (seq outputs) (assoc :outputs outputs))))
+
+(declare reconcile-dispatch-result)
+
+(defn- wait-for-existing-execution [ctx run]
+  (let [deadline (+ (System/currentTimeMillis)
+                    (or (:ontology/evolution-wait-timeout-ms ctx)
+                        default-evolution-execution-timeout-ms))]
+    (loop []
+      (let [tick (orc/get-tick ctx (:execution-trace-id run))]
+        (cond
+          (or (:root-status tick) (= :cancelled (:status tick)))
+          (reconcile-dispatch-result
+           ctx (:run-id run) (:execution-trace-id run)
+           (existing-evolution-result ctx run))
+
+          (> (System/currentTimeMillis) deadline)
+          {:run-id (:run-id run)
+           :trace-id (:execution-trace-id run)
+           :status :timeout
+           :reason :caller-wait-timeout
+           :events []}
+
+          :else
+          (do (Thread/sleep 10)
+              (recur)))))))
+
+(defn- durable-tick-cancellation [ctx trace-id]
+  (last
+   (into []
+         (event-store/read (:event-store ctx)
+                           {:tenant-id (:tenant-id ctx)
+                            :types #{:sheet/tick-cancelled}
+                            :tags #{[:tick trace-id]}}))))
+
+(defn- finalize-terminal! [ctx run-id trace-id cause request-id]
+  (process-ontology-command
+   ctx :ontology/finalize-evolution-terminal
+   (cond-> {:run-id run-id
+            :execution-trace-id trace-id
+            :cause cause}
+     request-id (assoc :request-id request-id))))
+
+(defn- reconcile-dispatch-result [ctx run-id trace-id result]
+  (let [cause (cond
+                (= "Execution timed out"
+                   (:reason (durable-tick-cancellation ctx trace-id)))
+                :execution-timeout
+
+                (commands/budget-exhaustion-caused-execution-failure?
+                 ctx run-id trace-id)
+                :evolution-budget-exhaustion
+
+                (commands/execution-safety-cap-reached? ctx trace-id)
+                :execution-safety-cap)]
+    (if cause
+      (merge result
+             (select-keys (finalize-terminal!
+                           ctx run-id trace-id cause nil)
+                          [:outcome :termination-reason]))
+      result)))
+
+(defn- link-evolution-execution! [ctx run-id trace-id]
+  (let [result (process-ontology-command
+                ctx :ontology/link-evolution-execution
+                {:run-id run-id
+                 :execution-trace-id trace-id
+                 :execution-id trace-id})]
+    (if-not (::anom/category result)
+      result
+      ;; Two retrying callers may observe the dispatched tick before either
+      ;; observes the other's link projection. The command remains fail-closed;
+      ;; the public operation treats only the already-landed SAME identity as
+      ;; the successful result of that race.
+      (let [run (rm/get-evolver-run ctx run-id)]
+        (if (= trace-id (:execution-trace-id run))
+          {:run-id run-id :execution-trace-id trace-id :events []}
+          result)))))
+
+(defn- dispatch-and-link-evolution!
+  [ctx sheet params run-id start-events]
+  (let [trace-id (commands/evolution-trace-id run-id)]
+    (if (orc/get-tick ctx trace-id)
+      ;; Retry after the tick command landed but before the domain link landed:
+      ;; do not dispatch. Link the already-existing durable execution and read
+      ;; its result back through the public ORC projections.
+      (let [link (link-evolution-execution! ctx run-id trace-id)]
+        (if (::anom/category link)
+          link
+          (update (wait-for-existing-execution
+                   ctx (rm/get-evolver-run ctx run-id))
+                  :events into (vec (concat start-events (:events link))))))
+      (let [dispatch-fn (or (:ontology/evolution-dispatch-fn ctx)
+                            orc/execute-stream)
+            model-call-limit (enforced-budget-amount params :model-calls)
+            domain-iteration-limit
+            (enforced-budget-amount params :cq-interventions)
+            max-ticks
+            (if domain-iteration-limit
+              ;; The engine guard is deliberately one whole-root tick beyond
+              ;; the domain intervention bound so the terminal/gate branch can
+              ;; run after the last allowed intervention.
+              (inc domain-iteration-limit)
+              ;; Resolve ORC's dynamic default once, before dispatch. Passing
+              ;; the concrete value makes the execution-time cap durable in
+              ;; the root tick options for crash recovery and later retries.
+              (orc/effective-max-ticks nil))
+            execution-options
+            (cond-> [:timeout-ms default-evolution-execution-timeout-ms
+                     :use-version (:published-version sheet)
+                     :tick-id trace-id
+                     :max-ticks max-ticks]
+              model-call-limit
+              (conj :llm-call-budget model-call-limit))
+            dispatch (apply dispatch-fn
+                            ctx (:id sheet)
+                            (canonical-inputs ctx sheet run-id params)
+                            execution-options)]
+        (if (::anom/category dispatch)
+          dispatch
+          (if-not (orc/get-tick ctx trace-id)
+            ;; execute-stream reports command-dispatch rejection through its
+            ;; result promise. With no durable tick there is nothing truthful to
+            ;; link; the stable trace ID lets a later retry attempt dispatch.
+            (-> @(:result dispatch)
+                (assoc :run-id run-id)
+                (assoc :events (vec start-events)))
+            (let [link (link-evolution-execution! ctx run-id trace-id)]
+              (if (::anom/category link)
+                link
+                (->> @(:result dispatch)
+                     (reconcile-dispatch-result ctx run-id trace-id)
+                     (#(assoc % :run-id run-id :trace-id trace-id))
+                     (#(assoc % :events (vec (concat start-events
+                                                     (:events link))))))))))))))
+
+(defn cancel-evolution-run!
+  "Request cancellation of one linked running Evolution run. Terminal fields
+   are derived from the linked ORC event log; callers provide only the run and
+   command identities."
+  [ctx {:keys [run-id] :as params}]
+  (cond
+    (nil? (:tenant-id ctx))
+    (evolution-anomaly ::anom/forbidden "A tenant-scoped context is required")
+
+    (not (uuid? run-id))
+    (evolution-anomaly ::anom/incorrect
+                       "Evolution cancellation requires a UUID :run-id")
+
+    (not (uuid? (:command/id params)))
+    (evolution-anomaly ::anom/incorrect
+                       "Evolution cancellation requires a UUID :command/id")
+
+    :else
+    (let [run (rm/get-evolver-run ctx run-id)
+          trace-id (:execution-trace-id run)
+          tick (when trace-id (orc/get-tick ctx trace-id))
+          cancellation (when trace-id (durable-tick-cancellation ctx trace-id))]
+      (cond
+        (nil? run)
+        (evolution-anomaly ::anom/not-found
+                           (str "Evolution run not found: " run-id))
+
+        (= :terminal (:lifecycle run))
+        {:run-id run-id :reason :execution-already-terminal}
+
+        (nil? trace-id)
+        {:run-id run-id :reason :execution-not-linked}
+
+        (and cancellation (= "Execution timed out" (:reason cancellation)))
+        (finalize-terminal! ctx run-id trace-id :execution-timeout nil)
+
+        (and cancellation (nil? (:cancellation-request run)))
+        {:run-id run-id :reason :execution-already-terminal}
+
+        (and (contains? #{:completed :cancelled} (:status tick))
+             (nil? cancellation))
+        {:run-id run-id :reason :execution-already-terminal}
+
+        :else
+        (let [request (process-ontology-command
+                       ctx :ontology/request-evolution-cancellation
+                       {:command/id (:command/id params)
+                        :run-id run-id
+                        :execution-trace-id trace-id})
+              request-id (:request-id request)]
+          (if (::anom/category request)
+            request
+            (let [_ (when-not cancellation
+                      ((or (:ontology/evolution-cancel-fn ctx) orc/cancel!)
+                       ctx trace-id))
+                  durable (durable-tick-cancellation ctx trace-id)
+                  after-tick (orc/get-tick ctx trace-id)]
+              (cond
+                (= "Execution timed out" (:reason durable))
+                (finalize-terminal! ctx run-id trace-id :execution-timeout
+                                    request-id)
+
+                durable
+                (finalize-terminal! ctx run-id trace-id :caller-cancellation
+                                    request-id)
+
+                (contains? #{:completed :cancelled} (:status after-tick))
+                (do
+                  (process-ontology-command
+                   ctx :ontology/resolve-evolution-cancellation
+                   {:run-id run-id :execution-trace-id trace-id
+                    :request-id request-id :status :lost-race})
+                  {:run-id run-id :reason :execution-already-terminal})
+
+                :else
+                {:run-id run-id :reason :execution-cancellation-unconfirmed}))))))))
+
+(defn run-evolution!
+  "Start exactly one canonical Evolution run and execute its already-published
+   ORC workflow. `:command/id` is the durable request identity and therefore the
+   stable run identity on retry."
+  [ctx params]
+  (let [command-id (:command/id params)]
+    (cond
+      (nil? (:tenant-id ctx))
+      (evolution-anomaly ::anom/forbidden
+                         "A tenant-scoped context is required")
+
+      (nil? command-id)
+      (evolution-anomaly ::anom/incorrect
+                         "The canonical Evolution request requires :command/id")
+
+      :else
+      (if-let [existing (rm/get-evolver-run ctx command-id)]
+        (if (:execution-trace-id existing)
+          (wait-for-existing-execution ctx existing)
+          (if-let [sheet (canonical-workflow ctx)]
+            (dispatch-and-link-evolution!
+             ctx sheet (accepted-run-params existing) command-id [])
+            (evolution-anomaly
+             ::anom/not-found
+             (str "Published canonical Evolution workflow not found: "
+                  canonical-evolution-workflow-name))))
+        (if-let [sheet (canonical-workflow ctx)]
+          (let [start (process-ontology-command
+                       ctx :ontology/start-evolution-run params)
+                conflict? (= ::anom/conflict (::anom/category start))
+                run-id (or (:run-id start) command-id)
+                accepted (if conflict?
+                           (await-accepted-evolver-run ctx run-id)
+                           (rm/get-evolver-run ctx run-id))]
+            (if accepted
+              (let [start-events (if conflict? [] (:events start))]
+                (dispatch-and-link-evolution!
+                 ctx sheet (accepted-run-params accepted) run-id
+                 start-events))
+              start))
+          (evolution-anomaly ::anom/not-found
+                             (str "Published canonical Evolution workflow not found: "
+                                  canonical-evolution-workflow-name)))))))
 
 (defn get-concepts
   "Get concepts from the event-sourced concept graph.
@@ -283,6 +1325,12 @@
    destroys an earlier one."
   [ctx ontology-id source-id]
   (rm/get-model-spec-history ctx ontology-id source-id))
+
+(defn get-model-spec-revision
+  "Return the persisted Model-spec revision identified by `revision-id` and its
+   owning `:ontology-id` and `:source-id`, or nil when it is unknown."
+  [ctx revision-id]
+  (rm/get-model-spec-revision ctx revision-id))
 
 (defn get-declared-grain
   "IK-1: return the Declared grain-tuple for `entity-type` under (ontology-id,

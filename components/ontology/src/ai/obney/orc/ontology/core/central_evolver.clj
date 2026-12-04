@@ -83,6 +83,7 @@
             [ai.obney.orc.ontology.core.validate-cq-subbehavior :as vcq]
             [ai.obney.orc.ontology.core.vocabulary-binding :as vb]
             [ai.obney.orc.ontology.core.commands :as cmds]
+            [ai.obney.orc.ontology.core.source-identity :as source-identity]
             [ai.obney.grain.command-processor-v2.interface :as cp]
             [ai.obney.grain.event-store-v3.interface :as es]
             [ai.obney.grain.time.interface :as time]
@@ -165,6 +166,118 @@
     {:model-spec (vb/canonicalize-model-spec
                   (extract/normalize-model-spec model-spec) graph-context)}))
 
+(def ^:private carry-forward-decision-values
+  #{:keep :update :retire :uncertain})
+
+(defn- normalized-carry-forward-decision [decision]
+  (cond
+    (keyword? decision) decision
+    (string? decision) (keyword decision)
+    :else nil))
+
+(defn- structurally-valid-model-spec? [model-spec]
+  (let [entity-types (:entity-types model-spec)
+        names (mapv :type entity-types)]
+    (and (map? model-spec)
+         (vector? entity-types)
+         (every? #(and (map? %) (string? (:type %)) (not (str/blank? (:type %))))
+                 entity-types)
+         (= (count names) (count (set names))))))
+
+(defn- structurally-valid-keying-intents? [intents]
+  (and (vector? intents)
+       (every? (fn [{:keys [entity-type proposed-keying-fields justification] :as intent}]
+                 (and (map? intent)
+                      (string? entity-type) (not (str/blank? entity-type))
+                      (vector? proposed-keying-fields)
+                      (seq proposed-keying-fields)
+                      (every? #(and (string? %) (not (str/blank? %)))
+                              proposed-keying-fields)
+                      (string? justification) (not (str/blank? justification))))
+               intents)))
+
+(def ^:private keying-disagreements-schema
+  [:vector
+   [:map {:closed true}
+    [:type :string]
+    [:spec-keying [:vector :string]]
+    [:vocabulary-keying [:vector :string]]]])
+
+(def ^:private landed-keying-conflicts-schema
+  [:vector
+   [:map {:closed true}
+    [:type :string]
+    [:landed-keying [:vector :string]]
+    [:proposed-keying [:vector :string]]]])
+
+(defn reconcile-carry-forward-model-spec-node
+  "Validate one Model-authored complete current specification and its sibling
+   carry-forward ledgers, then compute the vocabulary and landed-keying verdict
+   that gates Extract. Pure and total: invalid input returns an attributable
+   failure and never rewrites the Model specification. A valid but unresolved
+   keying verdict remains a successful code-node result with structured evidence;
+   `:carry-forward-status` then makes the following condition fail before Extract."
+  [{:keys [inputs]}]
+  (let [{:keys [prior-model-spec-revision model-spec carry-forward-decisions
+                keying-proposal-intents vocabulary landed-model-spec
+                landed-types]} inputs
+        decisions (if (vector? carry-forward-decisions)
+                    (mapv #(update % :decision normalized-carry-forward-decision)
+                          carry-forward-decisions) [])
+        intents (if (vector? keying-proposal-intents)
+                  keying-proposal-intents [])
+        prior-types (if (map? prior-model-spec-revision)
+                      (vec (:entity-types prior-model-spec-revision)) [])
+        prior-by-type (into {} (map (juxt :type identity)) prior-types)
+        current-types (if (map? model-spec) (vec (:entity-types model-spec)) [])
+        current-by-type (into {} (map (juxt :type identity)) current-types)
+        decision-types (mapv :entity-type decisions)
+        decisions-valid?
+        (and (vector? carry-forward-decisions)
+             (= (count decision-types) (count (set decision-types)))
+             (= (set (keys prior-by-type)) (set decision-types))
+             (every?
+              (fn [{:keys [entity-type decision]}]
+                (let [d (normalized-carry-forward-decision decision)
+                      prior (get prior-by-type entity-type)
+                      current (get current-by-type entity-type)]
+                  (and (contains? carry-forward-decision-values d)
+                       (case d
+                         :keep (= prior current)
+                         :uncertain (= prior current)
+                         :update (and (some? current) (not= prior current))
+                         :retire (nil? current)
+                         false))))
+              decisions))
+        valid? (if (some? prior-model-spec-revision)
+                 (and (structurally-valid-model-spec? prior-model-spec-revision)
+                      (structurally-valid-model-spec? model-spec)
+                      (structurally-valid-keying-intents? intents)
+                      decisions-valid?)
+                 (and (structurally-valid-model-spec? model-spec)
+                      (empty? decisions)
+                      (empty? intents)))
+        keying-disagreements (when valid?
+                               (:disagreements
+                                (vb/keying-conformance model-spec vocabulary)))
+        landed-keying-conflicts (when valid?
+                                  (vb/landed-keying-conflicts
+                                   model-spec landed-model-spec landed-types))]
+    (if valid?
+      {:model-spec model-spec
+       :carry-forward-decisions decisions
+       :keying-proposal-intents intents
+       :carry-forward-reconciled? true
+       :keying-disagreements (vec keying-disagreements)
+       :landed-keying-conflicts (vec landed-keying-conflicts)
+       :carry-forward-status (cond
+                               (seq landed-keying-conflicts) :landed-keying-conflict
+                               (seq keying-disagreements) :keying-disagreement
+                               :else :validated)}
+      {:status :failure
+       :error {:stage :carry-forward-reconciliation
+               :reason :invalid-model-spec-proposal}})))
+
 (defn model-extract-pipeline-def
   "The fixed-composed per-source pipeline sheet: `:delegate` Model → `:delegate`
    Extract, mapping Model's `:model-spec` → Extract's `:reads` on the ISOLATED
@@ -219,10 +332,19 @@
         ;; orchestrator drives EXACTLY the selected containers. Optional ([:maybe …])
         ;; so the no-selection / csv single-container path falls back to take-cap.
         :selected-containers [:maybe csel/selected-containers-schema]
+        :prior-model-spec-revision [:maybe model/model-spec-contract-schema]
+        :landed-model-spec [:maybe model/model-spec-contract-schema]
+        :landed-types [:maybe [:set :string]]
         ;; Model outputs (cross :delegate as parsed maps — the EB3 C1 schemas)
         :reasoning :string
         :model-spec model/model-spec-contract-schema
         :candidate-axioms model/candidate-axioms-schema
+        :carry-forward-decisions model/carry-forward-decisions-schema
+        :keying-proposal-intents model/keying-proposal-intents-schema
+        :carry-forward-reconciled? :boolean
+        :keying-disagreements keying-disagreements-schema
+        :landed-keying-conflicts landed-keying-conflicts-schema
+        :carry-forward-status :keyword
         ;; Extract outputs
         :concept-drafts extract/concept-drafts-schema
         :relationship-drafts extract/relationship-drafts-schema
@@ -237,13 +359,27 @@
           ;; SL-A2 — also thread the subordination evidence + treatment proposal.
           ;; IK-3a — also thread the identity-keying re-ask reason (re-ask only).
           :reads [:goal :profile :vocabulary gcs/graph-context-key
-                  model/subordination-evidence-key :keying-feedback]
-          :writes [:reasoning :model-spec :candidate-axioms]
+                  model/subordination-evidence-key :keying-feedback
+                  :prior-model-spec-revision]
+          :writes [:reasoning :model-spec :candidate-axioms
+                   :carry-forward-decisions :keying-proposal-intents]
           ;; MS-5b — the LAST flat-180s literal: the Model node is ~10s on a
           ;; fast provider, but on a slow-provider day a single Model call can
           ;; exceed 180s, and every EB9 ladder rung re-pays it (witnessed as a
           ;; 36-min :failed-at-model-extract churn on the accretion series).
           :timeout-ms default-llm-delegate-timeout-ms)
+        (dsl/code "reconcile-carry-forward-model-spec"
+          :fn "ai.obney.orc.ontology.core.central-evolver/reconcile-carry-forward-model-spec-node"
+          :reads [:prior-model-spec-revision :model-spec
+                  :carry-forward-decisions :keying-proposal-intents
+                  :vocabulary :landed-model-spec :landed-types]
+          :writes [:model-spec :carry-forward-decisions
+                   :keying-proposal-intents :carry-forward-reconciled?
+                   :keying-disagreements :landed-keying-conflicts
+                   :carry-forward-status])
+        (dsl/condition "carry-forward-reconciliation-passed"
+          :check {:key :carry-forward-status :op :eq :value :validated}
+          :on-fail :failure)
         ;; STEP 1.5 (BUG-B) — DETERMINISTIC type-canonicalization. Between Model
         ;; and Extract, snap any singular/plural type-name VARIANT the Model just
         ;; declared to the ALREADY-LANDED scheme (from the threaded-in
@@ -290,8 +426,20 @@
         ;; MT-2 — register the container relevance-RANK subbehavior so the real
         ;; `delegate-select-containers!` seam resolves its sheet by name.
         select-rank-sid (register-select-rank-subbehavior! ctx {:model model})
-        pipeline-sid (dsl/build-workflow!
-                      ctx (model-extract-pipeline-def {:model model :resilient? resilient?}))]
+        pipeline-def (model-extract-pipeline-def {:model model :resilient? resilient?})
+        ;; The protected EV-3 definition uses the spec's `:eq` vocabulary while
+        ;; the current sheet command schema persists the equivalent `:equals`.
+        ;; Adapt only at the persistence boundary; the public definition remains
+        ;; the exact behavioral contract inspected by callers.
+        pipeline-def
+        (update-in pipeline-def [:root-node :children]
+                   (fn [children]
+                     (mapv (fn [node]
+                             (if (= "carry-forward-reconciliation-passed" (:name node))
+                               (assoc-in node [:check :op] :equals)
+                               node))
+                           children)))
+        pipeline-sid (dsl/build-workflow! ctx pipeline-def)]
     {:model-sheet-id model-sid
      :extract-sheet-id extract-sid
      :synthesize-vocab-sheet-id synth-sid
@@ -661,7 +809,7 @@
         ;; resolve them through value-log for the declared :writes keys.
         parent-bb (dsl/get-tick-blackboard ctx tick-id)
         resolved (dsl/value-log-resolve-values
-                  (:event-store ctx) (:tenant-id ctx) tick-id parent-bb (vec writes))
+                  ctx (:tenant-id ctx) tick-id parent-bb (vec writes))
         outputs (reduce (fn [acc k] (assoc acc k (get resolved k)))
                         {} writes)]
     {:status (:status result)
@@ -813,14 +961,9 @@
    source re-processed in a later pass reads back the revision its earlier pass
    recorded. nil when the descriptor carries neither (no identity → nothing to
    record against, and nothing to read). Domain-agnostic, no per-source rule.
-   Pure + total."
+  Pure + total."
   [source]
-  (let [part (fn [v] (let [s (cond (keyword? v) (name v) (some? v) (str v) :else nil)]
-                       (when (seq (str/trim (or s ""))) (str/trim s))))
-        t (part (:type source))
-        p (part (:path source))
-        id (str/join ":" (remove nil? [t p]))]
-    (when (seq id) id)))
+  (source-identity/source-id source))
 
 (defn landed-model-spec-for
   "IK-4 — the Model-spec BODY the given (ontology, source) last recorded, or nil
@@ -832,6 +975,52 @@
   (when (and ontology-id (:event-store ctx))
     (when-let [sid (model-spec-source-id source)]
       (:body (rm/get-current-model-spec ctx ontology-id sid)))))
+
+(defn landed-minting-model-spec-for
+  "EV-3F — reconstruct the identity declarations that actually minted the
+   concepts currently landed in `ontology-id`.
+
+   Each source-extracted Concept owns an immutable `:minting-revision-id`; the
+   corresponding append-only EV-1 revision body, rather than the mutable current
+   Source revision, is therefore the authority for that concept's landed keying.
+   Manual/legacy concepts legitimately have no Minting pointer; for those alone,
+   `pointer-free-spec` preserves the pre-EV-3F current-revision baseline without
+   assigning or guessing a pointer. A present but unresolvable pointer never
+   falls back to mutable current state.
+
+   The returned Model-spec-shaped value contains only declarations selected for
+   real landed concepts. Repeated concepts minted by the same declaration are
+   deduplicated without changing declaration order.
+
+   Read-only over the Concept and Model-spec revision projections. nil means no
+   resolvable minting declaration was present."
+  [ctx ontology-id pointer-free-spec]
+  (let [declarations
+        (->> (rm/get-concepts ctx {:ontology-id ontology-id})
+             (keep
+              (fn [{:keys [minting-revision-id type uri]}]
+                (let [revision-body
+                      (if minting-revision-id
+                        (when-let [{revision-ontology-id :ontology-id
+                                    revision :revision}
+                                   (rm/get-model-spec-revision ctx minting-revision-id)]
+                          (when (= ontology-id revision-ontology-id)
+                            (:body revision)))
+                        pointer-free-spec)
+                      revision-types (vb/canonical-types revision-body)
+                      concept-type (or type (some-> uri gcs/uri-scheme))
+                      canonical-type (vb/resolve-entity-type
+                                      revision-types concept-type)]
+                  (some #(when (= canonical-type (:type %)) %)
+                        revision-types))))
+             distinct
+             vec)]
+    (when (seq declarations)
+      {:entity-types declarations
+       :scope-filter nil
+       :edges []
+       :embed-fields []
+       :linking-keys []})))
 
 (defn record-model-spec-revision!
   "IK-4 — persist the ACCEPTED Model-spec for this (ontology, source) as an
@@ -891,9 +1080,10 @@
         ;; earlier shape discarded that result and answered `:recorded? true`, so
         ;; a refused write reported success while NOTHING LANDED — the exact
         ;; false-green this arc exists to abolish. A catch alone cannot see it.
-        (let [result (cp/process-command
+        (let [recording-id (random-uuid)
+              result (cp/process-command
                       (assoc ctx :command {:command/name :ontology/record-model-spec
-                                           :command/id (random-uuid)
+                                           :command/id recording-id
                                            :command/timestamp (time/now)
                                            :ontology-id ontology-id
                                            :source-id sid
@@ -901,7 +1091,20 @@
           (if-let [category (::anom/category result)]
             {:recorded? false :reason :command-rejected
              :error (or (::anom/message result) (str category))}
-            {:recorded? true :source-id sid}))
+            (let [events (into []
+                               (es/read (:event-store ctx)
+                                        {:tenant-id (:tenant-id ctx)
+                                         :types #{:ontology/model-spec-recorded}
+                                         :tags #{[:model-spec-recording
+                                                  recording-id]}}))]
+              (if (= 1 (count events))
+                {:recorded? true
+                 :source-id sid
+                 :revision-id (:event/id (first events))}
+                {:recorded? false
+                 :reason :recording-readback-failed
+                 :error (str "Expected one persisted Model-spec recording, found "
+                             (count events))}))))
         (catch Throwable t
           {:recorded? false :reason :command-failed :error (ex-message t)})))))
 
@@ -1062,7 +1265,7 @@
         (catch Throwable t
           {:recorded? false :reason :command-failed :error (ex-message t)})))))
 
-(defn delegate-model-extract!
+(defn- delegate-model-extract-owned!
   "Production Model→Extract seam: `:delegate` the fixed per-source pipeline sheet
    (Model → Extract). Returns the drafts + the model-spec + candidate-axioms +
    embed-fields the loop's land/axiom/embed steps consume.
@@ -1103,13 +1306,53 @@
    a re-run."
   [ctx {:keys [source goal profile vocabulary graph-context pipeline-sheet-id max-containers max-windows
                selected-containers reference-signal delegate-fn
-               landed-model-spec landed-types
+               prior-model-spec-revision landed-model-spec landed-types
+               source-pass-id
                ;; REF-1 — the ontology this source is being extracted FOR. Used
                ;; ONLY to key the append-only refusal record; absent (a harness
                ;; that threads no ontology) the recorder is inert and every
                ;; decision below is byte-identical.
                ontology-id]}]
-  (let [;; SL-A2 — the injectable delegate seam (default: the real central `:delegate`;
+  (let [pass (when source-pass-id (rm/get-source-pass ctx source-pass-id))
+        run (when pass (rm/get-evolver-run ctx (:run-id pass)))
+        resolved-prior (when (and pass run)
+                         (rm/get-current-model-spec
+                          ctx (:ontology-id run) (model-spec-source-id (:source pass))))
+        offer-result (when resolved-prior
+                       (cp/process-command
+                        (assoc ctx :command
+                               {:command/name :ontology/offer-prior-model-spec
+                                :command/id (random-uuid)
+                                :command/timestamp (time/now)
+                                :pass-id source-pass-id})))
+        offered-prior-id (when-not (::anom/category offer-result)
+                           (:event-id resolved-prior))
+        ;; EV-3D — once a Source pass addresses this seam, prior ownership is
+        ;; entirely server-side.  Absence in the pass-owned Ontology+Source
+        ;; projection is an honest first pass; caller bodies must not turn it
+        ;; into a fabricated carry-forward pass.  The same projected body owns
+        ;; the landed comparison so pre-Extract keying cannot mix evidence.
+        ;; Preserve the historical injected seam exactly when no pass is
+        ;; addressed.
+        prior-model-spec-revision
+        (if source-pass-id
+          (:body resolved-prior)
+          (or prior-model-spec-revision landed-model-spec))
+        landed-model-spec
+        (if source-pass-id
+          (landed-minting-model-spec-for
+           ctx (:ontology-id run) (:body resolved-prior))
+          landed-model-spec)
+        ;; EV-3E — landedness is also pass-owned. Read the real, uncapped graph
+        ;; projection once and use that same snapshot for both the published
+        ;; pre-Extract reconciliation and the wrapper's terminal verdict. The
+        ;; projection's URI-scheme normalization is the canonical type-name seam.
+        ;; Preserve the caller-injected value only for the legacy no-pass path.
+        landed-types
+        (if source-pass-id
+          (gcs/landed-entity-types ctx (:ontology-id run))
+          landed-types)
+        ;; SL-A2 — the injectable delegate seam (default: the real central `:delegate`;
         ;; tests inject a fake to drive the grain-floor gate + re-ask deterministically).
         delegate-fn (or delegate-fn delegate-subbehavior!)
         ;; SL-A2 — the deterministic treatment PROPOSAL derived from SL-A1's reference
@@ -1156,15 +1399,30 @@
                             ;; on a re-ask; [:maybe …] so the first attempt and every
                             ;; conforming path are behavior-preserving).
                             :keying-feedback [:maybe :string]
+                            :prior-model-spec-revision
+                            [:maybe model/model-spec-contract-schema]
+                            :landed-model-spec
+                            [:maybe model/model-spec-contract-schema]
+                            :landed-types [:maybe [:set :string]]
                             :model-spec model/model-spec-contract-schema
                             :candidate-axioms model/candidate-axioms-schema
+                            :carry-forward-decisions model/carry-forward-decisions-schema
+                            :keying-proposal-intents model/keying-proposal-intents-schema
+                            :carry-forward-reconciled? :boolean
+                            :keying-disagreements keying-disagreements-schema
+                            :landed-keying-conflicts landed-keying-conflicts-schema
+                            :carry-forward-status :keyword
                             :concept-drafts extract/concept-drafts-schema
                             :relationship-drafts extract/relationship-drafts-schema
                             :extraction-report extract/extraction-report-schema}
                 :reads [:goal :profile :source :vocabulary gcs/graph-context-key
                         :max-containers :max-windows :selected-containers
-                        model/subordination-evidence-key :keying-feedback]
+                        model/subordination-evidence-key :keying-feedback
+                        :prior-model-spec-revision :landed-model-spec :landed-types]
                 :writes [:model-spec :candidate-axioms
+                         :carry-forward-decisions :keying-proposal-intents
+                         :carry-forward-reconciled? :keying-disagreements
+                         :landed-keying-conflicts :carry-forward-status
                          :concept-drafts :relationship-drafts :extraction-report]
                 :inputs {"goal" goal "profile" profile "source" source
                          "vocabulary" vocabulary
@@ -1188,7 +1446,10 @@
                          ;; evidence: that map is nil whenever no reference signal was
                          ;; measured, which would silently SWALLOW the reason and turn the
                          ;; re-ask into a blind retry. nil on the first attempt.
-                         "keying-feedback" keying-feedback}}))]
+                         "keying-feedback" keying-feedback
+                         "prior-model-spec-revision" prior-model-spec-revision
+                         "landed-model-spec" landed-model-spec
+                         "landed-types" landed-types}}))]
     ;; MT-7d — bounded retry loop: run the delegate; re-run up to
     ;; `max-vocabulary-recovery-retries` times when EITHER (a) the attempt FAILED and
     ;; its read-back model-spec normalizes to an EMPTY vocabulary (the transient C1
@@ -1214,6 +1475,9 @@
            grain-feedback nil
            keying-feedback nil]
       (let [r (run-delegate! grain-feedback keying-feedback)
+            ev3-output? (or source-pass-id
+                            (contains? (:outputs r) :carry-forward-decisions)
+                            (contains? (:outputs r) :keying-proposal-intents))
             raw-model-spec (get-in r [:outputs :model-spec])
             ;; GC-10 Fix A — coerce a STRING-form `:entity-types` (the intermittent C1
             ;; parse failure) back to a vector of maps at the model-spec read-back
@@ -1222,6 +1486,19 @@
             ;; never a 100%-degrade from a reduce over the string's characters.
             ;; Behavior-preserving for an already-parsed vector.
             model-spec (extract/normalize-model-spec raw-model-spec)
+            reconciliation
+            (reconcile-carry-forward-model-spec-node
+             {:inputs {:prior-model-spec-revision prior-model-spec-revision
+                       :model-spec model-spec
+                       :carry-forward-decisions
+                       (vec (or (get-in r [:outputs :carry-forward-decisions]) []))
+                       :keying-proposal-intents
+                       (vec (or (get-in r [:outputs :keying-proposal-intents]) []))
+                       :vocabulary vocabulary
+                       :landed-model-spec landed-model-spec
+                       :landed-types landed-types}})
+            reconciled? (true? (:carry-forward-reconciled? reconciliation))
+            model-spec (if reconciled? (:model-spec reconciliation) model-spec)
             ;; the empty-vocabulary retry condition (MT-7d) — a FAILED attempt whose
             ;; read-back vocabulary is empty (the SAME deterministic predicate as the
             ;; MT-7a hard stop — NEVER the error string, #7).
@@ -1236,8 +1513,11 @@
             ;; model-spec against the shared discovered vocabulary (empty vector =
             ;; conforms; an absent/empty vocabulary yields nothing to compare, so the
             ;; no-vocabulary path is inert). It NEVER mutates the spec.
-            keying-disagreements (:disagreements
-                                  (vb/keying-conformance model-spec vocabulary))
+            keying-disagreements
+            (if (contains? (:outputs r) :keying-disagreements)
+              (vec (or (get-in r [:outputs :keying-disagreements]) []))
+              (vec (:disagreements
+                    (vb/keying-conformance model-spec vocabulary))))
             ;; IK-4 — the deterministic LANDED-KEYING verdict: does this spec
             ;; re-key a type that ALREADY HAS CONCEPTS in the graph? Measured
             ;; against the PERSISTED Model-spec revision (`landed-model-spec` —
@@ -1245,8 +1525,11 @@
             ;; with the types the graph actually holds (`landed-types`). Absent
             ;; either — a first pass, or a greenfield graph — it is inert and the
             ;; pre-IK-4 path is byte-identical. It NEVER mutates the spec.
-            landed-conflicts (vb/landed-keying-conflicts
-                              model-spec landed-model-spec landed-types)
+            landed-conflicts
+            (if (contains? (:outputs r) :landed-keying-conflicts)
+              (vec (or (get-in r [:outputs :landed-keying-conflicts]) []))
+              (vec (vb/landed-keying-conflicts
+                    model-spec landed-model-spec landed-types)))
             ;; REG-2 — the read-back concept drafts, read ONCE here so the
             ;; empty-extraction verdict and the returned envelope agree by
             ;; construction (never two independent reads of the same output).
@@ -1325,7 +1608,43 @@
           ;; and the error below are untouched. An unrecordable refusal is
           ;; SURFACED as `:refusal-record` and the source still fails for its
           ;; ORIGINAL reason.
-          (let [refusal (source-refusal {:grain-violations grain-violations
+          (let [decisions (:carry-forward-decisions reconciliation)
+                intents (:keying-proposal-intents reconciliation)
+                decisions-record
+                (when (and reconciled? source-pass-id offered-prior-id)
+                  (cp/process-command
+                   (assoc ctx :command
+                          {:command/name :ontology/record-carry-forward-decisions
+                           :command/id (random-uuid)
+                           :command/timestamp (time/now)
+                           :pass-id source-pass-id
+                           :prior-revision-id offered-prior-id
+                           :decisions decisions})))
+                matching-intents
+                (when (and reconciled? source-pass-id
+                           (empty? landed-conflicts) (seq keying-disagreements))
+                  (keep (fn [{:keys [entity-type proposed-keying-fields justification]}]
+                          (when-let [disagreement
+                                     (some #(when (and (= entity-type (:type %))
+                                                       (= (set proposed-keying-fields)
+                                                          (set (:spec-keying %)))) %)
+                                           keying-disagreements)]
+                            {:entity-type entity-type
+                             :proposed-keying {:entity-type entity-type
+                                               :keying-fields (set proposed-keying-fields)}
+                             :justification justification}))
+                        intents))
+                proposal-records
+                (mapv (fn [proposal]
+                        (cp/process-command
+                         (assoc ctx :command
+                                {:command/name :ontology/record-keying-proposal
+                                 :command/id (random-uuid)
+                                 :command/timestamp (time/now)
+                                 :pass-id source-pass-id
+                                 :proposal proposal})))
+                      matching-intents)
+                refusal (source-refusal {:grain-violations grain-violations
                                          :landed-conflicts landed-conflicts
                                          :keying-disagreements keying-disagreements
                                          :empty-extraction? empty-extraction?
@@ -1443,11 +1762,60 @@
             ;; to the pre-IK-3a contract.
             (pos? keying-reasks) (assoc :keying-reasks keying-reasks)
             (pos? retries) (assoc :degraded-model-spec-raw first-degraded-raw)
+            ev3-output?
+            (assoc :carry-forward-decisions (vec (or decisions []))
+                   :keying-proposal-intents (vec (or intents []))
+                   :carry-forward-status (:carry-forward-status reconciliation)
+                   :carry-forward-record decisions-record
+                   :keying-proposal-records proposal-records)
             ;; REF-1 — the OUTCOME of recording this refusal, present only when a
             ;; refusal fired (so the clean-path return shape is unchanged). An
             ;; unrecorded refusal is visible here rather than silent; the source
             ;; fails for its original reason either way.
             refusal (assoc :refusal-record refusal-record))))))))
+
+(defn delegate-model-extract!
+  "Run Model→Extract for a caller-supplied Source or, when `:source-pass-id`
+   is present, for the Source owned by that projected pass.  The pass also owns
+   its Evolution run and Ontology scope; invalid ownership is rejected before
+   any delegate or EV-2/EV-3 command can run."
+  [ctx {:keys [source-pass-id ontology-id evolution-run-id] :as request}]
+  (if-not source-pass-id
+    (delegate-model-extract-owned! ctx request)
+    (let [pass (rm/get-source-pass ctx source-pass-id)
+          run (when pass (rm/get-evolver-run ctx (:run-id pass)))]
+      (cond
+        (nil? pass)
+        {:status :failed-at-source-pass-ownership
+         :error {:stage :source-pass-ownership
+                 :reason :source-pass-not-found
+                 :source-pass-id source-pass-id}}
+
+        (nil? run)
+        {:status :failed-at-source-pass-ownership
+         :error {:stage :source-pass-ownership
+                 :reason :evolution-run-not-found
+                 :source-pass-id source-pass-id
+                 :evolution-run-id (:run-id pass)}}
+
+        (or (and ontology-id (not= ontology-id (:ontology-id run)))
+            (and evolution-run-id (not= evolution-run-id (:run-id pass))))
+        {:status :failed-at-source-pass-ownership
+         :error {:stage :source-pass-ownership
+                 :reason :source-pass-context-mismatch
+                 :source-pass-id source-pass-id
+                 :expected-ontology-id ontology-id
+                 :actual-ontology-id (:ontology-id run)
+                 :expected-evolution-run-id evolution-run-id
+                 :actual-evolution-run-id (:run-id pass)}}
+
+        :else
+        (delegate-model-extract-owned!
+         ctx
+         (assoc request
+                :ontology-id (:ontology-id run)
+                :evolution-run-id (:run-id pass)
+                :source (:source pass)))))))
 
 (def per-probe-budget-ms
   "MS-2 (GC-8 style) — the per-DRAFT time budget the Reconcile delegate sizes its
@@ -2244,7 +2612,7 @@
         ;; design) — resolve the node's written values from the value log.
         parent-bb (dsl/get-tick-blackboard ctx tick-id)
         resolved (dsl/value-log-resolve-values
-                  (:event-store ctx) (:tenant-id ctx) tick-id parent-bb [:route :reasoning])
+                  ctx (:tenant-id ctx) tick-id parent-bb [:route :reasoning])
         route (get resolved :route)
         route-kw (cond
                    (keyword? route) route
@@ -2821,6 +3189,19 @@
                              spec-rev (when ok?
                                         (record-model-spec-revision!
                                          ctx ontology-id src (:model-spec mx)))
+                             minting-revision-id (:revision-id spec-rev)
+                             minting-source-id (:source-id spec-rev)
+                             concept-drafts
+                             (mapv (fn [draft]
+                                     (cond-> draft
+                                       minting-revision-id
+                                       (assoc :provenance
+                                              (merge (:provenance draft)
+                                                     {:kind :source-extracted
+                                                      :source-reference minting-source-id})
+                                              :minting-revision-id
+                                              minting-revision-id)))
+                                   (:concept-drafts mx))
                              ;; LAND + RECONCILE (Reconcile lands the drafts via
                              ;; compile-discovery-source! then entity/attr reconcile
                              ;; AGAINST CURRENT GRAPH STATE — the maintain seam: an
@@ -2828,7 +3209,7 @@
                              ;; class/attr lands alongside the existing graph).
                              rc (when ok?
                                   (reconcile-fn ctx {:ontology-id ontology-id
-                                                     :concept-drafts (:concept-drafts mx)
+                                                     :concept-drafts concept-drafts
                                                      :relationship-drafts (:relationship-drafts mx)
                                                      :source-uri-sets source-uri-sets :model model}))
                              ;; AXIOM/TBox from the held candidate-axioms (NEW classes/

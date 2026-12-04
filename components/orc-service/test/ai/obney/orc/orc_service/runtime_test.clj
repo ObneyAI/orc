@@ -3,9 +3,12 @@
   (:require [clojure.test :refer [deftest testing is]]
             [malli.core :as m]
             [ai.obney.orc.orc-service.test-helpers :as h]
+            [ai.obney.orc.orc-service.core.runtime :as runtime]
             [ai.obney.orc.orc-service.interface :as sheet]
             [ai.obney.orc.orc-service.interface.schemas :as schemas]
-            [ai.obney.grain.event-store-v3.interface :as es]))
+            [ai.obney.orc.llm.interface :as llm]
+            [ai.obney.grain.event-store-v3.interface :as es])
+  (:import [java.time Instant]))
 
 ;; =============================================================================
 ;; Test Functions for Code Executor
@@ -18,6 +21,23 @@
 
 (defn constant-output-fn [_]
   {:output "ok"})
+
+(defn nested-map-output-fn
+  [{:keys [inputs]}]
+  {:output (:payload inputs)})
+
+(defrecord RequestedExecutionPayload [alpha beta])
+
+(defn record-payload-output-fn
+  [{:keys [inputs]}]
+  {:record-payload? (record? (:payload inputs))})
+
+(defn map-entry-payload-output-fn
+  [{:keys [inputs]}]
+  {:map-entry-payload? (map-entry? (:payload inputs))})
+
+(defn route-fn [_]
+  {:route "slow-ai"})
 
 (defn transform-fn
   "Transforms input by uppercasing."
@@ -36,6 +56,181 @@
   [{:keys [inputs]}]
   (Thread/sleep 2000)
   {:output "done"})
+
+(deftest execution-request-excludes-process-local-options-test
+  (testing "durable compatibility fingerprints caller intent, not clocks or tracing clients"
+    (let [snapshot {:sheet-id (random-uuid)
+                    :root-node-id (random-uuid)
+                    :nodes-by-id {}
+                    :blackboard-entries {}
+                    :version-number 1}
+          attrs {:options {:timeout-ms 3000
+                           :execution-deadline-ms 1000
+                           :langfuse-client (fn [])}
+                 :tool-context {:workspace "/stable"}}
+          retry-attrs (-> attrs
+                          (assoc-in [:options :execution-deadline-ms] 2000)
+                          (assoc-in [:options :langfuse-client] (fn [])))
+          request (runtime/execution-request snapshot {:input "same"} attrs)]
+      (is (= request
+             (runtime/execution-request snapshot {:input "same"} retry-attrs)))
+      (is (= {:timeout-ms 3000} (:options request)))
+      (is (= {:workspace "/stable"} (:tool-context request))))))
+
+(deftest requested-execution-retry-accepts-equal-maps-with-different-insertion-order
+  (testing "one requested execution identity joins semantically equal nested map inputs"
+    (h/with-async-test-context [ctx]
+      (let [workflow (sheet/workflow "Canonical requested execution inputs"
+                       (sheet/blackboard
+                        {:payload [:map
+                                   [:alpha :int]
+                                   [:beta [:map [:left :string] [:right :string]]]
+                                   [:labels [:set :keyword]]]
+                         :output [:map
+                                  [:alpha :int]
+                                  [:beta [:map [:left :string] [:right :string]]]
+                                  [:labels [:set :keyword]]]})
+                       (sheet/code "return nested map"
+                         :fn "ai.obney.orc.orc-service.runtime-test/nested-map-output-fn"
+                         :reads [:payload]
+                         :writes [:output]))
+            sheet-id (sheet/build-workflow! ctx workflow)
+            _ (h/run-and-apply!
+               ctx
+               (h/make-publish-version-command
+                sheet-id :description "canonical requested inputs"))
+            tick-id (random-uuid)
+            accepted {:payload (array-map
+                                :alpha 1
+                                :beta (array-map :left "L" :right "R")
+                                :labels (sorted-set :first :second))}
+            reordered {"payload" (array-map
+                                  :labels (hash-set :second :first)
+                                  :beta (array-map :right "R" :left "L")
+                                  :alpha 1)}
+            first-result (sheet/execute ctx sheet-id accepted
+                                        :tick-id tick-id
+                                        :use-version 1
+                                        :timeout-ms 3000)
+            retry-result (sheet/execute ctx sheet-id reordered
+                                        :tick-id tick-id
+                                        :use-version 1
+                                        :timeout-ms 3000)]
+        (is (= :success (:status first-result)) (pr-str first-result))
+        (is (= (dissoc first-result :duration-ms)
+               (dissoc retry-result :duration-ms))
+            (pr-str retry-result))))))
+
+(deftest requested-execution-retry-does-not-normalize-nested-string-keys
+  (testing "only public blackboard input keys alias strings to keywords"
+    (h/with-async-test-context [ctx]
+      (let [payload-schema [:map-of [:or :keyword :string] :string]
+            workflow (sheet/workflow "Nested requested execution key identity"
+                       (sheet/blackboard {:payload payload-schema
+                                          :output payload-schema})
+                       (sheet/code "return nested map"
+                         :fn "ai.obney.orc.orc-service.runtime-test/nested-map-output-fn"
+                         :reads [:payload]
+                         :writes [:output]))
+            sheet-id (sheet/build-workflow! ctx workflow)
+            _ (h/run-and-apply!
+               ctx
+               (h/make-publish-version-command
+                sheet-id :description "nested key identity"))
+            tick-id (random-uuid)
+            first-result (sheet/execute ctx sheet-id {:payload {:name "same"}}
+                                        :tick-id tick-id
+                                        :use-version 1
+                                        :timeout-ms 3000)
+            retry-result (sheet/execute ctx sheet-id {"payload" {"name" "same"}}
+                                        :tick-id tick-id
+                                        :use-version 1
+                                        :timeout-ms 3000)]
+        (is (= :success (:status first-result)) (pr-str first-result))
+        (is (= :failure (:status retry-result)) (pr-str retry-result))
+        (is (= "Requested execution identity conflicts with a different durable request"
+               (:error retry-result)))))))
+
+(deftest requested-execution-retry-preserves-record-value-type
+  (testing "an equal record joins while an equal-entry plain map conflicts"
+    (h/with-async-test-context [ctx]
+      (let [workflow (sheet/workflow "Requested execution record identity"
+                       (sheet/blackboard
+                        {:payload [:map [:alpha :int] [:beta :string]]
+                         :record-payload? :boolean})
+                       (sheet/code "identify record payload"
+                         :fn "ai.obney.orc.orc-service.runtime-test/record-payload-output-fn"
+                         :reads [:payload]
+                         :writes [:record-payload?]))
+            sheet-id (sheet/build-workflow! ctx workflow)
+            _ (h/run-and-apply!
+               ctx
+               (h/make-publish-version-command
+                sheet-id :description "record value identity"))
+            tick-id (random-uuid)
+            accepted (->RequestedExecutionPayload 1 "same")
+            first-result (sheet/execute ctx sheet-id {:payload accepted}
+                                        :tick-id tick-id
+                                        :use-version 1
+                                        :timeout-ms 3000)
+            record-retry (sheet/execute
+                          ctx sheet-id
+                          {:payload (->RequestedExecutionPayload 1 "same")}
+                          :tick-id tick-id
+                          :use-version 1
+                          :timeout-ms 3000)
+            map-retry (sheet/execute ctx sheet-id
+                                     {:payload {:alpha 1 :beta "same"}}
+                                     :tick-id tick-id
+                                     :use-version 1
+                                     :timeout-ms 3000)]
+        (is (= :success (:status first-result)) (pr-str first-result))
+        (is (true? (get-in first-result [:outputs :record-payload?])))
+        (is (= (dissoc first-result :duration-ms)
+               (dissoc record-retry :duration-ms))
+            (pr-str record-retry))
+        (is (= :failure (:status map-retry)) (pr-str map-retry))
+        (is (= "Requested execution identity conflicts with a different durable request"
+               (:error map-retry)))))))
+
+(deftest requested-execution-retry-preserves-map-entry-value-type
+  (testing "an equal map entry joins while an equal vector conflicts"
+    (h/with-async-test-context [ctx]
+      (let [workflow (sheet/workflow "Requested execution map-entry identity"
+                       (sheet/blackboard {:payload [:tuple :keyword :int]
+                                          :map-entry-payload? :boolean})
+                       (sheet/code "identify map-entry payload"
+                         :fn "ai.obney.orc.orc-service.runtime-test/map-entry-payload-output-fn"
+                         :reads [:payload]
+                         :writes [:map-entry-payload?]))
+            sheet-id (sheet/build-workflow! ctx workflow)
+            _ (h/run-and-apply!
+               ctx
+               (h/make-publish-version-command
+                sheet-id :description "map-entry value identity"))
+            tick-id (random-uuid)
+            accepted (first (array-map :alpha 1))
+            first-result (sheet/execute ctx sheet-id {:payload accepted}
+                                        :tick-id tick-id
+                                        :use-version 1
+                                        :timeout-ms 3000)
+            entry-retry (sheet/execute ctx sheet-id
+                                       {:payload (first (array-map :alpha 1))}
+                                       :tick-id tick-id
+                                       :use-version 1
+                                       :timeout-ms 3000)
+            vector-retry (sheet/execute ctx sheet-id {:payload [:alpha 1]}
+                                        :tick-id tick-id
+                                        :use-version 1
+                                        :timeout-ms 3000)]
+        (is (= :success (:status first-result)) (pr-str first-result))
+        (is (true? (get-in first-result [:outputs :map-entry-payload?])))
+        (is (= (dissoc first-result :duration-ms)
+               (dissoc entry-retry :duration-ms))
+            (pr-str entry-retry))
+        (is (= :failure (:status vector-retry)) (pr-str vector-retry))
+        (is (= "Requested execution identity conflicts with a different durable request"
+               (:error vector-retry)))))))
 
 ;; =============================================================================
 ;; Execute API Tests
@@ -117,7 +312,92 @@
           ;; Execute with very short timeout
           (let [result (sheet/execute ctx sheet-id {} :timeout-ms 100)]
             (is (= :timeout (:status result)))
-            (is (some? (:error result)))))))))
+            (is (some? (:error result)))
+            (let [trace (get-in (h/run-query ctx (h/make-get-trace-query (:trace-id result)))
+                                [:query/result :trace])
+                  traces (:node-traces trace)
+                  active (some #(when (= leaf-id (:node-id %)) %) traces)
+                  started (Instant/parse (:started-at trace))
+                  completed (Instant/parse (:completed-at trace))
+                  elapsed (- (.toEpochMilli completed) (.toEpochMilli started))]
+              (is (= :timeout (:status trace)))
+              (is (.isBefore started completed)
+                  "timeout trace retains the durable start before cancellation")
+              (is (= elapsed (:duration-ms trace))
+                  "trace duration is derived from its recorded instants")
+              (is (.endsWith ^String (:started-at trace) "Z"))
+              (is (.endsWith ^String (:completed-at trace) "Z"))
+              (is (seq traces) "timeout trace preserves durable node starts")
+              (is (= :timeout (:status active)))
+              (is (.isBefore (Instant/parse (:started-at active))
+                             (Instant/parse (:completed-at active))))
+              (is (= "Execution timed out" (:error active)))
+              (is (pos-int? (:node-attempt active)))
+              (is (pos-int? (:max-node-attempts active)))
+              (is (number? (:execution-budget-remaining-ms active))))))))))
+
+(deftest ai-timeout-preserves-active-attempt-and-bounds-provider-request
+  (testing "timeout trace identifies the in-flight AI attempt and its bounded request timeout"
+    (h/with-async-test-context [base-ctx]
+      (let [ctx (assoc base-ctx :llm-provider :openrouter)
+            seen-options (promise)
+            wf (sheet/workflow "AI timeout evidence"
+                 (sheet/blackboard {:route :string :answer :string})
+                 (sheet/sequence "root"
+                   (sheet/code "route"
+                     :fn "ai.obney.orc.orc-service.runtime-test/route-fn"
+                     :reads [] :writes [:route])
+                   (sheet/llm "slow-ai"
+                     :instruction "Answer slowly."
+                     :reads [:route]
+                     :writes [:answer]
+                     :retry {:max-attempts 3 :backoff-ms [10 20]}
+                     :options {:max-retries 1 :timeout-ms 120000})))
+            sheet-id (sheet/build-workflow! ctx wf)]
+        (with-redefs [llm/predict
+                      (fn [_ _ _ options]
+                        (deliver seen-options options)
+                        (Thread/sleep 2000)
+                        {:outputs {:answer "late"}})]
+          (let [result (sheet/execute ctx sheet-id {} :timeout-ms 150)
+                trace (get-in (h/run-query ctx (h/make-get-trace-query (:trace-id result)))
+                              [:query/result :trace])
+                active (some #(when (= "slow-ai" (:node-name %)) %) (:node-traces trace))
+                route (some #(when (= "route" (:node-name %)) %) (:node-traces trace))
+                provider-options (deref seen-options 1000 nil)]
+            (is (= :timeout (:status result)))
+            (is (= :timeout (:status trace)))
+            (is (= :timeout (:status active)))
+            (is (= :success (:status route)) "completed routing history is preserved")
+            (is (= 1 (:provider-attempt active)))
+            (is (= 2 (:max-provider-attempts active)))
+            (is (= 1 (:node-attempt active)))
+            (is (= 3 (:max-node-attempts active)))
+            (is (<= 1 (:timeout-ms provider-options) 150))
+            (is (number? (:execution-budget-remaining-ms active)))))))))
+
+(deftest ai-provider-and-node-retries-share-root-call-budget
+  (testing "a public workflow cannot multiply provider calls past the root budget"
+    (h/with-async-test-context [base-ctx]
+      (let [ctx (assoc base-ctx :llm-provider :openrouter)
+            calls (atom 0)
+            wf (sheet/workflow "AI shared retry budget"
+                 (sheet/blackboard {:answer :string})
+                 (sheet/llm "retrying-ai"
+                   :instruction "Answer."
+                   :reads [] :writes [:answer]
+                   :retry {:max-attempts 3 :backoff-ms [1 1]}
+                   :options {:max-retries 1 :retry-delay-ms 1}))
+            sheet-id (sheet/build-workflow! ctx wf)]
+        (with-redefs [llm/predict
+                      (fn [& _]
+                        (swap! calls inc)
+                        (throw (ex-info "recoverable provider failure" {})))]
+          (let [result (sheet/execute ctx sheet-id {}
+                                      :timeout-ms 2000
+                                      :llm-call-budget 3)]
+            (is (true? (:cancelled? result)))
+            (is (= 3 @calls))))))))
 
 (deftest execute-multi-output-test
   (testing "captures multiple outputs from a node"

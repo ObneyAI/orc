@@ -10,13 +10,77 @@
             [ai.obney.orc.orc-service.core.profile :as profile]
             [cognitect.anomalies :as anom]
             [taoensso.nippy :as nippy])
-  (:import (java.security MessageDigest)))
+  (:import (java.security MessageDigest)
+           (java.util Base64)))
 
 (defn- hex [^bytes bs]
   (apply str (map #(format "%02x" (bit-and (int %) 0xff)) bs)))
 
 (defn content-hash [^bytes bs]
   (str "sha256:" (hex (.digest (MessageDigest/getInstance "SHA-256") bs))))
+
+(declare canonical-value)
+
+(defn- encoded-sort-key [value]
+  (.encodeToString (Base64/getEncoder) (nippy/freeze value)))
+
+(defn- canonical-map-entries [value]
+  (let [entries (mapv (fn [[k v]] [(canonical-value k) (canonical-value v)])
+                      value)]
+    (->> entries
+         (group-by (comp encoded-sort-key first))
+         (sort-by key)
+         (mapcat (fn [[_ same-key-encoding]]
+                   ;; Normally there is one entry per encoded key. The
+                   ;; secondary ordering makes identity-distinct-but-byte-equal
+                   ;; exotic keys deterministic without serializing every
+                   ;; potentially large map value on the common path.
+                   (if (next same-key-encoding)
+                     (sort-by encoded-sort-key same-key-encoding)
+                     same-key-encoding)))
+         vec)))
+
+(defn- canonical-value
+  "Represent unordered Clojure collections in a stable order before hashing.
+   Collection tags keep ordered and unordered value shapes distinct; scalar
+   values remain encoded by Nippy so supported UUID, instant, byte-array, and
+   other persisted value types do not fall back to identity-based printing."
+  [value]
+  (cond
+    (record? value)
+    [:record (.getName (class value)) (canonical-map-entries value)]
+
+    (map? value)
+    [:map (canonical-map-entries value)]
+
+    (set? value)
+    [:set (->> value (map canonical-value) (sort-by encoded-sort-key) vec)]
+
+    (map-entry? value)
+    [:map-entry (mapv canonical-value value)]
+
+    (vector? value)
+    [:vector (mapv canonical-value value)]
+
+    (list? value)
+    [:list (mapv canonical-value value)]
+
+    (sequential? value)
+    [:sequential (mapv canonical-value value)]
+
+    :else
+    [:scalar value]))
+
+(defn canonical-content-bytes
+  "Stable canonical-v1 Nippy bytes for a persisted Clojure value."
+  [value]
+  (nippy/freeze (canonical-value value)))
+
+(defn canonical-content-hash
+  "SHA-256 of a stable Nippy representation of a persisted Clojure value.
+   Map insertion order and set iteration order do not affect the result."
+  [value]
+  (content-hash (canonical-content-bytes value)))
 
 (defn storage-type [context]
   (or (get-in context [:orc/value-storage :type]) :event-store))

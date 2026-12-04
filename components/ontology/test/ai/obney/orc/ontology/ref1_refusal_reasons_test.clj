@@ -34,14 +34,72 @@
             [ai.obney.grain.kv-store-lmdb.interface :as lmdb]
             [ai.obney.grain.read-model-processor-v2.interface :as rmp]))
 
+(def ^:private cache-dir-key ::cache-dir)
+
+(defn- delete-dir-recursively! [^java.io.File file]
+  (when (.exists file)
+    (when (.isDirectory file)
+      (doseq [child (.listFiles file)]
+        (delete-dir-recursively! child)))
+    (.delete file)))
+
+(defn- run-cleanups! [cleanups]
+  (let [failure (volatile! nil)
+        seen (volatile! [])]
+    (doseq [cleanup cleanups]
+      (try
+        (cleanup)
+        (catch Throwable t
+          (when-not (some #(identical? t %) @seen)
+            (vswap! seen conj t)
+            (if-let [first-failure @failure]
+              (.addSuppressed ^Throwable first-failure t)
+              (vreset! failure t))))))
+    (when-let [t @failure]
+      (throw t))))
+
+(defn- stop-context! [ctx]
+  (run-cleanups!
+   [#(when-let [ps (:event-pubsub ctx)]
+       (pubsub/stop ps))
+    #(rmp/l1-clear!)
+    #(when-let [event-store (:event-store ctx)]
+       (es/stop event-store))
+    #(when-let [cache (:cache ctx)]
+       (kv/stop cache))
+    #(when-let [cache-dir (cache-dir-key ctx)]
+       (delete-dir-recursively! (java.io.File. cache-dir)))]))
+
 (defn- create-context []
   (rmp/l1-clear!)
-  (let [ps (pubsub/start {:type :core-async :topic-fn :event/type})
-        event-store (es/start {:conn {:type :in-memory} :event-pubsub ps :logger nil})
-        cache-dir (str "/tmp/ref1-reasons-test-" (random-uuid))
-        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test"}))]
-    {:event-store event-store :event-pubsub ps :cache cache
-     :tenant-id (random-uuid)}))
+  (let [cache-dir (str "/tmp/ref1-reasons-test-" (random-uuid))
+        owned (volatile! {cache-dir-key cache-dir})]
+    (try
+      (let [ps (pubsub/start {:type :core-async :topic-fn :event/type})
+            _ (vswap! owned assoc :event-pubsub ps)
+            event-store (es/start {:conn {:type :in-memory}
+                                   :event-pubsub ps
+                                   :logger nil})
+            _ (vswap! owned assoc :event-store event-store)
+            cache (kv/start (lmdb/->KV-Store-LMDB
+                             {:storage-dir cache-dir :db-name "test"}))
+            ctx (assoc @owned
+                       :cache cache
+                       :tenant-id (random-uuid))]
+        ctx)
+      (catch Throwable t
+        (try
+          (stop-context! @owned)
+          (catch Throwable cleanup-failure
+            (.addSuppressed t cleanup-failure)))
+        (throw t)))))
+
+(defmacro ^:private with-context [[ctx-sym] & body]
+  `(let [~ctx-sym (create-context)]
+     (try
+       ~@body
+       (finally
+         (stop-context! ~ctx-sym)))))
 
 ;; ---------------------------------------------------------------------------
 ;; Fixtures — generic names only (domain-agnostic: every concrete name is the
@@ -150,37 +208,37 @@
 (deftest a-grain-floor-refusal-is-recorded
   (testing "the fourth sibling records too — a subordinate container modeled at
             raw-row grain refuses, and the refusal is READ BACK from the store"
-    (let [ctx (create-context)
-          oid (random-uuid)
-          out (run-mx ctx oid grain-violating-spec [{:uri "thing/1"}]
-                      {:reference-signal detail-signal
-                       :selected-containers detail-selected})
-          refusals (ontology/get-source-refusals ctx oid)
-          {:keys [reason evidence reask-count refused-at]} (first refusals)]
-      (is (= :failed-at-grain-floor (:status out))
-          "the source did fail at the grain floor (behaviour unchanged)")
-      (is (= 1 (count refusals)) "exactly one refusal recorded")
-      (is (= :grain-floor reason) "and it names the grain floor")
-      (is (= "Detail" (:entity-type evidence))
-          "the evidence names the type that would have minted at raw-row grain")
-      (is (string? (:detail evidence)) "and carries the self-contained reason")
-      (is (re-find #"(?i)raw-row grain" (:detail evidence))
-          "which states the grain problem, readable without the pipeline in mind")
-      (is (number? reask-count) "the re-ask count is carried")
-      (is (= (:vocabulary-retries out) reask-count)
-          "and it equals the re-asks the run ACTUALLY spent — not a guess")
-      (is (some? refused-at) "and when it happened"))))
+    (with-context [ctx]
+      (let [oid (random-uuid)
+            out (run-mx ctx oid grain-violating-spec [{:uri "thing/1"}]
+                        {:reference-signal detail-signal
+                         :selected-containers detail-selected})
+            refusals (ontology/get-source-refusals ctx oid)
+            {:keys [reason evidence reask-count refused-at]} (first refusals)]
+        (is (= :failed-at-grain-floor (:status out))
+            "the source did fail at the grain floor (behaviour unchanged)")
+        (is (= 1 (count refusals)) "exactly one refusal recorded")
+        (is (= :grain-floor reason) "and it names the grain floor")
+        (is (= "Detail" (:entity-type evidence))
+            "the evidence names the type that would have minted at raw-row grain")
+        (is (string? (:detail evidence)) "and carries the self-contained reason")
+        (is (re-find #"(?i)raw-row grain" (:detail evidence))
+            "which states the grain problem, readable without the pipeline in mind")
+        (is (number? reask-count) "the re-ask count is carried")
+        (is (= (:vocabulary-retries out) reask-count)
+            "and it equals the re-asks the run ACTUALLY spent — not a guess")
+        (is (some? refused-at) "and when it happened")))))
 
 (deftest a-grain-floor-refusal-records-no-keying
   (testing "the grain floor is not a keying question — the keying fields are
             ABSENT from the evidence, never written as nil"
-    (let [ctx (create-context)
-          oid (random-uuid)]
-      (run-mx ctx oid grain-violating-spec [{:uri "thing/1"}]
-              {:reference-signal detail-signal :selected-containers detail-selected})
-      (let [evidence (:evidence (first (ontology/get-source-refusals ctx oid)))]
-        (is (not (contains? evidence :expected-keying)) "no expected keying key at all")
-        (is (not (contains? evidence :proposed-keying)) "nor a proposed one")))))
+    (with-context [ctx]
+      (let [oid (random-uuid)]
+        (run-mx ctx oid grain-violating-spec [{:uri "thing/1"}]
+                {:reference-signal detail-signal :selected-containers detail-selected})
+        (let [evidence (:evidence (first (ontology/get-source-refusals ctx oid)))]
+          (is (not (contains? evidence :expected-keying)) "no expected keying key at all")
+          (is (not (contains? evidence :proposed-keying)) "nor a proposed one"))))))
 
 ;; ---------------------------------------------------------------------------
 ;; The evidence shape TOLERATES a reason with no keying at all.
@@ -189,16 +247,16 @@
 (deftest an-empty-extraction-refusal-records-no-keying
   (testing "an empty extraction has no offending type and no keying question —
             the evidence must tolerate that WITHOUT a nil write"
-    (let [ctx (create-context)
-          oid (random-uuid)]
-      (run-mx ctx oid conforming-spec [] nil)
-      (let [evidence (:evidence (first (ontology/get-source-refusals ctx oid)))]
-        (is (not (contains? evidence :expected-keying)))
-        (is (not (contains? evidence :proposed-keying)))
-        (is (not (contains? evidence :entity-type)))
-        (is (= ["Thing"] (:declared-entity-types evidence))
-            "the DECLARED types that extracted nothing are the whole evidence")
-        (is (string? (:detail evidence)) "plus the self-contained reason")))))
+    (with-context [ctx]
+      (let [oid (random-uuid)]
+        (run-mx ctx oid conforming-spec [] nil)
+        (let [evidence (:evidence (first (ontology/get-source-refusals ctx oid)))]
+          (is (not (contains? evidence :expected-keying)))
+          (is (not (contains? evidence :proposed-keying)))
+          (is (not (contains? evidence :entity-type)))
+          (is (= ["Thing"] (:declared-entity-types evidence))
+              "the DECLARED types that extracted nothing are the whole evidence")
+          (is (string? (:detail evidence)) "plus the self-contained reason"))))))
 
 ;; ---------------------------------------------------------------------------
 ;; The anti-drift guard: ONE decision, two renderings.
@@ -209,44 +267,44 @@
             renderings of ONE decision — a refusal log that names a different
             cause than the run did would be worse than no log"
     (doseq [{:keys [label status reason spec drafts extra]} reason-cases]
-      (let [ctx (create-context)
-            oid (random-uuid)
-            out (run-mx ctx oid spec drafts extra)
-            refusals (ontology/get-source-refusals ctx oid)]
-        (is (= status (:status out)) (str label " — the run's terminal status"))
-        (is (= 1 (count refusals)) (str label " — exactly one refusal recorded"))
-        (is (= reason (:reason (first refusals)))
-            (str label " — the STORED reason names the same cause"))))))
+      (with-context [ctx]
+        (let [oid (random-uuid)
+              out (run-mx ctx oid spec drafts extra)
+              refusals (ontology/get-source-refusals ctx oid)]
+          (is (= status (:status out)) (str label " — the run's terminal status"))
+          (is (= 1 (count refusals)) (str label " — exactly one refusal recorded"))
+          (is (= reason (:reason (first refusals)))
+              (str label " — the STORED reason names the same cause")))))))
 
 (deftest a-landed-rekey-records-the-landed-keying-as-expected
   (testing "the LANDED keying is a fact where the vocabulary's is an opinion, so
             it is what the evidence reports as EXPECTED — and it outranks the
             vocabulary disagreement that fires alongside it"
-    (let [ctx (create-context)
-          oid (random-uuid)
-          out (run-mx ctx oid disagreeing-spec [{:uri "thing/1"}]
-                      {:landed-model-spec conforming-spec :landed-types #{"Thing"}})
-          {:keys [reason evidence]} (first (ontology/get-source-refusals ctx oid))]
-      (is (= :failed-at-landed-keying (:status out)))
-      (is (= :landed-keying-immutable reason)
-          "the landed reason, NOT the vocabulary disagreement it outranks")
-      (is (= "Thing" (:entity-type evidence)))
-      (is (= ["thing id"] (:expected-keying evidence))
-          "expected = the keying the landed concepts were minted under")
-      (is (= ["thing code"] (:proposed-keying evidence))
-          "proposed = the keying the Model tried to re-key it to")
-      (is (seq (:landed-keying-conflicts out))
-          "and the returned envelope still carries its own evidence — unchanged")
-      ;; RefusalEvidence is a VALUE: it is defined by its fields and nothing
-      ;; else, so a round-trip through the store must yield an EQUAL value —
-      ;; not merely one whose fields happen to read back the same one at a time.
-      (is (= {:entity-type "Thing"
-              :expected-keying ["thing id"]
-              :proposed-keying ["thing code"]
-              :declared-entity-types ["Thing"]
-              :detail (:detail evidence)}
-             evidence)
-          "the stored evidence is EQUAL to its value — no extra fields, none lost"))))
+    (with-context [ctx]
+      (let [oid (random-uuid)
+            out (run-mx ctx oid disagreeing-spec [{:uri "thing/1"}]
+                        {:landed-model-spec conforming-spec :landed-types #{"Thing"}})
+            {:keys [reason evidence]} (first (ontology/get-source-refusals ctx oid))]
+        (is (= :failed-at-landed-keying (:status out)))
+        (is (= :landed-keying-immutable reason)
+            "the landed reason, NOT the vocabulary disagreement it outranks")
+        (is (= "Thing" (:entity-type evidence)))
+        (is (= ["thing id"] (:expected-keying evidence))
+            "expected = the keying the landed concepts were minted under")
+        (is (= ["thing code"] (:proposed-keying evidence))
+            "proposed = the keying the Model tried to re-key it to")
+        (is (seq (:landed-keying-conflicts out))
+            "and the returned envelope still carries its own evidence — unchanged")
+        ;; RefusalEvidence is a VALUE: it is defined by its fields and nothing
+        ;; else, so a round-trip through the store must yield an EQUAL value —
+        ;; not merely one whose fields happen to read back the same one at a time.
+        (is (= {:entity-type "Thing"
+                :expected-keying ["thing id"]
+                :proposed-keying ["thing code"]
+                :declared-entity-types ["Thing"]
+                :detail (:detail evidence)}
+               evidence)
+            "the stored evidence is EQUAL to its value — no extra fields, none lost")))))
 
 ;; ---------------------------------------------------------------------------
 ;; Attribution — one ontology, several sources.
@@ -255,68 +313,76 @@
 (deftest refusals-are-attributed-to-the-source-that-refused
   (testing "a refusal log for an ontology with several sources must say WHICH
             source refused — an unattributable refusal is not evidence"
-    (let [ctx (create-context)
-          oid (random-uuid)
-          good {:type :excel :path "/tmp/good.xlsx"}
-          bad {:type :excel :path "/tmp/bad.xlsx"}
-          ok (run-mx ctx oid conforming-spec [{:uri "thing/1"}] {:source good})
-          refused (run-mx ctx oid disagreeing-spec [{:uri "thing/1"}] {:source bad})
-          refusals (ontology/get-source-refusals ctx oid)]
-      (is (= :success (:status ok)) "the clean source succeeded")
-      (is (= :failed-at-keying-gate (:status refused)) "the other refused")
-      (is (= 1 (count refusals)) "exactly ONE refusal — the clean source wrote none")
-      (is (= "excel:/tmp/bad.xlsx" (:source-id (first refusals)))
-          "and it is attributed to the source that actually refused"))))
+    (with-context [ctx]
+      (let [oid (random-uuid)
+            good {:type :excel :path "/tmp/good.xlsx"}
+            bad {:type :excel :path "/tmp/bad.xlsx"}
+            ok (run-mx ctx oid conforming-spec [{:uri "thing/1"}] {:source good})
+            refused (run-mx ctx oid disagreeing-spec [{:uri "thing/1"}] {:source bad})
+            refusals (ontology/get-source-refusals ctx oid)]
+        (is (= :success (:status ok)) "the clean source succeeded")
+        (is (= :failed-at-keying-gate (:status refused)) "the other refused")
+        (is (= 1 (count refusals)) "exactly ONE refusal — the clean source wrote none")
+        (is (= "excel:/tmp/bad.xlsx" (:source-id (first refusals)))
+            "and it is attributed to the source that actually refused")))))
 
 ;; ---------------------------------------------------------------------------
 ;; Recording must not become a new failure mode.
 ;; ---------------------------------------------------------------------------
 
+(defn- assert-unrecordable-refusal
+  [label ctx oid extra expected-reason]
+  (let [out (run-mx ctx oid disagreeing-spec [{:uri "thing/1"}] extra)]
+    (is (= :failed-at-keying-gate (:status out))
+        (str label " — the source STILL fails for its original reason"))
+    (is (= :keying-disagrees-with-vocabulary (:reason (:error out)))
+        (str label " — with its original loud error"))
+    (is (false? (:recorded? (:refusal-record out)))
+        (str label " — and the unwritten record is SURFACED, never silent"))
+    (is (= expected-reason (:reason (:refusal-record out)))
+        (str label " — saying WHY it could not be written"))))
+
 (deftest an-unrecordable-refusal-still-fails-the-source
   (testing "a refusal that CANNOT be written must not mask the refusal itself —
             the source fails for its ORIGINAL reason, and the unwritten record
             is surfaced rather than silently dropped"
-    (doseq [[label ctx oid extra expected-reason]
-            [["no event-store" nil (random-uuid) nil :no-store]
-             ["no ontology-id" (create-context) nil nil :no-store]
-             ;; a descriptor carrying no usable :type and no :path has no
-             ;; derivable identity, so the refusal cannot be ATTRIBUTED — better
-             ;; unwritten and surfaced than landed as an unattributable entry.
-             ["no source identity" (create-context) (random-uuid)
-              {:source {:type ""}} :no-source-identity]
-             ;; the WRITE ITSELF is REJECTED (an unusable store — the command
-             ;; processor returns its failures as anomalies rather than throwing
-             ;; them, so a recorder that only caught exceptions would claim it
-             ;; wrote a refusal that is not in the store).
-             ["the write is rejected" {:event-store ::unusable} (random-uuid)
-              nil :command-rejected]]]
-      (let [out (run-mx ctx oid disagreeing-spec [{:uri "thing/1"}] extra)]
-        (is (= :failed-at-keying-gate (:status out))
-            (str label " — the source STILL fails for its original reason"))
-        (is (= :keying-disagrees-with-vocabulary (:reason (:error out)))
-            (str label " — with its original loud error"))
-        (is (false? (:recorded? (:refusal-record out)))
-            (str label " — and the unwritten record is SURFACED, never silent"))
-        (is (= expected-reason (:reason (:refusal-record out)))
-            (str label " — saying WHY it could not be written"))))))
+    (assert-unrecordable-refusal
+     "no event-store" nil (random-uuid) nil :no-store)
+    (with-context [ctx]
+      (assert-unrecordable-refusal
+       "no ontology-id" ctx nil nil :no-store))
+    ;; A descriptor carrying no usable :type and no :path has no derivable
+    ;; identity, so the refusal cannot be ATTRIBUTED — better unwritten and
+    ;; surfaced than landed as an unattributable entry.
+    (with-context [ctx]
+      (assert-unrecordable-refusal
+       "no source identity" ctx (random-uuid)
+       {:source {:type ""}} :no-source-identity))
+    ;; The WRITE ITSELF is REJECTED (an unusable store — the command processor
+    ;; returns its failures as anomalies rather than throwing them, so a
+    ;; recorder that only caught exceptions would claim it wrote a refusal that
+    ;; is not in the store).
+    (assert-unrecordable-refusal
+     "the write is rejected" {:event-store ::unusable} (random-uuid)
+     nil :command-rejected)))
 
 (deftest a-recorded-refusal-surfaces-that-it-landed
   (testing "the recording outcome is surfaced on the refused source either way,
             so a silently-inert recorder is impossible to mistake for a working one"
-    (let [ctx (create-context)
-          oid (random-uuid)
-          out (run-mx ctx oid disagreeing-spec [{:uri "thing/1"}] nil)]
-      (is (true? (:recorded? (:refusal-record out))))
-      (is (= "excel:/tmp/x.xlsx" (:source-id (:refusal-record out)))))))
+    (with-context [ctx]
+      (let [oid (random-uuid)
+            out (run-mx ctx oid disagreeing-spec [{:uri "thing/1"}] nil)]
+        (is (true? (:recorded? (:refusal-record out))))
+        (is (= "excel:/tmp/x.xlsx" (:source-id (:refusal-record out))))))))
 
 (deftest a-successful-source-carries-no-refusal-record
   (testing "REGRESSION GUARD — the clean-path return shape is unchanged: no
             refusal fired, so no recording key appears at all"
-    (let [ctx (create-context)
-          oid (random-uuid)
-          out (run-mx ctx oid conforming-spec [{:uri "thing/1"}] nil)]
-      (is (= :success (:status out)))
-      (is (not (contains? out :refusal-record))))))
+    (with-context [ctx]
+      (let [oid (random-uuid)
+            out (run-mx ctx oid conforming-spec [{:uri "thing/1"}] nil)]
+        (is (= :success (:status out)))
+        (is (not (contains? out :refusal-record)))))))
 
 ;; ---------------------------------------------------------------------------
 ;; The projection is APPEND-ONLY — a second pass never destroys the first.
@@ -325,11 +391,53 @@
 (deftest refusals-accumulate-append-only
   (testing "the same source refused twice keeps BOTH refusals in order — a
             forensic reading the log sees the history, not just the last word"
-    (let [ctx (create-context)
-          oid (random-uuid)]
-      (run-mx ctx oid disagreeing-spec [{:uri "thing/1"}] nil)
-      (run-mx ctx oid conforming-spec [] nil)
-      (let [refusals (ontology/get-source-refusals ctx oid)]
-        (is (= 2 (count refusals)) "both refusals survive")
-        (is (= [:keying-disagreement :empty-extraction] (mapv :reason refusals))
-            "in the chronological order they happened")))))
+    (with-context [ctx]
+      (let [oid (random-uuid)]
+        (run-mx ctx oid disagreeing-spec [{:uri "thing/1"}] nil)
+        (run-mx ctx oid conforming-spec [] nil)
+        (let [refusals (ontology/get-source-refusals ctx oid)]
+          (is (= 2 (count refusals)) "both refusals survive")
+          (is (= [:keying-disagreement :empty-extraction] (mapv :reason refusals))
+              "in the chronological order they happened"))))))
+
+(deftest context-cleanup-attempts-every-step-and-preserves-the-first-failure
+  (testing "cleanup runs in dependency order, rethrows the first failure, and
+            retains every later failure as suppressed diagnostic evidence"
+    (let [calls (atom [])
+          failure-for (fn [step]
+                        (ex-info (name step) {:step step}))
+          thrown (with-redefs [pubsub/stop
+                               (fn [_]
+                                 (swap! calls conj :pubsub)
+                                 (throw (failure-for :pubsub)))
+                               rmp/l1-clear!
+                               (fn []
+                                 (swap! calls conj :l1)
+                                 (throw (failure-for :l1)))
+                               es/stop
+                               (fn [_]
+                                 (swap! calls conj :event-store)
+                                 (throw (failure-for :event-store)))
+                               kv/stop
+                               (fn [_]
+                                 (swap! calls conj :cache)
+                                 (throw (failure-for :cache)))
+                               delete-dir-recursively!
+                               (fn [_]
+                                 (swap! calls conj :delete)
+                                 (throw (failure-for :delete)))]
+                   (try
+                     (stop-context! {:event-pubsub ::pubsub
+                                     :event-store ::event-store
+                                     :cache ::cache
+                                     cache-dir-key "/tmp/not-created-by-this-test"})
+                     nil
+                     (catch Throwable t
+                       t)))]
+      (is (= [:pubsub :l1 :event-store :cache :delete] @calls)
+          "every cleanup is attempted in dependency order")
+      (is (= :pubsub (:step (ex-data thrown)))
+          "the first cleanup failure remains primary")
+      (is (= [:l1 :event-store :cache :delete]
+             (mapv (comp :step ex-data) (.getSuppressed thrown)))
+          "later cleanup failures remain available in occurrence order"))))

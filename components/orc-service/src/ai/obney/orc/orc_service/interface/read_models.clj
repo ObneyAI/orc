@@ -99,6 +99,12 @@
   [ctx tick-id]
   (core/get-tick-blackboard ctx tick-id))
 
+(defn get-tick-execution-context
+  "Get the immutable structure selected when a snapshot-based tick began.
+   Returns nil for snapshot-less legacy/UI ticks."
+  [ctx tick-id]
+  (core/get-tick-execution-context ctx tick-id))
+
 ;; =============================================================================
 ;; Version Read Model Functions
 ;; =============================================================================

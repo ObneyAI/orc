@@ -622,7 +622,7 @@
 (defcommand :sheet set-repl-researcher-config
   {:authorized? authenticated?}
   "Set configuration for a repl-researcher node."
-  [{{:keys [sheet-id node-id instruction reads writes mcp-tools browser-tools model max-iterations rlm timeout-ms options]} :command
+  [{{:keys [sheet-id node-id instruction reads writes mcp-tools browser-tools model max-iterations rlm timeout-ms options tool-caller-fn]} :command
     :as ctx}]
   (let [node (rm/get-node ctx sheet-id node-id)
         blackboard (rm/get-blackboard-by-key ctx sheet-id)
@@ -663,6 +663,7 @@
                   max-iterations (assoc :max-iterations max-iterations)
                   (some? rlm) (assoc :rlm rlm)
                   options (assoc :options options)
+                  tool-caller-fn (assoc :tool-caller-fn tool-caller-fn)
                   ;; D-003: optional total budget (Phase 1 + Phase 2) in ms
                   timeout-ms (assoc :timeout-ms timeout-ms)
                   (:instruction node) (assoc :previous-instruction (:instruction node))
@@ -1044,6 +1045,13 @@
                                               (reduce-kv (fn [acc k entry]
                                                            (assoc acc k (dissoc entry :value)))
                                                          {} (or entries {}))))
+                execution-request (runtime/execution-request
+                                   snapshot inputs
+                                   {:options options
+                                    :parent-tick-id parent-tick-id
+                                    :correlation-id correlation-id
+                                    :input-sources input-sources
+                                    :tool-context tool-context})
                 started-event (->event
              {:type :sheet/tree-tick-started
               :tags (cond-> #{[:sheet sheet-id]
@@ -1056,7 +1064,8 @@
               :body (cond-> {:sheet-id sheet-id
                              :tick-id new-tick-id
                              :seed-sources seed-sources
-                             :execution-snapshot structural-snapshot}
+                             :execution-snapshot structural-snapshot
+                             :execution-request execution-request}
                       parent-tick-id (assoc :parent-tick-id parent-tick-id)
                       correlation-id (assoc :correlation-id correlation-id)
                       (:version-number snapshot) (assoc :version-number (:version-number snapshot))
@@ -1066,7 +1075,15 @@
                       ;; can surface it back at the Phase-2 leaf.
                       tool-context (assoc :tool-context tool-context))})]
               {:command-result/events
-               (into [started-event] (vals new-seed-events))}))))
+               (into [started-event] (vals new-seed-events))
+               ;; A caller-supplied execution identity is a durable claim, not
+               ;; an in-process convention.  Grain evaluates this predicate and
+               ;; appends the complete start/seed batch atomically for the
+               ;; tenant, so concurrent starts cannot both become initial roots.
+               :command-result/cas
+               {:tags #{[:tick new-tick-id]}
+                :types #{:sheet/tree-tick-started}
+                :predicate-fn (fn [events] (empty? (into [] events)))}}))))
       ;; Legacy UI tick: no snapshot, reads live sheet state
       (let [read-ctx (if (not= (:system-tenant-id context) (:tenant-id context))
                        (assoc context :tenant-id (:system-tenant-id context))
@@ -1197,7 +1214,8 @@
 
    Optional :usage carries per-node token counts from LLM calls."
   [{{:keys [sheet-id tick-id node-id status writes rejected-writes write-sources write-references? duration-ms error inputs usage model
-            node-type completion-kind raw-response block-payload read-sources]} :command
+            node-type completion-kind raw-response failure-kind provider-evidence
+            block-payload read-sources]} :command
     :as ctx}]
   (if (rm/is-tick-or-ancestor-cancelled? ctx tick-id)
     {:command-result/events []}
@@ -1300,6 +1318,8 @@
                                     ;; failures — retrievable post-hoc via the
                                     ;; (node-output <node-id>) drill-down.
                                     raw-response (assoc :raw-response raw-response)
+                                    failure-kind (assoc :failure-kind failure-kind)
+                                    provider-evidence (assoc :provider-evidence provider-evidence)
                                     ;; :inputs keeps ONLY the namespaced
                                     ;; execution-context keys. Those are not
                                     ;; observability — trace-execution-key and
@@ -1552,7 +1572,11 @@
                    (seq (:reads node)) (assoc :reads (:reads node))
                    (seq (:writes node)) (assoc :writes (:writes node))
                    (:tools node) (assoc :tools (:tools node))
-                   (:retry node) (assoc :retry (:retry node))))
+                   (contains? node :options) (assoc :options (:options node))
+                   (contains? node :tool-caller-fn) (assoc :tool-caller-fn (:tool-caller-fn node))
+                   (:retry node) (assoc :retry (:retry node))
+                   (contains? node :context) (assoc :context (:context node))
+                   (contains? node :judges) (assoc :judges (:judges node))))
           ;; Condition-specific
           (= :condition (:type node))
           (merge (cond-> {}
@@ -1563,6 +1587,13 @@
                    (:instruction node) (assoc :instruction (:instruction node))
                    (seq (:reads node)) (assoc :reads (:reads node))
                    (:model node) (assoc :model (:model node))))
+          ;; Repl-researcher-specific fields. Preserve values by key presence:
+          ;; false, zero, and empty collections are authored configuration.
+          (= :repl-researcher (:type node))
+          (merge (select-keys node
+                              [:instruction :reads :writes :model :mcp-tools
+                               :browser-tools :max-iterations :rlm :context
+                               :timeout-ms :options :judges :tool-caller-fn]))
           ;; Parallel-specific
           (= :parallel (:type node))
           (merge {:success-policy (or (:success-policy node) :all)
@@ -1575,6 +1606,14 @@
                    (:output-key node) (assoc :output-key (:output-key node))
                    (:max-concurrency node) (assoc :max-concurrency (:max-concurrency node))
                    (some? (:preserve-failures? node)) (assoc :preserve-failures? (:preserve-failures? node))))
+          ;; Delegate-specific
+          (= :delegate (:type node))
+          (merge (cond-> {}
+                   (:target-sheet-id node) (assoc :target-sheet-id (:target-sheet-id node))
+                   (seq (:reads node)) (assoc :reads (:reads node))
+                   (seq (:writes node)) (assoc :writes (:writes node))
+                   (:delegate-timeout-ms node) (assoc :timeout-ms (:delegate-timeout-ms node))
+                   (some? (:inherit-ontology? node)) (assoc :inherit-ontology? (:inherit-ontology? node))))
           ;; Children for composite nodes
           (seq (:children-ids node))
           (assoc :children
@@ -1585,11 +1624,13 @@
   [ctx sheet-id]
   (let [sheet (rm/get-sheet ctx sheet-id)
         nodes-by-id (rm/get-nodes-by-id ctx sheet-id)
-        blackboard (rm/get-blackboard-for-sheet ctx sheet-id)]
+        blackboard (rm/get-blackboard-for-sheet ctx sheet-id)
+        judges (rm/get-judges ctx sheet-id)]
     {:sheet {:name (:name sheet) :id sheet-id}
      :blackboard-schema (into {}
                               (map (fn [bb] [(:key bb) (:schema bb)])
                                    blackboard))
+     :judges-schema (runtime/snapshot-judges-schema judges)
      :nodes (build-node-tree nodes-by-id (:root-node-id sheet))}))
 
 (defcommand :sheet publish-version

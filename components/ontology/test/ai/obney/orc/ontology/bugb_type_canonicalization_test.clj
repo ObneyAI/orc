@@ -215,7 +215,9 @@
       (let [{:keys [pipeline-sheet-id]} (ce/register-pipeline-sheets! ctx {})
             nodes (vals (orm/get-nodes-by-id ctx pipeline-sheet-id))
             code-node (first (filter #(and (= :leaf (:type %))
-                                           (= :code (:executor %)))
+                                           (= :code (:executor %))
+                                           (= "ai.obney.orc.ontology.core.central-evolver/canonicalize-model-spec-node"
+                                              (:fn %)))
                                      nodes))]
         (is (some? code-node) "a :code node lives on the pipeline (the canonicalizer)")
         (is (= "ai.obney.orc.ontology.core.central-evolver/canonicalize-model-spec-node"

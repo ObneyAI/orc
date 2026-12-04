@@ -8,6 +8,8 @@
    - Update blackboard with node outputs"
   (:require [ai.obney.orc.orc-service.core.read-models :as rm]
             [ai.obney.orc.orc-service.core.executor :as executor]
+            [ai.obney.orc.orc-service.core.execution-budget :as execution-budget]
+            [ai.obney.orc.orc-service.core.execution-result :as execution-result]
             [ai.obney.orc.orc-service.core.block :as block]
             [ai.obney.orc.orc-service.core.rlm-tree-executor :as tree-executor]
             [ai.obney.orc.orc-service.core.runtime :as runtime]
@@ -1264,21 +1266,17 @@
                                   (::map-each-parent exec-context))
                              (assoc :map-each {:parent (::map-each-parent exec-context)
                                                :index (::map-each-index exec-context)}))))]
-        ;; Check budget before execution (only if budget set and this is an LLM call)
-        (if-let [_exceeded (and is-llm-call?
-                                (reserve-llm-call-or-cancel!
-                                 context tick-ctx sheet-id tick-id))]
-          ;; The shared helper has already durably cancelled the active tick
-          ;; and, when different, its shared-budget root.
-          nil
-          ;; Run execution in a future to avoid blocking
-          (do
+        ;; AI leaves reserve at each actual provider-call boundary inside the
+        ;; executor, so internal provider retries and node retries consume the
+        ;; same shared budget. Researchers retain their own per-call hook.
+        ;; Run execution in a future to avoid blocking.
+        (do
             (when is-llm-call?
               (let [map-idx (::map-each-index exec-context)]
                 (u/log ::leaf-llm-event-received
                        :map-idx map-idx
                        :thread (.getName (Thread/currentThread)))))
-            (future
+            (execution-budget/register-work! tick-id node-id (future
             (try
               (if (rm/is-tick-or-ancestor-cancelled? context tick-id)
                 ;; Cancellation guard: the tick was cancelled between event
@@ -1313,12 +1311,20 @@
                              provider
                              (executor/execute-leaf node blackboard provider
                                                     :context leaf-context
+                                                    :options {:execution-deadline-ms
+                                                              (get-in tick-ctx [:options :execution-deadline-ms])
+                                                              :reserve-llm-call!
+                                                              #(reserve-llm-call-or-cancel!
+                                                                context tick-ctx sheet-id tick-id)
+                                                              :tick-id tick-id
+                                                              :exec-context exec-context}
                                                     :stream stream-cfg)
                              ;; No provider - use mock
                              :else
                              (executor/execute-leaf-mock node blackboard))
                     result (executor/validate-leaf-outputs blackboard raw-result is-llm-call?)
-                  {:keys [status outputs rejected-writes error duration-ms usage raw-response block-payload]} result
+                  {:keys [status outputs rejected-writes error duration-ms usage raw-response
+                          failure-kind provider-evidence block-payload]} result
                   _ (when is-llm-call?
                       (u/log ::leaf-llm-subcall-completed
                              :node-id node-id
@@ -1356,6 +1362,10 @@
                          ;; <node-id>) can retrieve the full text for diagnosis.
                          (and (= :failure status) raw-response)
                          (assoc :raw-response raw-response)
+                         (and (= :failure status) failure-kind)
+                         (assoc :failure-kind failure-kind)
+                         (and (= :failure status) provider-evidence)
+                         (assoc :provider-evidence provider-evidence)
                          ;; The only place a leaf's reads are observed —
                          ;; node-execution-started does not inline them. Omitting
                          ;; this leaves the trace with no :read-keys and grounding
@@ -1709,7 +1719,8 @@
         tick-id (:tick-id event)
         node-id (:node-id event)
         event-inputs (:inputs event)
-        nodes-by-id (resolve-nodes-by-id context sheet-id tick-id)
+        tick-ctx (rm/get-tick-execution-context context tick-id)
+        nodes-by-id (:nodes-by-id tick-ctx)
         node (get nodes-by-id node-id)]
     (when (= :delegate (:type node))
       ;; A delegate forwards exactly its declared :reads to the target sheet,
@@ -1725,8 +1736,14 @@
                                raw-blackboard
                                event-inputs)
             exec-context (extract-execution-context event-inputs)
-            correlation-id (:correlation-id
-                            (rm/get-tick-execution-context context tick-id))
+            correlation-id (:correlation-id tick-ctx)
+            llm-call-budget (get-in tick-ctx [:options :llm-call-budget])
+            llm-budget-root-tick-id
+            (or (get-in tick-ctx [:options :llm-budget-root-tick-id])
+                tick-id)
+            llm-budget-root-sheet-id
+            (or (get-in tick-ctx [:options :llm-budget-root-sheet-id])
+                sheet-id)
 
             target-sheet-id (:target-sheet-id node)
             read-keys (:reads node)
@@ -1765,6 +1782,9 @@
                                           :parent-tick-id tick-id
                                           :correlation-id correlation-id
                                           :input-sources target-input-sources
+                                          :llm-call-budget llm-call-budget
+                                          :llm-budget-root-tick-id llm-budget-root-tick-id
+                                          :llm-budget-root-sheet-id llm-budget-root-sheet-id
                                           :return-references? true)
                   duration-ms (- (System/currentTimeMillis) start-time)
                   status (:status result)
@@ -2912,6 +2932,12 @@
 ;; Maximum iterations to prevent infinite loops
 (def ^:dynamic *max-tick-iterations* 10)
 
+(defn effective-max-ticks
+  "Return the cap ORC applies to one tick execution: its explicit override,
+   when present, otherwise the engine's dynamic default."
+  [tick-ctx]
+  (or (get-in tick-ctx [:options :max-ticks]) *max-tick-iterations*))
+
 (defn- tick-written-keys
   "The set of blackboard keys this tick actually wrote, read from its
    canonical value and reference events.
@@ -2961,7 +2987,7 @@
         correlation-id (:correlation-id tick-ctx)
         root-node-id (:root-node-id tick-ctx)
         ;; Per-execution override from options, else global dynamic default
-        max-ticks (or (get-in tick-ctx [:options :max-ticks]) *max-tick-iterations*)
+        max-ticks (effective-max-ticks tick-ctx)
         ;; Get current tick to check iteration count and cancellation.
         ;; Ancestor-aware: a child tick (RLM Phase 2 / delegate) spawned in
         ;; the window where its parent was being cancelled self-terminates
@@ -3044,155 +3070,11 @@
 ;; Execution Completion Delivery
 ;; =============================================================================
 
-(defn- tick-family-ids
-  "Return `tick-id` and every transitively nested child tick.
-
-   Child starts carry a [:parent-tick parent-id] tag, so this walk is bounded
-   by the execution tree. It never scans unrelated tenant history."
-  [event-store tenant-id tick-id]
-  (loop [seen #{tick-id}
-         frontier [tick-id]]
-    (if (empty? frontier)
-      seen
-      (let [children
-            (into #{}
-                  (mapcat (fn [parent-id]
-                            (into []
-                                  (comp (map :tick-id)
-                                        (remove seen))
-                                  (es/read event-store
-                                           (cond-> {:types #{:sheet/tree-tick-started}
-                                                    :tags #{[:parent-tick parent-id]}}
-                                             tenant-id (assoc :tenant-id tenant-id))))))
-                  frontier)]
-        (recur (into seen children) (vec children))))))
-
 (defn- build-node-trace
-  "Build a per-node execution trace for a completed tick and its descendants.
-
-   The trace is lineage-scoped through :parent-tick tags. Completion and write
-   events are read only for that tick family, and writes are indexed once for
-   constant-time lookup per completion. Runtime is therefore linear in this
-   execution's event count, independent of accumulated tenant history.
-
-   Returns a vector of selected per-event fields, sorted by timestamp.
-   The shape mirrors what bench harnesses (predict_rlm_comparison, R-Inject)
-   used to query themselves — it's now a first-class part of the tick
-   completion result so consumers don't have to compose it.
-
-   Each entry:
-     {:node-id <uuid> :sheet-id <uuid> :tick-id <uuid> :status <kw>
-      :timestamp <OffsetDateTime>
-      :inputs {…optional…} :writes {…optional…}
-      :usage {…optional…} :duration-ms <ms optional>}
-
-   When events of that type haven't been emitted (or event-store is nil),
-   returns an empty vector. Never throws."
-  [{:keys [event-store] :as context} tenant-id tick-id]
-  (try
-    (if-not event-store
-      []
-      (let [family-ids (tick-family-ids event-store tenant-id tick-id)
-            family-events
-            (value-storage/hydrate-events
-             context
-             (into []
-                   (mapcat (fn [family-tick-id]
-                             (into []
-                                   (es/read event-store
-                                            (cond-> {:types #{:sheet/node-execution-completed
-                                                             :sheet/execution-value-written}
-                                                     :tags #{[:tick family-tick-id]}}
-                                              tenant-id (assoc :tenant-id tenant-id))))))
-                   family-ids))
-            writes-by-execution (value-log/writes-by-execution family-events)]
-        (->> family-events
-             (filter #(= :sheet/node-execution-completed (:event/type %)))
-             (sort-by :event/timestamp)
-             (mapv (fn [ev]
-                     (let [writes (or (not-empty
-                                       (get writes-by-execution
-                                            (value-log/execution-key ev)))
-                                      (:writes ev)
-                                      {})]
-                       (cond-> {:node-id (:node-id ev)
-                                :sheet-id (:sheet-id ev)
-                                :tick-id (:tick-id ev)
-                                :status (:status ev)
-                                :timestamp (:event/timestamp ev)}
-                         (:inputs ev) (assoc :inputs (:inputs ev))
-                         ;; Keyed by (node-id, exec-context) so map-each
-                         ;; iterations stay distinct.
-                         (seq writes) (assoc :writes writes)
-                         (:usage ev) (assoc :usage (:usage ev))
-                         (:duration-ms ev) (assoc :duration-ms (:duration-ms ev)))))))))
-    (catch Exception _ [])))
-
-(defn- aggregate-tick-by-node
-  "Read all :sheet/node-execution-completed events for the given tick-id
-   from the event store, and aggregate per-node usage with a structured
-   node-path key.
-
-   When a node's :usage already contains a :by-node breakdown (i.e. it
-   was a parent node like repl-researcher that aggregated child-tick
-   per-node usage), we PASS THROUGH those structured entries instead of
-   reducing to a single entry — this preserves the full path detail from
-   Phase 2 child ticks back into the parent tick's saved result."
-  [event-store tenant-id tick-id]
-  (when event-store
-    (let [tick-events (into [] (es/read event-store
-                                (cond-> {:tags #{[:tick tick-id]}}
-                                  tenant-id (assoc :tenant-id tenant-id))))
-          completions (filter #(= :sheet/node-execution-completed (:event/type %))
-                              tick-events)]
-      (reduce
-        (fn [acc event]
-          (let [node-id (:node-id event)
-                inputs (:inputs event)
-                usage (:usage event)
-                child-by-node (:by-node usage)]
-            (cond
-              ;; Pass-through: this node already has a per-child breakdown
-              ;; (it was a parent that aggregated Phase 2 sub-LLM calls).
-              ;; Inherit those entries directly so the structured paths
-              ;; are preserved.
-              (and node-id (seq child-by-node))
-              (merge-with (fn [a b]
-                            (merge-with + a b))
-                          acc child-by-node)
-
-              ;; Simple case: this node had its own usage but no sub-breakdown.
-              ;; Build a path from map-each context (if present) and add as
-              ;; a single entry.
-              (and node-id usage)
-              (let [map-each-parent (some (fn [k]
-                                            (when (and (keyword? k)
-                                                       (= (name k) "map-each-parent"))
-                                              (get inputs k)))
-                                          (keys (or inputs {})))
-                    map-each-index (some (fn [k]
-                                           (when (and (keyword? k)
-                                                      (= (name k) "map-each-index"))
-                                             (get inputs k)))
-                                         (keys (or inputs {})))
-                    path (if (and (some? map-each-parent) (some? map-each-index))
-                           [{:type :map-each :parent map-each-parent :index map-each-index}
-                            {:type :leaf :node-id node-id}]
-                           [{:type :leaf :node-id node-id}])]
-                (update acc path
-                        (fn [existing]
-                          (merge-with +
-                                      (or existing {:prompt-tokens 0
-                                                    :completion-tokens 0
-                                                    :total-tokens 0})
-                                      (select-keys usage
-                                                   [:prompt-tokens
-                                                    :completion-tokens
-                                                    :total-tokens])))))
-
-              :else acc)))
-        {}
-        completions))))
+  "Compatibility seam for tests and callers; canonical assembly lives in
+   execution-result so live delivery and durable recovery cannot diverge."
+  [context tenant-id tick-id]
+  (execution-result/build-node-trace (assoc context :tenant-id tenant-id) tick-id))
 
 (defn deliver-execution-result
   "When a tick completes, deliver the result to any waiting promise.
@@ -3203,89 +3085,28 @@
    re-tick signals, not final results. The final delivery happens when
    the tree completes with :success/:failure, or when max iterations
    is hit (complete-tree-tick converts :running to :failure)."
-  [{:keys [event event-store tenant-id] :as context}]
+  [{:keys [event] :as context}]
   (let [tick-id (:tick-id event)
-        root-status (:root-status event)
-        executed-version (:version-number (rm/get-tick-execution-context context tick-id))
-        ;; complete-tree-tick stores only the keys this tick wrote, so the
-        ;; full blackboard is rehydrated here from the tick-execution-context
-        ;; read model. Falls back to the event's own :outputs for legacy ticks
-        ;; dispatched without an execution snapshot.
-        ;; The caller is owed the tick's END STATE, so this resolves straight
-        ;; from the log rather than through the read model. Delivery is the one
-        ;; place that must not depend on how far the projection has caught up:
-        ;; a node's writes are appended atomically with its completion, so the
-        ;; log is complete by the time we see tree-tick-completed, while the
-        ;; cache can still be catching up under concurrent projections — which
-        ;; would silently drop a key from the caller's :outputs.
-        ;;
-        ;; The cached key set is still unioned in, so a declared-but-unwritten
-        ;; key is reported as nil rather than going missing, as before.
-        ;;
-        ;; MUST run before forget-tick! below, which drops the memoized seeds.
-        outputs (or (when-let [bb (rm/get-tick-blackboard context tick-id)]
-                      (merge (zipmap (keys bb) (repeat nil))
-                             (value-log/final-values context tenant-id tick-id)))
-                    (:outputs event))
-        error (:error event)
-        ;; WS-2a: the opaque block payload, present on a :blocked tree tick.
-        block-payload (:block-payload event)]
+        root-status (:root-status event)]
     ;; Skip intermediate :running completions — those are re-tick signals,
     ;; not final results. complete-tree-tick converts :running to :failure
     ;; when max iterations are exhausted.
     (when (not= root-status :running)
-      ;; Get aggregated usage before clearing
-      (let [usage (get-tick-usage tick-id)
-            by-node (aggregate-tick-by-node event-store tenant-id tick-id)
-            usage-with-breakdown (cond-> usage
-                                   (seq by-node) (assoc :by-node by-node))
-            ;; Build per-leaf-node execution trace from the event store.
-            ;; First-class field — consumers (bench harnesses, eval frameworks,
-            ;; ontology consolidators) read `:node-trace` from the result
-            ;; instead of querying the event store themselves.
-            trace-start-ms (System/currentTimeMillis)
-            node-trace (build-node-trace context tenant-id tick-id)
+      (let [trace-start-ms (System/currentTimeMillis)
+            result (execution-result/durable-result context tick-id)
             trace-duration-ms (- (System/currentTimeMillis) trace-start-ms)
             _ (u/log ::execution-result-trace-built
                      :tick-id tick-id
-                     :node-count (count node-trace)
+                     :node-count (count (:node-trace result))
                      :duration-ms trace-duration-ms)]
         ;; Clean up budget and usage tracking for this tick
         (clear-llm-count! tick-id)
         (clear-tick-usage! tick-id)
+        (execution-budget/clear-tick! tick-id)
         ;; Safe here and not before: `outputs` above was already resolved.
         (value-log/forget-tick! tick-id)
-        (runtime/deliver-completion! tick-id
-          (cond-> {:status (case root-status
-                             :success :success
-                             :failure :failure
-                             :tree-generated :tree-generated
-                             ;; D-008: surface :partial to callers so they
-                             ;; can distinguish "we got some output" from
-                             ;; "we got nothing".
-                             :partial :partial
-                             ;; D-003: surface :timeout truthfully so callers
-                             ;; can distinguish "budget exceeded mid-execution"
-                             ;; from "we failed for some other reason".
-                             :timeout :timeout
-                             ;; WS-2a: surface :blocked truthfully so the caller
-                             ;; (RLM loop / turn executor) can route it into the
-                             ;; blocked-turn machinery instead of a false failure.
-                             :blocked :blocked
-                             :failure)
-                   :outputs (or outputs {})
-                   :output-sources (value-log/final-sources context tenant-id tick-id)
-                   ;; Include raw tree for :tree-generated status (canonical form generated at execution time)
-                   :generated-tree-raw (get outputs :generated-tree-raw)
-                   :trace-id tick-id
-                   :error error}
-            executed-version (assoc :executed-version executed-version)
-            ;; Include usage if any LLM calls were made
-            (pos? (:total-tokens usage 0)) (assoc :usage usage-with-breakdown)
-            ;; WS-2a: carry the opaque payload out to the caller's result.
-            (= :blocked root-status) (assoc :block-payload block-payload)
-            ;; Always include :node-trace when we have any leaf events.
-            (seq node-trace) (assoc :node-trace node-trace)))
+        (when result
+          (runtime/deliver-completion! tick-id result))
         (runtime/forget-ephemeral-context! tick-id)))
     ;; No events to emit
     nil))
@@ -3296,17 +3117,15 @@
    stays :failure (existing callers switch on :status); :cancelled? true is
    the additive discriminator. Idempotent with the eventual terminal
    delivery: whichever fires first wins the promise, the other no-ops."
-  [{:keys [event]}]
+  [{:keys [event] :as context}]
   (let [tick-id (:tick-id event)]
-    (runtime/deliver-completion! tick-id
-      {:status :failure
-       :error (or (:reason event) "tick cancelled")
-       :cancelled? true
-       :outputs {}
-       :trace-id tick-id})
+    (when-let [result (execution-result/durable-result context tick-id)]
+      (runtime/deliver-completion! tick-id result))
     ;; A cancelled tick never reaches deliver-execution-result, so its seed
     ;; memo would otherwise be retained for the life of the process.
     (clear-llm-count! tick-id)
+    (execution-budget/cancel-active-work! tick-id)
+    (execution-budget/clear-tick! tick-id)
     (value-log/forget-tick! tick-id)
     (runtime/forget-ephemeral-context! tick-id))
   nil)
@@ -3503,6 +3322,10 @@
                               parent-started (assoc :parent-trace-instance-id (:event/id parent-started))
                               (some? node-duration) (assoc :duration-ms node-duration)
                               (:error completed) (assoc :error (:error completed))
+                              (:failure-kind completed)
+                              (assoc :failure-kind (:failure-kind completed))
+                              (:provider-evidence completed)
+                              (assoc :provider-evidence (:provider-evidence completed))
                               ;; Shape, not values — every value here is
                               ;; already durable in
                               ;; :sheet/execution-value-written. The

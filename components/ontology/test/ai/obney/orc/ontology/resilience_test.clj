@@ -95,10 +95,11 @@
         (is (= "demo-primary" (:name (first (:children primary-path)))))
         (is (= :condition (:node-type (second (:children primary-path))))
             "the primary path is gated by a sanity :condition")
-        (is (= {:key :concept-count :op :gt :value 0}
+        (is (= {:key :concept-count :op :gt :value 0 :on-fail :failure}
                (:check (second (:children primary-path))))
             "the gate checks the declared key (no hardcoded phrase matching)")
-        (is (= :failure (:on-fail (second (:children primary-path))))
+        (is (= :failure (get-in (second (:children primary-path))
+                                [:check :on-fail]))
             "a failed gate aborts the path so the fallback tries the next")
         (is (= "demo-robust" (:name (first (:children robust-path)))))
         (is (= :condition (:node-type (second (:children robust-path)))))))))
@@ -120,7 +121,7 @@
       (is (= res/never-key (get-in fail [:check :key]))
           "the terminal condition checks the NEVER-written sentinel key")
       (is (= :exists (get-in fail [:check :op])))
-      (is (= :failure (:on-fail fail))
+      (is (= :failure (get-in fail [:check :on-fail]))
           "the terminal condition forces a clean :failure (carrying the diagnosis)"))))
 
 (deftest never-key-is-namespaced-and-not-a-real-contract-key-test
@@ -189,7 +190,7 @@
   (testing "a deterministic :condition gate"
     (let [g (res/sanity-gate {:name "g" :check {:key :concept-count :op :gt :value 0}})]
       (is (= :condition (:node-type g)))
-      (is (= :failure (:on-fail g)))))
+      (is (= :failure (get-in g [:check :on-fail])))))
   (testing "a semantic :llm-condition gate (judgment, NOT a hardcoded phrase list — #7)"
     (let [g (res/sanity-gate {:name "g"
                               :llm-check {:instruction "Is the output non-empty and in scope?"

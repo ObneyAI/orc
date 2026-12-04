@@ -6,7 +6,7 @@
   (:require ;; Load core namespaces for side-effect registration of commands/queries
             [ai.obney.orc.orc-service.core.commands]
             [ai.obney.orc.orc-service.core.queries]
-            [ai.obney.orc.orc-service.core.todo-processors]
+            [ai.obney.orc.orc-service.core.todo-processors :as todo-processors]
             ;; Load schemas for registration
             [ai.obney.orc.orc-service.interface.schemas]
             ;; Re-export from interface sub-namespaces
@@ -21,6 +21,7 @@
             [ai.obney.orc.orc-service.core.dsl :as dsl]
             ;; Resolving blackboard values from the canonical write log
             [ai.obney.orc.orc-service.core.value-log :as value-log]
+            [ai.obney.orc.orc-service.core.value-storage :as value-storage]
             ;; WS-2a: the orc block-signal primitive (opaque payload)
             [ai.obney.orc.orc-service.core.block :as block]))
 
@@ -40,6 +41,8 @@
 (def block! block/block!)
 (def blocking-condition? block/blocking-condition?)
 (def block-payload block/block-payload)
+(def canonical-content-bytes value-storage/canonical-content-bytes)
+(def canonical-content-hash value-storage/canonical-content-hash)
 
 ;; Failure-isolated durable-event export
 (def start-telemetry-exporter! telemetry-exporter/start!)
@@ -69,7 +72,20 @@
 
 ;; Tick functions
 (def get-tick rm/get-tick)
-(def get-tick-blackboard rm/get-tick-blackboard)
+(defn get-tick-blackboard
+  "Return the public tick blackboard with canonical values hydrated from the
+   execution value log. The underlying cached projection remains metadata-only."
+  [ctx tick-id]
+  (let [metadata (rm/get-tick-blackboard ctx tick-id)
+        values (when (seq metadata)
+                 (value-log/resolve-values
+                  ctx (:tenant-id ctx) tick-id metadata nil))]
+    (reduce-kv (fn [blackboard k value]
+                 (assoc-in blackboard [k :value] value))
+               metadata
+               (or values {}))))
+(def get-tick-execution-context rm/get-tick-execution-context)
+(def effective-max-ticks todo-processors/effective-max-ticks)
 
 ;; Version functions
 (def get-versions-for-sheet rm/get-versions-for-sheet)
@@ -106,8 +122,9 @@
 (def value-log-latest-values value-log/latest-values)
 (def value-log-input-seeds-by-iteration value-log/input-seeds-by-iteration)
 (def value-log-read-tick-events value-log/read-tick-events)
-;; Resolve the VALUES behind a metadata blackboard (get-tick-blackboard returns
-;; metadata only): fill/return values for the given keys from the write log.
+;; Resolve the VALUES behind raw projection metadata: fill/return values for
+;; the given keys from the write log. The public get-tick-blackboard wrapper
+;; above already hydrates each entry's :value.
 (def value-log-resolve-values value-log/resolve-values)
 ;; Resolve a single {:tick-id :event-id} write reference to its value, following
 ;; cross-tick :sheet/execution-value-referenced chains. This is the canonical

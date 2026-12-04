@@ -33,6 +33,7 @@
             [ai.obney.grain.pubsub.interface :as pubsub]
             [ai.obney.grain.command-processor-v2.interface :as cp]
             [ai.obney.grain.time.interface :as time]
+            [ai.obney.orc.orc-service.core.execution-result :as execution-result]
             [ai.obney.orc.orc-service.core.read-models :as rm]
             [ai.obney.orc.orc-service.core.value-log :as value-log]
             [ai.obney.orc.orc-service.core.runtime :as runtime]))
@@ -564,7 +565,7 @@
 
    Accepts every runtime/execute option (:timeout-ms :use-version
    :force-draft :trace? :langfuse-client :store-trace? :max-ticks
-   :llm-call-budget :tick-id :correlation-id) plus subscription opts (:include-values?
+   :llm-call-budget :tick-id :correlation-id :return-references?) plus subscription opts (:include-values?
    :buffer :ttl-ms).
 
    Returns {:tick-id uuid
@@ -575,7 +576,7 @@
   [context sheet-id inputs & {:keys [timeout-ms use-version force-draft
                                      trace? langfuse-client store-trace?
                                      max-ticks llm-call-budget tick-id
-                                     correlation-id
+                                     correlation-id return-references?
                                      include-values? llm-deltas? raw-deltas? buffer ttl-ms]
                               :or {timeout-ms 300000 store-trace? true
                                    include-values? true
@@ -594,6 +595,21 @@
       (let [result-promise (promise)
             p (runtime/register-completion! tick-id)
             start-time (System/currentTimeMillis)
+            execution-options (cond-> {:timeout-ms timeout-ms
+                                        :store-trace? store-trace?}
+                                trace? (assoc :trace? true)
+                                langfuse-client (assoc :langfuse-client langfuse-client)
+                                max-ticks (assoc :max-ticks max-ticks)
+                                llm-call-budget (assoc :llm-call-budget llm-call-budget))
+            command-options (assoc execution-options
+                                   :execution-deadline-ms (+ start-time timeout-ms))
+            request (runtime/requested-execution-request
+                     context sheet-id inputs
+                     {:use-version use-version
+                      :force-draft force-draft
+                      :options execution-options
+                      :correlation-id correlation-id
+                      :tool-context (:tool-context context)})
             cmd-result (cp/process-command
                         (assoc context :command
                                (cond-> {:command/id (random-uuid)
@@ -602,12 +618,7 @@
                                         :sheet-id sheet-id
                                         :tick-id tick-id
                                         :inputs (or inputs {})
-                                        :options (cond-> {:timeout-ms timeout-ms
-                                                          :store-trace? store-trace?}
-                                                   trace? (assoc :trace? true)
-                                                   langfuse-client (assoc :langfuse-client langfuse-client)
-                                                   max-ticks (assoc :max-ticks max-ticks)
-                                                   llm-call-budget (assoc :llm-call-budget llm-call-budget))}
+                                        :options command-options}
                                  use-version (assoc :use-version use-version)
                                  force-draft (assoc :force-draft force-draft)
                                  correlation-id (assoc :correlation-id correlation-id)
@@ -622,36 +633,42 @@
                                  ;; (backward-compatible; non-coding turns see
                                  ;; no change).
                                  (:tool-context context)
-                                 (assoc :tool-context (:tool-context context)))))]
-        (if (:cognitect.anomalies/category cmd-result)
-          (do (runtime/deregister-completion! tick-id)
+                                 (assoc :tool-context (:tool-context context)))))
+            conflict? (= :cognitect.anomalies/conflict
+                         (:cognitect.anomalies/category cmd-result))
+            compatible? (and conflict?
+                             (execution-result/compatible-request?
+                              context tick-id request))]
+        (if (and (:cognitect.anomalies/category cmd-result) (not compatible?))
+          (do (runtime/deregister-completion! tick-id p)
               (emit! tick-id {:orc.stream/type :error
-                              :error (:cognitect.anomalies/message cmd-result)
+                              :error (if conflict?
+                                       "Requested execution identity conflicts with a different durable request"
+                                       (:cognitect.anomalies/message cmd-result))
                               :source :command-dispatch})
               ((:close! subscription))
               (deliver result-promise
                        {:status :failure
-                        :error (:cognitect.anomalies/message cmd-result)
+                        :error (if conflict?
+                                 "Requested execution identity conflicts with a different durable request"
+                                 (:cognitect.anomalies/message cmd-result))
                         :duration-ms (- (System/currentTimeMillis) start-time)}))
           (future
-            (let [result (deref p timeout-ms ::timeout)
+            (let [result (runtime/await-execution-result
+                          context tick-id p timeout-ms)
                   duration-ms (- (System/currentTimeMillis) start-time)]
-              (runtime/deregister-completion! tick-id)
+              (runtime/deregister-completion! tick-id p)
               (if (= result ::timeout)
-                (do (cp/process-command
-                     (assoc context :command
-                            {:command/id (random-uuid)
-                             :command/timestamp (time/now)
-                             :command/name :sheet/cancel-tick
-                             :sheet-id sheet-id
-                             :tick-id tick-id
-                             :reason "Execution timed out"}))
+                (do
                     (close-subscription! (:sub-id subscription) :timeout)
-                    (deliver result-promise {:status :timeout
-                                             :error "Execution timed out"
-                                             :duration-ms duration-ms}))
+                    (deliver result-promise
+                             (runtime/timeout-execution!
+                              context sheet-id tick-id inputs duration-ms)))
                 ;; terminal tick event closes the stream; just deliver
-                (deliver result-promise (assoc result :duration-ms duration-ms))))))
+                (deliver result-promise
+                         (assoc (execution-result/project-public-result
+                                 result return-references?)
+                                :duration-ms duration-ms))))))
         {:tick-id tick-id
          :events-ch (:events-ch subscription)
          :close! (:close! subscription)
@@ -661,7 +678,7 @@
   "Cancel a running tick (and any known child ticks spawned under it).
 
    Best-effort semantics: the engine stops progressing (no new nodes start;
-   the re-tick loop halts) but in-flight LLM HTTP calls run to completion.
+   the re-tick loop halts) and interrupts registered in-flight leaf work.
    Blocking callers unblock with {:status :failure :cancelled? true}; live
    streams receive :tick-cancelled then :stream-closed {:reason :cancelled}.
 

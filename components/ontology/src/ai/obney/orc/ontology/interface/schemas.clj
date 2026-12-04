@@ -6,7 +6,8 @@
    - Failure Ontology: Why things go wrong (Hallucination, InstructionViolation, etc.)
    - Success Ontology: What makes things work (StructuralPatterns, InstructionPatterns)
    - Problem Domain: What types of problems exist (Classification, InformationRetrieval)"
-  (:require [ai.obney.grain.schema-util.interface :refer [defschemas]]))
+  (:require [ai.obney.grain.schema-util.interface :refer [defschemas]]
+            [clojure.string :as str]))
 
 ;; =============================================================================
 ;; Shared Domain Schemas
@@ -34,6 +35,13 @@
 (def node-type
   "Node types that can learn patterns"
   [:enum :llm :repl-researcher :code :map-each :condition :llm-condition])
+
+(def concept-drafts-schema
+  "Authoritative Extract child write schema for schema-valid authored drafts."
+  [:vector [:map {:closed false}
+            [:uri {:optional true} :string]
+            [:label {:optional true} :string]
+            [:description {:optional true} :string]]])
 
 ;; =============================================================================
 ;; Living Descriptions — shared shapes for C-2 description events
@@ -222,7 +230,7 @@
    an unknown reason is rejected by the command gate rather than landing an
    uninterpretable refusal. The names are the DECISIONS, not their call sites."
   [:enum :grain-floor :keying-disagreement :landed-keying-immutable
-   :empty-extraction])
+   :no-addressable-containers :empty-extraction])
 
 (def refusal-evidence
   "REF-1 — the deciding facts a recorded refusal carries so it EXPLAINS ITSELF.
@@ -246,6 +254,100 @@
    [:proposed-keying       {:optional true} [:vector :any]]
    [:declared-entity-types [:vector :string]]
    [:detail                :string]])
+
+;; =============================================================================
+;; EV-4 — Canonical Evolution-run contract
+;; =============================================================================
+
+(def registered-source
+  "One source descriptor accepted by the canonical Evolution workflow."
+  [:map {:closed true}
+   [:type [:enum :csv :json :sql :rdf :text]]
+   [:path {:optional true} :string]
+   [:content {:optional true} :string]])
+
+(def evolution-budget-limit
+  "One declared Evolution-budget limit. Enforcement semantics are validated by
+   the start command because support depends on the dimension."
+  [:map {:closed true}
+   [:dimension [:enum :model-calls :tokens :elapsed-milliseconds
+                :cq-interventions]]
+   [:amount :int]
+   [:enforcement [:enum :enforced :observational]]])
+
+(def evolution-budget
+  [:map {:closed true}
+   [:limits [:vector evolution-budget-limit]]])
+
+(def retrieval-signal-declaration
+  [:map {:closed true}
+   [:signal :keyword]
+   [:requirement [:enum :mandatory :optional]]])
+
+(def evolution-retrieval-profile
+  [:map {:closed true}
+   [:name :string]
+   [:signals [:vector retrieval-signal-declaration]]])
+
+(def evolution-stage
+  [:enum :survey :requirements :vocabulary :model :extraction :reconcile
+   :axiom-tbox :validation :cq-evaluation :fragmentation-check :export])
+
+(def nonblank-string
+  [:and :string
+   [:fn {:error/message "must be nonblank"}
+    (fn [value] (not (str/blank? value)))]])
+
+(defn nonblank-review-reason?
+  "True when a Review reason contains at least one non-space character.
+
+   `clojure.string/blank?` follows `Character/isWhitespace`, which deliberately
+   excludes non-breaking space characters. A Review reason made only of such
+   Unicode space separators is still blank evidence, so this boundary also
+   recognizes `Character/isSpaceChar`."
+  [value]
+  (and (string? value)
+       (some (fn [character]
+               (not (or (Character/isWhitespace ^char character)
+                        (Character/isSpaceChar ^char character))))
+             value)))
+
+(def review-reason-string
+  [:and :string
+   [:fn {:error/message "must be nonblank"}
+    nonblank-review-reason?]])
+
+(def identity-keying-scheme
+  [:map {:closed true}
+   [:entity-type nonblank-string]
+   [:keying-fields
+    [:and [:set nonblank-string]
+     [:fn {:error/message "must contain at least one keying field"} seq]]]])
+
+(def keying-proposal
+  [:map {:closed true}
+   [:entity-type nonblank-string]
+   [:proposed-keying identity-keying-scheme]
+   [:justification nonblank-string]])
+
+(def model-spec-revision
+  [:map {:closed true}
+   [:body model-spec-revision-body]
+   [:recorded-at :string]
+   [:event-id :uuid]
+   [:supersedes {:optional true} :uuid]
+   [:entity-types-truncated {:optional true} :int]])
+
+(def carry-forward-decision
+  [:map {:closed true}
+   [:entity-type nonblank-string]
+   [:decision [:enum :keep :update :retire :uncertain]]])
+
+(def projected-carry-forward-decision
+  [:map {:closed true}
+   [:entity-type nonblank-string]
+   [:decision [:enum :keep :update :retire :uncertain]]
+   [:outcome [:enum :kept :updated :retired :retained]]])
 
 ;; =============================================================================
 ;; C-2b-2 — Reranker output shape
@@ -367,6 +469,7 @@
     ;; QUDT export branch, presence of :datatype alone (no :unit)
     ;; triggers the typed-literal branch, otherwise plain literal.
     [:attributes     {:optional true} [:map-of :keyword :any]]
+    [:minting-revision-id {:optional true} :uuid]
     ;; MERGE(sweep-6): ADDITIVE UNION — main's field(s) and ours were
     ;; inserted at the same point in the same map. Neither replaces the other.
     [:provenance {:optional true}
@@ -448,6 +551,8 @@
    [:map
     [:ontology-id :uuid]
     [:source-id   :string]
+    [:run-id      {:optional true} :uuid]
+    [:pass-id     {:optional true} :uuid]
     [:reason      refusal-reason]
     [:evidence    refusal-evidence]
     [:reask-count :int]
@@ -1315,7 +1420,585 @@
     ;; missing when verdict is :unknown — actionable for the next grow
     ;; cycle (binding round-3 explicit-unknown posture).
     [:gaps          {:optional true} [:vector :string]]
-    [:evaluated-at  :string]]})
+    [:evaluated-at  :string]]
+
+   ;; EV-4 — canonical Evolution run and its producer-owned Source passes.
+   :ontology/evolution-run-started
+   [:map
+    [:run-id :uuid]
+    [:ontology-id :uuid]
+    [:goal :string]
+    [:sources [:vector registered-source]]
+    [:lifecycle [:enum :running]]
+    [:budget evolution-budget]
+    [:max-container-extraction-attempts :int]
+    [:retrieval-profile evolution-retrieval-profile]
+    [:mandatory-stages [:set evolution-stage]]
+    [:question-producer-policy-id :string]
+    [:question-producer-policy-version :string]
+    [:started-at :string]]
+
+   :ontology/fragmentation-finding-recorded
+   [:map {:closed true}
+    [:event/type [:= :ontology/fragmentation-finding-recorded]]
+    [:event/tags [:set [:tuple :keyword :uuid]]]
+    [:finding-id :uuid]
+    [:run-id :uuid]
+    [:identity-scheme
+     [:map {:closed true}
+      [:entity-type :string]
+      [:key-fields [:vector :string]]]]
+    [:confidence [:enum :suspected :confirmed]]
+    [:evidence
+     [:map {:closed true}
+      [:kind [:enum :cross-scheme-identity-collision]]
+      [:canonical-key :string]]]
+    [:detected-at :string]]
+
+   :ontology/competency-question-derived
+   [:map {:closed true}
+    [:event/type [:= :ontology/competency-question-derived]]
+    [:event/tags [:set [:tuple :keyword :uuid]]]
+    [:question-id :uuid]
+    [:run-id :uuid]
+    [:ontology-id :uuid]
+    [:ordinal :int]
+    [:question :string]
+    [:verdict [:maybe [:enum :pass :fail :unknown]]]
+    [:answerable-by-landed-graph [:maybe :boolean]]
+    [:evaluated-at [:maybe :string]]
+    [:execution-trace-id :uuid]
+    [:derived-at :string]]
+
+   :ontology/competency-question-evaluated
+   [:map {:closed true}
+    [:event/type [:= :ontology/competency-question-evaluated]]
+    [:event/tags [:set [:tuple :keyword :uuid]]]
+    [:evaluation-id :uuid] [:run-id :uuid] [:ontology-id :uuid]
+    [:question-id :uuid] [:verdict [:enum :pass :fail :unknown]]
+    [:evidence-gap :string] [:execution-trace-id :uuid]
+    [:evaluated-at :string]]
+
+   :ontology/producer-input-frontier-recorded
+   [:map {:closed true}
+    [:event/type [:= :ontology/producer-input-frontier-recorded]]
+    [:event/tags [:set [:tuple :keyword :uuid]]]
+    [:frontier-id :uuid] [:run-id :uuid] [:ontology-id :uuid]
+    [:question-id :uuid] [:evaluation-trace-id :uuid]
+    [:eligible-groups [:vector :any]]
+    [:ineligible-occurrences [:vector :any]]
+    [:frontier-digest-version [:= "producer-input-frontier-v1"]]
+    [:frontier-digest :string] [:frozen-at :string]]
+
+   :ontology/competency-question-producer-catalog-recorded
+   [:map {:closed true}
+    [:event/type [:= :ontology/competency-question-producer-catalog-recorded]]
+    [:event/tags [:set [:tuple :keyword :uuid]]]
+    [:catalog-id :uuid] [:run-id :uuid] [:ontology-id :uuid]
+    [:question-id :uuid] [:evaluation-id :uuid] [:input-frontier-id :uuid]
+    [:policy-id :string] [:policy-version :string]
+    [:input-digest :string] [:result-digest :string] [:created-at :string]]
+
+   :ontology/competency-question-producer-recorded
+   [:map {:closed true}
+    [:event/type [:= :ontology/competency-question-producer-recorded]]
+    [:event/tags [:set [:tuple :keyword :uuid]]]
+    [:producer-id :uuid] [:run-id :uuid] [:ontology-id :uuid]
+    [:question-id :uuid] [:evaluation-id :uuid] [:catalog-id :uuid]
+    [:evidence-gap :string]
+    [:producer-kind [:enum :remodel-and-extract :extract-under-revision
+                     :reconcile-attributed-inputs :apply-axioms]]
+    [:behavior-id :string] [:behavior-version :string]
+    [:scope [:map {:closed true}
+             [:kind [:enum :graph-wide :source-pass :container-set]]
+             [:pass [:maybe :uuid]] [:container-names [:vector :string]]]]
+    [:input-references [:vector [:or :string :uuid]]] [:input-digest :string]
+    [:semantic-recipe-version :string] [:semantic-recipe-digest :string]
+    [:status [:enum :available :completed]]]
+
+   :ontology/competency-question-intervention-started
+   [:map {:closed true}
+    [:event/type [:= :ontology/competency-question-intervention-started]]
+    [:event/tags [:set [:tuple :keyword :uuid]]]
+    [:intervention-id :uuid] [:run-id :uuid] [:ontology-id :uuid]
+    [:question-id :uuid] [:baseline-evaluation-id :uuid]
+    [:producer-id :uuid] [:reservation-id :uuid]
+    [:evidence-gap :string]
+    [:producer-kind [:enum :remodel-and-extract :extract-under-revision
+                     :reconcile-attributed-inputs :apply-axioms]]
+    [:behavior-id :string] [:behavior-version :string]
+    [:scope [:map {:closed true}
+             [:kind [:enum :graph-wide :source-pass :container-set]]
+             [:pass [:maybe :uuid]] [:container-names [:vector :string]]]]
+    [:input-references [:vector [:or :string :uuid]]] [:input-digest :string]
+    [:semantic-recipe-version :string] [:semantic-recipe-digest :string]
+    [:baseline-verdict [:enum :pass :fail :unknown]]
+    [:resulting-verdict [:maybe [:enum :pass :fail :unknown]]]
+    [:new-distinct-concepts [:maybe :int]]
+    [:execution-trace-id :uuid]
+    [:started-at :string]
+    [:completed-at [:maybe :string]]]
+
+   :ontology/competency-question-intervention-completed
+   [:map {:closed true}
+    [:event/type [:= :ontology/competency-question-intervention-completed]]
+    [:event/tags [:set [:tuple :keyword :uuid]]]
+    [:intervention-id :uuid]
+    [:run-id :uuid]
+    [:ontology-id :uuid]
+    [:question-id :uuid]
+    [:producer-id :uuid]
+    [:reservation-id :uuid]
+    [:execution-trace-id :uuid]
+    [:resulting-evaluation-id :uuid]
+    [:resulting-verdict [:enum :pass :fail :unknown]]
+    [:new-distinct-concepts :int]
+    [:completed-at :string]]
+
+   :ontology/competency-question-unanswerable-recorded
+   [:map {:closed true}
+    [:event/type [:= :ontology/competency-question-unanswerable-recorded]]
+    [:event/tags [:set [:tuple :keyword :uuid]]]
+    [:run-id :uuid]
+    [:ontology-id :uuid]
+    [:question-id :uuid]
+    [:intervention-id :uuid]
+    [:resulting-evaluation-id :uuid]
+    [:answerable-by-landed-graph [:= false]]]
+
+   :ontology/competency-question-unanswerable-review-decision-recorded
+   [:map {:closed true}
+    [:event/type
+     [:= :ontology/competency-question-unanswerable-review-decision-recorded]]
+    [:event/tags [:set [:tuple :keyword :uuid]]]
+    [:decision-id :uuid]
+    [:run-id :uuid]
+    [:ontology-id :uuid]
+    [:question-id :uuid]
+    [:reviewer :uuid]
+    [:decision [:= :unanswerable]]
+    [:reason :string]
+    [:decided-at :string]
+    [:answerable-by-landed-graph [:= false]]]
+
+   :ontology/competency-question-producer-failed
+   [:map {:closed true}
+    [:event/type [:= :ontology/competency-question-producer-failed]]
+    [:event/tags [:set [:tuple :keyword :uuid]]]
+    [:run-id :uuid]
+    [:ontology-id :uuid]
+    [:question-id :uuid]
+    [:producer-id :uuid]
+    [:intervention-id :uuid]
+    [:failure-id :uuid]
+    [:execution-trace-id :uuid]]
+
+   :ontology/competency-question-producer-excluded
+   [:map {:closed true}
+    [:event/type [:= :ontology/competency-question-producer-excluded]]
+    [:event/tags [:set [:tuple :keyword :uuid]]]
+    [:exclusion-id :uuid] [:run-id :uuid] [:ontology-id :uuid]
+    [:question-id :uuid] [:evaluation-id :uuid] [:catalog-id :uuid]
+    [:producer-kind [:enum :remodel-and-extract :extract-under-revision
+                     :reconcile-attributed-inputs :apply-axioms]]
+    [:scope [:map {:closed true}
+             [:kind [:enum :graph-wide :source-pass :container-set]]
+             [:pass [:maybe :uuid]] [:container-names [:vector :string]]]]
+    [:reason [:enum :no-attributed-inputs :no-durable-axiom-inputs]]
+    [:input-digest :string]]
+
+   :ontology/evolution-source-pass-created
+   [:map
+    [:pass-id :uuid]
+    [:run-id :uuid]
+    [:source registered-source]
+    [:selected-containers [:vector :string]]
+    [:selection-recorded :boolean]
+    [:outcome [:enum :pending]]
+    [:drafts-extracted :int]
+    [:concepts-committed :int]
+    [:keying-proposals [:vector :any]]
+    [:created-at :string]]
+
+   :ontology/container-selection-recorded
+   [:map
+    [:ontology-id :uuid]
+    [:run-id :uuid]
+    [:pass-id :uuid]
+    [:selected-containers [:vector :string]]
+    [:recorded-at :string]]
+
+   :ontology/container-extraction-attempt-recorded
+   [:map
+    [:attempt-id :uuid]
+    [:ontology-id :uuid]
+    [:run-id :uuid]
+    [:pass-id :uuid]
+    [:container-key :string]
+    [:execution-trace-id :uuid]
+    [:outcome [:enum :succeeded :failed]]
+    [:drafts-produced :int]
+    [:failure-reason [:maybe :string]]
+    [:started-at :string]
+    [:completed-at :string]]
+
+   :ontology/attributed-relationship-draft-recorded
+   [:map
+    [:relationship-draft-id :uuid]
+    [:ontology-id :uuid]
+    [:run-id :uuid]
+    [:pass-id :uuid]
+    [:attempt-id :uuid]
+    [:container-key :string]
+    [:execution-trace-id :uuid]
+    [:authored-ordinal :int]
+    [:canonical-payload :string]
+    [:payload-hash :string]
+    [:well-formed :boolean]
+    [:invalidity-reason [:maybe [:enum :missing-source :missing-target
+                                 :missing-predicate :invalid-source
+                                 :invalid-target :invalid-predicate]]]
+    [:recorded-at :string]]
+
+   :ontology/attributed-model-output-recorded
+   [:map {:closed true}
+    [:event/type [:= :ontology/attributed-model-output-recorded]]
+    [:event/tags [:set [:tuple :keyword :uuid]]]
+    [:model-output-id :uuid]
+    [:ontology-id :uuid]
+    [:run-id :uuid]
+    [:pass-id :uuid]
+    [:authored-execution-trace-id :uuid]
+    [:acceptance-execution-trace-id :uuid]
+    [:model-spec-revision-id :uuid]
+    [:output-digest :string]
+    [:accepted-at :string]]
+
+   :ontology/candidate-axiom-input-recorded
+   [:map {:closed true}
+    [:event/type [:= :ontology/candidate-axiom-input-recorded]]
+    [:event/tags [:set [:tuple :keyword :uuid]]]
+    [:candidate-axiom-input-id :uuid]
+    [:ontology-id :uuid]
+    [:run-id :uuid]
+    [:pass-id :uuid]
+    [:model-output-id :uuid]
+    [:authored-ordinal :int]
+    [:canonical-payload :string]
+    [:payload-hash :string]
+    [:recorded-at :string]]
+
+   :ontology/producer-input-intake-failure-recorded
+   [:map {:closed true}
+    [:event/type [:= :ontology/producer-input-intake-failure-recorded]]
+    [:event/tags [:set [:tuple :keyword :uuid]]]
+    [:intake-failure-id :uuid]
+    [:ontology-id :uuid]
+    [:run-id :uuid]
+    [:pass-id :uuid]
+    [:intake-kind [:enum :model-output :extraction-output]]
+    [:execution-trace-id :uuid]
+    [:reason [:enum :immutable-evidence-missing :immutable-evidence-corrupt
+              :invalid-output-envelope :occurrence-too-large
+              :intake-too-large]]
+    [:evidence-digest [:re #"sha256:[0-9a-f]{64}"]]
+    [:failed-at :string]]
+
+   :ontology/producer-input-intake-recovery-recorded
+   [:map {:closed true}
+    [:event/type [:= :ontology/producer-input-intake-recovery-recorded]]
+    [:event/tags [:set [:tuple :keyword :uuid]]]
+    [:recovery-id :uuid]
+    [:failure-id :uuid]
+    [:ontology-id :uuid]
+    [:run-id :uuid]
+    [:pass-id :uuid]
+    [:recovery-execution-trace-id :uuid]
+    [:recovered-at :string]]
+
+   :ontology/execution-failure-recorded
+   [:map
+    [:failure-id :uuid]
+    [:ontology-id :uuid]
+    [:run-id :uuid]
+    [:pass-id :uuid]
+    [:attempt-id [:maybe :uuid]]
+    [:stage evolution-stage]
+    [:execution-trace-id :uuid]
+    [:failed-node-id :uuid]
+    [:reason :string]
+    [:failed-at :string]]
+
+   :ontology/container-extraction-retry-requested
+   [:map
+    [:ontology-id :uuid]
+    [:run-id :uuid]
+    [:pass-id :uuid]
+    [:container-key :string]
+    [:prior-attempt-id :uuid]
+    [:prior-execution-trace-id :uuid]
+    [:requested-at :string]]
+
+   :ontology/container-extraction-recovery-requested
+   [:map
+    [:ontology-id :uuid]
+    [:run-id :uuid]
+    [:pass-id :uuid]
+    [:container-key :string]
+    [:prior-attempt-id :uuid]
+    [:prior-execution-trace-id :uuid]
+    [:requested-at :string]]
+
+   :ontology/evolution-stage-failed
+   [:map
+    [:failure-id :uuid]
+    [:ontology-id :uuid]
+    [:run-id :uuid]
+    [:pass-id :uuid]
+    [:attempt-id [:maybe :uuid]]
+    [:stage evolution-stage]
+    [:execution-trace-id :uuid]
+    [:failed-node-id :uuid]
+    [:reason :string]
+    [:failed-at :string]]
+
+   :ontology/evolution-root-failure-requested
+   [:map
+    [:run-id :uuid]
+    [:failure-id :uuid]
+    [:stage evolution-stage]
+    [:execution-trace-id :uuid]
+    [:failure-execution-trace-id :uuid]
+    [:requested-at :string]]
+
+   :ontology/evolution-root-failure-confirmed
+   [:map
+    [:run-id :uuid]
+    [:failure-id :uuid]
+    [:stage evolution-stage]
+    [:execution-trace-id :uuid]
+    [:failure-execution-trace-id :uuid]
+    [:confirmed-at :string]]
+
+   :ontology/optional-stage-degraded
+   [:map
+    [:run-id :uuid]
+    [:failure-id :uuid]
+    [:stage evolution-stage]
+    [:degraded-at :string]]
+
+   :ontology/extraction-wave-reconciled
+   [:map
+    [:ontology-id :uuid]
+    [:run-id :uuid]
+    [:pass-id :uuid]
+    [:frontier-attempt-ids [:vector :uuid]]
+    [:reconciled-at :string]]
+
+   :ontology/keying-proposal-recorded
+   [:map
+    [:ontology-id :uuid]
+    [:run-id :uuid]
+    [:pass-id :uuid]
+    [:proposal keying-proposal]
+    [:surfaced [:= true]]
+    [:recorded-at :string]]
+
+   :ontology/prior-model-spec-offered
+   [:map
+    [:ontology-id :uuid]
+    [:run-id :uuid]
+    [:pass-id :uuid]
+    [:prior-revision-id :uuid]
+    [:prior-revision model-spec-revision]
+    [:offered-at :string]]
+
+   :ontology/carry-forward-decisions-recorded
+   [:map
+    [:ontology-id :uuid]
+    [:run-id :uuid]
+    [:pass-id :uuid]
+    [:prior-revision-id :uuid]
+    [:decisions [:vector projected-carry-forward-decision]]
+    [:recorded-at :string]]
+
+   :ontology/evolution-execution-linked
+   [:map
+    [:run-id :uuid]
+    [:execution-trace-id :uuid]
+    [:execution-id :uuid]
+    [:linked-at :string]]
+
+   :ontology/evolution-exit-evaluated
+   [:map {:closed true}
+    [:event/type [:= :ontology/evolution-exit-evaluated]]
+    [:event/tags [:set [:tuple :keyword :uuid]]]
+    [:run-id :uuid]
+    [:execution-trace-id :uuid]
+    [:evaluated-at :string]]
+
+   :ontology/evolution-stage-completed
+   [:map
+    [:run-id :uuid]
+    [:stage evolution-stage]
+    [:completed-at :string]]
+
+   :ontology/evolution-budget-reserved
+   [:map {:closed true}
+    [:event/type [:= :ontology/evolution-budget-reserved]]
+    [:event/tags [:set [:tuple :keyword :uuid]]]
+    [:reservation-id :uuid]
+    [:run-id :uuid]
+    [:dimension [:enum :model-calls :tokens :elapsed-milliseconds
+                 :cq-interventions]]
+    [:amount :int]
+    [:execution-trace-id :uuid]
+    [:reserved-at :string]]
+
+   :ontology/evolution-budget-exhausted
+   [:map {:closed true}
+    [:event/type [:= :ontology/evolution-budget-exhausted]]
+    [:event/tags [:set [:tuple :keyword :uuid]]]
+    [:run-id :uuid]
+    [:dimension [:enum :model-calls :tokens :elapsed-milliseconds
+                 :cq-interventions]]
+    [:attempted-amount :int]
+    [:execution-trace-id :uuid]
+    [:root-execution-trace-id :uuid]
+    [:exhausted-at :string]]
+
+   :ontology/evolution-cancellation-requested
+   [:map {:closed true}
+    [:event/type [:= :ontology/evolution-cancellation-requested]]
+    [:event/tags [:set [:tuple :keyword :uuid]]]
+    [:run-id :uuid]
+    [:execution-trace-id :uuid]
+    [:request-id :uuid]
+    [:status [:= :requested]]
+    [:requested-at :string]
+    [:resolved-at [:maybe :string]]]
+
+   :ontology/evolution-cancellation-resolved
+   [:map {:closed true}
+    [:event/type [:= :ontology/evolution-cancellation-resolved]]
+    [:event/tags [:set [:tuple :keyword :uuid]]]
+    [:run-id :uuid]
+    [:execution-trace-id :uuid]
+    [:request-id :uuid]
+    [:status [:enum :confirmed :lost-race]]
+    [:resolved-at :string]]
+
+   :ontology/evolution-run-terminal
+   [:map {:closed true}
+    [:event/type [:= :ontology/evolution-run-terminal]]
+    [:event/tags [:set [:tuple :keyword :uuid]]]
+    [:run-id :uuid]
+    [:execution-trace-id :uuid]
+    [:execution-id :uuid]
+    [:lifecycle [:= :terminal]]
+    [:outcome [:enum :complete :partial :failed :cancelled]]
+    [:termination-reason
+     [:enum :goal-satisfied :cq-exhausted :evolution-budget-exhausted
+      :execution-safety-cap-reached :execution-timed-out
+      :mandatory-stage-failed :confirmed-fragmentation
+      :unreconciled-source :cancelled-by-caller :review-required]]
+    [:failed-stage [:maybe evolution-stage]]
+    [:completed-at :string]
+    [:failure-id {:optional true} [:maybe :uuid]]
+    [:request-id [:maybe :uuid]]]
+
+   :ontology/concept-draft-recorded
+   [:map [:draft-id :uuid] [:run :uuid] [:pass :uuid] [:attempt :uuid]
+    [:model-spec-revision :uuid] [:authored-ordinal :int]
+    [:uri {:optional true} [:maybe :string]]
+    [:entity-type {:optional true} [:maybe :string]]
+    [:kind [:enum :entity :observation]]
+    [:keying-scheme {:optional true} :any]
+    [:declared-grain {:optional true} :any]
+    [:identity-resolved :boolean] [:well-formed :boolean]
+    [:resolution {:optional true} :any] [:payload-hash :string]]
+
+   :ontology/draft-quarantined
+   [:map [:quarantine-id :uuid] [:draft :uuid] [:draft-id :uuid]
+    [:run :uuid] [:pass :uuid] [:attempt :uuid] [:container-key :string]
+    [:execution-trace :uuid] [:model-spec-revision :uuid]
+    [:reason [:enum :structurally-malformed :identity-requires-review]]
+    [:reason-detail :string] [:guard-version :string] [:payload-hash :string]
+    [:payload-reference {:optional true} [:maybe :string]]
+    [:bounded-payload-sample :string] [:quarantined-at :string]]
+
+   :ontology/accepted-draft-contribution-recorded
+   [:map [:contribution-id :uuid] [:draft :uuid] [:concept :uuid]
+    [:model-spec-revision :uuid] [:accepted-at :string] [:run :uuid]]
+
+   :ontology/review-case-opened
+   [:map [:review-case-id :uuid] [:quarantine :uuid] [:run :uuid]
+    [:status [:= :open]] [:resolution [:maybe :string]]
+    [:decided-by [:maybe :uuid]] [:opened-at :string]
+    [:resolved-at [:maybe :string]]]
+
+   :ontology/source-pass-systemic-malformation-failed
+   [:map [:run-id :uuid] [:pass-id :uuid] [:outcome [:= :failed]]
+    [:reason [:= :systemic-malformed-drafts]]
+    [:evaluated-drafts :int] [:malformed-drafts :int] [:failed-at :string]]
+
+   :ontology/source-pass-reconciled
+   [:map {:closed true}
+    [:event/type [:= :ontology/source-pass-reconciled]]
+    [:event/tags [:set [:tuple :keyword :uuid]]]
+    [:run-id :uuid]
+    [:pass-id :uuid]
+    [:outcome [:= :reconciled]]
+    [:drafts-extracted :int]
+    [:concepts-committed :int]
+    [:reconciled-at :string]]
+
+   :ontology/review-hold-requested
+   [:map [:hold-id :uuid] [:review :uuid] [:review-case-id :uuid]
+    [:run :uuid] [:reviewer :uuid] [:reason :string]
+    [:status [:= :requested]] [:requested-at :string]
+    [:resolved-at [:maybe :string]]]
+
+   :ontology/review-case-dismissed
+   [:map [:review-case-id :uuid] [:run :uuid] [:status [:= :dismissed]]
+    [:resolution :string] [:decided-by :uuid] [:resolved-at :string]]
+
+   :ontology/review-hold-confirmed
+   [:map [:hold-id :uuid] [:review :uuid] [:review-case-id :uuid]
+    [:run :uuid] [:execution-trace-id :uuid] [:status [:= :confirmed]]
+    [:resolved-at :string]]
+
+   :ontology/review-hold-lost-race
+   [:map [:hold-id :uuid] [:review :uuid] [:review-case-id :uuid]
+    [:run :uuid] [:execution-trace-id :uuid] [:status [:= :lost-race]]
+    [:resolved-at :string]]
+
+   :ontology/review-correction-started
+   [:map [:correction-id :uuid] [:approval-id :uuid] [:review :uuid]
+    [:review-case-id :uuid] [:run :uuid] [:corrective-run :uuid]
+    [:reviewer :uuid] [:corrected-source registered-source]
+    [:fresh-budget evolution-budget] [:status [:= :active]]
+    [:authorized-at :string] [:completed-at [:maybe :string]]]
+
+   :ontology/review-correction-accepted
+   [:map [:correction-id :uuid] [:review :uuid] [:review-case-id :uuid]
+    [:run :uuid] [:corrective-run :uuid] [:status [:= :accepted]]
+    [:completed-at :string]]
+
+   :ontology/review-correction-unsuccessful
+   [:map [:correction-id :uuid] [:review :uuid] [:review-case-id :uuid]
+    [:run :uuid] [:corrective-run :uuid] [:status [:= :unsuccessful]]
+    [:completed-at :string]]
+
+   :ontology/review-case-resolved
+   [:map [:review-case-id :uuid] [:run :uuid] [:correction-id :uuid]
+    [:status [:= :resolved]] [:resolution [:= :correction-accepted]]
+    [:decided-by :uuid] [:resolved-at :string]]
+
+   :ontology/review-case-reopened
+   [:map [:review-case-id :uuid] [:run :uuid] [:correction-id :uuid]
+    [:status [:= :open]] [:resolution [:maybe :string]]
+    [:decided-by [:maybe :uuid]] [:resolved-at [:maybe :string]]]} )
 
 ;; =============================================================================
 ;; Command Schemas
@@ -1351,6 +2034,7 @@
     [:is-defined-by  {:optional true} :string]
     [:model-guidance {:optional true} :string]
     [:attributes     {:optional true} [:map-of :keyword :any]]
+    [:minting-revision-id {:optional true} :uuid]
     ;; MERGE(sweep-6): ADDITIVE UNION — main's field(s) and ours were
     ;; inserted at the same point in the same map. Neither replaces the other.
     [:provenance {:optional true}
@@ -2148,7 +2832,320 @@
     [:evidence-uris [:vector :string]]
     [:judged-by?    :boolean]
     [:layer         [:enum :layer-1-structural :layer-2-semantic-exists :layer-3-explicit-unknown]]
-    [:gaps          {:optional true} [:vector :string]]]})
+    [:gaps          {:optional true} [:vector :string]]]
+
+   ;; EV-4 — the public operation owns orchestration; these commands own facts.
+   :ontology/start-evolution-run
+   [:map
+    [:ontology-id :uuid]
+    [:goal :string]
+    [:sources [:vector registered-source]]
+    [:budget evolution-budget]
+    [:retrieval-profile evolution-retrieval-profile]
+    [:mandatory-stages [:set evolution-stage]]
+    [:max-container-extraction-attempts {:optional true} :int]]
+
+   :ontology/evaluate-evolution-exit
+   [:map {:closed true}
+    [:command/id :uuid]
+    [:command/timestamp :any]
+    [:command/name [:= :ontology/evaluate-evolution-exit]]
+    [:run-id :uuid]]
+
+   :ontology/reconcile-derived-competency-questions
+   [:map {:closed true}
+    [:command/id :uuid]
+    [:command/timestamp :any]
+    [:command/name [:= :ontology/reconcile-derived-competency-questions]]
+    [:run-id :uuid]
+    [:execution-trace-id :uuid]]
+
+   :ontology/reconcile-competency-question-evaluation
+   [:map {:closed true}
+    [:command/id :uuid]
+    [:command/timestamp :any]
+    [:command/name [:= :ontology/reconcile-competency-question-evaluation]]
+    [:run-id :uuid]
+    [:question-id :uuid]
+    [:execution-trace-id :uuid]]
+
+   :ontology/record-container-selection
+   [:map {:closed true}
+    [:command/id :uuid]
+    [:command/timestamp :any]
+    [:command/name [:= :ontology/record-container-selection]]
+    [:pass-id :uuid]
+    [:selected-containers [:vector [:map {:closed false} [:name :string]]]]]
+
+   :ontology/reconcile-container-extraction-attempt
+   [:map {:closed true}
+    [:command/id :uuid]
+    [:command/timestamp :any]
+    [:command/name [:= :ontology/reconcile-container-extraction-attempt]]
+    [:pass-id :uuid]
+    [:container-key :string]
+    [:execution-trace-id :uuid]]
+
+   :ontology/record-pre-attempt-execution-failure
+   [:map {:closed true}
+    [:command/id :uuid]
+    [:command/timestamp :any]
+    [:command/name [:= :ontology/record-pre-attempt-execution-failure]]
+    [:pass-id :uuid]
+    [:stage evolution-stage]
+    [:execution-trace-id :uuid]
+    [:failed-node-id :uuid]]
+
+   :ontology/request-container-extraction-retry
+   [:map {:closed true}
+    [:command/id :uuid]
+    [:command/timestamp :any]
+    [:command/name [:= :ontology/request-container-extraction-retry]]
+    [:pass-id :uuid]
+    [:attempt-id :uuid]]
+
+   :ontology/reconcile-zero-draft-extraction-wave
+   [:map {:closed true}
+    [:command/id :uuid]
+    [:command/timestamp :any]
+    [:command/name [:= :ontology/reconcile-zero-draft-extraction-wave]]
+    [:pass-id :uuid]
+    [:frontier-attempt-ids [:vector :uuid]]]
+
+   :ontology/reconcile-extraction-wave
+   [:map {:closed true}
+    [:command/id :uuid]
+    [:command/timestamp :any]
+    [:command/name [:= :ontology/reconcile-extraction-wave]]
+    [:pass-id :uuid]]
+
+   :ontology/reconcile-evolution-stage-failure
+   [:map {:closed true}
+    [:command/id :uuid]
+    [:command/timestamp :any]
+    [:command/name [:= :ontology/reconcile-evolution-stage-failure]]
+    [:run-id :uuid]
+    [:failure-id :uuid]]
+
+   :ontology/confirm-evolution-root-failure
+   [:map {:closed true}
+    [:command/id :uuid]
+    [:command/timestamp :any]
+    [:command/name [:= :ontology/confirm-evolution-root-failure]]
+    [:run-id :uuid]
+    [:failure-id :uuid]]
+
+   :ontology/link-evolution-execution
+   [:map
+    [:run-id :uuid]
+    [:execution-trace-id :uuid]
+    [:execution-id :uuid]]
+
+   :ontology/record-evolution-stage
+   [:map
+    [:run-id :uuid]
+    [:stage evolution-stage]]
+
+   :ontology/record-fragmentation-finding
+   [:map {:closed true}
+    [:command/id :uuid]
+    [:command/timestamp :any]
+    [:command/name [:= :ontology/record-fragmentation-finding]]
+    [:run-id :uuid]
+    [:identity-scheme
+     [:map {:closed true}
+      [:entity-type :string]
+      [:key-fields [:vector :string]]]]
+    [:confidence [:enum :suspected :confirmed]]
+    [:evidence
+     [:map {:closed true}
+      [:kind [:enum :cross-scheme-identity-collision]]
+      [:canonical-key :string]]]]
+
+   :ontology/reserve-evolution-budget
+   [:map {:closed true}
+    [:command/id :uuid]
+    [:command/timestamp :any]
+    [:command/name [:= :ontology/reserve-evolution-budget]]
+    [:run-id :uuid]
+    [:dimension [:enum :model-calls :tokens :elapsed-milliseconds
+                 :cq-interventions]]
+    [:amount :int]
+    [:execution-trace-id :uuid]]
+
+   :ontology/start-competency-question-intervention
+   [:map {:closed true}
+    [:command/id :uuid]
+    [:command/timestamp :any]
+    [:command/name [:= :ontology/start-competency-question-intervention]]
+    [:run-id :uuid]
+    [:question-id :uuid]
+    [:producer-id :uuid]
+    [:reservation-id :uuid]
+    [:execution-trace-id :uuid]]
+
+   :ontology/complete-competency-question-intervention
+   [:map {:closed true}
+    [:command/id :uuid]
+    [:command/timestamp :any]
+    [:command/name [:= :ontology/complete-competency-question-intervention]]
+    [:run-id :uuid]
+    [:question-id :uuid]
+    [:intervention-id :uuid]
+    [:execution-trace-id :uuid]]
+
+   :ontology/close-unanswerable-competency-question
+   [:map {:closed true}
+    [:command/id :uuid]
+    [:command/timestamp :any]
+    [:command/name [:= :ontology/close-unanswerable-competency-question]]
+    [:run-id :uuid]
+    [:question-id :uuid]
+    [:intervention-id :uuid]]
+
+   :ontology/declare-competency-question-unanswerable
+   [:map {:closed true}
+    [:command/id :uuid]
+    [:command/timestamp :any]
+    [:command/name [:= :ontology/declare-competency-question-unanswerable]]
+    [:run-id :uuid]
+    [:question-id :uuid]
+    [:reason review-reason-string]]
+
+   :ontology/record-competency-question-producer-failure
+   [:map {:closed true}
+    [:command/id :uuid]
+    [:command/timestamp :any]
+    [:command/name [:= :ontology/record-competency-question-producer-failure]]
+    [:run-id :uuid]
+    [:question-id :uuid]
+    [:producer-id :uuid]
+    [:intervention-id :uuid]
+    [:failure-id :uuid]]
+
+   :ontology/record-evolution-budget-exhaustion
+   [:map {:closed true}
+    [:command/id :uuid]
+    [:command/timestamp :any]
+    [:command/name [:= :ontology/record-evolution-budget-exhaustion]]
+    [:run-id :uuid]
+    [:dimension [:enum :model-calls :tokens :elapsed-milliseconds
+                 :cq-interventions]]
+    [:attempted-amount :int]
+    [:execution-trace-id :uuid]]
+
+   :ontology/request-evolution-cancellation
+   [:map {:closed true}
+    [:command/id :uuid]
+    [:command/timestamp :any]
+    [:command/name [:= :ontology/request-evolution-cancellation]]
+    [:run-id :uuid]
+    [:execution-trace-id :uuid]]
+
+   :ontology/resolve-evolution-cancellation
+   [:map {:closed true}
+    [:command/id :uuid]
+    [:command/timestamp :any]
+    [:command/name [:= :ontology/resolve-evolution-cancellation]]
+    [:run-id :uuid]
+    [:execution-trace-id :uuid]
+    [:request-id :uuid]
+    [:status [:enum :confirmed :lost-race]]]
+
+   :ontology/finalize-evolution-terminal
+   [:map {:closed true}
+    [:command/id :uuid]
+    [:command/timestamp :any]
+    [:command/name [:= :ontology/finalize-evolution-terminal]]
+    [:run-id :uuid]
+    [:execution-trace-id :uuid]
+    [:cause [:enum :caller-cancellation :execution-timeout
+             :evolution-budget-exhaustion :execution-safety-cap
+             :mandatory-stage-failure :review-hold :natural-completion]]
+    [:failure-id {:optional true} :uuid]
+    [:hold-id {:optional true} :uuid]
+    [:request-id {:optional true} :uuid]]
+
+   :ontology/record-keying-proposal
+   [:map {:closed true}
+    [:command/id :uuid]
+    [:command/timestamp :any]
+    [:command/name [:= :ontology/record-keying-proposal]]
+    [:pass-id :uuid]
+    [:proposal keying-proposal]]
+
+   :ontology/offer-prior-model-spec
+   [:map {:closed true}
+    [:command/id :uuid]
+    [:command/timestamp :any]
+    [:command/name [:= :ontology/offer-prior-model-spec]]
+    [:pass-id :uuid]]
+
+   :ontology/record-carry-forward-decisions
+   [:map {:closed true}
+    [:command/id :uuid]
+    [:command/timestamp :any]
+    [:command/name [:= :ontology/record-carry-forward-decisions]]
+    [:pass-id :uuid]
+    [:prior-revision-id :uuid]
+    [:decisions [:vector carry-forward-decision]]]
+
+   :ontology/reconcile-attributed-concept-drafts
+   [:map {:closed true}
+    [:command/id :uuid]
+    [:command/timestamp :any]
+    [:command/name [:= :ontology/reconcile-attributed-concept-drafts]]
+    [:attempt-id :uuid]]
+
+   :ontology/reconcile-accepted-model-output
+   [:map {:closed true}
+    [:command/id :uuid]
+    [:command/timestamp :any]
+    [:command/name [:= :ontology/reconcile-accepted-model-output]]
+    [:pass-id :uuid]
+    [:authored-execution-trace-id :uuid]
+    [:acceptance-execution-trace-id :uuid]]
+
+   :ontology/request-review-hold
+   [:map {:closed true}
+    [:command/id :uuid] [:command/timestamp :any]
+    [:command/name [:= :ontology/request-review-hold]]
+    [:review-case-id :uuid] [:reason :string]]
+
+   :ontology/dismiss-review-case
+   [:map {:closed true}
+    [:command/id :uuid] [:command/timestamp :any]
+    [:command/name [:= :ontology/dismiss-review-case]]
+    [:review-case-id :uuid] [:reason :string]]
+
+   :ontology/confirm-review-hold
+   [:map {:closed true}
+    [:command/id :uuid] [:command/timestamp :any]
+    [:command/name [:= :ontology/confirm-review-hold]]
+    [:run-id :uuid] [:execution-trace-id :uuid]
+    [:review-case-id :uuid] [:hold-id :uuid]]
+
+   :ontology/record-review-hold-lost-race
+   [:map {:closed true}
+    [:command/id :uuid] [:command/timestamp :any]
+    [:command/name [:= :ontology/record-review-hold-lost-race]]
+    [:run-id :uuid] [:execution-trace-id :uuid]
+    [:review-case-id :uuid] [:hold-id :uuid]]
+
+   :ontology/reconcile-review-correction-terminal
+   [:map {:closed true}
+    [:command/id :uuid] [:command/timestamp :any]
+    [:command/name [:= :ontology/reconcile-review-correction-terminal]]
+    [:correction-id :uuid] [:run-id :uuid]
+    [:execution-trace-id :uuid]]
+
+   :ontology/approve-review-correction
+   [:map {:closed true}
+    [:command/id :uuid] [:command/timestamp :any]
+    [:command/name [:= :ontology/approve-review-correction]]
+    [:review-case-id :uuid] [:approval-id :uuid]
+    [:corrected-source registered-source]
+    [:fresh-budget evolution-budget]]})
 
 ;; =============================================================================
 ;; Query Schemas
@@ -2160,6 +3157,44 @@
 
    :ontology/list-ontologies
    [:map]
+
+   :ontology/get-budget-reservations
+   [:map
+    [:run-id :uuid]]
+
+   :ontology/get-attributed-relationship-drafts
+   [:map
+    [:run-id :uuid]]
+
+   :ontology/get-attributed-model-outputs
+   [:map {:closed true}
+    [:query/id :uuid]
+    [:query/timestamp :any]
+    [:query/name [:= :ontology/get-attributed-model-outputs]]
+    [:run-id :uuid]]
+
+   :ontology/get-producer-input-ledger
+   [:map {:closed true}
+    [:query/id :uuid]
+    [:query/timestamp :any]
+    [:query/name [:= :ontology/get-producer-input-ledger]]
+    [:run-id :uuid]]
+
+   :ontology/get-producer-input-intake-failures
+   [:map {:closed true}
+    [:query/id :uuid]
+    [:query/timestamp :any]
+    [:query/name [:= :ontology/get-producer-input-intake-failures]]
+    [:run-id :uuid]]
+
+   :ontology/get-evolution-competency-questions
+   [:map
+    [:run-id :uuid]]
+
+   :ontology/get-evolution-competency-question
+   [:map
+    [:run-id :uuid]
+    [:question-id :uuid]]
 
    :ontology/get-concepts
    [:map
