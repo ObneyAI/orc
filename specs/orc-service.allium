@@ -968,7 +968,11 @@ contract WorkflowDefinitionConstruction {
     @invariant UnknownNodeOptionsAreRejected
         -- A node option the engine does not recognise is rejected by name when
         -- the definition is built, whatever other options the node carries. No
-        -- option is silently ignored.
+        -- unknown option is silently ignored. One retired option is the
+        -- exception: `:context` on model, decision, condition and researcher
+        -- nodes, which the ontology separation retired, is still accepted and
+        -- dropped, so stored definitions keep loading. It never changes
+        -- behaviour.
 
     @invariant DeterministicDefinitionIdentity
         -- Rebuilding an unchanged named definition preserves workflow identity
