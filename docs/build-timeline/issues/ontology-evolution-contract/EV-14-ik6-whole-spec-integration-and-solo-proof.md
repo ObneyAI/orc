@@ -1,0 +1,962 @@
+# EV-14 — IK-6 whole-spec integration and SOLO proof
+
+**Parent PRD:** docs/build-timeline/prd/ontology-evolution-contract.md  
+**Specification source:** the complete current specs/ontology.allium contract and its 907-obligation Allium plan. The
+embedded ID list below is the preserved historical 844-ID checkpoint and must be regenerated before this audit runs.  
+**Type:** SOLO — orchestrator-only standing integration audit; not a subagent implementation handoff.  
+**Blocked by:** EV-1, EV-2, EV-3, EV-4, EV-5A, EV-5B, EV-6, EV-7A, EV-7B, EV-7C, EV-8, EV-9, EV-10, EV-11, EV-12,
+and EV-13, each
+landed and independently accepted through /inspect-orc.
+
+## What to build
+
+Perform the standing IK-6 whole-spec reconciliation that no tracer-bullet slice owns. This is an integration and
+proof issue, not authorization for a broad rewrite.
+
+Audit every one of the current 907 stable obligations against current specification, generated tests, implementation,
+public interfaces, event schemas, projections, and live-capable harness. Account for each as covered or uncovered
+with an explicit reason. Run /weed check-only and classify every divergence. Reconcile cross-slice data flow:
+canonical request → one linked ORC execution → shared budget reservations → Source passes and attributed attempts →
+identity resolution → immutable Minting revision and justified Keying proposal → carry-forward/abstention →
+evidence-bound CQ intervention → graph-native retrieval → fragmentation/stage gate → SHACL/RDF export → honest
+terminal projection.
+
+Then execute the IK-6 SOLO proof through run-evolution!: multiple passes over a source must retain one identity
+scheme; a landed source-extracted Concept must resolve directly to its immutable Model-spec revision and Declared
+grain; a Keying proposal and its justification must be readable; uncertainty must abstain and retain the prior; a
+deliberate unresolved disagreement must receive exactly the configured re-ask and fail honestly. Verify the linked
+ORC trace and Grain projection from the store. No subagent may sign off this standing audit.
+
+## Acceptance criteria
+
+- [ ] EV-1 through EV-13 are inspected, and their real APIs/events/projections—not issue prose—form the audit input.
+- [ ] All 907 current-plan obligations have an explicit covered/uncovered disposition with evidence or reason.
+- [ ] No generated test was weakened, narrowed, skipped, deleted, or hidden behind a mock to claim completion.
+- [ ] /weed finds no unclassified divergence in the complete ontology specification.
+- [ ] allium check specs and allium analyse specs match the accepted specs/COVERAGE.md baseline with zero new errors
+      or process findings.
+- [ ] Every affected Polylith brick is run in isolation and the audit records namespace count and completion marker.
+- [ ] The canonical public operation and linked projection/trace agree on run, lifecycle, outcome, Termination
+      reason, Failed stage, mandatory/completed stages, reservations, attempts, interventions, and findings.
+- [ ] The multi-run IK-6 identity proof observes one scheme, direct immutable Minting revision, Declared grain,
+      justified proposal, carry-forward/abstention, and exactly bounded disagreement failure.
+- [ ] Adversarial checks include malformed inputs, duplicate commands, stale/out-of-order facts, cross-tenant IDs,
+      projection lag, partial provider failure, and harness false-green conditions.
+- [ ] Zero orphan JVMs/processes remain after bounded live work.
+- [ ] The final audited ledger is captured for EV-15 and reports exactly 907 obligations.
+
+## Historical Allium obligations — preserved 844-ID checkpoint
+
+This is the exact ordered ID list emitted at the historical 844-ID checkpoint. It is retained as story evidence, not
+as the input to the future audit. EV-14 must regenerate the complete ordered list from the then-current plan before
+execution; the current plan contains 907 unique obligations.
+
+- entity-fields.OntologyReviewer
+- entity-fields.EvaluationTrace
+- value-equality.ConceptDefinition
+- entity-fields.ConceptDefinition
+- value-equality.ConceptProvenance
+- entity-fields.ConceptProvenance
+- value-equality.ConceptChanges
+- entity-fields.ConceptChanges
+- value-equality.RelationshipMetadata
+- entity-fields.RelationshipMetadata
+- value-equality.ModelProvenance
+- entity-fields.ModelProvenance
+- value-equality.Principle
+- entity-fields.Principle
+- value-equality.DescriptionBody
+- entity-fields.DescriptionBody
+- value-equality.SearchResult
+- entity-fields.SearchResult
+- value-equality.BuildConfiguration
+- entity-fields.BuildConfiguration
+- value-equality.SourceSpecification
+- entity-fields.SourceSpecification
+- value-equality.ResolutionSummary
+- entity-fields.ResolutionSummary
+- contract-signature.TextEmbedding.embed
+- contract-signature.TextEmbedding.embed_batch
+- contract-signature.SemanticReranking.rerank
+- contract-signature.OntologyExtraction.extract
+- contract-signature.CustomOntologyMutation.create_concept
+- contract-signature.CustomOntologyMutation.update_concept
+- contract-signature.CustomOntologyMutation.create_relationship
+- contract-signature.ScopedConceptLookup.get_ontology
+- contract-signature.ScopedConceptLookup.list_ontologies
+- contract-signature.ScopedConceptLookup.ontology_exists
+- contract-signature.ScopedConceptLookup.get_concept
+- contract-signature.ScopedConceptLookup.list_concepts
+- enum-comparable.ConceptScope
+- enum-comparable.SourceType
+- value-equality.SourceInput
+- entity-fields.SourceInput
+- enum-comparable.BuildMode
+- enum-comparable.BuildStatus
+- enum-comparable.DescriptionGranularity
+- enum-comparable.ConceptOriginKind
+- entity-fields.Ontology
+- entity-optional.Ontology.description
+- entity-optional.Ontology.base_uri
+- entity-relationship.Ontology.concepts
+- entity-relationship.Ontology.builds
+- entity-fields.Concept
+- entity-optional.Concept.embedding
+- entity-optional.Concept.minting_revision
+- entity-optional.Concept.updated_at
+- entity-relationship.Concept.outgoing
+- entity-relationship.Concept.incoming
+- entity-fields.ConceptRelationship
+- entity-optional.ConceptRelationship.metadata
+- entity-fields.TreeProfile
+- entity-optional.TreeProfile.embedding
+- entity-fields.LivingDescription
+- entity-relationship.LivingDescription.versions
+- entity-fields.DescriptionVersion
+- entity-optional.DescriptionVersion.model_provenance
+- entity-fields.ConsolidationPolicy
+- entity-fields.RegisteredSource
+- entity-optional.RegisteredSource.source_uri
+- entity-optional.RegisteredSource.namespace
+- entity-relationship.RegisteredSource.extractions
+- transition-edge.OntologyBuild.running.completed
+- transition-edge.OntologyBuild.running.failed
+- transition-rejected.OntologyBuild.status
+- transition-terminal.OntologyBuild.status
+- entity-fields.OntologyBuild
+- entity-optional.OntologyBuild.completed_at
+- entity-optional.OntologyBuild.failure_reason
+- entity-optional.OntologyBuild.ttl_output
+- entity-optional.OntologyBuild.checksum
+- entity-optional.OntologyBuild.resolution
+- entity-relationship.OntologyBuild.source_extractions
+- entity-fields.SourceExtraction
+- entity-optional.SourceExtraction.model_provenance
+- entity-fields.CanonicalMapping
+- rule-success.InitializeOntology
+- rule-failure.InitializeOntology.1
+- rule-entity-creation.InitializeOntology.1
+- rule-success.AddConcept
+- rule-failure.AddConcept.1
+- rule-failure.AddConcept.2
+- rule-failure.AddConcept.3
+- rule-failure.AddConcept.4
+- rule-failure.AddConcept.5
+- rule-entity-creation.AddConcept.1
+- rule-success.UpdateConcept
+- rule-failure.UpdateConcept.1
+- rule-failure.UpdateConcept.2
+- rule-failure.UpdateConcept.3
+- rule-failure.UpdateConcept.4
+- rule-failure.UpdateConcept.5
+- rule-success.LinkConcepts
+- rule-failure.LinkConcepts.1
+- rule-failure.LinkConcepts.2
+- rule-failure.LinkConcepts.3
+- rule-failure.LinkConcepts.4
+- rule-failure.LinkConcepts.5
+- rule-entity-creation.LinkConcepts.1
+- rule-success.ClassifyEvaluationFailure
+- rule-success.RecordSuccessfulPattern
+- rule-success.ExtractLearnedRules
+- rule-failure.ExtractLearnedRules.1
+- rule-success.SeedBaselineDescriptions
+- rule-success.RequestThresholdConsolidation
+- rule-failure.RequestThresholdConsolidation.1
+- rule-failure.RequestThresholdConsolidation.2
+- rule-failure.RequestThresholdConsolidation.3
+- rule-success.ConsolidateDescription
+- rule-failure.ConsolidateDescription.1
+- rule-entity-creation.ConsolidateDescription.1
+- rule-success.RejectRecencyBiasedDescription
+- rule-failure.RejectRecencyBiasedDescription.1
+- rule-success.MintNovelBehavior
+- rule-failure.MintNovelBehavior.1
+- rule-success.SearchOntologyMemory
+- rule-failure.SearchOntologyMemory.1
+- rule-success.SearchLivingDescriptions
+- rule-failure.SearchLivingDescriptions.1
+- rule-success.StartBatchBuild
+- rule-failure.StartBatchBuild.1
+- rule-entity-creation.StartBatchBuild.1
+- rule-success.StartIncrementalBuild
+- rule-failure.StartIncrementalBuild.1
+- rule-entity-creation.StartIncrementalBuild.1
+- rule-success.RegisterUniqueSource
+- rule-failure.RegisterUniqueSource.1
+- rule-entity-creation.RegisterUniqueSource.1
+- rule-success.SkipDuplicateSource
+- rule-failure.SkipDuplicateSource.1
+- rule-success.RecordSourceExtraction
+- rule-failure.RecordSourceExtraction.1
+- rule-entity-creation.RecordSourceExtraction.1
+- rule-success.ResolveAndMergeBuild
+- rule-failure.ResolveAndMergeBuild.1
+- rule-success.CompleteBuild
+- rule-failure.CompleteBuild.1
+- rule-success.FailBuild
+- rule-failure.FailBuild.1
+- invariant.ConceptUrisAreUniqueWithinOntology
+- invariant.RelationshipsStayWithinOntology
+- invariant.RelationshipEdgesAreUnique
+- invariant.DescriptionHistoryIsAppendOnly
+- invariant.DescriptionConfidenceIsBounded
+- invariant.ContentHashesDeduplicateSources
+- invariant.BuildResolutionScoresAreBounded
+- invariant.CompletedBuildHasSnapshot
+- surface-actor.SemanticMemory
+- surface-provides.SemanticMemory
+- surface-exposure.SemanticMemory
+- surface-actor.EvolutionReview
+- surface-provides.EvolutionReview
+- surface-exposure.EvolutionReview
+- surface-actor.EvolutionReviewExecutionEvidence
+- surface-provides.EvolutionReviewExecutionEvidence
+- surface-exposure.EvolutionReviewExecutionEvidence
+- surface-actor.EvolutionCompetencyQuestionEvidence
+- surface-provides.EvolutionCompetencyQuestionEvidence
+- surface-exposure.EvolutionCompetencyQuestionEvidence
+- surface-actor.EvolutionCompetencyQuestionReview
+- surface-provides.EvolutionCompetencyQuestionReview
+- surface-exposure.EvolutionCompetencyQuestionReview
+- surface-actor.EvolutionExecutionEvidence
+- surface-provides.EvolutionExecutionEvidence
+- surface-exposure.EvolutionExecutionEvidence
+- enum-comparable.ContainerRole
+- enum-comparable.ContainerTreatment
+- enum-comparable.ConceptKind
+- enum-comparable.QuestionVerdict
+- enum-comparable.IdentityVerdict
+- enum-comparable.EvolutionLifecycle
+- enum-comparable.EvolverOutcome
+- enum-comparable.SourceOutcome
+- enum-comparable.EvolutionStage
+- enum-comparable.TerminationReason
+- enum-comparable.CapabilityRequirement
+- enum-comparable.RetrievalSignal
+- enum-comparable.BudgetDimension
+- enum-comparable.BudgetEnforcement
+- enum-comparable.AttemptOutcome
+- enum-comparable.ReviewStatus
+- enum-comparable.ReviewHoldStatus
+- enum-comparable.ReviewCorrectionStatus
+- enum-comparable.QuestionProducerStatus
+- enum-comparable.QuestionProducerKind
+- enum-comparable.QuestionProducerScopeKind
+- enum-comparable.QuestionProducerExclusionReason
+- enum-comparable.QuestionReviewDecision
+- enum-comparable.QuarantineReason
+- enum-comparable.CancellationRequestStatus
+- enum-comparable.FragmentationConfidence
+- enum-comparable.ShapeCapabilityStatus
+- enum-comparable.RefusalReason
+- enum-comparable.CarryForwardDecision
+- value-equality.IdentityKeyingScheme
+- entity-fields.IdentityKeyingScheme
+- value-equality.DeclaredGrain
+- entity-fields.DeclaredGrain
+- value-equality.ReferenceSignal
+- entity-fields.ReferenceSignal
+- value-equality.TreatmentProposal
+- entity-fields.TreatmentProposal
+- value-equality.BudgetLimit
+- entity-fields.BudgetLimit
+- value-equality.EvolutionBudget
+- entity-fields.EvolutionBudget
+- value-equality.RetrievalSignalDeclaration
+- entity-fields.RetrievalSignalDeclaration
+- value-equality.RetrievalProfile
+- entity-fields.RetrievalProfile
+- value-equality.ShapeCapability
+- entity-fields.ShapeCapability
+- value-equality.ShaclProfile
+- entity-fields.ShaclProfile
+- value-equality.EntityTypeDeclaration
+- entity-fields.EntityTypeDeclaration
+- value-equality.ModelSpec
+- entity-fields.ModelSpec
+- value-equality.CarryForwardDisposition
+- entity-fields.CarryForwardDisposition
+- value-equality.KeyingProposalIntent
+- entity-fields.KeyingProposalIntent
+- value-equality.ModelSpecProposal
+- entity-fields.ModelSpecProposal
+- value-equality.ScopeFilter
+- entity-fields.ScopeFilter
+- value-equality.TypeEdge
+- entity-fields.TypeEdge
+- value-equality.QuestionProducerScope
+- entity-fields.QuestionProducerScope
+- entity-fields.EvolverRun
+- entity-optional.EvolverRun.outcome
+- entity-optional.EvolverRun.termination_reason
+- entity-optional.EvolverRun.failed_stage
+- entity-optional.EvolverRun.execution_trace
+- entity-optional.EvolverRun.execution_id
+- entity-optional.EvolverRun.completed_at
+- entity-relationship.EvolverRun.questions
+- entity-relationship.EvolverRun.question_evaluations
+- entity-relationship.EvolverRun.question_producers
+- entity-relationship.EvolverRun.question_producer_catalogs
+- entity-relationship.EvolverRun.question_producer_exclusions
+- entity-relationship.EvolverRun.source_passes
+- entity-relationship.EvolverRun.extraction_attempts
+- entity-relationship.EvolverRun.interventions
+- entity-relationship.EvolverRun.question_review_decisions
+- entity-relationship.EvolverRun.failures
+- entity-relationship.EvolverRun.stage_degradations
+- entity-relationship.EvolverRun.fragmentation_findings
+- entity-relationship.EvolverRun.budget_reservations
+- entity-relationship.EvolverRun.cancellation_requests
+- entity-fields.EvolutionCancellationRequest
+- entity-optional.EvolutionCancellationRequest.resolved_at
+- entity-fields.SourceProfile
+- entity-fields.CompetencyQuestion
+- entity-optional.CompetencyQuestion.verdict
+- entity-optional.CompetencyQuestion.answerable_by_landed_graph
+- entity-optional.CompetencyQuestion.evaluated_at
+- entity-relationship.CompetencyQuestion.evaluations
+- entity-relationship.CompetencyQuestion.producers
+- entity-relationship.CompetencyQuestion.producer_catalogs
+- entity-relationship.CompetencyQuestion.producer_exclusions
+- entity-relationship.CompetencyQuestion.interventions
+- entity-relationship.CompetencyQuestion.review_decisions
+- entity-fields.CompetencyQuestionEvaluation
+- entity-relationship.CompetencyQuestionEvaluation.producers
+- entity-relationship.CompetencyQuestionEvaluation.producer_exclusions
+- entity-relationship.CompetencyQuestionEvaluation.producer_catalog
+- entity-fields.DiscoveredVocabulary
+- entity-fields.SourcePass
+- entity-optional.SourcePass.model_spec
+- entity-optional.SourcePass.prior_model_spec_revision
+- entity-optional.SourcePass.refusal_reason
+- entity-relationship.SourcePass.windows
+- entity-relationship.SourcePass.refusals
+- entity-relationship.SourcePass.extraction_attempts
+- entity-fields.ContainerExtractionAttempt
+- entity-optional.ContainerExtractionAttempt.failure_reason
+- entity-fields.ConceptDraft
+- entity-optional.ConceptDraft.uri
+- entity-optional.ConceptDraft.entity_type
+- entity-optional.ConceptDraft.keying_scheme
+- entity-optional.ConceptDraft.declared_grain
+- entity-optional.ConceptDraft.resolution
+- entity-fields.DraftQuarantine
+- entity-optional.DraftQuarantine.payload_reference
+- entity-fields.AcceptedDraftContribution
+- entity-fields.ExecutionFailure
+- entity-optional.ExecutionFailure.pass
+- entity-optional.ExecutionFailure.attempt
+- entity-fields.OptionalStageDegradation
+- entity-fields.EvolutionRootFailureRequest
+- entity-fields.ReviewCase
+- entity-optional.ReviewCase.resolution
+- entity-optional.ReviewCase.decided_by
+- entity-optional.ReviewCase.resolved_at
+- entity-relationship.ReviewCase.holds
+- entity-relationship.ReviewCase.corrections
+- entity-fields.ReviewHold
+- entity-optional.ReviewHold.resolved_at
+- entity-fields.ReviewCorrection
+- entity-optional.ReviewCorrection.completed_at
+- entity-fields.CompetencyQuestionProducerCatalog
+- entity-relationship.CompetencyQuestionProducerCatalog.producers
+- entity-relationship.CompetencyQuestionProducerCatalog.exclusions
+- entity-fields.CompetencyQuestionProducerExclusion
+- entity-fields.CompetencyQuestionIntervention
+- entity-optional.CompetencyQuestionIntervention.resulting_verdict
+- entity-optional.CompetencyQuestionIntervention.new_distinct_concepts
+- entity-optional.CompetencyQuestionIntervention.completed_at
+- entity-fields.CompetencyQuestionProducer
+- entity-optional.CompetencyQuestionProducer.refusal_reason
+- entity-fields.CompetencyQuestionReviewDecision
+- entity-fields.FragmentationFinding
+- entity-fields.BudgetReservation
+- entity-fields.OntologyShape
+- entity-fields.RelationshipStatement
+- entity-fields.ReconcileWindow
+- entity-optional.ReconcileWindow.committed_at
+- config-default.question_pass_threshold
+- config-default.question_unknown_threshold
+- config-default.max_loop_iterations
+- config-default.concept_merge_llm_budget
+- config-default.subordination_overlap_threshold
+- config-default.max_keying_reask_attempts
+- config-default.max_persisted_entity_types
+- config-default.execution_safety_tick_cap
+- config-default.max_container_extraction_attempts
+- config-default.systemic_malformed_fraction_threshold
+- config-default.systemic_malformed_minimum_drafts
+- rule-success.StartCanonicalEvolutionRun
+- rule-failure.StartCanonicalEvolutionRun.1
+- rule-failure.StartCanonicalEvolutionRun.2
+- rule-failure.StartCanonicalEvolutionRun.3
+- rule-failure.StartCanonicalEvolutionRun.4
+- rule-failure.StartCanonicalEvolutionRun.5
+- rule-failure.StartCanonicalEvolutionRun.6
+- rule-failure.StartCanonicalEvolutionRun.7
+- rule-entity-creation.StartCanonicalEvolutionRun.1
+- rule-success.RejectUnsupportedEvolutionBudget
+- rule-failure.RejectUnsupportedEvolutionBudget.1
+- rule-success.RejectDuplicateEvolutionBudgetDimension
+- rule-failure.RejectDuplicateEvolutionBudgetDimension.1
+- rule-success.LinkEvolutionRunToExecutionTrace
+- rule-failure.LinkEvolutionRunToExecutionTrace.1
+- rule-failure.LinkEvolutionRunToExecutionTrace.2
+- rule-success.RecordCompletedEvolutionStage
+- rule-failure.RecordCompletedEvolutionStage.1
+- rule-success.ReserveSharedEvolutionBudget
+- rule-failure.ReserveSharedEvolutionBudget.1
+- rule-failure.ReserveSharedEvolutionBudget.2
+- rule-failure.ReserveSharedEvolutionBudget.3
+- rule-failure.ReserveSharedEvolutionBudget.4
+- rule-failure.ReserveSharedEvolutionBudget.5
+- rule-failure.ReserveSharedEvolutionBudget.6
+- rule-entity-creation.ReserveSharedEvolutionBudget.1
+- rule-success.ReplaySharedEvolutionBudgetReservation
+- rule-failure.ReplaySharedEvolutionBudgetReservation.1
+- rule-failure.ReplaySharedEvolutionBudgetReservation.2
+- rule-success.TerminateOnEvolutionBudgetExhaustion
+- rule-failure.TerminateOnEvolutionBudgetExhaustion.1
+- rule-success.ContinueEvolutionWithinDomainBound
+- rule-failure.ContinueEvolutionWithinDomainBound.1
+- rule-failure.ContinueEvolutionWithinDomainBound.2
+- rule-failure.ContinueEvolutionWithinDomainBound.3
+- rule-failure.ContinueEvolutionWithinDomainBound.4
+- rule-success.FailOnExecutionSafetyCap
+- rule-failure.FailOnExecutionSafetyCap.1
+- rule-success.BeginAttributedExtraction
+- rule-failure.BeginAttributedExtraction.1
+- rule-failure.BeginAttributedExtraction.2
+- rule-success.ReconcileContainerExtractionAttempt
+- rule-failure.ReconcileContainerExtractionAttempt.1
+- rule-failure.ReconcileContainerExtractionAttempt.2
+- rule-failure.ReconcileContainerExtractionAttempt.3
+- rule-failure.ReconcileContainerExtractionAttempt.4
+- rule-failure.ReconcileContainerExtractionAttempt.5
+- rule-failure.ReconcileContainerExtractionAttempt.6
+- rule-failure.ReconcileContainerExtractionAttempt.7
+- rule-success.ReconcileTerminalExtractionWave
+- rule-failure.ReconcileTerminalExtractionWave.1
+- rule-failure.ReconcileTerminalExtractionWave.2
+- rule-failure.ReconcileTerminalExtractionWave.3
+- rule-success.RecordPreAttemptExecutionFailure
+- rule-failure.RecordPreAttemptExecutionFailure.1
+- rule-failure.RecordPreAttemptExecutionFailure.2
+- rule-failure.RecordPreAttemptExecutionFailure.3
+- rule-failure.RecordPreAttemptExecutionFailure.4
+- rule-failure.RecordPreAttemptExecutionFailure.5
+- rule-success.RetryFailedContainerExtraction
+- rule-failure.RetryFailedContainerExtraction.1
+- rule-failure.RetryFailedContainerExtraction.2
+- rule-failure.RetryFailedContainerExtraction.3
+- rule-failure.RetryFailedContainerExtraction.4
+- rule-success.ExecuteRequestedContainerExtractionRetry
+- rule-failure.ExecuteRequestedContainerExtractionRetry.1
+- rule-failure.ExecuteRequestedContainerExtractionRetry.2
+- rule-failure.ExecuteRequestedContainerExtractionRetry.3
+- rule-failure.ExecuteRequestedContainerExtractionRetry.4
+- rule-failure.ExecuteRequestedContainerExtractionRetry.5
+- rule-success.FailExtractionAtAttemptCeiling
+- rule-failure.FailExtractionAtAttemptCeiling.1
+- rule-failure.FailExtractionAtAttemptCeiling.2
+- rule-failure.FailExtractionAtAttemptCeiling.3
+- rule-failure.FailExtractionAtAttemptCeiling.4
+- rule-failure.FailExtractionAtAttemptCeiling.5
+- rule-success.RequestMandatoryStageRootFailure
+- rule-failure.RequestMandatoryStageRootFailure.1
+- rule-failure.RequestMandatoryStageRootFailure.2
+- rule-failure.RequestMandatoryStageRootFailure.3
+- rule-failure.RequestMandatoryStageRootFailure.4
+- rule-entity-creation.RequestMandatoryStageRootFailure.1
+- rule-success.FailRunOnMandatoryStageFailure
+- rule-failure.FailRunOnMandatoryStageFailure.1
+- rule-failure.FailRunOnMandatoryStageFailure.2
+- rule-failure.FailRunOnMandatoryStageFailure.3
+- rule-failure.FailRunOnMandatoryStageFailure.4
+- rule-failure.FailRunOnMandatoryStageFailure.5
+- rule-failure.FailRunOnMandatoryStageFailure.6
+- rule-success.SurfaceOptionalStageDegradation
+- rule-failure.SurfaceOptionalStageDegradation.1
+- rule-failure.SurfaceOptionalStageDegradation.2
+- rule-failure.SurfaceOptionalStageDegradation.3
+- rule-failure.SurfaceOptionalStageDegradation.4
+- rule-entity-creation.SurfaceOptionalStageDegradation.1
+- rule-success.RequestReviewHoldForRunningEvolution
+- rule-failure.RequestReviewHoldForRunningEvolution.1
+- rule-failure.RequestReviewHoldForRunningEvolution.2
+- rule-failure.RequestReviewHoldForRunningEvolution.3
+- rule-failure.RequestReviewHoldForRunningEvolution.4
+- rule-failure.RequestReviewHoldForRunningEvolution.5
+- rule-failure.RequestReviewHoldForRunningEvolution.6
+- rule-failure.RequestReviewHoldForRunningEvolution.7
+- rule-success.TerminalizeEvolutionForConfirmedReviewHold
+- rule-failure.TerminalizeEvolutionForConfirmedReviewHold.1
+- rule-failure.TerminalizeEvolutionForConfirmedReviewHold.2
+- rule-failure.TerminalizeEvolutionForConfirmedReviewHold.3
+- rule-failure.TerminalizeEvolutionForConfirmedReviewHold.4
+- rule-failure.TerminalizeEvolutionForConfirmedReviewHold.5
+- rule-failure.TerminalizeEvolutionForConfirmedReviewHold.6
+- rule-failure.TerminalizeEvolutionForConfirmedReviewHold.7
+- rule-success.RejectReviewHoldAfterEvolutionFinished
+- rule-failure.RejectReviewHoldAfterEvolutionFinished.1
+- rule-success.RecordReviewHoldLostRace
+- rule-failure.RecordReviewHoldLostRace.1
+- rule-failure.RecordReviewHoldLostRace.2
+- rule-failure.RecordReviewHoldLostRace.3
+- rule-failure.RecordReviewHoldLostRace.4
+- rule-failure.RecordReviewHoldLostRace.5
+- rule-success.RequestRunningEvolutionCancellation
+- rule-failure.RequestRunningEvolutionCancellation.1
+- rule-failure.RequestRunningEvolutionCancellation.2
+- rule-failure.RequestRunningEvolutionCancellation.3
+- rule-success.ReconcileDurableEvolutionCancellation
+- rule-failure.ReconcileDurableEvolutionCancellation.1
+- rule-failure.ReconcileDurableEvolutionCancellation.2
+- rule-failure.ReconcileDurableEvolutionCancellation.3
+- rule-failure.ReconcileDurableEvolutionCancellation.4
+- rule-failure.ReconcileDurableEvolutionCancellation.5
+- rule-failure.ReconcileDurableEvolutionCancellation.6
+- rule-success.RejectUnlinkedEvolutionCancellation
+- rule-failure.RejectUnlinkedEvolutionCancellation.1
+- rule-failure.RejectUnlinkedEvolutionCancellation.2
+- rule-success.RejectCancellationAfterExecutionFinished
+- rule-failure.RejectCancellationAfterExecutionFinished.1
+- rule-failure.RejectCancellationAfterExecutionFinished.2
+- rule-failure.RejectCancellationAfterExecutionFinished.3
+- rule-failure.RejectCancellationAfterExecutionFinished.4
+- rule-success.CancelEvolutionRun
+- rule-failure.CancelEvolutionRun.1
+- rule-failure.CancelEvolutionRun.2
+- rule-failure.CancelEvolutionRun.3
+- rule-failure.CancelEvolutionRun.4
+- rule-failure.CancelEvolutionRun.5
+- rule-failure.CancelEvolutionRun.6
+- rule-failure.CancelEvolutionRun.7
+- rule-success.RecordEvolutionCancellationLostRace
+- rule-failure.RecordEvolutionCancellationLostRace.1
+- rule-failure.RecordEvolutionCancellationLostRace.2
+- rule-failure.RecordEvolutionCancellationLostRace.3
+- rule-failure.RecordEvolutionCancellationLostRace.4
+- rule-failure.RecordEvolutionCancellationLostRace.5
+- rule-failure.RecordEvolutionCancellationLostRace.6
+- rule-success.FailEvolutionOnExecutionTimeout
+- rule-failure.FailEvolutionOnExecutionTimeout.1
+- rule-failure.FailEvolutionOnExecutionTimeout.2
+- rule-failure.FailEvolutionOnExecutionTimeout.3
+- rule-success.EvaluateEvolutionExitAfterExecutionTerminates
+- rule-failure.EvaluateEvolutionExitAfterExecutionTerminates.1
+- rule-failure.EvaluateEvolutionExitAfterExecutionTerminates.2
+- rule-failure.EvaluateEvolutionExitAfterExecutionTerminates.3
+- rule-success.RejectUnlinkedEvolutionExitEvaluation
+- rule-failure.RejectUnlinkedEvolutionExitEvaluation.1
+- rule-failure.RejectUnlinkedEvolutionExitEvaluation.2
+- rule-success.RejectInFlightEvolutionExitEvaluation
+- rule-failure.RejectInFlightEvolutionExitEvaluation.1
+- rule-failure.RejectInFlightEvolutionExitEvaluation.2
+- rule-failure.RejectInFlightEvolutionExitEvaluation.3
+- rule-success.RetrieveEvolutionContext
+- rule-failure.RetrieveEvolutionContext.1
+- rule-failure.RetrieveEvolutionContext.2
+- rule-success.SurfaceOptionalRetrievalDegradation
+- rule-failure.SurfaceOptionalRetrievalDegradation.1
+- rule-success.FailOnMissingMandatoryRetrievalSignal
+- rule-failure.FailOnMissingMandatoryRetrievalSignal.1
+- rule-success.AcceptShapeWithinDeclaredCapabilityProfile
+- rule-failure.AcceptShapeWithinDeclaredCapabilityProfile.1
+- rule-entity-creation.AcceptShapeWithinDeclaredCapabilityProfile.1
+- rule-success.RejectUnsupportedShapeConstruct
+- rule-failure.RejectUnsupportedShapeConstruct.1
+- rule-success.VerifyPortableShapeRoundTrip
+- rule-failure.VerifyPortableShapeRoundTrip.1
+- rule-success.ExportRelationshipAsRdf
+- rule-success.StartCompetencyQuestionIntervention
+- rule-failure.StartCompetencyQuestionIntervention.1
+- rule-failure.StartCompetencyQuestionIntervention.2
+- rule-failure.StartCompetencyQuestionIntervention.3
+- rule-failure.StartCompetencyQuestionIntervention.4
+- rule-failure.StartCompetencyQuestionIntervention.5
+- rule-failure.StartCompetencyQuestionIntervention.6
+- rule-failure.StartCompetencyQuestionIntervention.7
+- rule-failure.StartCompetencyQuestionIntervention.8
+- rule-failure.StartCompetencyQuestionIntervention.9
+- rule-failure.StartCompetencyQuestionIntervention.10
+- rule-failure.StartCompetencyQuestionIntervention.11
+- rule-success.CreateCompetencyQuestionIntervention
+- rule-entity-creation.CreateCompetencyQuestionIntervention.1
+- rule-success.ReplayCompetencyQuestionIntervention
+- rule-success.CompleteCompetencyQuestionIntervention
+- rule-failure.CompleteCompetencyQuestionIntervention.1
+- rule-failure.CompleteCompetencyQuestionIntervention.2
+- rule-failure.CompleteCompetencyQuestionIntervention.3
+- rule-failure.CompleteCompetencyQuestionIntervention.4
+- rule-failure.CompleteCompetencyQuestionIntervention.5
+- rule-failure.CompleteCompetencyQuestionIntervention.6
+- rule-failure.CompleteCompetencyQuestionIntervention.7
+- rule-failure.CompleteCompetencyQuestionIntervention.8
+- rule-failure.CompleteCompetencyQuestionIntervention.9
+- rule-success.RefuseCompetencyQuestionProducer
+- rule-failure.RefuseCompetencyQuestionProducer.1
+- rule-failure.RefuseCompetencyQuestionProducer.2
+- rule-failure.RefuseCompetencyQuestionProducer.3
+- rule-success.RecordCompetencyQuestionProducerFailure
+- rule-failure.RecordCompetencyQuestionProducerFailure.1
+- rule-failure.RecordCompetencyQuestionProducerFailure.2
+- rule-failure.RecordCompetencyQuestionProducerFailure.3
+- rule-success.RecordCompetencyQuestionUnanswerableReviewDecision
+- rule-failure.RecordCompetencyQuestionUnanswerableReviewDecision.1
+- rule-failure.RecordCompetencyQuestionUnanswerableReviewDecision.2
+- rule-failure.RecordCompetencyQuestionUnanswerableReviewDecision.3
+- rule-failure.RecordCompetencyQuestionUnanswerableReviewDecision.4
+- rule-failure.RecordCompetencyQuestionUnanswerableReviewDecision.5
+- rule-failure.RecordCompetencyQuestionUnanswerableReviewDecision.6
+- rule-failure.RecordCompetencyQuestionUnanswerableReviewDecision.7
+- rule-entity-creation.RecordCompetencyQuestionUnanswerableReviewDecision.1
+- rule-success.ReplayCompetencyQuestionUnanswerableReviewDecision
+- rule-failure.ReplayCompetencyQuestionUnanswerableReviewDecision.1
+- rule-failure.ReplayCompetencyQuestionUnanswerableReviewDecision.2
+- rule-success.RecordFragmentationFinding
+- rule-entity-creation.RecordFragmentationFinding.1
+- rule-success.DeriveShapeInstructionsFromDeclaredSchema
+- rule-failure.DeriveShapeInstructionsFromDeclaredSchema.1
+- invariant.NoHandMaintainedShapeInstruction
+- rule-success.SurveySource
+- rule-entity-creation.SurveySource.1
+- invariant.SurveySamplesComeFromTheirSource
+- rule-success.DeriveCompetencyQuestions
+- rule-failure.DeriveCompetencyQuestions.1
+- rule-success.SynthesizeDiscoveredVocabulary
+- rule-failure.SynthesizeDiscoveredVocabulary.1
+- rule-entity-creation.SynthesizeDiscoveredVocabulary.1
+- rule-success.SelectContainersByRole
+- rule-failure.SelectContainersByRole.1
+- rule-failure.SelectContainersByRole.2
+- rule-failure.SelectContainersByRole.3
+- rule-success.RefuseSourceWithNoAddressableContainers
+- rule-failure.RefuseSourceWithNoAddressableContainers.1
+- rule-success.StartSelectedContainerExtraction
+- rule-failure.StartSelectedContainerExtraction.1
+- rule-failure.StartSelectedContainerExtraction.2
+- rule-success.SubordinateContainerRidesAlong
+- rule-failure.SubordinateContainerRidesAlong.1
+- rule-failure.SubordinateContainerRidesAlong.2
+- rule-failure.SubordinateContainerRidesAlong.3
+- rule-success.SubordinationBackstopRefusesRowGrain
+- rule-failure.SubordinationBackstopRefusesRowGrain.1
+- rule-failure.SubordinationBackstopRefusesRowGrain.2
+- rule-success.BindKeyingToVocabulary
+- rule-failure.BindKeyingToVocabulary.1
+- rule-success.AcceptModelSpec
+- rule-failure.AcceptModelSpec.1
+- rule-failure.AcceptModelSpec.2
+- rule-success.ExtractDrafts
+- rule-failure.ExtractDrafts.1
+- rule-failure.ExtractDrafts.2
+- rule-failure.ExtractDrafts.3
+- rule-failure.ExtractDrafts.4
+- rule-failure.ExtractDrafts.5
+- rule-failure.ExtractDrafts.6
+- rule-failure.ExtractDrafts.7
+- rule-success.RetrySuccessfulZeroDraftContainer
+- rule-failure.RetrySuccessfulZeroDraftContainer.1
+- rule-failure.RetrySuccessfulZeroDraftContainer.2
+- rule-failure.RetrySuccessfulZeroDraftContainer.3
+- rule-failure.RetrySuccessfulZeroDraftContainer.4
+- rule-failure.RetrySuccessfulZeroDraftContainer.5
+- rule-success.ExecuteRequestedContainerExtractionRecovery
+- rule-failure.ExecuteRequestedContainerExtractionRecovery.1
+- rule-failure.ExecuteRequestedContainerExtractionRecovery.2
+- rule-failure.ExecuteRequestedContainerExtractionRecovery.3
+- rule-failure.ExecuteRequestedContainerExtractionRecovery.4
+- rule-failure.ExecuteRequestedContainerExtractionRecovery.5
+- rule-success.FailSourceOnEmptyExtraction
+- rule-failure.FailSourceOnEmptyExtraction.1
+- rule-failure.FailSourceOnEmptyExtraction.2
+- rule-failure.FailSourceOnEmptyExtraction.3
+- rule-failure.FailSourceOnEmptyExtraction.4
+- rule-failure.FailSourceOnEmptyExtraction.5
+- rule-success.CompleteAttributedExtractionStage
+- rule-failure.CompleteAttributedExtractionStage.1
+- rule-failure.CompleteAttributedExtractionStage.2
+- rule-failure.CompleteAttributedExtractionStage.3
+- rule-failure.CompleteAttributedExtractionStage.4
+- rule-failure.CompleteAttributedExtractionStage.5
+- rule-failure.CompleteAttributedExtractionStage.6
+- rule-failure.CompleteAttributedExtractionStage.7
+- rule-failure.CompleteAttributedExtractionStage.8
+- rule-failure.CompleteAttributedExtractionStage.9
+- invariant.NoSourceSucceedsWithZeroConcepts
+- rule-success.QuarantineMalformedDraft
+- rule-failure.QuarantineMalformedDraft.1
+- rule-failure.QuarantineMalformedDraft.2
+- rule-entity-creation.QuarantineMalformedDraft.1
+- rule-success.QuarantineIdentityReviewDraft
+- rule-failure.QuarantineIdentityReviewDraft.1
+- rule-failure.QuarantineIdentityReviewDraft.2
+- rule-failure.QuarantineIdentityReviewDraft.3
+- rule-entity-creation.QuarantineIdentityReviewDraft.1
+- rule-success.OpenReviewCaseForQuarantinedDraft
+- rule-failure.OpenReviewCaseForQuarantinedDraft.1
+- rule-entity-creation.OpenReviewCaseForQuarantinedDraft.1
+- rule-success.StartAuthorizedCorrectiveEvolution
+- rule-failure.StartAuthorizedCorrectiveEvolution.1
+- rule-failure.StartAuthorizedCorrectiveEvolution.2
+- rule-failure.StartAuthorizedCorrectiveEvolution.3
+- rule-failure.StartAuthorizedCorrectiveEvolution.4
+- rule-failure.StartAuthorizedCorrectiveEvolution.5
+- rule-failure.StartAuthorizedCorrectiveEvolution.6
+- rule-failure.StartAuthorizedCorrectiveEvolution.7
+- rule-failure.StartAuthorizedCorrectiveEvolution.8
+- rule-failure.StartAuthorizedCorrectiveEvolution.9
+- rule-failure.StartAuthorizedCorrectiveEvolution.10
+- rule-failure.StartAuthorizedCorrectiveEvolution.11
+- rule-failure.StartAuthorizedCorrectiveEvolution.12
+- rule-failure.StartAuthorizedCorrectiveEvolution.13
+- rule-entity-creation.StartAuthorizedCorrectiveEvolution.1
+- rule-success.ResolveReviewCaseAfterAcceptedCorrection
+- rule-failure.ResolveReviewCaseAfterAcceptedCorrection.1
+- rule-failure.ResolveReviewCaseAfterAcceptedCorrection.2
+- rule-failure.ResolveReviewCaseAfterAcceptedCorrection.3
+- rule-failure.ResolveReviewCaseAfterAcceptedCorrection.4
+- rule-failure.ResolveReviewCaseAfterAcceptedCorrection.5
+- rule-failure.ResolveReviewCaseAfterAcceptedCorrection.6
+- rule-failure.ResolveReviewCaseAfterAcceptedCorrection.7
+- rule-failure.ResolveReviewCaseAfterAcceptedCorrection.8
+- rule-success.ReopenReviewCaseAfterUnsuccessfulCorrection
+- rule-failure.ReopenReviewCaseAfterUnsuccessfulCorrection.1
+- rule-failure.ReopenReviewCaseAfterUnsuccessfulCorrection.2
+- rule-failure.ReopenReviewCaseAfterUnsuccessfulCorrection.3
+- rule-failure.ReopenReviewCaseAfterUnsuccessfulCorrection.4
+- rule-failure.ReopenReviewCaseAfterUnsuccessfulCorrection.5
+- rule-failure.ReopenReviewCaseAfterUnsuccessfulCorrection.6
+- rule-failure.ReopenReviewCaseAfterUnsuccessfulCorrection.7
+- rule-failure.ReopenReviewCaseAfterUnsuccessfulCorrection.8
+- rule-success.DismissOpenReviewCase
+- rule-failure.DismissOpenReviewCase.1
+- rule-failure.DismissOpenReviewCase.2
+- rule-success.FailSourceOnSystemicMalformedFraction
+- rule-failure.FailSourceOnSystemicMalformedFraction.1
+- rule-failure.FailSourceOnSystemicMalformedFraction.2
+- rule-failure.FailSourceOnSystemicMalformedFraction.3
+- rule-success.ResolveIdentityThenCommit
+- rule-failure.ResolveIdentityThenCommit.1
+- rule-success.MintResolvedConceptWithRevision
+- rule-failure.MintResolvedConceptWithRevision.1
+- rule-failure.MintResolvedConceptWithRevision.2
+- rule-failure.MintResolvedConceptWithRevision.3
+- rule-failure.MintResolvedConceptWithRevision.4
+- rule-failure.MintResolvedConceptWithRevision.5
+- rule-failure.MintResolvedConceptWithRevision.6
+- rule-failure.MintResolvedConceptWithRevision.7
+- rule-failure.MintResolvedConceptWithRevision.8
+- rule-failure.MintResolvedConceptWithRevision.9
+- rule-failure.MintResolvedConceptWithRevision.10
+- rule-entity-creation.MintResolvedConceptWithRevision.1
+- rule-success.KeepDistinctBySchemeAndValues
+- rule-failure.KeepDistinctBySchemeAndValues.1
+- rule-failure.KeepDistinctBySchemeAndValues.2
+- rule-success.NeverMergeAcrossKind
+- rule-failure.NeverMergeAcrossKind.1
+- rule-success.SurfaceAmbiguityAtZeroBudget
+- rule-failure.SurfaceAmbiguityAtZeroBudget.1
+- rule-failure.SurfaceAmbiguityAtZeroBudget.2
+- rule-success.EvaluateCompetencyQuestion
+- rule-failure.EvaluateCompetencyQuestion.1
+- rule-failure.EvaluateCompetencyQuestion.2
+- rule-failure.EvaluateCompetencyQuestion.3
+- rule-failure.EvaluateCompetencyQuestion.4
+- rule-failure.EvaluateCompetencyQuestion.5
+- rule-failure.EvaluateCompetencyQuestion.6
+- rule-failure.EvaluateCompetencyQuestion.7
+- rule-failure.EvaluateCompetencyQuestion.8
+- rule-failure.EvaluateCompetencyQuestion.9
+- rule-failure.EvaluateCompetencyQuestion.10
+- rule-failure.EvaluateCompetencyQuestion.11
+- rule-failure.EvaluateCompetencyQuestion.12
+- rule-failure.EvaluateCompetencyQuestion.13
+- rule-success.ReplayCompetencyQuestionEvaluation
+- rule-failure.ReplayCompetencyQuestionEvaluation.1
+- rule-success.CloseUnanswerableQuestion
+- rule-failure.CloseUnanswerableQuestion.1
+- rule-failure.CloseUnanswerableQuestion.2
+- rule-failure.CloseUnanswerableQuestion.3
+- rule-failure.CloseUnanswerableQuestion.4
+- rule-failure.CloseUnanswerableQuestion.5
+- rule-failure.CloseUnanswerableQuestion.6
+- rule-failure.CloseUnanswerableQuestion.7
+- rule-failure.CloseUnanswerableQuestion.8
+- rule-failure.CloseUnanswerableQuestion.9
+- rule-failure.CloseUnanswerableQuestion.10
+- rule-success.CompleteEvolverRun
+- rule-failure.CompleteEvolverRun.1
+- rule-failure.CompleteEvolverRun.2
+- rule-failure.CompleteEvolverRun.3
+- rule-failure.CompleteEvolverRun.4
+- rule-failure.CompleteEvolverRun.5
+- rule-failure.CompleteEvolverRun.6
+- rule-success.FailRunOnExhaustedQuestions
+- rule-failure.FailRunOnExhaustedQuestions.1
+- rule-failure.FailRunOnExhaustedQuestions.2
+- rule-failure.FailRunOnExhaustedQuestions.3
+- rule-failure.FailRunOnExhaustedQuestions.4
+- rule-failure.FailRunOnExhaustedQuestions.5
+- rule-failure.FailRunOnExhaustedQuestions.6
+- rule-success.FailRunOnUnlandedSource
+- rule-failure.FailRunOnUnlandedSource.1
+- rule-failure.FailRunOnUnlandedSource.2
+- rule-failure.FailRunOnUnlandedSource.3
+- rule-success.BlockCompletionOnConfirmedFragmentation
+- rule-failure.BlockCompletionOnConfirmedFragmentation.1
+- rule-failure.BlockCompletionOnConfirmedFragmentation.2
+- rule-success.FailRunOnMissingMandatoryStage
+- rule-failure.FailRunOnMissingMandatoryStage.1
+- rule-failure.FailRunOnMissingMandatoryStage.2
+- rule-failure.FailRunOnMissingMandatoryStage.3
+- rule-failure.FailRunOnMissingMandatoryStage.4
+- invariant.OneKeyingSchemePerEntityTypeInARun
+- invariant.CommittedWindowsContainOnlyResolvedDrafts
+- invariant.ObservationsCarryTheirDeclaredGrain
+- invariant.MalformedDraftsAreNeverSilentlyDropped
+- value-equality.KeyingProposal
+- entity-fields.KeyingProposal
+- entity-fields.ModelSpecRevision
+- entity-optional.ModelSpecRevision.supersedes
+- entity-optional.ModelSpecRevision.entity_types_truncated
+- entity-fields.SourceRefusal
+- value-equality.RefusalEvidence
+- entity-fields.RefusalEvidence
+- rule-success.RecordSourceRefusal
+- rule-entity-creation.RecordSourceRefusal.1
+- invariant.EveryRefusedSourceHasARecordedRefusal
+- rule-success.RecordModelSpecRevision
+- rule-entity-creation.RecordModelSpecRevision.1
+- rule-success.CarryForwardPriorModelSpec
+- rule-failure.CarryForwardPriorModelSpec.1
+- rule-success.ReconcileCarryForwardModelSpec
+- rule-failure.ReconcileCarryForwardModelSpec.1
+- rule-failure.ReconcileCarryForwardModelSpec.2
+- rule-failure.ReconcileCarryForwardModelSpec.3
+- rule-failure.ReconcileCarryForwardModelSpec.4
+- rule-success.AbstainRatherThanMintOnUncertainty
+- rule-failure.AbstainRatherThanMintOnUncertainty.1
+- rule-failure.AbstainRatherThanMintOnUncertainty.2
+- rule-success.ApplyCertainCarryForwardDecision
+- rule-failure.ApplyCertainCarryForwardDecision.1
+- rule-success.RefuseRekeyOfLandedType
+- rule-failure.RefuseRekeyOfLandedType.1
+- rule-failure.RefuseRekeyOfLandedType.2
+- rule-success.RecordKeyingProposal
+- rule-success.FailSourceOnUnresolvedKeyingDisagreement
+- rule-failure.FailSourceOnUnresolvedKeyingDisagreement.1
+- invariant.LandedKeyingSchemesAreImmutable
+- invariant.NoUnverifiedLandingLifecycle
+- invariant.DraftQuarantineAndContributionIdentitiesAreReplayStable
+- invariant.DraftOrdinalsAreUniqueWithinAttempts
+- invariant.WellFormedConceptDraftsHaveIdentityInputs
+- invariant.QuarantineEvidenceStaysInAttributedScope
+- invariant.DraftRevisionMatchesAttributedExecution
+- invariant.ReviewWaitingOwnsNoResumableExecution
+- invariant.OneOutstandingReviewHoldPerRun
+- invariant.BlockedEvolutionRequiresResumableFrontier
+- invariant.CorrectiveRunsNeverRewriteOriginalHistory
+- invariant.EvolverRunSourcesAreUnique
+- invariant.ResolvedReviewRequiresAcceptedCorrection
+- invariant.EvolutionMintingRevisionIsImmutableAndDirect
+- invariant.CompleteRunHasNoConfirmedFragmentation
+- invariant.CompleteRunFinishedEveryMandatoryStage
+- invariant.CanonicalMandatoryStageFailureOrder
+- invariant.ParentBudgetBoundsAllReservations
+- invariant.AcceptedEvolutionBudgetDimensionsAreUnique
+- invariant.BudgetedEvolutionWorkUsesParentReservations
+- invariant.BudgetReservationIdentityAndFocalSpendAreReplayStable
+- invariant.EverySelectedContainerHasABoundedAttributedAttempt
+- invariant.AcceptedContainerKeysAreUnique
+- invariant.ContainerSelectionPrecedesAttemptWork
+- invariant.ContainerAttemptEvidenceIsConsistent
+- invariant.ExecutionFailuresStayInTheirEvolutionScope
+- invariant.OptionalStageDegradationDoesNotCompleteStage
+- invariant.DefaultProfileIncludesGraphAndRequiredStages
+- invariant.EvolutionIsAssertionDrivenAtRuntime
+- invariant.ModelingHeuristicsDoNotActAsUniversalCorrectnessGates
+- invariant.ExecutionTraceAndEvolutionRecordStayLinked
+- invariant.CarryForwardDoesNotBypassCurrentEvidence
+- invariant.CompetencyQuestionProgressIsTargetSpecific
+- invariant.CompetencyQuestionEvidenceIsRunOwned
+- invariant.CompetencyQuestionProducerScopeIsExact
+- invariant.CompetencyQuestionProducerSetIsFrozenAndExhaustionIsHonest
+- invariant.CompetencyQuestionProducerPolicyIsPinnedPerRun
+- invariant.CompetencyQuestionProducerExclusionsAreAdmissionEvidenceOnly
+- invariant.CompetencyQuestionSystemFailureNeverMeansUnanswerable
+- invariant.CompetencyQuestionReviewIdentityIsReplayStable
+- invariant.PartialOutcomeIsNotSuccess
+- invariant.SafetyCapExceedsDomainIterationBound
+## Prototype decision and cadence
+
+No prototype. P-1 and P-2 already resolved the only planned architecture/shape questions. If this audit discovers
+an unresolved product decision, stop, classify it, and return to the grill/tend gate; do not decide it inside a
+SOLO verification issue.
+
+## Handoff dependency rule
+
+There is no subagent handoff. The orchestrator performs EV-14 only after all EV-1–EV-13 inspection gates are
+accepted, including EV-7A/EV-7B/EV-7C in place of the superseded non-owning EV-7 parent. The checklist must be
+assembled from the real landed signatures at that time, not prewritten APIs. EV-15 remains closed until this issue
+produces the final audited 907-obligation ledger.
+
+## TDD and /inspect-orc stage gate
+
+1. The orchestrator runs /propagate only for the stable IDs owned by this issue and records the original generated output.
+2. Run the first generated test before implementation and witness a genuine RED. An already-green test is a finding to investigate.
+3. Only after RED is witnessed may the orchestrator write its execution brief from the blockers' real inspected APIs; no subagent handoff is created.
+4. Implement one public-interface behavior at a time: RED → GREEN → REFACTOR.
+5. Run focused tests, then clojure -M:poly test brick:ontology and any other affected brick; prove the suites actually ran.
+6. The orchestrator independently runs /inspect-orc: re-read the implementation, re-run proof, adversarially exercise failures, and read projections/events back.
+7. Re-run allium check specs, allium analyse specs, and /weed in check-only mode; compare with specs/COVERAGE.md and classify every divergence.
+8. The next dependent edge opens only after inspection accepts this slice.
+
+## Do NOT touch
+
+- specs/*.allium — report every divergence; do not edit the specification. Only the orchestrator may use /tend.
+- components/ontology/CONTEXT.md — glossary changes belong to the orchestrator.
+- Another EV slice's behavior or API. If a required blocker API is absent or differs from its issue, stop and report.
+- Legacy builders except for a narrowly required deprecation assertion; do not create a compatibility redirect.
+- Unrelated tests, docs, ADRs, provider configuration, or generated artifacts.
+
+## Report back
+
+- Classify every spec/code disagreement as exactly one of: spec bug, code bug, aspirational design, or intentional gap.
+- Include the propagation coverage line exactly as: N obligations, M covered, K uncovered.
+- Give one explicit reason for every uncovered obligation; no silent caps.
+- Identify every generated mock, stub, TODO, skipped provider path, or harness limitation as a tracked gap.
+- Report commands actually run, projection/event evidence actually read, missteps, and anything not verified.
+
+## Disciplines
+
+The Core disciplines from AGENTS.md are binding and reproduced verbatim:
+
+- **Never assume. Chase every bug to its ROOT CAUSE.** No band-aids, no "probably," no jumping to conclusions.
+  Reproduce → minimize → fix the actual cause. Don't blame the network or the model — the cause is in the code or
+  the setup. And rule out the *harness itself* (a stuck flag, a stale fixture, a tool that stores results oddly can
+  fake a symptom): distinguish "the work is wrong" from "my measurement is wrong."
+- **TDD for real logic: red → green → refactor, one test at a time.** Vertical tracer-bullet slices, never
+  horizontal (don't write all tests then all code). Test **behavior through public interfaces**, so tests survive
+  refactors.
+- **Injected-capability seam pattern.** Keep logic pure and testable; inject effects (clock, RNG, camera, network,
+  share, storage, QR) as capabilities that **default to the real impl and are faked in tests**. This also dodges
+  React-compiler purity lints on `Date.now()`/`Math.random()`.
+- **Durable tests AND live QA.** A passing unit test is necessary, not sufficient — also drive the real thing
+  (browser/MCP), and a **real device** for hardware paths (camera, share sheet). Then turn what you verified into a
+  durable test so it's guarded on every run.
+- **Dispatch sub-work to fresh agents, then INDEPENDENTLY and ADVERSARIALLY verify it.** Never trust a subagent's
+  "done / all green" report — re-run the proof, re-read the code, try to break the claims, demand proof. **Run the
+  `/inspect` skill** for this.
+- **Report faithfully** — including your own mis-steps and anything you couldn't verify.
+
+Project-specific additions:
+
+- Assert Grain events landed by reading projections back; never trust only a function return.
+- Use public Polylith interfaces and the command → event → projection path; no bare event-store appends.
+- Generated tests are contract. Never weaken, delete, narrow, skip, or over-mock one to obtain green.
+- Compare Allium diagnostics with specs/COVERAGE.md; an exit code alone is not a verdict.
+- Use /inspect-orc for the independent stage gate after any dispatched ORC/Grain slice.
+- Commit, stage, push, deploy, clean, or remove files only when explicitly asked.
