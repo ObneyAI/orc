@@ -1,0 +1,1472 @@
+{:corpus
+ [{:slug "behavioral-fresh-mint-001-haiku-audit",
+   :instruction
+   "You are given a list of 5 security audit findings on a deployed web application:\n\n  - Finding A: SQL injection possible in /search endpoint via the `q` parameter\n  - Finding B: Session cookies set without Secure or HttpOnly flags\n  - Finding C: User input reflected unescaped in error messages (XSS)\n  - Finding D: Admin role check bypassable by tampering with JWT `role` claim\n  - Finding E: Sensitive logs (auth tokens) stored in plaintext on disk\n\nProduce a haiku (5-7-5 syllable structure) for EACH finding that captures the\nessence of the vulnerability in evocative imagery while preserving technical\naccuracy. Each haiku should make the reader feel the seriousness without\nnaming the CVE category directly.\n\nReturn a vector of 5 maps `{:finding \"A\" :haiku \"...\"}` ordered A through E.",
+   :source-path
+   "/Users/darylroberts/Desktop/Code/orc/development/bench/ood-corpus/behavioral-fresh-mint-001-haiku-audit.txt"}
+  {:slug "behavioral-fresh-mint-002-melody-encoding-pi",
+   :instruction
+   "Encode the first 20 digits of pi (3.14159265358979323846) as a melody.\n\nConstraints:\n- 7-note scale: map digit 0 to rest, digits 1-7 to scale degrees (do, re, mi, fa,\n  sol, la, ti), digits 8-9 to octave-up of degrees 1-2.\n- Output the melody as a vector of 20 maps `{:digit N :note \"...\" :octave O\n  :duration \"quarter|half|whole\"}` where duration is chosen to give the\n  melody a singable rhythm (not all quarter notes).\n- Add a brief explanation (3-5 sentences) of the musical decisions: which key\n  you chose, how rhythm choices shape the phrase, whether the melody resolves.\n- Bonus: name a famous tune that the resulting melody RESEMBLES, if any.",
+   :source-path
+   "/Users/darylroberts/Desktop/Code/orc/development/bench/ood-corpus/behavioral-fresh-mint-002-melody-encoding-pi.txt"}
+  {:slug "behavioral-fresh-mint-003-recipe-iambic-pentameter",
+   :instruction
+   "Write a recipe for chocolate chip cookies (yield: 24 cookies) where EVERY\ninstruction step is rendered in iambic pentameter (10 syllables per line,\nunstressed-stressed pattern).\n\nConstraints:\n- The ingredient list can stay in normal prose.\n- The numbered steps (8-12 steps) must each be a line of iambic pentameter.\n- Cooking times, temperatures, and physical actions must remain accurate —\n  the meter constraint cannot compromise the recipe's correctness.\n- Output: `{:ingredients [...] :steps [...] :yield \"24 cookies\"}`.\n\nYou may use the natural elasticity of English (contractions, syllabic\nelision) to make the meter work.",
+   :source-path
+   "/Users/darylroberts/Desktop/Code/orc/development/bench/ood-corpus/behavioral-fresh-mint-003-recipe-iambic-pentameter.txt"}
+  {:slug "code-001-refactor-auth-middleware",
+   :instruction
+   "A team's legacy Node.js Express middleware handles authentication via three\nseparate functions executing in sequence on every protected route:\n`authenticate(req, res, next)`, `loadUserSession(req, res, next)`, and\n`enforceRateLimit(req, res, next)`. The three share repeated work (parsing\nthe Authorization header, querying Redis for session data) and have grown\nto ~600 lines with overlapping responsibilities.\n\nPropose a refactored design that:\n- Unifies the three functions into ONE coherent auth middleware\n- Eliminates the repeated work (Redis lookup happens once)\n- Preserves backward compatibility (existing route handlers must not break)\n- Adds testability (each step independently mockable)\n- Documents the new contract for downstream route handlers\n\nReturn:\n- `:refactored-design` — a structured outline of the new module shape\n- `:migration-plan` — ordered steps to apply the refactor without downtime\n- `:risks` — what could break, what would surface as a test failure\n- `:rationale` — 2-3 paragraphs explaining the design decisions",
+   :source-path
+   "/Users/darylroberts/Desktop/Code/orc/development/bench/ood-corpus/code-001-refactor-auth-middleware.txt"}
+  {:slug "code-002-investigate-flaky-test",
+   :instruction
+   "A Python integration test `test_user_signup_flow` fails ~5% of the time in CI\nbut never on local development. The test creates a user, sends a verification\nemail, polls the email-mock service for delivery, then asserts the user can\nlog in. CI output for failing runs shows the polling step times out at 30s.\nLocal runs of the same test complete in ~2s.\n\nRecent context:\n- The CI workers run on shared k8s nodes with a noisy-neighbor problem\n- The email-mock service runs as a sidecar container with no resource limits\n- Tests were stable until 3 weeks ago when the team upgraded the polling\n  library from v2.1 → v2.4\n\nProduce a RANKED list (most likely → least likely) of hypotheses for the\nflakiness, with each entry containing:\n- `:hypothesis` — one-sentence description\n- `:why-this-cause` — the reasoning chain from observed symptoms\n- `:falsifiability-test` — a SPECIFIC experiment that would PROVE this is\n  NOT the cause (e.g., \"if we revert the polling library to v2.1 and the\n  flakiness rate drops to 0%, hypothesis X is confirmed\")\n- `:effort-to-test` — `:low | :medium | :high`\n\nReturn at least 5 hypotheses. End with `:next-action` — which hypothesis\nto test first and why.",
+   :source-path
+   "/Users/darylroberts/Desktop/Code/orc/development/bench/ood-corpus/code-002-investigate-flaky-test.txt"}
+  {:slug "code-003-generate-property-tests",
+   :instruction
+   "You are given a Python function signature and a one-paragraph spec:\n\n```python\ndef merge_intervals(intervals: list[tuple[int, int]]) -> list[tuple[int, int]]:\n    \"\"\"Merge overlapping or adjacent integer intervals.\n\n    Each input interval is (start, end) with start <= end. Two intervals\n    overlap if they share at least one integer point. Two intervals are\n    adjacent if end_a + 1 == start_b. The output is sorted by start,\n    contains no overlapping or adjacent intervals, and covers exactly\n    the same set of integer points as the input.\n    \"\"\"\n```\n\nGenerate a comprehensive set of PROPERTY-BASED test cases using Hypothesis\n(or descriptive equivalent) that exercise:\n- Empty input, single-interval input\n- All-disjoint, all-overlapping, mixed\n- Adjacent boundary cases (end_a + 1 == start_b)\n- Single-point intervals (start == end)\n- Negative integers, zero, very large integers\n- Duplicate intervals, fully-nested intervals\n- Properties that hold for ALL valid outputs (idempotency, sortedness,\n  point-set equivalence to input, no internal overlaps)\n\nReturn:\n- `:property-tests` — a vector of `{:property-name :description :hypothesis-code}` entries\n- `:invariants` — a list of plain-English properties the output must satisfy\n- `:notes` — anything that surfaced during generation that suggests the spec\n  itself might be ambiguous or under-specified",
+   :source-path
+   "/Users/darylroberts/Desktop/Code/orc/development/bench/ood-corpus/code-003-generate-property-tests.txt"}
+  {:slug "code-004-debug-memory-leak",
+   :instruction
+   "A production JVM service is OOM-killing under steady load after 4-6 hours.\nYou have three diagnostic artifacts:\n\n1. **Heap dump summary** (truncated):\n   ```\n   Top 10 retained-size classes:\n     org.example.cache.LRUEntry          412 MB  (32M instances)\n     byte[]                               87 MB\n     java.lang.String                     21 MB\n     java.util.HashMap$Node               19 MB\n     org.example.ws.WebSocketSession      17 MB  (4K instances)\n     ...\n   ```\n\n2. **GC log** (last hour):\n   - Young-gen collections every ~30s, 200ms pause each\n   - Full GC events every ~5 min, 2-3 sec pause each, reclaiming <5% of heap\n   - Heap usage trends from 60% → 95% over the 4-hour window\n\n3. **Application logs** (correlated to crash):\n   - WebSocket connect/disconnect events: ~400/minute connect, ~300/minute disconnect\n   - LRU cache evictions logged at warn level: ~0/minute (cache is configured with maxSize=10000)\n   - No exceptions or error log lines\n\nDiagnose the most likely root cause AND propose a remediation. Output:\n- `:root-cause-hypothesis` — one sentence\n- `:evidence-chain` — which signals from each artifact support the hypothesis\n- `:remediation` — concrete code/config changes\n- `:verification-plan` — how to confirm the fix worked in pre-prod before\n  redeploying\n- `:alternative-hypotheses` — at least one other plausible cause + why it's\n  less likely",
+   :source-path
+   "/Users/darylroberts/Desktop/Code/orc/development/bench/ood-corpus/code-004-debug-memory-leak.txt"}
+  {:slug "conv-001-vector-vs-sql-tradeoffs",
+   :instruction
+   "A small B2B SaaS team is debating whether to add a vector database (e.g.,\npgvector extension on their existing Postgres, OR a dedicated Weaviate/\nQdrant deployment) to power a \"find similar customer-support tickets\"\nfeature, OR whether to handle it with a Postgres LIKE + Elasticsearch\nhybrid.\n\nThe team has:\n- 12 engineers (4 backend, 4 frontend, 2 SRE, 2 mobile)\n- ~3M support tickets in Postgres today\n- Strong Postgres operational expertise\n- No prior vector-DB experience\n- 6-week timeline to ship the feature\n- Existing Elasticsearch cluster (3-node, used for full-text search on tickets)\n\nExplain the tradeoffs across these three options with a clear recommendation\nfor THIS team given THEIR context (not in the abstract). Include:\n- `:option-summaries` — what each option actually does at a 200-foot level\n- `:fit-to-team-constraints` — how each option lands against the team's\n  current expertise, infrastructure, and timeline\n- `:operational-cost-comparison` — what each costs to run + maintain over 1\n  year and 3 years\n- `:quality-comparison` — relevance, latency, recall expectations\n- `:recommendation` — pick ONE option + explain why for THIS team\n- `:caveats` — what conditions would change the recommendation",
+   :source-path
+   "/Users/darylroberts/Desktop/Code/orc/development/bench/ood-corpus/conv-001-vector-vs-sql-tradeoffs.txt"}
+  {:slug "conv-002-architecture-recommendation",
+   :instruction
+   "A consumer-app startup needs an architecture recommendation for their next\n6-month build:\n\n- Product: real-time multiplayer trivia game, expected scale 50K concurrent\n  users at launch, 500K within 6 months\n- Latency budget: question-broadcast to all participants in a match must\n  arrive within 200 ms p99\n- Team: 6 engineers, 2 of whom have GraphQL experience, none with WebRTC\n- Existing infra: AWS, terraform-managed, RDS Postgres for user data,\n  Cloudflare on the edge\n- Cost budget: $3K/mo at 50K users, scaling sublinearly thereafter\n\nRecommend an architecture with specific tech choices for:\n- Real-time message transport (WebSocket vs Server-Sent Events vs polling)\n- Game-state authority (server-authoritative vs hybrid)\n- Match orchestration (single-process matchmaker vs distributed)\n- Data tier (Postgres alone vs Postgres + Redis vs separate write/read)\n- Observability stack\n\nFor EACH choice include:\n- The decision\n- Why it fits the constraints\n- What FAILURE MODE it creates and how it's mitigated\n- A plausibility test the team can run in week 1 to validate the choice\n  before sinking implementation effort",
+   :source-path
+   "/Users/darylroberts/Desktop/Code/orc/development/bench/ood-corpus/conv-002-architecture-recommendation.txt"}
+  {:slug "conv-003-junior-debug-strategy",
+   :instruction
+   "A junior engineer on your team has been stuck for two days on a bug: a\ncheckout flow occasionally charges a customer twice. They've added logging,\nre-read the Stripe docs, and stared at the code. They're frustrated and\nconsidering asking you to \"just take a look at it.\"\n\nInstead of solving the bug yourself, walk the junior through a debugging\nstrategy they can apply NEXT TIME they hit a similar wall. Make it\nactionable — explain the principles AND the specific steps you'd take if\nyou were them on THIS bug.\n\nCover:\n- How to break the problem space into testable hypotheses\n- How to construct minimum-reproducible cases\n- When to add logging vs. attach a debugger vs. read the upstream library\n  source\n- How to recognize you're at a wall vs. genuinely making progress\n- When to escalate (and how to frame the escalation so the senior can help\n  efficiently)\n- The specific FIRST 2-3 steps you'd take TONIGHT on this checkout-double-\n  charge bug\n\nTone: warm, concrete, no condescension. The junior is smart and motivated;\nthey just haven't built the troubleshooting reflexes yet.",
+   :source-path
+   "/Users/darylroberts/Desktop/Code/orc/development/bench/ood-corpus/conv-003-junior-debug-strategy.txt"}
+  {:slug "conv-004-defend-controversial-choice",
+   :instruction
+   "You are the engineering lead on a team that just chose to migrate from\nKubernetes to a single-binary self-hosted PaaS (e.g., Fly.io / Render /\nCoolify-style) for your 50-person SaaS. The PM team is skeptical — they've\nheard \"everyone uses k8s\" and worry about hiring, ecosystem risk, and\nvendor lock-in.\n\nCompose a 5-7 paragraph internal memo defending the decision. Address each\nof the PM concerns directly. Use ONLY arguments grounded in the team's\nactual situation (small ops headcount, predictable traffic, no\nmulti-region requirement). Avoid generic \"k8s is complicated\" rants —\nPMs have heard those and discounted them.\n\nThe memo must:\n- Open with a one-sentence position statement\n- Quote (or paraphrase) at least 3 specific PM objections you've heard\n- Provide concrete data (or describe what data would resolve the objection)\n- Acknowledge what could go wrong (don't sweep risks under the rug — PMs\n  will sniff this out and lose trust)\n- End with a clear next step (decision point, trial period boundary, or\n  validation milestone)\n\nOutput: `{:memo-title :paragraphs [<paragraph-text>] :next-step}`",
+   :source-path
+   "/Users/darylroberts/Desktop/Code/orc/development/bench/ood-corpus/conv-004-defend-controversial-choice.txt"}
+  {:slug "data-001-schema-migration",
+   :instruction
+   "A production Postgres table `orders` (28M rows, ~12 GB, ~5K inserts/min,\n~12K reads/min) needs the column `customer_email` migrated from\n`varchar(255) NULL` to `varchar(255) NOT NULL`. Today ~3% of rows have\nNULL (legacy guest checkouts). The app writes new orders with a non-NULL\nemail but doesn't enforce.\n\nPlan a zero-downtime migration. Cover:\n- The ordered DDL + DML steps (with rollback at each)\n- The data backfill strategy for the 840K NULL rows (where do they get\n  emails from? customer_id can join to users.email, but ~5% of orders\n  are guest checkouts with NO matching user record)\n- The application-side guards that prevent new NULL writes during the\n  migration window\n- How to detect partial-migration state (rows backfilled but constraint\n  not yet applied)\n- The locking implications of `ALTER TABLE ... SET NOT NULL` on a\n  28M-row table and how to avoid table-wide locks\n- Verification checks at each step\n- Total estimated migration window and the rollback plan if a step fails\n  past the point of safe rollback\n\nOutput a stepwise migration runbook the on-call engineer could follow\nwithout further guidance.",
+   :source-path
+   "/Users/darylroberts/Desktop/Code/orc/development/bench/ood-corpus/data-001-schema-migration.txt"}
+  {:slug "data-002-etl-cdc-to-dim",
+   :instruction
+   "A company has 5 source databases (Postgres for transactional, MySQL for\nlegacy ERP, MongoDB for product catalog, Snowflake for warehoused\nanalytics, Salesforce for CRM). They need to build a dimensional model\n(star schema) for executive dashboards.\n\nCDC streams from the 5 sources are available via Debezium → Kafka.\nUpdate frequencies vary: transactional ~1K events/min, ERP ~10/min,\ncatalog ~5/min, Snowflake batch every 4 hours, Salesforce ~200/min.\n\nDesign the ETL pipeline:\n- Identify the fact tables and dimension tables (a \"customer orders by\n  product category\" star at minimum)\n- Choose an SCD strategy per dimension (Type 1 vs Type 2 vs Type 6) with\n  reasoning grounded in WHO will query the data + what questions they\n  ask\n- Define the join logic to reconcile customer IDs across sources\n  (Salesforce uses external_id, transactional uses customer_id,\n  legacy ERP uses cust_no — and they aren't always perfectly matched)\n- Handle late-arriving facts (Snowflake batch lags transactional by up to\n  4 hours)\n- Define the freshness SLA for dashboards (real-time? 15-min? hourly?)\n  and justify with consumer needs\n\nReturn:\n- `:fact-tables` + `:dimension-tables` (name, grain, columns, SCD type)\n- `:ingestion-flow` (per-source path through Kafka → transform → load)\n- `:reconciliation-strategy` for customer-ID conflicts\n- `:freshness-sla` + the architectural choices that achieve it\n- `:open-questions` — things you'd need to ask the business before finalizing",
+   :source-path
+   "/Users/darylroberts/Desktop/Code/orc/development/bench/ood-corpus/data-002-etl-cdc-to-dim.txt"}
+  {:slug "data-003-optimize-slow-query",
+   :instruction
+   "A slow query in production:\n\n```sql\nSELECT u.id, u.name, u.email,\n       COUNT(o.id) AS order_count,\n       SUM(o.total_cents) AS lifetime_value\nFROM users u\nLEFT JOIN orders o ON o.user_id = u.id AND o.status = 'completed'\nWHERE u.signup_date >= NOW() - INTERVAL '90 days'\n  AND u.email_verified = TRUE\nGROUP BY u.id, u.name, u.email\nHAVING COUNT(o.id) >= 3\nORDER BY lifetime_value DESC\nLIMIT 100;\n```\n\nTable stats:\n- `users` (12M rows, ~5 GB): indexes on (id PK), (signup_date)\n- `orders` (180M rows, ~80 GB): indexes on (id PK), (user_id),\n  (created_at), (status)\n- The query runs in 14 seconds. Customer-facing dashboard expects <500ms.\n\nDiagnose AND fix. Provide:\n- `:query-plan-analysis` — the most likely bottleneck (sequential scan,\n  bad join order, sort spill, etc.) and the signals that point to it\n- `:proposed-rewrite` — the rewritten SQL with an explanation of each\n  change\n- `:index-recommendations` — exact `CREATE INDEX` statements with the\n  rationale for each (and the storage / write-amplification cost)\n- `:expected-improvement` — your honest estimate of post-fix p95\n- `:verification-plan` — what to measure to confirm the improvement\n  before rolling it out to all dashboards\n- `:risks` — what could regress; consider write amplification, index\n  bloat, planner reliance on stats",
+   :source-path
+   "/Users/darylroberts/Desktop/Code/orc/development/bench/ood-corpus/data-003-optimize-slow-query.txt"}
+  {:slug "data-004-streaming-aggregation",
+   :instruction
+   "You need to design a streaming aggregation that computes \"items sold per\nSKU per 5-minute window\" with the following properties:\n\n- Event source: 50K events/second from POS terminals across 800 stores\n- Each event is `{:store-id :sku :quantity :sold-at :received-at}` —\n  `:received-at` may be MINUTES later than `:sold-at` for offline-mode\n  terminals that batch-upload when reconnected\n- Some events arrive up to 6 hours late (worst case)\n- Downstream consumers (executive dashboard) need <2-min freshness for\n  CURRENT windows\n- A separate consumer (inventory forecasting) needs ACCURATE final\n  counts even if it costs 6+ hours\n- Compute infrastructure: Kafka + Flink (the team has 2 engineers\n  comfortable with both)\n\nDesign the aggregation pipeline with:\n- The choice of WATERMARK strategy and what it costs\n- The choice of WINDOW type (tumbling, sliding, session) and why\n- The TWO output streams (one for the fast-freshness dashboard, one for\n  the accurate-final-count forecaster) and how they share computation\n- Late-data policy: what gets dropped vs upserted into the late-arrival\n  output stream\n- The reconciliation strategy for cases where the dashboard had stale\n  data that's now corrected (UI considerations matter here, not just\n  data-plane considerations)\n\nOutput a design doc with sections covering each of the above.",
+   :source-path
+   "/Users/darylroberts/Desktop/Code/orc/development/bench/ood-corpus/data-004-streaming-aggregation.txt"}
+  {:slug "domain-001-game-balance",
+   :instruction
+   "Balance a 4-class deckbuilder card game (Mage / Rogue / Warrior / Cleric)\nso that across simulated head-to-head matches, every pair of classes\nconverges to a win-rate in the [45%, 55%] window.\n\nEach class has a starting kit:\n- Mage:    24 HP, 3 spell-cards (5 dmg @ 4 mana), 1 shield-card (block 2 @ 1 mana)\n- Rogue:   26 HP, 4 quick-cards (2 dmg @ 1 mana), 1 dodge-card (50% block @ 2 mana)\n- Warrior: 30 HP, 2 attack-cards (4 dmg @ 3 mana), 1 armor-card (block 3 @ 2 mana)\n- Cleric:  28 HP, 2 heal-cards (heal 5 @ 3 mana), 2 smite-cards (3 dmg @ 2 mana)\n\nYou are NOT given a baseline win-rate matrix. The work is iterative:\n- Hypothesize a starting balance (which class is over/under-tuned and why)\n- Simulate enough head-to-head matches to estimate the 4x4 win-rate matrix\n- Identify any pair outside [45%, 55%]\n- Adjust class parameters (HP / card damage / card cost) on the outlier classes\n- Re-simulate the affected matchups\n- Repeat until all 6 pairwise matchups converge into [45%, 55%]\n\nProduce:\n- :final-balance — the converged class parameters as a map keyed by class\n- :rounds — vector of {:round-N {:adjustments {...} :winrate-matrix {...}}}\n- :rationale — 2-3 paragraphs explaining iteration strategy + convergence",
+   :source-path
+   "/Users/darylroberts/Desktop/Code/orc/development/bench/ood-corpus/domain-001-game-balance.txt"}
+  {:slug "domain-002-recipe-scaling",
+   :instruction
+   "A small restaurant has a chef-tested recipe for ratatouille that yields\n6 plates from these ingredients + technique:\n\nIngredients:\n- 2 medium eggplants, diced 1 cm\n- 3 zucchini, diced 1 cm\n- 2 red bell peppers, diced 1 cm\n- 4 plum tomatoes, peeled + diced\n- 1 large onion, finely chopped\n- 4 garlic cloves, minced\n- 1/2 cup olive oil\n- 2 tsp salt, 1 tsp ground black pepper\n- 1 tbsp dried herbes de Provence\n- Fresh basil for garnish\n\nTechnique:\n- Sweat onions and garlic in olive oil 5 min\n- Add peppers, cook 5 min\n- Add eggplant + zucchini, cook 10 min with occasional stirring\n- Add tomatoes + seasoning, simmer covered 25 min\n- Uncover, reduce 10 min\n\nScale this recipe to feed 60 plates for a catering event. NOT a simple\n10x multiplication — provide a scaled recipe that accounts for:\n- Knife work + dicing time at scale (suggest a workflow + station setup)\n- Cookware capacity (a 12\" pan can hold ~6 plates of vegetables; what\n  changes with scaling?)\n- Heat distribution in larger pans / pots (timing adjustments)\n- Seasoning at scale (salt doesn't scale linearly with vegetable volume)\n- Texture preservation (over-stirring with larger batches mashes the\n  vegetables)\n- Service timing (how far in advance can this be cooked + held without\n  texture loss)\n- Cost estimate at typical restaurant supplier pricing\n\nOutput: `{:scaled-ingredients :revised-technique :workflow :timing :cost-estimate :pitfalls-and-mitigations}`",
+   :source-path
+   "/Users/darylroberts/Desktop/Code/orc/development/bench/ood-corpus/domain-002-recipe-scaling.txt"}
+  {:slug "domain-003-marathon-training",
+   :instruction
+   "Build a 16-week marathon training plan for a runner with the following profile:\n\n- Age 38, recreational runner, currently logging 25 miles/week\n- Goal: complete a marathon in 4:00 (~9:09/mile pace)\n- Previous race: half-marathon in 1:55 six months ago\n- Available training time: weekday runs 45-60 min, long run on Saturday or Sunday\n- Constraints: prior right Achilles tendinopathy (no flare-up in 18 months),\n  no track access, lives at 6,200 ft elevation, gym access (treadmill +\n  basic strength equipment)\n\nProduce a week-by-week plan that:\n- Builds peak training volume to ~55-60 miles/week by week 13-14\n- Includes appropriate variety: easy runs, tempo runs, intervals,\n  long runs, recovery runs\n- Has a 3-week taper (weeks 14-15-16) appropriate for the goal time\n- Includes specific paces (easy / marathon / tempo / interval) calibrated\n  to a 4:00 marathon goal\n- Schedules 2 strength sessions per week with exercise types appropriate\n  for runners (no heavy lifting; focus on glute / hip / calf stability\n  given the Achilles history)\n- Provides cutback weeks every 4th week to allow adaptation\n- Includes specific WARNING SIGNS that would warrant a deload or rest week\n\nOutput: `{:week-by-week [<week-plan> ...] :paces {...} :strength-program :red-flags}`",
+   :source-path
+   "/Users/darylroberts/Desktop/Code/orc/development/bench/ood-corpus/domain-003-marathon-training.txt"}
+  {:slug "domain-004-symphony-to-quartet",
+   :instruction
+   "Reduce the second movement (Andante) of Mozart's Symphony No. 40 in G\nminor (K. 550) — originally scored for full orchestra (strings + winds) —\nto a string quartet arrangement (2 violins, viola, cello).\n\nYou don't have the score in front of you; work from your knowledge of\nthe piece. Produce:\n- `:voice-assignments` — for each thematic moment of the movement, which\n  quartet instrument takes the lead melody, which provide harmonic\n  texture, and which fills rhythmic support\n- `:range-considerations` — call out any passage that requires a\n  transposition or octave shift to fit a quartet voice's range\n  (e.g., violin 1 going below G3, viola going above C6, cello stretching\n  for the original double-bass low end)\n- `:harmonic-decisions` — when the original has 7-8 simultaneous voices\n  but the quartet has 4, which voices do you keep + which do you omit,\n  and what's the principle (root + 3rd + 5th + 7th preserves harmonic\n  identity; doubled octaves drop first)\n- `:dynamics-and-articulation` — what the quartet must do that the\n  orchestra didn't (more aggressive bowing for sustained chords, etc.)\n  to preserve the emotional arc\n- `:loss-and-gain` — what's IRREDUCIBLY lost moving from orchestra to\n  quartet (sheer mass of sound) and what the quartet GAINS (intimacy,\n  interplay)\n\nOutput as a structured arrangement document a chamber-music coach could\nuse to read-through with their quartet.",
+   :source-path
+   "/Users/darylroberts/Desktop/Code/orc/development/bench/ood-corpus/domain-004-symphony-to-quartet.txt"}
+  {:slug "extra-001-legal-issue-sanity",
+   :instruction
+   "Review the following short non-compete clause from a software engineer's\nemployment agreement and identify all legal concerns. Each finding must\ninclude:\n- A concise statement of the concern\n- Severity (high / medium / low) with one-sentence justification\n- Area of law (contract / employment / IP / etc.)\n- Direct citation of the offending clause text\n- A concrete suggested revision\n\nClause text:\n\"Employee agrees that during employment and for a period of three (3)\nyears following separation from the Company for any reason, Employee\nshall not directly or indirectly engage in, accept employment with, or\nprovide services to any business that competes with the Company in any\ngeographic area where the Company operates or contemplates operating.\nViolation of this clause shall subject Employee to injunctive relief\nand liquidated damages of $100,000 per violation.\"\n\nReturn a vector of findings as structured `:issues`.",
+   :source-path
+   "/Users/darylroberts/Desktop/Code/orc/development/bench/ood-corpus/extra-001-legal-issue-sanity.txt"}
+  {:slug "extra-002-contract-comparison-sanity",
+   :instruction
+   "Compare two SaaS subscription contracts and produce a structured\ncomparison highlighting key provisions that differ.\n\nContract A — Enterprise tier, signed by ACME Corp:\n\"Renewal: Annual auto-renewal unless cancelled with 60 days notice.\nPrice escalation capped at 3% per year. Termination for convenience\npermitted with 90 days notice. Service credit of 10% MRR for any month\nwith <99.9% uptime. Data export: full export in JSON within 30 days of\ntermination at no charge.\"\n\nContract B — Enterprise tier, signed by Globex Inc:\n\"Renewal: 3-year auto-renewal unless cancelled with 90 days notice\nprior to the END of the 3-year term (no partial-term termination).\nPrice escalation: indexed to CPI plus 2%, no cap. Termination for\ncause only after 30-day cure period. Service credit of 5% MRR after\nSECOND consecutive month of <99.5% uptime. Data export: structured\nexport available for $50K one-time fee, 90-day timeline.\"\n\nProduce a structured comparison:\n- :key-differences — vector of {:topic :a-provision :b-provision :impact-summary}\n- :similarities — provisions that materially align\n- :recommendation — for a buyer in 2026, which contract structure is more favorable\n  and what changes to request if forced to sign the less-favorable one",
+   :source-path
+   "/Users/darylroberts/Desktop/Code/orc/development/bench/ood-corpus/extra-002-contract-comparison-sanity.txt"}],
+ :results
+ [{:slug "behavioral-fresh-mint-001-haiku-audit",
+   :envelope
+   {:assigned-tree-id #uuid "153f1c69-e1d8-3592-8e62-391a7fab2dac",
+    :confidence 0.95,
+    :top-candidates
+    [{:content
+      "Briefing generation is the canonical ResearchThenSynthesize instance: chunk → per-chunk :llm extraction → :aggregate → final synthesis :llm that produces a cohesive narrative. The synthesis stage's access to ALL per-chunk material enables cross-chunk reasoning (themes, contradictions). Always extract supporting quotes alongside summaries to support traceability. Watch context overflow — reduce per-chunk granularity if chunk count is high. Wire a grounding judge on the output when the briefing goes to a decision-maker. Use document-analysis (chunked-extraction) for structured triples; use chunked-extraction for terminal aggregation without synthesis.",
+      :score 76.91908264160156,
+      :rank 10,
+      :document-id
+      ":tree-fingerprint:#uuid \"153f1c69-e1d8-3592-8e62-391a7fab2dac\"",
+      :document-metadata
+      {:granularity :tree-fingerprint,
+       :target-id "153f1c69-e1d8-3592-8e62-391a7fab2dac",
+       :confidence 1.0,
+       :last-update "2026-06-09T17:31:36.575579-05:00"},
+      :reasoning
+      "The user's task requires processing five distinct findings (chunks) and generating a specific mapping (haikus) for each, which aligns perfectly with the 'chunked-extraction' and 'per-chunk :llm extraction' pattern described. The final output requirement (a vector of 5 maps) mirrors the 'aggregate' phase of ResearchThenSynthesize where individual extractions are collected into a cohesive structure.",
+      :fitness-score 0.95,
+      :rerank-source :reranker}
+     {:content
+      "FallbackRecovery is a :fallback of two children where the primary runs first; on :failure, the backup runs. The canonical recovery composite for graceful degradation (cost-tiered model fallback, schema-strict-then-loose, LLM-then-rule-based). NOT currently emit-able by RLM — for emit-tree! patterns wanting recovery semantics, use a single :llm with instruction-level fallback wording. Each failed primary still runs to completion before failure is detected — put the cheaper child first if its success rate is close to the primary's. Risk: silently masks bugs — pair with logging :code or a judge to surface when the backup fires.",
+      :score 78.69090270996094,
+      :rank 7,
+      :document-id ":tree-fingerprint:\"seed:tree:FallbackRecovery\"",
+      :document-metadata
+      {:granularity :tree-fingerprint,
+       :target-id "seed:tree:FallbackRecovery",
+       :confidence 1.0,
+       :last-update "2026-06-09T17:31:36.570735-05:00"},
+      :reasoning
+      "This pattern focuses on error handling and graceful degradation between two children. While the user's task involves security findings, the structural requirement is to transform a list of inputs into a list of specific outputs, not to manage execution failure or recover from a primary child's error.",
+      :fitness-score 0.15,
+      :rerank-source :reranker}],
+    :reasoning
+    "The user's task requires processing five distinct findings (chunks) and generating a specific mapping (haikus) for each, which aligns perfectly with the 'chunked-extraction' and 'per-chunk :llm extraction' pattern described. The final output requirement (a vector of 5 maps) mirrors the 'aggregate' phase of ResearchThenSynthesize where individual extractions are collected into a cohesive structure.",
+    :was-fresh-mint? false,
+    :parent-tree-id nil,
+    :rerank-fallback? false},
+   :outcome
+   {:direct-matched? true,
+    :walk-down-fired? true,
+    :was-fresh-mint? false,
+    :rerank-fallback? false},
+   :elapsed-ms 4186,
+   :parent-chain []}
+  {:slug "behavioral-fresh-mint-002-melody-encoding-pi",
+   :envelope
+   {:assigned-tree-id #uuid "2ead65e6-6373-38de-81c4-ef7bf067afc9",
+    :confidence 0.92,
+    :top-candidates
+    [{:content
+      "SequentialPipeline is a :sequence of 2+ :llm/:code nodes where each step consumes the previous step's output. Natural for ETL (extract → enrich → format) and iterative refinement (draft → critique → revise). Avoid when stages are independent (use :parallel) or when 3+ small :llm steps could be one larger :llm — small successive :llm calls burn tokens that a single multi-step instruction would cover.",
+      :score 68.82341003417969,
+      :rank 7,
+      :document-id
+      ":tree-fingerprint:\"seed:tree:SequentialPipeline\"",
+      :document-metadata
+      {:granularity :tree-fingerprint,
+       :target-id "seed:tree:SequentialPipeline",
+       :confidence 1.0,
+       :last-update "2026-06-09T17:31:36.568866-05:00"},
+      :reasoning
+      "The task is a multi-step transformation: encoding data (pi digits), mapping to musical notes (transformation), selecting rhythms (creative inference), and then synthesizing an explanation. SequentialPipeline fits this 'extract → enrich → format' or 'draft → critique → revise' pattern better than any parallel or aggregation-based pattern.",
+      :fitness-score 0.92,
+      :rerank-source :reranker}
+     {:content
+      "Parallel-sum is the pure-code MapReduce variant: chunk → :code per-chunk computation → :code arithmetic reduce. Both stages are deterministic — same input produces byte-identical output. Use higher :max-concurrency (8+) on :map-each since :code calls have no rate-limit risk. NEVER use :llm for arithmetic per-chunk work. NEVER apply non-associative reducers (median, percentile) to partial per-chunk results — they require the full set. Use parallel-classify-aggregate when the per-chunk work requires LLM judgment.",
+      :score 69.71540069580078,
+      :rank 3,
+      :document-id
+      ":tree-fingerprint:#uuid \"c38abdbd-be30-38e7-8f81-e431cdba7a07\"",
+      :document-metadata
+      {:granularity :tree-fingerprint,
+       :target-id "c38abdbd-be30-38e7-8f81-e431cdba7a07",
+       :confidence 1.0,
+       :last-update "2026-06-09T17:31:36.574772-05:00"},
+      :reasoning
+      "While the encoding of pi digits can be viewed as a mapping operation, the task is not a MapReduce problem: it requires a cohesive sequence and a final creative synthesis (explanation and tune resemblance) rather than a deterministic arithmetic reduction.",
+      :fitness-score 0.25,
+      :rerank-source :reranker}
+     {:content
+      "ChunkedExtraction is the canonical 4-stage shape for processing large documents: :chunk-document → :map-each (bounded :max-concurrency 3) → :aggregate → optional final :llm synthesis. Reusable across any domain where the input is a large document and the work is per-chunk independent. Always bound :max-concurrency on the :map-each to avoid sub-LLM rate-limit exhaustion. Skip the pattern for documents <5KB or when cross-chunk reasoning is required.",
+      :score 66.03589630126953,
+      :rank 9,
+      :document-id ":tree-fingerprint:\"seed:tree:ChunkedExtraction\"",
+      :document-metadata
+      {:granularity :tree-fingerprint,
+       :target-id "seed:tree:ChunkedExtraction",
+       :confidence 1.0,
+       :last-update "2026-06-09T17:31:36.568409-05:00"},
+      :reasoning
+      "The input (pi digits) is very small (20 digits), and the pattern explicitly recommends skipping for inputs under 5KB. Additionally, the task requires creative synthesis rather than independent extraction from large document chunks.",
+      :fitness-score 0.15,
+      :rerank-source :reranker}
+     {:content
+      "Parallel-classify-aggregate is the hybrid MapReduce variant: chunk → :llm classifier per-chunk → :code reducer for counts. The :llm scope stays narrow (single category label per chunk) while the :code reducer handles deterministic counting. Always declare :output-schemas with an :enum on the classifier to prevent label drift. Always bound :map-each :max-concurrency to 3 (LLM rate limits). The code reducer must explicitly handle nil/missing labels. Use parallel-sum when the per-chunk work is arithmetic; use chunked-extraction when cross-chunk reasoning is needed.",
+      :score 69.38736724853516,
+      :rank 5,
+      :document-id
+      ":tree-fingerprint:#uuid \"1c0f6cd8-6187-3d8e-993e-2df630968760\"",
+      :document-metadata
+      {:granularity :tree-fingerprint,
+       :target-id "1c0f6cd8-6187-3d8e-993e-2df630968760",
+       :confidence 1.0,
+       :last-update "2026-06-09T17:31:36.575181-05:00"},
+      :reasoning
+      "The task involves an LLM generating a melody, but it is not classifying or counting chunks into labels. The parallel-classify-aggregate structure is designed for counting labels, which provides no value for a sequential musical composition.",
+      :fitness-score 0.05,
+      :rerank-source :reranker}],
+    :reasoning
+    "The task is a multi-step transformation: encoding data (pi digits), mapping to musical notes (transformation), selecting rhythms (creative inference), and then synthesizing an explanation. SequentialPipeline fits this 'extract → enrich → format' or 'draft → critique → revise' pattern better than any parallel or aggregation-based pattern.",
+    :was-fresh-mint? false,
+    :parent-tree-id nil,
+    :rerank-fallback? false},
+   :outcome
+   {:direct-matched? true,
+    :walk-down-fired? true,
+    :was-fresh-mint? false,
+    :rerank-fallback? false},
+   :elapsed-ms 3719,
+   :parent-chain []}
+  {:slug "behavioral-fresh-mint-003-recipe-iambic-pentameter",
+   :envelope
+   {:assigned-tree-id #uuid "fc82d884-b2c7-38a7-9783-ac2bba41237f",
+    :confidence 0.95,
+    :top-candidates
+    [{:content
+      "ETL pipelines chain 2-4 sequential stages where each stage's :writes feed the next stage's :reads. The proven shape uses :llm for content transformation and :code for deterministic formatting/aggregation at the tail. Always declare :output-schemas on intermediates so shape mismatches identify the offending stage, not the downstream consumer. Collapse very short successive stages into a single :llm to save tokens. Avoid when work is per-chunk independent (use chunked-extraction) or stages can run in parallel (use :parallel).",
+      :score 54.24906921386719,
+      :rank 1,
+      :document-id
+      ":tree-fingerprint:#uuid \"fc82d884-b2c7-38a7-9783-ac2bba41237f\"",
+      :document-metadata
+      {:granularity :tree-fingerprint,
+       :target-id "fc82d884-b2c7-38a7-9783-ac2bba41237f",
+       :confidence 1.0,
+       :last-update "2026-06-09T17:31:36.572082-05:00"},
+      :reasoning
+      "This candidate describes a sequential pipeline where stages feed into each other, matching the 'recipe' structure of ordered steps. The recommendation to use :llm for content transformation (creative meter generation) followed by :code for deterministic formatting/aggregation (the EDN output schema) perfectly fits the task's dual requirement of creative writing under strict constraints and structured data return.",
+      :fitness-score 0.95,
+      :rerank-source :reranker}
+     {:content
+      "ChunkedExtraction is the canonical 4-stage shape for processing large documents: :chunk-document → :map-each (bounded :max-concurrency 3) → :aggregate → optional final :llm synthesis. Reusable across any domain where the input is a large document and the work is per-chunk independent. Always bound :max-concurrency on the :map-each to avoid sub-LLM rate-limit exhaustion. Skip the pattern for documents <5KB or when cross-chunk reasoning is required.",
+      :score 54.03703308105469,
+      :rank 4,
+      :document-id ":tree-fingerprint:\"seed:tree:ChunkedExtraction\"",
+      :document-metadata
+      {:granularity :tree-fingerprint,
+       :target-id "seed:tree:ChunkedExtraction",
+       :confidence 1.0,
+       :last-update "2026-06-09T17:31:36.568409-05:00"},
+      :reasoning
+      "While this is a general pattern, the task of writing a single recipe does not involve large document processing or 'per-chunk independent' work. However, the aggregate and final synthesis stages could theoretically be used for formatting, though it is unnecessarily complex for this intent.",
+      :fitness-score 0.3,
+      :rerank-source :reranker}
+     {:content
+      "Chunked-extraction is THE structural pattern for processing large documents — cross-cuts every domain-specific task class involving long-document extraction. The canonical 4-stage skeleton is :chunk-document → :map-each (bounded :max-concurrency 3) → :aggregate → optional final :llm synthesis. Empirically, injecting the bounded-:max-concurrency principle changes the model's design: the emitted :map-each carries :max-concurrency 3 when the principle is in scope, and is unbounded when the principle is absent — a structurally different tree. Always bound :max-concurrency to 3 (tune higher only after measuring provider rate limits). Skip the pattern entirely for documents <5KB.",
+      :score 51.94027328491211,
+      :rank 9,
+      :document-id
+      ":tree-fingerprint:#uuid \"00000000-c1c1-4001-b005-d0c0a0a0a0a5\"",
+      :document-metadata
+      {:granularity :tree-fingerprint,
+       :target-id "00000000-c1c1-4001-b005-d0c0a0a0a0a5",
+       :confidence 1.0,
+       :last-update "2026-06-09T17:31:36.567860-05:00"},
+      :reasoning
+      "Identical to the ChunkedExtraction pattern in structure. It focuses on large document extraction and concurrency limits which are irrelevant to generating a 24-cookie recipe with specific metrical constraints.",
+      :fitness-score 0.25,
+      :rerank-source :reranker}
+     {:content
+      "Parallel-classify-aggregate is the hybrid MapReduce variant: chunk → :llm classifier per-chunk → :code reducer for counts. The :llm scope stays narrow (single category label per chunk) while the :code reducer handles deterministic counting. Always declare :output-schemas with an :enum on the classifier to prevent label drift. Always bound :map-each :max-concurrency to 3 (LLM rate limits). The code reducer must explicitly handle nil/missing labels. Use parallel-sum when the per-chunk work is arithmetic; use chunked-extraction when cross-chunk reasoning is needed.",
+      :score 54.03645324707031,
+      :rank 6,
+      :document-id
+      ":tree-fingerprint:#uuid \"1c0f6cd8-6187-3d8e-993e-2df630968760\"",
+      :document-metadata
+      {:granularity :tree-fingerprint,
+       :target-id "1c0f6cd8-6187-3d8e-993e-2df630968760",
+       :confidence 1.0,
+       :last-update "2026-06-09T17:31:36.575181-05:00"},
+      :reasoning
+      "This pattern is designed for classification and counting. The recipe generation task is a generative transformation, not a classification or reduction task, making this the least fit for the structural needs of the query.",
+      :fitness-score 0.1,
+      :rerank-source :reranker}],
+    :reasoning
+    "This candidate describes a sequential pipeline where stages feed into each other, matching the 'recipe' structure of ordered steps. The recommendation to use :llm for content transformation (creative meter generation) followed by :code for deterministic formatting/aggregation (the EDN output schema) perfectly fits the task's dual requirement of creative writing under strict constraints and structured data return.",
+    :was-fresh-mint? false,
+    :parent-tree-id nil,
+    :rerank-fallback? false},
+   :outcome
+   {:direct-matched? true,
+    :walk-down-fired? true,
+    :was-fresh-mint? false,
+    :rerank-fallback? false},
+   :elapsed-ms 3654,
+   :parent-chain []}
+  {:slug "code-001-refactor-auth-middleware",
+   :envelope
+   {:assigned-tree-id #uuid "fc82d884-b2c7-38a7-9783-ac2bba41237f",
+    :confidence 0.95,
+    :top-candidates
+    [{:content
+      "ETL pipelines chain 2-4 sequential stages where each stage's :writes feed the next stage's :reads. The proven shape uses :llm for content transformation and :code for deterministic formatting/aggregation at the tail. Always declare :output-schemas on intermediates so shape mismatches identify the offending stage, not the downstream consumer. Collapse very short successive stages into a single :llm to save tokens. Avoid when work is per-chunk independent (use chunked-extraction) or stages can run in parallel (use :parallel).",
+      :score 90.04229736328125,
+      :rank 2,
+      :document-id
+      ":tree-fingerprint:#uuid \"fc82d884-b2c7-38a7-9783-ac2bba41237f\"",
+      :document-metadata
+      {:granularity :tree-fingerprint,
+       :target-id "fc82d884-b2c7-38a7-9783-ac2bba41237f",
+       :confidence 1.0,
+       :last-update "2026-06-09T17:31:36.572082-05:00"},
+      :reasoning
+      "The ETL pipeline pattern directly addresses the caller's need to refactor sequential middleware stages (authenticate, session, rate-limit) into a coherent flow. It specifically recommends collapsing short successive stages to eliminate redundancy (like the redundant Redis lookups) and emphasizes declaring output schemas to protect downstream consumers, which aligns with the caller's requirement to document the new contract for route handlers.",
+      :fitness-score 0.95,
+      :rerank-source :reranker}
+     {:content
+      "Scheduling tasks fit a staged sequential pipeline: enumerate constraints → propose assignment → conflict-check with code → emit final + justification. The pattern separates LLM-driven proposal (good at creativity) from code-driven constraint validation (good at precision). Always use :code for the conflict-check stage — LLMs silently violate multiple hard constraints in single-pass. For high-conflict problem spaces where retry-until-feasible is needed, wrap in validation-loop instead. Examples: on-call rotation, meeting scheduling across timezones, shift assignment.",
+      :score 87.56808471679688,
+      :rank 6,
+      :document-id
+      ":tree-fingerprint:#uuid \"5a08300e-10e3-305a-80c1-17eafea15ff7\"",
+      :document-metadata
+      {:granularity :tree-fingerprint,
+       :target-id "5a08300e-10e3-305a-80c1-17eafea15ff7",
+       :confidence 1.0,
+       :last-update "2026-06-09T17:31:36.572845-05:00"},
+      :reasoning
+      "This pattern provides a staged sequential structure useful for the 'sequence of functions' problem, specifically separating proposal from validation. While it mirrors the sequential nature of the middleware, it is less fitting than ETL because the caller's task is about data normalization and session enrichment rather than complex constraint satisfaction and scheduling.",
+      :fitness-score 0.65,
+      :rerank-source :reranker}
+     {:content
+      "Producer/validator is the canonical validation-loop instance where one node generates a candidate and another checks it against formal rules, with an explicit retry budget. The validator should be :code (not :llm) when rules are syntactic — this provides a true correctness oracle uncorrelated with producer failures. Always pass validator :issues back to the producer on retry so the model addresses specific failures. Always cap :max-retries at 3 to bound LLM cost. Avoid for tasks with no formal validation rules (use iterative-refinement) or when validation requires deep judgment (use LLM evaluation/judge instead).",
+      :score 87.92817687988281,
+      :rank 4,
+      :document-id
+      ":tree-fingerprint:#uuid \"acbcf0ca-6478-3a63-8b93-31b93bf0902c\"",
+      :document-metadata
+      {:granularity :tree-fingerprint,
+       :target-id "acbcf0ca-6478-3a63-8b93-31b93bf0902c",
+       :confidence 1.0,
+       :last-update "2026-06-09T17:31:36.573227-05:00"},
+      :reasoning
+      "The producer/validator pattern focuses on a generative loop with retries, which is a poor fit for middleware refactoring. The caller's intent is to optimize a linear execution path and consolidate data fetching, not to implement a retry-based validation loop for LLM-generated content.",
+      :fitness-score 0.3,
+      :rerank-source :reranker}],
+    :reasoning
+    "The ETL pipeline pattern directly addresses the caller's need to refactor sequential middleware stages (authenticate, session, rate-limit) into a coherent flow. It specifically recommends collapsing short successive stages to eliminate redundancy (like the redundant Redis lookups) and emphasizes declaring output schemas to protect downstream consumers, which aligns with the caller's requirement to document the new contract for route handlers.",
+    :was-fresh-mint? false,
+    :parent-tree-id nil,
+    :rerank-fallback? false},
+   :outcome
+   {:direct-matched? true,
+    :walk-down-fired? true,
+    :was-fresh-mint? false,
+    :rerank-fallback? false},
+   :elapsed-ms 3523,
+   :parent-chain []}
+  {:slug "code-002-investigate-flaky-test",
+   :envelope
+   {:assigned-tree-id #uuid "acbcf0ca-6478-3a63-8b93-31b93bf0902c",
+    :confidence 0.95,
+    :top-candidates
+    [{:content
+      "Producer/validator is the canonical validation-loop instance where one node generates a candidate and another checks it against formal rules, with an explicit retry budget. The validator should be :code (not :llm) when rules are syntactic — this provides a true correctness oracle uncorrelated with producer failures. Always pass validator :issues back to the producer on retry so the model addresses specific failures. Always cap :max-retries at 3 to bound LLM cost. Avoid for tasks with no formal validation rules (use iterative-refinement) or when validation requires deep judgment (use LLM evaluation/judge instead).",
+      :score 127.37432861328125,
+      :rank 4,
+      :document-id
+      ":tree-fingerprint:#uuid \"acbcf0ca-6478-3a63-8b93-31b93bf0902c\"",
+      :document-metadata
+      {:granularity :tree-fingerprint,
+       :target-id "acbcf0ca-6478-3a63-8b93-31b93bf0902c",
+       :confidence 1.0,
+       :last-update "2026-06-09T17:31:36.573227-05:00"},
+      :reasoning
+      "The producer/validator pattern perfectly matches the multi-step nature of the debugging task. The caller needs to 'generate' hypotheses (producer) and then 'check' them against formal symptoms and recent context changes like the library upgrade (validator). The requirement for a specific retry/loop structure to reach a ranked list of 5 hypotheses aligns with the 'explicit retry budget' and 'candidate generation' aspects of this fingerprint.",
+      :fitness-score 0.95,
+      :rerank-source :reranker}
+     {:content
+      "ValidationLoop is a producer-then-validator pattern where one node emits a candidate output and a second node checks it. The classical 'loop' form (produce → validate → conditional retry on failure) requires :condition for branching — NOT emit-able by RLM's tree-DSL today. The constrained variant the model CAN author: producer → validator emitting a :valid? flag → downstream consumer reading the flag. Always prefer :code validators with explicit schema checks over :llm validators when validation criteria are deterministic — faster, cheaper, no judgment ambiguity.",
+      :score 125.9951171875,
+      :rank 6,
+      :document-id ":tree-fingerprint:\"seed:tree:ValidationLoop\"",
+      :document-metadata
+      {:granularity :tree-fingerprint,
+       :target-id "seed:tree:ValidationLoop",
+       :confidence 1.0,
+       :last-update "2026-06-09T17:31:36.570181-05:00"},
+      :reasoning
+      "This is a strong match because the task involves a clear sequence of generating a hypothesis followed by validation (the :falsifiability-test). The caller's intent to 'find the best-matching tree-class' for a diagnostic task fits the 'producer -> validator emitting a flag' structure, though it is slightly less specific than the 'acbcf...' fingerprint regarding the handling of iterative candidates.",
+      :fitness-score 0.85,
+      :rerank-source :reranker}
+     {:content
+      "ETL pipelines chain 2-4 sequential stages where each stage's :writes feed the next stage's :reads. The proven shape uses :llm for content transformation and :code for deterministic formatting/aggregation at the tail. Always declare :output-schemas on intermediates so shape mismatches identify the offending stage, not the downstream consumer. Collapse very short successive stages into a single :llm to save tokens. Avoid when work is per-chunk independent (use chunked-extraction) or stages can run in parallel (use :parallel).",
+      :score 123.34796142578125,
+      :rank 9,
+      :document-id
+      ":tree-fingerprint:#uuid \"fc82d884-b2c7-38a7-9783-ac2bba41237f\"",
+      :document-metadata
+      {:granularity :tree-fingerprint,
+       :target-id "fc82d884-b2c7-38a7-9783-ac2bba41237f",
+       :confidence 1.0,
+       :last-update "2026-06-09T17:31:36.572082-05:00"},
+      :reasoning
+      "The ETL pipeline fingerprint fits the sequential nature of diagnostic reasoning (Information gathering -> Hypothesis generation -> Testing plan -> Final Ranking). Using :llm for the reasoning and :code for the 'deterministic formatting' of the final 5-item list matches the 'chaining sequential stages' pattern described.",
+      :fitness-score 0.7,
+      :rerank-source :reranker}
+     {:content
+      "FallbackRecovery is a :fallback of two children where the primary runs first; on :failure, the backup runs. The canonical recovery composite for graceful degradation (cost-tiered model fallback, schema-strict-then-loose, LLM-then-rule-based). NOT currently emit-able by RLM — for emit-tree! patterns wanting recovery semantics, use a single :llm with instruction-level fallback wording. Each failed primary still runs to completion before failure is detected — put the cheaper child first if its success rate is close to the primary's. Risk: silently masks bugs — pair with logging :code or a judge to surface when the backup fires.",
+      :score 125.88648223876953,
+      :rank 8,
+      :document-id ":tree-fingerprint:\"seed:tree:FallbackRecovery\"",
+      :document-metadata
+      {:granularity :tree-fingerprint,
+       :target-id "seed:tree:FallbackRecovery",
+       :confidence 1.0,
+       :last-update "2026-06-09T17:31:36.570735-05:00"},
+      :reasoning
+      "While this task involves diagnosing failure, this fingerprint is about runtime recovery (switching to a backup model) rather than generating a ranked list of diagnostic hypotheses. It is less relevant because the goal is to explain the flakiness, not to build a system that gracefully degrades when the CI fails.",
+      :fitness-score 0.3,
+      :rerank-source :reranker}],
+    :reasoning
+    "The producer/validator pattern perfectly matches the multi-step nature of the debugging task. The caller needs to 'generate' hypotheses (producer) and then 'check' them against formal symptoms and recent context changes like the library upgrade (validator). The requirement for a specific retry/loop structure to reach a ranked list of 5 hypotheses aligns with the 'explicit retry budget' and 'candidate generation' aspects of this fingerprint.",
+    :was-fresh-mint? false,
+    :parent-tree-id nil,
+    :rerank-fallback? false},
+   :outcome
+   {:direct-matched? true,
+    :walk-down-fired? true,
+    :was-fresh-mint? false,
+    :rerank-fallback? false},
+   :elapsed-ms 4288,
+   :parent-chain []}
+  {:slug "code-003-generate-property-tests",
+   :envelope
+   {:assigned-tree-id #uuid "c38abdbd-be30-38e7-8f81-e431cdba7a07",
+    :confidence 0.6,
+    :reasoning
+    "The task is a pure-code implementation of a merge algorithm (deterministic list transformation) that requires generating code-based tests. Parallel-sum is the only pattern that explicitly specifies pure-code computation and arithmetic reduction while forbidding LLMs, which aligns with the requirement to handle integer intervals and deterministic logic.",
+    :parent-tree-id nil,
+    :was-fresh-mint? false,
+    :top-candidates
+    [{:content
+      "Parallel-sum is the pure-code MapReduce variant: chunk → :code per-chunk computation → :code arithmetic reduce. Both stages are deterministic — same input produces byte-identical output. Use higher :max-concurrency (8+) on :map-each since :code calls have no rate-limit risk. NEVER use :llm for arithmetic per-chunk work. NEVER apply non-associative reducers (median, percentile) to partial per-chunk results — they require the full set. Use parallel-classify-aggregate when the per-chunk work requires LLM judgment.",
+      :score 154.1446533203125,
+      :rank 1,
+      :document-id
+      ":tree-fingerprint:#uuid \"c38abdbd-be30-38e7-8f81-e431cdba7a07\"",
+      :document-metadata
+      {:granularity :tree-fingerprint,
+       :target-id "c38abdbd-be30-38e7-8f81-e431cdba7a07",
+       :confidence 1.0,
+       :last-update "2026-06-09T17:31:36.574772-05:00"},
+      :reasoning
+      "The task is a pure-code implementation of a merge algorithm (deterministic list transformation) that requires generating code-based tests. Parallel-sum is the only pattern that explicitly specifies pure-code computation and arithmetic reduction while forbidding LLMs, which aligns with the requirement to handle integer intervals and deterministic logic.",
+      :fitness-score 0.6,
+      :rerank-source :reranker}
+     {:content
+      "Parallel-classify-aggregate is the hybrid MapReduce variant: chunk → :llm classifier per-chunk → :code reducer for counts. The :llm scope stays narrow (single category label per chunk) while the :code reducer handles deterministic counting. Always declare :output-schemas with an :enum on the classifier to prevent label drift. Always bound :map-each :max-concurrency to 3 (LLM rate limits). The code reducer must explicitly handle nil/missing labels. Use parallel-sum when the per-chunk work is arithmetic; use chunked-extraction when cross-chunk reasoning is needed.",
+      :score 152.58522033691406,
+      :rank 4,
+      :document-id
+      ":tree-fingerprint:#uuid \"1c0f6cd8-6187-3d8e-993e-2df630968760\"",
+      :document-metadata
+      {:granularity :tree-fingerprint,
+       :target-id "1c0f6cd8-6187-3d8e-993e-2df630968760",
+       :confidence 1.0,
+       :last-update "2026-06-09T17:31:36.575181-05:00"},
+      :reasoning
+      "While this involves a MapReduce-style reduction (similar to a merge), it mandates an LLM classifier for the mapping stage. This contradicts the pure Python/Hypothesis requirement for a deterministic interval merge algorithm.",
+      :fitness-score 0.3,
+      :rerank-source :reranker}
+     {:content
+      "ChunkedExtraction is the canonical 4-stage shape for processing large documents: :chunk-document → :map-each (bounded :max-concurrency 3) → :aggregate → optional final :llm synthesis. Reusable across any domain where the input is a large document and the work is per-chunk independent. Always bound :max-concurrency on the :map-each to avoid sub-LLM rate-limit exhaustion. Skip the pattern for documents <5KB or when cross-chunk reasoning is required.",
+      :score 143.79525756835938,
+      :rank 9,
+      :document-id ":tree-fingerprint:\"seed:tree:ChunkedExtraction\"",
+      :document-metadata
+      {:granularity :tree-fingerprint,
+       :target-id "seed:tree:ChunkedExtraction",
+       :confidence 1.0,
+       :last-update "2026-06-09T17:31:36.568409-05:00"},
+      :reasoning
+      "This pattern is designed for document processing and LLM synthesis. While it has a 'map-each' and 'aggregate' structure that superficially resembles processing a list of intervals, the content is too focused on large-scale text rather than logical/arithmetic list reduction.",
+      :fitness-score 0.2,
+      :rerank-source :reranker}
+     {:content
+      "Comparative summary is the multi-source research-then-synthesize variant: parallel per-source extraction → :code aggregator structures extractions per source → final :llm synthesizes a structured comparison (common / differences / recommendation). Always use :parallel (not :sequence) for independent per-source stages — wall-time becomes max(per-source). CRITICAL: use IDENTICAL :output-schemas across per-source stages so comparable fields stay aligned. Limit to ~5 sources per synthesis; for more, do hierarchical comparison. Use contract-comparison (parallel-independent task-class) when the structure is exactly diff-two-versions; comparative-summary is for general N-source comparison.",
+      :score 145.6009063720703,
+      :rank 6,
+      :document-id
+      ":tree-fingerprint:#uuid \"d41af303-dcb2-3599-9198-0c006d1cc364\"",
+      :document-metadata
+      {:granularity :tree-fingerprint,
+       :target-id "d41af303-dcb2-3599-9198-0c006d1cc364",
+       :confidence 1.0,
+       :last-update "2026-06-09T17:31:36.575951-05:00"},
+      :reasoning
+      "This is a research/synthesis pattern for multi-source document comparison using LLMs. It shares no structural or logical similarity with the task of generating property-based tests for an integer interval merge function.",
+      :fitness-score 0.0,
+      :rerank-source :reranker}],
+    :rerank-fallback? false},
+   :outcome
+   {:direct-matched? false,
+    :walk-down-fired? true,
+    :was-fresh-mint? false,
+    :rerank-fallback? false},
+   :elapsed-ms 3588,
+   :parent-chain []}
+  {:slug "code-004-debug-memory-leak",
+   :envelope
+   {:assigned-tree-id #uuid "00000000-c1c1-4001-b001-d0c0a0a0a0a1",
+    :confidence 0.85,
+    :reasoning
+    "This tree-class aligns with a general document processing structural shape including chunked-extraction, Map/Reduce patterns for LLM tasks, and synthesis. It focuses on extraction of entities and summaries from a single document, providing specific architectural constraints like concurrency limits and parallelism for wall-time reduction.",
+    :parent-tree-id #uuid "00000000-c1c1-4001-b005-d0c0a0a0a0a5",
+    :was-fresh-mint? false,
+    :top-candidates
+    [{:content
+      "Chunked-extraction is THE structural pattern for processing large documents — cross-cuts every domain-specific task class involving long-document extraction. The canonical 4-stage skeleton is :chunk-document → :map-each (bounded :max-concurrency 3) → :aggregate → optional final :llm synthesis. Empirically, injecting the bounded-:max-concurrency principle changes the model's design: the emitted :map-each carries :max-concurrency 3 when the principle is in scope, and is unbounded when the principle is absent — a structurally different tree. Always bound :max-concurrency to 3 (tune higher only after measuring provider rate limits). Skip the pattern entirely for documents <5KB.",
+      :score 206.89068603515625,
+      :rank 9,
+      :document-id
+      ":tree-fingerprint:#uuid \"00000000-c1c1-4001-b005-d0c0a0a0a0a5\"",
+      :document-metadata
+      {:granularity :tree-fingerprint,
+       :target-id "00000000-c1c1-4001-b005-d0c0a0a0a0a5",
+       :confidence 1.0,
+       :last-update "2026-06-09T17:31:36.567860-05:00"},
+      :reasoning
+      "The query requires a multi-stage diagnostic process involving discrete steps: initial analysis (cross-referencing heap/GC/app logs), synthesis (hypothesis), and generation (remediation/verification plans). The 'Chunked-extraction' pattern is the best fit because its 'map-each -> aggregate -> synthesis' structural skeleton matches the task of processing separate diagnostic signals and aggregating them into a unified diagnostic report.",
+      :fitness-score 0.6,
+      :rerank-source :reranker}
+     {:content
+      "FallbackRecovery is a :fallback of two children where the primary runs first; on :failure, the backup runs. The canonical recovery composite for graceful degradation (cost-tiered model fallback, schema-strict-then-loose, LLM-then-rule-based). NOT currently emit-able by RLM — for emit-tree! patterns wanting recovery semantics, use a single :llm with instruction-level fallback wording. Each failed primary still runs to completion before failure is detected — put the cheaper child first if its success rate is close to the primary's. Risk: silently masks bugs — pair with logging :code or a judge to surface when the backup fires.",
+      :score 211.47586059570312,
+      :rank 4,
+      :document-id ":tree-fingerprint:\"seed:tree:FallbackRecovery\"",
+      :document-metadata
+      {:granularity :tree-fingerprint,
+       :target-id "seed:tree:FallbackRecovery",
+       :confidence 1.0,
+       :last-update "2026-06-09T17:31:36.570735-05:00"},
+      :reasoning
+      "This candidate describes a fallback mechanism between two children. While diagnostic tasks involve weighing alternatives, the core intent is a structured analytical report (diagnosis + remediation), not a control-flow pattern where a primary attempt fails and triggers a backup. It lacks the structural nodes required for multi-artifact synthesis.",
+      :fitness-score 0.2,
+      :rerank-source :reranker}
+     {:content
+      "Primary-backup is the canonical fallback-recovery instance: try the preferred path first, fall back to a deterministic alternative on detected failure. The backup MUST be :code (deterministic) to avoid doubling the failure surface. Always exactly 2 children — stacking 3+ silently masks systemic issues. Always emit a marker indicating which path produced the result so operators see the activation rate trend. Use for transient/stochastic primary failures with a known-good fallback. Use model-cascade when the backup is also an LLM (cheap → expensive escalation).",
+      :score 207.0601806640625,
+      :rank 7,
+      :document-id
+      ":tree-fingerprint:#uuid \"c1b27691-4a1b-3ee2-bb73-595b155b99be\"",
+      :document-metadata
+      {:granularity :tree-fingerprint,
+       :target-id "c1b27691-4a1b-3ee2-bb73-595b155b99be",
+       :confidence 1.0,
+       :last-update "2026-06-09T17:31:36.573980-05:00"},
+      :reasoning
+      "Similar to the previous candidate, this is a binary primary-backup logic (preferred path vs deterministic alternative). It does not provide a framework for the aggregate reasoning or the specific multi-field output format (root-cause, evidence-chain, etc.) required by the intent.",
+      :fitness-score 0.15,
+      :rerank-source :reranker}],
+    :rerank-fallback? false},
+   :outcome
+   {:direct-matched? false,
+    :walk-down-fired? true,
+    :was-fresh-mint? false,
+    :rerank-fallback? false},
+   :elapsed-ms 6169,
+   :parent-chain []}
+  {:slug "conv-001-vector-vs-sql-tradeoffs",
+   :envelope
+   {:assigned-tree-id #uuid "d41af303-dcb2-3599-9198-0c006d1cc364",
+    :confidence 0.95,
+    :top-candidates
+    [{:content
+      "Comparative summary is the multi-source research-then-synthesize variant: parallel per-source extraction → :code aggregator structures extractions per source → final :llm synthesizes a structured comparison (common / differences / recommendation). Always use :parallel (not :sequence) for independent per-source stages — wall-time becomes max(per-source). CRITICAL: use IDENTICAL :output-schemas across per-source stages so comparable fields stay aligned. Limit to ~5 sources per synthesis; for more, do hierarchical comparison. Use contract-comparison (parallel-independent task-class) when the structure is exactly diff-two-versions; comparative-summary is for general N-source comparison.",
+      :score 101.07991027832031,
+      :rank 8,
+      :document-id
+      ":tree-fingerprint:#uuid \"d41af303-dcb2-3599-9198-0c006d1cc364\"",
+      :document-metadata
+      {:granularity :tree-fingerprint,
+       :target-id "d41af303-dcb2-3599-9198-0c006d1cc364",
+       :confidence 1.0,
+       :last-update "2026-06-09T17:31:36.575951-05:00"},
+      :reasoning
+      "The query requires a 'Comparative summary' structural shape: research/extraction across three specific options (Postgres, dedicated Vector DB, ES hybrid), followed by a synthesis that compares them (common/differences/recommendation). This candidate explicitly maps to the requirement for specific sections like ':quality-comparison' (structured comparison) and ':recommendation' (final synthesis).",
+      :fitness-score 0.95,
+      :rerank-source :reranker}
+     {:content
+      "ETL pipelines chain 2-4 sequential stages where each stage's :writes feed the next stage's :reads. The proven shape uses :llm for content transformation and :code for deterministic formatting/aggregation at the tail. Always declare :output-schemas on intermediates so shape mismatches identify the offending stage, not the downstream consumer. Collapse very short successive stages into a single :llm to save tokens. Avoid when work is per-chunk independent (use chunked-extraction) or stages can run in parallel (use :parallel).",
+      :score 106.76673889160156,
+      :rank 4,
+      :document-id
+      ":tree-fingerprint:#uuid \"fc82d884-b2c7-38a7-9783-ac2bba41237f\"",
+      :document-metadata
+      {:granularity :tree-fingerprint,
+       :target-id "fc82d884-b2c7-38a7-9783-ac2bba41237f",
+       :confidence 1.0,
+       :last-update "2026-06-09T17:31:36.572082-05:00"},
+      :reasoning
+      "While the query involves sequential reasoning, it is not an ETL pipeline designed to transform data stages. The task is an analysis-and-synthesis task rather than a deterministic data-formatting chain. The requirement for a recommendation and tradeoff comparison doesn't fit the 'per-chunk independent' or 'deterministic formatting' focus of this pattern.",
+      :fitness-score 0.4,
+      :rerank-source :reranker}
+     {:content
+      "Model cascade is fallback-recovery where both children are :llm but at different tiers (cheap → expensive). The cheap path handles 80%+ of traffic at fractional cost; the expensive path handles hard cases. Critical refinement: insert a confidence-check between tiers — the cheap model's confidently-wrong outputs are the main risk and :fallback alone only catches outright failure. Use DIFFERENT providers for the two tiers to avoid correlated outages. Use primary-backup when the backup is deterministic (regex/template/cache); use model-cascade specifically for LLM-to-LLM escalation with cost economics.",
+      :score 100.35272216796875,
+      :rank 10,
+      :document-id
+      ":tree-fingerprint:#uuid \"24bfab75-94ed-35f8-9323-ec6e33b0440d\"",
+      :document-metadata
+      {:granularity :tree-fingerprint,
+       :target-id "24bfab75-94ed-35f8-9323-ec6e33b0440d",
+       :confidence 1.0,
+       :last-update "2026-06-09T17:31:36.574366-05:00"},
+      :reasoning
+      "This candidate describes an LLM-to-LLM cost optimization strategy (Model Cascade). The query is a complex architectural decision-making task, not a request for a fallback mechanism to handle high-traffic inference costs. It lacks the structural nodes needed to handle many-to-one synthetic comparison.",
+      :fitness-score 0.1,
+      :rerank-source :reranker}],
+    :reasoning
+    "The query requires a 'Comparative summary' structural shape: research/extraction across three specific options (Postgres, dedicated Vector DB, ES hybrid), followed by a synthesis that compares them (common/differences/recommendation). This candidate explicitly maps to the requirement for specific sections like ':quality-comparison' (structured comparison) and ':recommendation' (final synthesis).",
+    :was-fresh-mint? false,
+    :parent-tree-id nil,
+    :rerank-fallback? false},
+   :outcome
+   {:direct-matched? true,
+    :walk-down-fired? true,
+    :was-fresh-mint? false,
+    :rerank-fallback? false},
+   :elapsed-ms 3891,
+   :parent-chain []}
+  {:slug "conv-002-architecture-recommendation",
+   :envelope
+   {:assigned-tree-id #uuid "fc82d884-b2c7-38a7-9783-ac2bba41237f",
+    :confidence 0.85,
+    :reasoning
+    "The query requires a structured architectural recommendation across five distinct categories (Transport, Authority, Orchestration, Data, Observability). The ETL pipeline pattern's strength in sequential stages where content is transformed into deterministic formatting matches the need to convert raw constraints (latency, scale, budget) into specific tech choices and validation tests. The use of :output-schemas to identify mismatches is particularly useful for ensuring each recommendation section contains the four required sub-points (Decision, Why, Failure Mode, Test).",
+    :parent-tree-id nil,
+    :was-fresh-mint? false,
+    :top-candidates
+    [{:content
+      "ETL pipelines chain 2-4 sequential stages where each stage's :writes feed the next stage's :reads. The proven shape uses :llm for content transformation and :code for deterministic formatting/aggregation at the tail. Always declare :output-schemas on intermediates so shape mismatches identify the offending stage, not the downstream consumer. Collapse very short successive stages into a single :llm to save tokens. Avoid when work is per-chunk independent (use chunked-extraction) or stages can run in parallel (use :parallel).",
+      :score 93.44942474365234,
+      :rank 10,
+      :document-id
+      ":tree-fingerprint:#uuid \"fc82d884-b2c7-38a7-9783-ac2bba41237f\"",
+      :document-metadata
+      {:granularity :tree-fingerprint,
+       :target-id "fc82d884-b2c7-38a7-9783-ac2bba41237f",
+       :confidence 1.0,
+       :last-update "2026-06-09T17:31:36.572082-05:00"},
+      :reasoning
+      "The query requires a structured architectural recommendation across five distinct categories (Transport, Authority, Orchestration, Data, Observability). The ETL pipeline pattern's strength in sequential stages where content is transformed into deterministic formatting matches the need to convert raw constraints (latency, scale, budget) into specific tech choices and validation tests. The use of :output-schemas to identify mismatches is particularly useful for ensuring each recommendation section contains the four required sub-points (Decision, Why, Failure Mode, Test).",
+      :fitness-score 0.85,
+      :rerank-source :reranker}
+     {:content
+      "Comparative summary is the multi-source research-then-synthesize variant: parallel per-source extraction → :code aggregator structures extractions per source → final :llm synthesizes a structured comparison (common / differences / recommendation). Always use :parallel (not :sequence) for independent per-source stages — wall-time becomes max(per-source). CRITICAL: use IDENTICAL :output-schemas across per-source stages so comparable fields stay aligned. Limit to ~5 sources per synthesis; for more, do hierarchical comparison. Use contract-comparison (parallel-independent task-class) when the structure is exactly diff-two-versions; comparative-summary is for general N-source comparison.",
+      :score 97.49113464355469,
+      :rank 3,
+      :document-id
+      ":tree-fingerprint:#uuid \"d41af303-dcb2-3599-9198-0c006d1cc364\"",
+      :document-metadata
+      {:granularity :tree-fingerprint,
+       :target-id "d41af303-dcb2-3599-9198-0c006d1cc364",
+       :confidence 1.0,
+       :last-update "2026-06-09T17:31:36.575951-05:00"},
+      :reasoning
+      "Comparative summary is relevant because the query involves weighing multiple technical trade-offs (e.g., WebSocket vs SSE). The 'parallel per-source extraction' pattern fits the independent evaluation of the five required architecture components, and the aggregator structure aligns with synthesizing these into a final cohesive 6-month build recommendation. However, it ranks lower than ETL because the prompt implies a single expert recommendation track rather than a pure multi-source comparison.",
+      :fitness-score 0.65,
+      :rerank-source :reranker}
+     {:content
+      "Model cascade is fallback-recovery where both children are :llm but at different tiers (cheap → expensive). The cheap path handles 80%+ of traffic at fractional cost; the expensive path handles hard cases. Critical refinement: insert a confidence-check between tiers — the cheap model's confidently-wrong outputs are the main risk and :fallback alone only catches outright failure. Use DIFFERENT providers for the two tiers to avoid correlated outages. Use primary-backup when the backup is deterministic (regex/template/cache); use model-cascade specifically for LLM-to-LLM escalation with cost economics.",
+      :score 97.05045318603516,
+      :rank 5,
+      :document-id
+      ":tree-fingerprint:#uuid \"24bfab75-94ed-35f8-9323-ec6e33b0440d\"",
+      :document-metadata
+      {:granularity :tree-fingerprint,
+       :target-id "24bfab75-94ed-35f8-9323-ec6e33b0440d",
+       :confidence 1.0,
+       :last-update "2026-06-09T17:31:36.574366-05:00"},
+      :reasoning
+      "Model cascade is primarily a cost-optimization and reliability pattern for high-traffic inference. While the intent mentions scale and budget, the task itself is a complex reasoning/design task, not a request for a fallback execution strategy. There is no 'cheap/expensive' tiering required for generating this report, making this pattern a poor fit for the task's structural shape.",
+      :fitness-score 0.2,
+      :rerank-source :reranker}],
+    :rerank-fallback? false},
+   :outcome
+   {:direct-matched? false,
+    :walk-down-fired? true,
+    :was-fresh-mint? false,
+    :rerank-fallback? false},
+   :elapsed-ms 3998,
+   :parent-chain []}
+  {:slug "conv-003-junior-debug-strategy",
+   :envelope
+   {:assigned-tree-id #uuid "5a08300e-10e3-305a-80c1-17eafea15ff7",
+    :confidence 0.95,
+    :top-candidates
+    [{:content
+      "Scheduling tasks fit a staged sequential pipeline: enumerate constraints → propose assignment → conflict-check with code → emit final + justification. The pattern separates LLM-driven proposal (good at creativity) from code-driven constraint validation (good at precision). Always use :code for the conflict-check stage — LLMs silently violate multiple hard constraints in single-pass. For high-conflict problem spaces where retry-until-feasible is needed, wrap in validation-loop instead. Examples: on-call rotation, meeting scheduling across timezones, shift assignment.",
+      :score 107.44309997558594,
+      :rank 8,
+      :document-id
+      ":tree-fingerprint:#uuid \"5a08300e-10e3-305a-80c1-17eafea15ff7\"",
+      :document-metadata
+      {:granularity :tree-fingerprint,
+       :target-id "5a08300e-10e3-305a-80c1-17eafea15ff7",
+       :confidence 1.0,
+       :last-update "2026-06-09T17:31:36.572845-05:00"},
+      :reasoning
+      "This pattern's structure (enumerate constraints → propose assignment → conflict-check with code) maps perfectly to the specific debugging strategy requested. To solve a double-charge bug, the engineer must first 'enumerate constraints' (re-read docs/logs), 'propose assignment' (break the problem into testable hypotheses), and 'conflict-check with code' (run minimum-reproducible cases or attach a debugger). The explicit separation of creative proposal and precision validation matches the shift from 'staring at code' to structured hypothesis testing.",
+      :fitness-score 0.95,
+      :rerank-source :reranker}
+     {:content
+      "FallbackRecovery is a :fallback of two children where the primary runs first; on :failure, the backup runs. The canonical recovery composite for graceful degradation (cost-tiered model fallback, schema-strict-then-loose, LLM-then-rule-based). NOT currently emit-able by RLM — for emit-tree! patterns wanting recovery semantics, use a single :llm with instruction-level fallback wording. Each failed primary still runs to completion before failure is detected — put the cheaper child first if its success rate is close to the primary's. Risk: silently masks bugs — pair with logging :code or a judge to surface when the backup fires.",
+      :score 111.53660583496094,
+      :rank 4,
+      :document-id ":tree-fingerprint:\"seed:tree:FallbackRecovery\"",
+      :document-metadata
+      {:granularity :tree-fingerprint,
+       :target-id "seed:tree:FallbackRecovery",
+       :confidence 1.0,
+       :last-update "2026-06-09T17:31:36.570735-05:00"},
+      :reasoning
+      "The fallback-recovery pattern is relevant to the issue of 'escalation' mentioned in the intent (the junior potentially falling back to the senior). The content's warning that recovery masks bugs if not paired with logging aligns with the junior's current state of adding logging to surface failures. However, it is less descriptive of the step-by-step troubleshooting process than the scheduling pattern.",
+      :fitness-score 0.45,
+      :rerank-source :reranker}
+     {:content
+      "Primary-backup is the canonical fallback-recovery instance: try the preferred path first, fall back to a deterministic alternative on detected failure. The backup MUST be :code (deterministic) to avoid doubling the failure surface. Always exactly 2 children — stacking 3+ silently masks systemic issues. Always emit a marker indicating which path produced the result so operators see the activation rate trend. Use for transient/stochastic primary failures with a known-good fallback. Use model-cascade when the backup is also an LLM (cheap → expensive escalation).",
+      :score 108.69052124023438,
+      :rank 6,
+      :document-id
+      ":tree-fingerprint:#uuid \"c1b27691-4a1b-3ee2-bb73-595b155b99be\"",
+      :document-metadata
+      {:granularity :tree-fingerprint,
+       :target-id "c1b27691-4a1b-3ee2-bb73-595b155b99be",
+       :confidence 1.0,
+       :last-update "2026-06-09T17:31:36.573980-05:00"},
+      :reasoning
+      "While this mentions 'doubling the failure surface' (symbolically similar to a double-charge) and escalating, it focuses on deterministic code backups for transient failures. It doesn't provide the structural logic for a human-led troubleshooting strategy or the hypothesis-driven workflow required by the query.",
+      :fitness-score 0.3,
+      :rerank-source :reranker}],
+    :reasoning
+    "This pattern's structure (enumerate constraints → propose assignment → conflict-check with code) maps perfectly to the specific debugging strategy requested. To solve a double-charge bug, the engineer must first 'enumerate constraints' (re-read docs/logs), 'propose assignment' (break the problem into testable hypotheses), and 'conflict-check with code' (run minimum-reproducible cases or attach a debugger). The explicit separation of creative proposal and precision validation matches the shift from 'staring at code' to structured hypothesis testing.",
+    :was-fresh-mint? false,
+    :parent-tree-id nil,
+    :rerank-fallback? false},
+   :outcome
+   {:direct-matched? true,
+    :walk-down-fired? true,
+    :was-fresh-mint? false,
+    :rerank-fallback? false},
+   :elapsed-ms 3469,
+   :parent-chain []}
+  {:slug "conv-004-defend-controversial-choice",
+   :envelope
+   {:assigned-tree-id #uuid "153f1c69-e1d8-3592-8e62-391a7fab2dac",
+    :confidence 0.92,
+    :top-candidates
+    [{:content
+      "Briefing generation is the canonical ResearchThenSynthesize instance: chunk → per-chunk :llm extraction → :aggregate → final synthesis :llm that produces a cohesive narrative. The synthesis stage's access to ALL per-chunk material enables cross-chunk reasoning (themes, contradictions). Always extract supporting quotes alongside summaries to support traceability. Watch context overflow — reduce per-chunk granularity if chunk count is high. Wire a grounding judge on the output when the briefing goes to a decision-maker. Use document-analysis (chunked-extraction) for structured triples; use chunked-extraction for terminal aggregation without synthesis.",
+      :score 95.94639587402344,
+      :rank 8,
+      :document-id
+      ":tree-fingerprint:#uuid \"153f1c69-e1d8-3592-8e62-391a7fab2dac\"",
+      :document-metadata
+      {:granularity :tree-fingerprint,
+       :target-id "153f1c69-e1d8-3592-8e62-391a7fab2dac",
+       :confidence 1.0,
+       :last-update "2026-06-09T17:31:36.575579-05:00"},
+      :reasoning
+      "The memo task requires synthesizing multiple specific pieces of information (PM objections, operational data, and strategic arguments) into a single cohesive narrative. This matches the ResearchThenSynthesize pattern, where disparate inputs are extracted/processed and then aggregated into a final synthesis that maintains a specific 'narrative' or 'memo' structure.",
+      :fitness-score 0.92,
+      :rerank-source :reranker}
+     {:content
+      "Primary-backup is the canonical fallback-recovery instance: try the preferred path first, fall back to a deterministic alternative on detected failure. The backup MUST be :code (deterministic) to avoid doubling the failure surface. Always exactly 2 children — stacking 3+ silently masks systemic issues. Always emit a marker indicating which path produced the result so operators see the activation rate trend. Use for transient/stochastic primary failures with a known-good fallback. Use model-cascade when the backup is also an LLM (cheap → expensive escalation).",
+      :score 98.20403289794922,
+      :rank 1,
+      :document-id
+      ":tree-fingerprint:#uuid \"c1b27691-4a1b-3ee2-bb73-595b155b99be\"",
+      :document-metadata
+      {:granularity :tree-fingerprint,
+       :target-id "c1b27691-4a1b-3ee2-bb73-595b155b99be",
+       :confidence 1.0,
+       :last-update "2026-06-09T17:31:36.573980-05:00"},
+      :reasoning
+      "While this candidate mentions a 'backup' or 'fallback', suggesting a deterministic alternative, it doesn't fit the structural requirement of generating a multi-paragraph memo with specific synthesized content. It is more about execution flow than content generation.",
+      :fitness-score 0.25,
+      :rerank-source :reranker}
+     {:content
+      "FallbackRecovery is a :fallback of two children where the primary runs first; on :failure, the backup runs. The canonical recovery composite for graceful degradation (cost-tiered model fallback, schema-strict-then-loose, LLM-then-rule-based). NOT currently emit-able by RLM — for emit-tree! patterns wanting recovery semantics, use a single :llm with instruction-level fallback wording. Each failed primary still runs to completion before failure is detected — put the cheaper child first if its success rate is close to the primary's. Risk: silently masks bugs — pair with logging :code or a judge to surface when the backup fires.",
+      :score 97.77085876464844,
+      :rank 4,
+      :document-id ":tree-fingerprint:\"seed:tree:FallbackRecovery\"",
+      :document-metadata
+      {:granularity :tree-fingerprint,
+       :target-id "seed:tree:FallbackRecovery",
+       :confidence 1.0,
+       :last-update "2026-06-09T17:31:36.570735-05:00"},
+      :reasoning
+      "FallbackRecovery is designed for error handling and graceful degradation between two nodes. This task is a complex document generation mission, not a tactical retry/recovery pattern between two models or scripts.",
+      :fitness-score 0.15,
+      :rerank-source :reranker}],
+    :reasoning
+    "The memo task requires synthesizing multiple specific pieces of information (PM objections, operational data, and strategic arguments) into a single cohesive narrative. This matches the ResearchThenSynthesize pattern, where disparate inputs are extracted/processed and then aggregated into a final synthesis that maintains a specific 'narrative' or 'memo' structure.",
+    :was-fresh-mint? false,
+    :parent-tree-id nil,
+    :rerank-fallback? false},
+   :outcome
+   {:direct-matched? true,
+    :walk-down-fired? true,
+    :was-fresh-mint? false,
+    :rerank-fallback? false},
+   :elapsed-ms 3093,
+   :parent-chain []}
+  {:slug "data-001-schema-migration",
+   :envelope
+   {:assigned-tree-id #uuid "fc82d884-b2c7-38a7-9783-ac2bba41237f",
+    :confidence 0.85,
+    :reasoning
+    "The ETL pipeline pattern is the best fit because it describes sequential stages where :writes feed the next stage's :reads, mirroring the migration's requirement for ordered DDL and DML (schema changes following data backfills). The recommendation to use :llm for transformation and :code for deterministic formatting aligns with the need to handle complex data backfills (finding emails from joins or falling back to custom logic for guest checkouts) while using deterministic code for the final constraint enforcement.",
+    :parent-tree-id nil,
+    :was-fresh-mint? false,
+    :top-candidates
+    [{:content
+      "ETL pipelines chain 2-4 sequential stages where each stage's :writes feed the next stage's :reads. The proven shape uses :llm for content transformation and :code for deterministic formatting/aggregation at the tail. Always declare :output-schemas on intermediates so shape mismatches identify the offending stage, not the downstream consumer. Collapse very short successive stages into a single :llm to save tokens. Avoid when work is per-chunk independent (use chunked-extraction) or stages can run in parallel (use :parallel).",
+      :score 114.52832794189453,
+      :rank 1,
+      :document-id
+      ":tree-fingerprint:#uuid \"fc82d884-b2c7-38a7-9783-ac2bba41237f\"",
+      :document-metadata
+      {:granularity :tree-fingerprint,
+       :target-id "fc82d884-b2c7-38a7-9783-ac2bba41237f",
+       :confidence 1.0,
+       :last-update "2026-06-09T17:31:36.572082-05:00"},
+      :reasoning
+      "The ETL pipeline pattern is the best fit because it describes sequential stages where :writes feed the next stage's :reads, mirroring the migration's requirement for ordered DDL and DML (schema changes following data backfills). The recommendation to use :llm for transformation and :code for deterministic formatting aligns with the need to handle complex data backfills (finding emails from joins or falling back to custom logic for guest checkouts) while using deterministic code for the final constraint enforcement.",
+      :fitness-score 0.85,
+      :rerank-source :reranker}
+     {:content
+      "ChunkedExtraction is the canonical 4-stage shape for processing large documents: :chunk-document → :map-each (bounded :max-concurrency 3) → :aggregate → optional final :llm synthesis. Reusable across any domain where the input is a large document and the work is per-chunk independent. Always bound :max-concurrency on the :map-each to avoid sub-LLM rate-limit exhaustion. Skip the pattern for documents <5KB or when cross-chunk reasoning is required.",
+      :score 109.91292572021484,
+      :rank 9,
+      :document-id ":tree-fingerprint:\"seed:tree:ChunkedExtraction\"",
+      :document-metadata
+      {:granularity :tree-fingerprint,
+       :target-id "seed:tree:ChunkedExtraction",
+       :confidence 1.0,
+       :last-update "2026-06-09T17:31:36.568409-05:00"},
+      :reasoning
+      "This pattern provides a structural match for the backfill strategy required for 840K rows. The :chunk-document and :map-each stages are appropriate for processing the large table in manageable batches to avoid table-wide locks, and the parallel execution helps meet the production performance requirements (~5K writes/min). However, it lacks the explicit DDL staging context of the ETL candidate.",
+      :fitness-score 0.65,
+      :rerank-source :reranker}
+     {:content
+      "Parallel-classify-aggregate is the hybrid MapReduce variant: chunk → :llm classifier per-chunk → :code reducer for counts. The :llm scope stays narrow (single category label per chunk) while the :code reducer handles deterministic counting. Always declare :output-schemas with an :enum on the classifier to prevent label drift. Always bound :map-each :max-concurrency to 3 (LLM rate limits). The code reducer must explicitly handle nil/missing labels. Use parallel-sum when the per-chunk work is arithmetic; use chunked-extraction when cross-chunk reasoning is needed.",
+      :score 112.69400024414062,
+      :rank 3,
+      :document-id
+      ":tree-fingerprint:#uuid \"1c0f6cd8-6187-3d8e-993e-2df630968760\"",
+      :document-metadata
+      {:granularity :tree-fingerprint,
+       :target-id "1c0f6cd8-6187-3d8e-993e-2df630968760",
+       :confidence 1.0,
+       :last-update "2026-06-09T17:31:36.575181-05:00"},
+      :reasoning
+      "The parallel-classify-aggregate pattern is useful for the verification and detection of partial-migration states. It would allow checking large volumes of rows (chunking) to see if they satisfy the non-NULL condition (classification) before aggregating the count of 'failed' rows to decide if the DDL constraint should be applied. It is less fit for the actual backfill phase than a pure extraction/transformation pattern.",
+      :fitness-score 0.55,
+      :rerank-source :reranker}
+     {:content
+      "Parallel-sum is the pure-code MapReduce variant: chunk → :code per-chunk computation → :code arithmetic reduce. Both stages are deterministic — same input produces byte-identical output. Use higher :max-concurrency (8+) on :map-each since :code calls have no rate-limit risk. NEVER use :llm for arithmetic per-chunk work. NEVER apply non-associative reducers (median, percentile) to partial per-chunk results — they require the full set. Use parallel-classify-aggregate when the per-chunk work requires LLM judgment.",
+      :score 110.39799499511719,
+      :rank 7,
+      :document-id
+      ":tree-fingerprint:#uuid \"c38abdbd-be30-38e7-8f81-e431cdba7a07\"",
+      :document-metadata
+      {:granularity :tree-fingerprint,
+       :target-id "c38abdbd-be30-38e7-8f81-e431cdba7a07",
+       :confidence 1.0,
+       :last-update "2026-06-09T17:31:36.574772-05:00"},
+      :reasoning
+      "This is the least fit because it is a pure-code arithmetic pattern. While the backfill could theoretically be done with pure code, the migration task specifically asks for a strategy to source emails for guest checkouts where no user record exists, often requiring probabilistic or complex judgment beyond simple arithmetic sum/reduction.",
+      :fitness-score 0.3,
+      :rerank-source :reranker}],
+    :rerank-fallback? false},
+   :outcome
+   {:direct-matched? false,
+    :walk-down-fired? true,
+    :was-fresh-mint? false,
+    :rerank-fallback? false},
+   :elapsed-ms 4812,
+   :parent-chain []}
+  {:slug "data-002-etl-cdc-to-dim",
+   :envelope
+   {:assigned-tree-id #uuid "bca74e8f-de4a-4698-8d7f-700d3053b178",
+    :confidence 0.0,
+    :top-candidates
+    [{:content
+      "Comparative summary is the multi-source research-then-synthesize variant: parallel per-source extraction → :code aggregator structures extractions per source → final :llm synthesizes a structured comparison (common / differences / recommendation). Always use :parallel (not :sequence) for independent per-source stages — wall-time becomes max(per-source). CRITICAL: use IDENTICAL :output-schemas across per-source stages so comparable fields stay aligned. Limit to ~5 sources per synthesis; for more, do hierarchical comparison. Use contract-comparison (parallel-independent task-class) when the structure is exactly diff-two-versions; comparative-summary is for general N-source comparison.",
+      :score 145.5011749267578,
+      :rank 2,
+      :document-id
+      ":tree-fingerprint:#uuid \"d41af303-dcb2-3599-9198-0c006d1cc364\"",
+      :document-metadata
+      {:granularity :tree-fingerprint,
+       :target-id "d41af303-dcb2-3599-9198-0c006d1cc364",
+       :confidence 1.0,
+       :last-update "2026-06-09T17:31:36.575951-05:00"},
+      :reasoning nil,
+      :fitness-score nil,
+      :rerank-source :colbert-fallback}
+     {:content
+      "ETL pipelines chain 2-4 sequential stages where each stage's :writes feed the next stage's :reads. The proven shape uses :llm for content transformation and :code for deterministic formatting/aggregation at the tail. Always declare :output-schemas on intermediates so shape mismatches identify the offending stage, not the downstream consumer. Collapse very short successive stages into a single :llm to save tokens. Avoid when work is per-chunk independent (use chunked-extraction) or stages can run in parallel (use :parallel).",
+      :score 144.48590087890625,
+      :rank 4,
+      :document-id
+      ":tree-fingerprint:#uuid \"fc82d884-b2c7-38a7-9783-ac2bba41237f\"",
+      :document-metadata
+      {:granularity :tree-fingerprint,
+       :target-id "fc82d884-b2c7-38a7-9783-ac2bba41237f",
+       :confidence 1.0,
+       :last-update "2026-06-09T17:31:36.572082-05:00"},
+      :reasoning nil,
+      :fitness-score nil,
+      :rerank-source :colbert-fallback}],
+    :reasoning
+    "Top candidate did not pass confidence threshold; minting fresh task class.",
+    :was-fresh-mint? true,
+    :parent-tree-id nil,
+    :rerank-fallback? true},
+   :outcome
+   {:direct-matched? false,
+    :walk-down-fired? false,
+    :was-fresh-mint? true,
+    :rerank-fallback? true},
+   :elapsed-ms 2803,
+   :parent-chain []}
+  {:slug "data-003-optimize-slow-query",
+   :envelope
+   {:assigned-tree-id #uuid "fc82d884-b2c7-38a7-9783-ac2bba41237f",
+    :confidence 0.92,
+    :top-candidates
+    [{:content
+      "ETL pipelines chain 2-4 sequential stages where each stage's :writes feed the next stage's :reads. The proven shape uses :llm for content transformation and :code for deterministic formatting/aggregation at the tail. Always declare :output-schemas on intermediates so shape mismatches identify the offending stage, not the downstream consumer. Collapse very short successive stages into a single :llm to save tokens. Avoid when work is per-chunk independent (use chunked-extraction) or stages can run in parallel (use :parallel).",
+      :score 109.85426330566406,
+      :rank 10,
+      :document-id
+      ":tree-fingerprint:#uuid \"fc82d884-b2c7-38a7-9783-ac2bba41237f\"",
+      :document-metadata
+      {:granularity :tree-fingerprint,
+       :target-id "fc82d884-b2c7-38a7-9783-ac2bba41237f",
+       :confidence 1.0,
+       :last-update "2026-06-09T17:31:36.572082-05:00"},
+      :reasoning
+      "The ETL pipeline pattern is the best fit because it describes a sequential multi-stage process (diagnosis, rewrite, index recommendation, etc.) where each output serves as the context for the next. The requirement for specific keys like :query-plan-analysis and :proposed-rewrite aligns with the 'intermediate output-schemas' recommendation to ensure structural integrity across the analysis chain.",
+      :fitness-score 0.92,
+      :rerank-source :reranker}
+     {:content
+      "Document-analysis trees extract summary + key-dates + entities from a large single-document input. The proven shape is chunked-extraction: :chunk-document → :map-each (bounded :max-concurrency 3) over per-chunk :llm → :aggregate → final synthesis :llm. Always chunk for documents above ~5KB. Always bound :max-concurrency to avoid sub-LLM rate-limit exhaustion. For independent summary + entity extraction, use :parallel to reduce wall-time.",
+      :score 114.17941284179688,
+      :rank 6,
+      :document-id
+      ":tree-fingerprint:#uuid \"00000000-c1c1-4001-b001-d0c0a0a0a0a1\"",
+      :document-metadata
+      {:granularity :tree-fingerprint,
+       :target-id "00000000-c1c1-4001-b001-d0c0a0a0a0a1",
+       :confidence 1.0,
+       :last-update "2026-06-09T17:31:36.565959-05:00"},
+      :reasoning
+      "Document-analysis fits partially as the task involves extracting specific insights (bottlenecks, risks) from a complex input (SQL and stats). However, it lacks the multi-step reasoning steps inherent in the query's requirement for a fix and verification plan, which are better served by the ETL sequential flow.",
+      :fitness-score 0.55,
+      :rerank-source :reranker}
+     {:content
+      "Parallel-classify-aggregate is the hybrid MapReduce variant: chunk → :llm classifier per-chunk → :code reducer for counts. The :llm scope stays narrow (single category label per chunk) while the :code reducer handles deterministic counting. Always declare :output-schemas with an :enum on the classifier to prevent label drift. Always bound :map-each :max-concurrency to 3 (LLM rate limits). The code reducer must explicitly handle nil/missing labels. Use parallel-sum when the per-chunk work is arithmetic; use chunked-extraction when cross-chunk reasoning is needed.",
+      :score 122.95254516601562,
+      :rank 1,
+      :document-id
+      ":tree-fingerprint:#uuid \"1c0f6cd8-6187-3d8e-993e-2df630968760\"",
+      :document-metadata
+      {:granularity :tree-fingerprint,
+       :target-id "1c0f6cd8-6187-3d8e-993e-2df630968760",
+       :confidence 1.0,
+       :last-update "2026-06-09T17:31:36.575181-05:00"},
+      :reasoning
+      "This pattern is built for classifying data into predefined labels rather than generating custom technical analysis/solutions. The query requires complex reasoning (fix design), which is not a classification or counting task.",
+      :fitness-score 0.15,
+      :rerank-source :reranker}
+     {:content
+      "Parallel-sum is the pure-code MapReduce variant: chunk → :code per-chunk computation → :code arithmetic reduce. Both stages are deterministic — same input produces byte-identical output. Use higher :max-concurrency (8+) on :map-each since :code calls have no rate-limit risk. NEVER use :llm for arithmetic per-chunk work. NEVER apply non-associative reducers (median, percentile) to partial per-chunk results — they require the full set. Use parallel-classify-aggregate when the per-chunk work requires LLM judgment.",
+      :score 115.70350646972656,
+      :rank 4,
+      :document-id
+      ":tree-fingerprint:#uuid \"c38abdbd-be30-38e7-8f81-e431cdba7a07\"",
+      :document-metadata
+      {:granularity :tree-fingerprint,
+       :target-id "c38abdbd-be30-38e7-8f81-e431cdba7a07",
+       :confidence 1.0,
+       :last-update "2026-06-09T17:31:36.574772-05:00"},
+      :reasoning
+      "The query task involves deep LLM judgment for SQL optimization and performance diagnosis, whereas this pattern explicitly forbids LLM use in favor of pure-code deterministic arithmetic, making it fundamentally incompatible with the intent.",
+      :fitness-score 0.02,
+      :rerank-source :reranker}],
+    :reasoning
+    "The ETL pipeline pattern is the best fit because it describes a sequential multi-stage process (diagnosis, rewrite, index recommendation, etc.) where each output serves as the context for the next. The requirement for specific keys like :query-plan-analysis and :proposed-rewrite aligns with the 'intermediate output-schemas' recommendation to ensure structural integrity across the analysis chain.",
+    :was-fresh-mint? false,
+    :parent-tree-id nil,
+    :rerank-fallback? false},
+   :outcome
+   {:direct-matched? true,
+    :walk-down-fired? true,
+    :was-fresh-mint? false,
+    :rerank-fallback? false},
+   :elapsed-ms 4055,
+   :parent-chain []}
+  {:slug "data-004-streaming-aggregation",
+   :envelope
+   {:assigned-tree-id #uuid "fc82d884-b2c7-38a7-9783-ac2bba41237f",
+    :confidence 0.85,
+    :reasoning
+    "The ETL pipeline pattern is the best fit for designing a data infrastructure doc. It mirrors the requested structural shape of sequential data processing stages, specifically aligning with the requirement for deterministic aggregation (using :code nodes) and explicit output-schemas to handle the hand-off between the streaming pipeline and downstream consumers (Dashboard and Forecasting).",
+    :parent-tree-id nil,
+    :was-fresh-mint? false,
+    :top-candidates
+    [{:content
+      "ETL pipelines chain 2-4 sequential stages where each stage's :writes feed the next stage's :reads. The proven shape uses :llm for content transformation and :code for deterministic formatting/aggregation at the tail. Always declare :output-schemas on intermediates so shape mismatches identify the offending stage, not the downstream consumer. Collapse very short successive stages into a single :llm to save tokens. Avoid when work is per-chunk independent (use chunked-extraction) or stages can run in parallel (use :parallel).",
+      :score 144.65316772460938,
+      :rank 1,
+      :document-id
+      ":tree-fingerprint:#uuid \"fc82d884-b2c7-38a7-9783-ac2bba41237f\"",
+      :document-metadata
+      {:granularity :tree-fingerprint,
+       :target-id "fc82d884-b2c7-38a7-9783-ac2bba41237f",
+       :confidence 1.0,
+       :last-update "2026-06-09T17:31:36.572082-05:00"},
+      :reasoning
+      "The ETL pipeline pattern is the best fit for designing a data infrastructure doc. It mirrors the requested structural shape of sequential data processing stages, specifically aligning with the requirement for deterministic aggregation (using :code nodes) and explicit output-schemas to handle the hand-off between the streaming pipeline and downstream consumers (Dashboard and Forecasting).",
+      :fitness-score 0.85,
+      :rerank-source :reranker}
+     {:content
+      "Comparative summary is the multi-source research-then-synthesize variant: parallel per-source extraction → :code aggregator structures extractions per source → final :llm synthesizes a structured comparison (common / differences / recommendation). Always use :parallel (not :sequence) for independent per-source stages — wall-time becomes max(per-source). CRITICAL: use IDENTICAL :output-schemas across per-source stages so comparable fields stay aligned. Limit to ~5 sources per synthesis; for more, do hierarchical comparison. Use contract-comparison (parallel-independent task-class) when the structure is exactly diff-two-versions; comparative-summary is for general N-source comparison.",
+      :score 137.23489379882812,
+      :rank 4,
+      :document-id
+      ":tree-fingerprint:#uuid \"d41af303-dcb2-3599-9198-0c006d1cc364\"",
+      :document-metadata
+      {:granularity :tree-fingerprint,
+       :target-id "d41af303-dcb2-3599-9198-0c006d1cc364",
+       :confidence 1.0,
+       :last-update "2026-06-09T17:31:36.575951-05:00"},
+      :reasoning
+      "While this handles multi-source synthesis, it focuses on comparing N-sources in parallel. The user's query describes a temporal streaming problem (windows, watermarks, late-arrival) rather than a comparative research task. It lacks the sequential 'chaining' logic required to describe the flow from Kafka through Flink to dual output streams.",
+      :fitness-score 0.3,
+      :rerank-source :reranker}],
+    :rerank-fallback? false},
+   :outcome
+   {:direct-matched? false,
+    :walk-down-fired? true,
+    :was-fresh-mint? false,
+    :rerank-fallback? false},
+   :elapsed-ms 2810,
+   :parent-chain []}
+  {:slug "domain-001-game-balance",
+   :envelope
+   {:assigned-tree-id #uuid "1c0f6cd8-6187-3d8e-993e-2df630968760",
+    :confidence 0.75,
+    :reasoning
+    "The deckbuilder balancing task requires an iterative loop of simulation (parallel execution) followed by parameter adjustment based on statistical aggregates (win-rate matrix). This fits the parallel-classify-aggregate pattern, where the simulation of matchups acts as the map/chunk step and the construction of the win-rate matrix/identifying outliers acts as the reducer step.",
+    :parent-tree-id nil,
+    :was-fresh-mint? false,
+    :top-candidates
+    [{:content
+      "Parallel-classify-aggregate is the hybrid MapReduce variant: chunk → :llm classifier per-chunk → :code reducer for counts. The :llm scope stays narrow (single category label per chunk) while the :code reducer handles deterministic counting. Always declare :output-schemas with an :enum on the classifier to prevent label drift. Always bound :map-each :max-concurrency to 3 (LLM rate limits). The code reducer must explicitly handle nil/missing labels. Use parallel-sum when the per-chunk work is arithmetic; use chunked-extraction when cross-chunk reasoning is needed.",
+      :score 130.29400634765625,
+      :rank 2,
+      :document-id
+      ":tree-fingerprint:#uuid \"1c0f6cd8-6187-3d8e-993e-2df630968760\"",
+      :document-metadata
+      {:granularity :tree-fingerprint,
+       :target-id "1c0f6cd8-6187-3d8e-993e-2df630968760",
+       :confidence 1.0,
+       :last-update "2026-06-09T17:31:36.575181-05:00"},
+      :reasoning
+      "The deckbuilder balancing task requires an iterative loop of simulation (parallel execution) followed by parameter adjustment based on statistical aggregates (win-rate matrix). This fits the parallel-classify-aggregate pattern, where the simulation of matchups acts as the map/chunk step and the construction of the win-rate matrix/identifying outliers acts as the reducer step.",
+      :fitness-score 0.75,
+      :rerank-source :reranker}
+     {:content
+      "Chunked-extraction is THE structural pattern for processing large documents — cross-cuts every domain-specific task class involving long-document extraction. The canonical 4-stage skeleton is :chunk-document → :map-each (bounded :max-concurrency 3) → :aggregate → optional final :llm synthesis. Empirically, injecting the bounded-:max-concurrency principle changes the model's design: the emitted :map-each carries :max-concurrency 3 when the principle is in scope, and is unbounded when the principle is absent — a structurally different tree. Always bound :max-concurrency to 3 (tune higher only after measuring provider rate limits). Skip the pattern entirely for documents <5KB.",
+      :score 122.04446411132812,
+      :rank 4,
+      :document-id
+      ":tree-fingerprint:#uuid \"00000000-c1c1-4001-b005-d0c0a0a0a0a5\"",
+      :document-metadata
+      {:granularity :tree-fingerprint,
+       :target-id "00000000-c1c1-4001-b005-d0c0a0a0a0a5",
+       :confidence 1.0,
+       :last-update "2026-06-09T17:31:36.567860-05:00"},
+      :reasoning
+      "The intent involves simulating many head-to-head matches, which aligns with the :map-each -> :aggregate skeleton. While the query is a simulation task rather than text extraction, the structural requirement to process many independent units (matches) and then aggregate results into a final report (:rounds and :final-balance) matches this pattern's 4-stage skeleton.",
+      :fitness-score 0.65,
+      :rerank-source :reranker}
+     {:content
+      "Model cascade is fallback-recovery where both children are :llm but at different tiers (cheap → expensive). The cheap path handles 80%+ of traffic at fractional cost; the expensive path handles hard cases. Critical refinement: insert a confidence-check between tiers — the cheap model's confidently-wrong outputs are the main risk and :fallback alone only catches outright failure. Use DIFFERENT providers for the two tiers to avoid correlated outages. Use primary-backup when the backup is deterministic (regex/template/cache); use model-cascade specifically for LLM-to-LLM escalation with cost economics.",
+      :score 120.77153015136719,
+      :rank 6,
+      :document-id
+      ":tree-fingerprint:#uuid \"24bfab75-94ed-35f8-9323-ec6e33b0440d\"",
+      :document-metadata
+      {:granularity :tree-fingerprint,
+       :target-id "24bfab75-94ed-35f8-9323-ec6e33b0440d",
+       :confidence 1.0,
+       :last-update "2026-06-09T17:31:36.574366-05:00"},
+      :reasoning
+      "The iterative adjustment of card parameters could be viewed as a search for a 'correct' configuration, but the model-cascade pattern's focus on cost-efficient escalation between LLMs does not match the statistical/simulation nature of balancing a game deck.",
+      :fitness-score 0.2,
+      :rerank-source :reranker}
+     {:content
+      "Primary-backup is the canonical fallback-recovery instance: try the preferred path first, fall back to a deterministic alternative on detected failure. The backup MUST be :code (deterministic) to avoid doubling the failure surface. Always exactly 2 children — stacking 3+ silently masks systemic issues. Always emit a marker indicating which path produced the result so operators see the activation rate trend. Use for transient/stochastic primary failures with a known-good fallback. Use model-cascade when the backup is also an LLM (cheap → expensive escalation).",
+      :score 120.60672760009766,
+      :rank 9,
+      :document-id
+      ":tree-fingerprint:#uuid \"c1b27691-4a1b-3ee2-bb73-595b155b99be\"",
+      :document-metadata
+      {:granularity :tree-fingerprint,
+       :target-id "c1b27691-4a1b-3ee2-bb73-595b155b99be",
+       :confidence 1.0,
+       :last-update "2026-06-09T17:31:36.573980-05:00"},
+      :reasoning
+      "This task is a deterministic iterative optimization problem rather than a failure-recovery scenario. The primary-backup pattern is irrelevant because there is no 'preferred path vs fallback' logic in game balance simulation.",
+      :fitness-score 0.1,
+      :rerank-source :reranker}],
+    :rerank-fallback? false},
+   :outcome
+   {:direct-matched? false,
+    :walk-down-fired? true,
+    :was-fresh-mint? false,
+    :rerank-fallback? false},
+   :elapsed-ms 4154,
+   :parent-chain []}
+  {:slug "domain-002-recipe-scaling",
+   :envelope
+   {:assigned-tree-id #uuid "cda1f7c2-978a-37c5-9ddb-3dae4e0c6891",
+    :confidence 0.85,
+    :reasoning
+    "The recipe scaling task requires synthesizing specific operational constraints (workflow, cost, timing) from a single source recipe into a new cohesive structure. ResearchThenSynthesize fits this because it maps extraction across components (ingredients, technique) and uses a final :llm synthesis to output a narrative-style response with revised techniques and mitigations, rather than just aligning parallel sources.",
+    :parent-tree-id nil,
+    :was-fresh-mint? false,
+    :top-candidates
+    [{:content
+      "ResearchThenSynthesize is a 4-stage shape: :chunk-document → :map-each [:llm extract] → :aggregate → final :llm synthesis. The final :llm integrates the aggregated per-chunk material into a cohesive narrative answer. Choose it when the answer requires reasoning across the whole document AND the output is a synthesis (briefing, summary, recommendation), not a flat extraction. Distinct from MapReduce (which uses :code for deterministic mechanical reduction) and from ChunkedExtraction (whose terminal step is the :aggregate merge). Watch the synthesis token budget — aggressive per-chunk extraction can overflow the final context — and pair with a grounding judge if claims must be traceable.",
+      :score 131.36907958984375,
+      :rank 5,
+      :document-id
+      ":tree-fingerprint:\"seed:tree:ResearchThenSynthesize\"",
+      :document-metadata
+      {:granularity :tree-fingerprint,
+       :target-id "seed:tree:ResearchThenSynthesize",
+       :confidence 1.0,
+       :last-update "2026-06-09T17:31:36.571603-05:00"},
+      :reasoning
+      "The recipe scaling task requires synthesizing specific operational constraints (workflow, cost, timing) from a single source recipe into a new cohesive structure. ResearchThenSynthesize fits this because it maps extraction across components (ingredients, technique) and uses a final :llm synthesis to output a narrative-style response with revised techniques and mitigations, rather than just aligning parallel sources.",
+      :fitness-score 0.85,
+      :rerank-source :reranker}
+     {:content
+      "Comparative summary is the multi-source research-then-synthesize variant: parallel per-source extraction → :code aggregator structures extractions per source → final :llm synthesizes a structured comparison (common / differences / recommendation). Always use :parallel (not :sequence) for independent per-source stages — wall-time becomes max(per-source). CRITICAL: use IDENTICAL :output-schemas across per-source stages so comparable fields stay aligned. Limit to ~5 sources per synthesis; for more, do hierarchical comparison. Use contract-comparison (parallel-independent task-class) when the structure is exactly diff-two-versions; comparative-summary is for general N-source comparison.",
+      :score 135.26559448242188,
+      :rank 1,
+      :document-id
+      ":tree-fingerprint:#uuid \"d41af303-dcb2-3599-9198-0c006d1cc364\"",
+      :document-metadata
+      {:granularity :tree-fingerprint,
+       :target-id "d41af303-dcb2-3599-9198-0c006d1cc364",
+       :confidence 1.0,
+       :last-update "2026-06-09T17:31:36.575951-05:00"},
+      :reasoning
+      "The comparative summary class is designed for multi-source synthesis and parallel per-source extraction using identical schemas. This task involves scaling a single recipe rather than comparing N-different sources, making the parallel extraction and structured comparison pattern a poor fit for the hierarchical scaling logic required here.",
+      :fitness-score 0.2,
+      :rerank-source :reranker}],
+    :rerank-fallback? false},
+   :outcome
+   {:direct-matched? false,
+    :walk-down-fired? true,
+    :was-fresh-mint? false,
+    :rerank-fallback? false},
+   :elapsed-ms 2638,
+   :parent-chain []}
+  {:slug "domain-003-marathon-training",
+   :envelope
+   {:assigned-tree-id #uuid "5a08300e-10e3-305a-80c1-17eafea15ff7",
+    :confidence 0.95,
+    :top-candidates
+    [{:content
+      "Scheduling tasks fit a staged sequential pipeline: enumerate constraints → propose assignment → conflict-check with code → emit final + justification. The pattern separates LLM-driven proposal (good at creativity) from code-driven constraint validation (good at precision). Always use :code for the conflict-check stage — LLMs silently violate multiple hard constraints in single-pass. For high-conflict problem spaces where retry-until-feasible is needed, wrap in validation-loop instead. Examples: on-call rotation, meeting scheduling across timezones, shift assignment.",
+      :score 107.74496459960938,
+      :rank 2,
+      :document-id
+      ":tree-fingerprint:#uuid \"5a08300e-10e3-305a-80c1-17eafea15ff7\"",
+      :document-metadata
+      {:granularity :tree-fingerprint,
+       :target-id "5a08300e-10e3-305a-80c1-17eafea15ff7",
+       :confidence 1.0,
+       :last-update "2026-06-09T17:31:36.572845-05:00"},
+      :reasoning
+      "The intent involves generating a 16-week training schedule subject to numerous hard constraints (miles/week, pacing, injuries, equipment, and cyclic cutback weeks). This candidate's 'Scheduling' pattern is the most fit as it recommends a 'staged sequential pipeline' for constraint-heavy assignments, specifically using a proposal-then-validation structure which is ideal for ensuring the complex mileage progression and pace requirements are met without violating the user's specific constraints.",
+      :fitness-score 0.95,
+      :rerank-source :reranker}
+     {:content
+      "FallbackRecovery is a :fallback of two children where the primary runs first; on :failure, the backup runs. The canonical recovery composite for graceful degradation (cost-tiered model fallback, schema-strict-then-loose, LLM-then-rule-based). NOT currently emit-able by RLM — for emit-tree! patterns wanting recovery semantics, use a single :llm with instruction-level fallback wording. Each failed primary still runs to completion before failure is detected — put the cheaper child first if its success rate is close to the primary's. Risk: silently masks bugs — pair with logging :code or a judge to surface when the backup fires.",
+      :score 106.09111022949219,
+      :rank 7,
+      :document-id ":tree-fingerprint:\"seed:tree:FallbackRecovery\"",
+      :document-metadata
+      {:granularity :tree-fingerprint,
+       :target-id "seed:tree:FallbackRecovery",
+       :confidence 1.0,
+       :last-update "2026-06-09T17:31:36.570735-05:00"},
+      :reasoning
+      "While not a perfect match for the generative task, the intent includes a requirement for 'red-flags' or warning signs that warrant a deload. This candidate's focus on 'graceful degradation' and fallback logic (primary/backup) maps conceptually to the user's need for a secondary plan or rest state when the primary training stress results in failure or injury risk.",
+      :fitness-score 0.35,
+      :rerank-source :reranker}
+     {:content
+      "Chunked-extraction is THE structural pattern for processing large documents — cross-cuts every domain-specific task class involving long-document extraction. The canonical 4-stage skeleton is :chunk-document → :map-each (bounded :max-concurrency 3) → :aggregate → optional final :llm synthesis. Empirically, injecting the bounded-:max-concurrency principle changes the model's design: the emitted :map-each carries :max-concurrency 3 when the principle is in scope, and is unbounded when the principle is absent — a structurally different tree. Always bound :max-concurrency to 3 (tune higher only after measuring provider rate limits). Skip the pattern entirely for documents <5KB.",
+      :score 106.48955535888672,
+      :rank 4,
+      :document-id
+      ":tree-fingerprint:#uuid \"00000000-c1c1-4001-b005-d0c0a0a0a0a5\"",
+      :document-metadata
+      {:granularity :tree-fingerprint,
+       :target-id "00000000-c1c1-4001-b005-d0c0a0a0a0a5",
+       :confidence 1.0,
+       :last-update "2026-06-09T17:31:36.567860-05:00"},
+      :reasoning
+      "The intent is a generative scheduling task, not a large-document information retrieval or extraction task. This candidate's 'Chunked-extraction' pattern (chunk/map/aggregate) is structurally irrelevant to building a sequential week-by-week plan where each week depends on the volume and physiological adaptation of the previous one.",
+      :fitness-score 0.12,
+      :rerank-source :reranker}],
+    :reasoning
+    "The intent involves generating a 16-week training schedule subject to numerous hard constraints (miles/week, pacing, injuries, equipment, and cyclic cutback weeks). This candidate's 'Scheduling' pattern is the most fit as it recommends a 'staged sequential pipeline' for constraint-heavy assignments, specifically using a proposal-then-validation structure which is ideal for ensuring the complex mileage progression and pace requirements are met without violating the user's specific constraints.",
+    :was-fresh-mint? false,
+    :parent-tree-id nil,
+    :rerank-fallback? false},
+   :outcome
+   {:direct-matched? true,
+    :walk-down-fired? true,
+    :was-fresh-mint? false,
+    :rerank-fallback? false},
+   :elapsed-ms 3821,
+   :parent-chain []}
+  {:slug "domain-004-symphony-to-quartet",
+   :envelope
+   {:assigned-tree-id #uuid "153f1c69-e1d8-3592-8e62-391a7fab2dac",
+    :confidence 0.95,
+    :top-candidates
+    [{:content
+      "Briefing generation is the canonical ResearchThenSynthesize instance: chunk → per-chunk :llm extraction → :aggregate → final synthesis :llm that produces a cohesive narrative. The synthesis stage's access to ALL per-chunk material enables cross-chunk reasoning (themes, contradictions). Always extract supporting quotes alongside summaries to support traceability. Watch context overflow — reduce per-chunk granularity if chunk count is high. Wire a grounding judge on the output when the briefing goes to a decision-maker. Use document-analysis (chunked-extraction) for structured triples; use chunked-extraction for terminal aggregation without synthesis.",
+      :score 134.5038299560547,
+      :rank 5,
+      :document-id
+      ":tree-fingerprint:#uuid \"153f1c69-e1d8-3592-8e62-391a7fab2dac\"",
+      :document-metadata
+      {:granularity :tree-fingerprint,
+       :target-id "153f1c69-e1d8-3592-8e62-391a7fab2dac",
+       :confidence 1.0,
+       :last-update "2026-06-09T17:31:36.575579-05:00"},
+      :reasoning
+      "The 'Briefing generation' pattern perfectly models the structural requirements of this musical reduction task. The task requires a 'ResearchThenSynthesize' approach: analyzing the original score (input) and synthesizing a cohesive narrative (the structured arrangement document). The stages of per-chunk extraction followed by a final synthesis match the user's request for specific categories (:voice-assignments, :range-considerations, etc.) derived from a broader work.",
+      :fitness-score 0.95,
+      :rerank-source :reranker}
+     {:content
+      "Chunked-extraction is THE structural pattern for processing large documents — cross-cuts every domain-specific task class involving long-document extraction. The canonical 4-stage skeleton is :chunk-document → :map-each (bounded :max-concurrency 3) → :aggregate → optional final :llm synthesis. Empirically, injecting the bounded-:max-concurrency principle changes the model's design: the emitted :map-each carries :max-concurrency 3 when the principle is in scope, and is unbounded when the principle is absent — a structurally different tree. Always bound :max-concurrency to 3 (tune higher only after measuring provider rate limits). Skip the pattern entirely for documents <5KB.",
+      :score 136.5802001953125,
+      :rank 3,
+      :document-id
+      ":tree-fingerprint:#uuid \"00000000-c1c1-4001-b005-d0c0a0a0a0a5\"",
+      :document-metadata
+      {:granularity :tree-fingerprint,
+       :target-id "00000000-c1c1-4001-b005-d0c0a0a0a0a5",
+       :confidence 1.0,
+       :last-update "2026-06-09T17:31:36.567860-05:00"},
+      :reasoning
+      "While 'Chunked-extraction' provides the basic skeleton for processing information, it lacks the 'synthesis' focus required to generate a subjective 'arrangement document'. The user's query isn't just extracting facts from a document; it's performing a qualitative transformation (reduction/synthesis) that aligns more with a 'briefing' or 'narrative synthesis' than a purely structured data transformation.",
+      :fitness-score 0.6,
+      :rerank-source :reranker}],
+    :reasoning
+    "The 'Briefing generation' pattern perfectly models the structural requirements of this musical reduction task. The task requires a 'ResearchThenSynthesize' approach: analyzing the original score (input) and synthesizing a cohesive narrative (the structured arrangement document). The stages of per-chunk extraction followed by a final synthesis match the user's request for specific categories (:voice-assignments, :range-considerations, etc.) derived from a broader work.",
+    :was-fresh-mint? false,
+    :parent-tree-id nil,
+    :rerank-fallback? false},
+   :outcome
+   {:direct-matched? true,
+    :walk-down-fired? true,
+    :was-fresh-mint? false,
+    :rerank-fallback? false},
+   :elapsed-ms 4210,
+   :parent-chain []}
+  {:slug "extra-001-legal-issue-sanity",
+   :envelope
+   {:assigned-tree-id #uuid "00000000-c1c1-4001-b004-d0c0a0a0a0a4",
+    :confidence 1.0,
+    :top-candidates
+    [{:content
+      "Legal-issue-detection trees flag legal concerns in a document with per-issue severity, area-of-law, source citation, and recommendation. The proven shape mirrors risk-analysis but with citation as a first-class output: per-section :map-each with :output-schemas requiring :citation field, then :code (NOT :llm) for the severity-summary rollup. Always require citation in the schema so users can verify the model's flags against the source.",
+      :score 73.17205810546875,
+      :rank 10,
+      :document-id
+      ":tree-fingerprint:#uuid \"00000000-c1c1-4001-b004-d0c0a0a0a0a4\"",
+      :document-metadata
+      {:granularity :tree-fingerprint,
+       :target-id "00000000-c1c1-4001-b004-d0c0a0a0a0a4",
+       :confidence 1.0,
+       :last-update "2026-06-09T17:31:36.567159-05:00"},
+      :reasoning
+      "This pattern is a direct structural match for the query; it explicitly supports the required fields of 'severity', 'area-of-law', 'citation', and 'recommendation'. Its use of :output-schemas to enforce citations aligns perfectly with the requirement to include 'Direct citation of the offending clause text'.",
+      :fitness-score 1.0,
+      :rerank-source :reranker}
+     {:content
+      "Risk-analysis trees identify and categorize risks/obligations from a document into a per-item :risk-matrix (HIGH/MEDIUM/LOW + justification) plus an :executive-summary. The proven shape is per-section :map-each with structured :output-schemas: split by section delimiter, classify each section under bounded concurrency, aggregate the matrix, then synthesize the executive summary. Always use :output-schemas to constrain severity to an enum — free-form strings drift across iterations and break aggregation.",
+      :score 73.18536376953125,
+      :rank 9,
+      :document-id
+      ":tree-fingerprint:#uuid \"00000000-c1c1-4001-b002-d0c0a0a0a0a2\"",
+      :document-metadata
+      {:granularity :tree-fingerprint,
+       :target-id "00000000-c1c1-4001-b002-d0c0a0a0a0a2",
+       :confidence 1.0,
+       :last-update "2026-06-09T17:31:36.566412-05:00"},
+      :reasoning
+      "This candidate shares the logic of severity-based categorization (HIGH/MEDIUM/LOW) and structured risk matrices, which fits the 'Severity' and 'justification' parts of the query. However, it lacks the specific legal domain focus and the first-class 'citation' output requirement present in the legal-issue-detection tree.",
+      :fitness-score 0.7,
+      :rerank-source :reranker}
+     {:content
+      "ETL pipelines chain 2-4 sequential stages where each stage's :writes feed the next stage's :reads. The proven shape uses :llm for content transformation and :code for deterministic formatting/aggregation at the tail. Always declare :output-schemas on intermediates so shape mismatches identify the offending stage, not the downstream consumer. Collapse very short successive stages into a single :llm to save tokens. Avoid when work is per-chunk independent (use chunked-extraction) or stages can run in parallel (use :parallel).",
+      :score 73.54149627685547,
+      :rank 7,
+      :document-id
+      ":tree-fingerprint:#uuid \"fc82d884-b2c7-38a7-9783-ac2bba41237f\"",
+      :document-metadata
+      {:granularity :tree-fingerprint,
+       :target-id "fc82d884-b2c7-38a7-9783-ac2bba41237f",
+       :confidence 1.0,
+       :last-update "2026-06-09T17:31:36.572082-05:00"},
+      :reasoning
+      "This is a general ETL pipeline pattern. While it could theoretically be used for transformation, it lacks the specialized structural support for issue categorization, legal citations, or risk severity mapping required by the audit-style query.",
+      :fitness-score 0.3,
+      :rerank-source :reranker}],
+    :reasoning
+    "This pattern is a direct structural match for the query; it explicitly supports the required fields of 'severity', 'area-of-law', 'citation', and 'recommendation'. Its use of :output-schemas to enforce citations aligns perfectly with the requirement to include 'Direct citation of the offending clause text'.",
+    :was-fresh-mint? false,
+    :parent-tree-id nil,
+    :rerank-fallback? false},
+   :outcome
+   {:direct-matched? true,
+    :walk-down-fired? true,
+    :was-fresh-mint? false,
+    :rerank-fallback? false},
+   :elapsed-ms 3339,
+   :parent-chain []}
+  {:slug "extra-002-contract-comparison-sanity",
+   :envelope
+   {:assigned-tree-id #uuid "00000000-c1c1-4001-b003-d0c0a0a0a0a3",
+    :confidence 1.0,
+    :top-candidates
+    [{:content
+      "Contract-comparison trees compare two contracts (or two versions) for key differences, similarities, and a recommendation. The proven shape: :parallel per-contract structured-extraction (:output-schemas guaranteeing typed provisions), then sequential synthesis :llm consuming the structured vectors (NOT raw text). Always extract first, then diff — feeding both raw contracts to a single synthesis :llm hits attention limits and induces hallucinated provisions.",
+      :score 104.17232513427734,
+      :rank 6,
+      :document-id
+      ":tree-fingerprint:#uuid \"00000000-c1c1-4001-b003-d0c0a0a0a0a3\"",
+      :document-metadata
+      {:granularity :tree-fingerprint,
+       :target-id "00000000-c1c1-4001-b003-d0c0a0a0a0a3",
+       :confidence 1.0,
+       :last-update "2026-06-09T17:31:36.566773-05:00"},
+      :reasoning
+      "This candidate describes the exact task-class ('Contract-comparison') and structural requirement for the query. It specifies a :parallel per-contract structured-extraction followed by an :llm synthesis, which matches the need to compare Contract A and Contract B while avoiding the attention limits of raw text processing.",
+      :fitness-score 1.0,
+      :rerank-source :reranker}
+     {:content
+      "Comparative summary is the multi-source research-then-synthesize variant: parallel per-source extraction → :code aggregator structures extractions per source → final :llm synthesizes a structured comparison (common / differences / recommendation). Always use :parallel (not :sequence) for independent per-source stages — wall-time becomes max(per-source). CRITICAL: use IDENTICAL :output-schemas across per-source stages so comparable fields stay aligned. Limit to ~5 sources per synthesis; for more, do hierarchical comparison. Use contract-comparison (parallel-independent task-class) when the structure is exactly diff-two-versions; comparative-summary is for general N-source comparison.",
+      :score 106.88888549804688,
+      :rank 4,
+      :document-id
+      ":tree-fingerprint:#uuid \"d41af303-dcb2-3599-9198-0c006d1cc364\"",
+      :document-metadata
+      {:granularity :tree-fingerprint,
+       :target-id "d41af303-dcb2-3599-9198-0c006d1cc364",
+       :confidence 1.0,
+       :last-update "2026-06-09T17:31:36.575951-05:00"},
+      :reasoning
+      "This is a strong secondary match as it describes the general 'Comparative summary' pattern (parallel extraction -> synthesis). However, it specifically notes that 'contract-comparison' should be used when the task is exactly a diff-two-versions scenario, making this a slightly less specialized fit than the top choice.",
+      :fitness-score 0.85,
+      :rerank-source :reranker}
+     {:content
+      "Chunked-extraction is THE structural pattern for processing large documents — cross-cuts every domain-specific task class involving long-document extraction. The canonical 4-stage skeleton is :chunk-document → :map-each (bounded :max-concurrency 3) → :aggregate → optional final :llm synthesis. Empirically, injecting the bounded-:max-concurrency principle changes the model's design: the emitted :map-each carries :max-concurrency 3 when the principle is in scope, and is unbounded when the principle is absent — a structurally different tree. Always bound :max-concurrency to 3 (tune higher only after measuring provider rate limits). Skip the pattern entirely for documents <5KB.",
+      :score 101.49900817871094,
+      :rank 10,
+      :document-id
+      ":tree-fingerprint:#uuid \"00000000-c1c1-4001-b005-d0c0a0a0a0a5\"",
+      :document-metadata
+      {:granularity :tree-fingerprint,
+       :target-id "00000000-c1c1-4001-b005-d0c0a0a0a0a5",
+       :confidence 1.0,
+       :last-update "2026-06-09T17:31:36.567860-05:00"},
+      :reasoning
+      "While the query involves processing text, 'Chunked-extraction' is intended for large documents exceeding 5KB. The provided contract snippets are short (under 5KB), so the overhead of chunking and mapping is unnecessary for this specific input volume.",
+      :fitness-score 0.3,
+      :rerank-source :reranker}
+     {:content
+      "Iterative refinement is a fixed-N sequence (typically 3 stages: draft → critique → revise) where each stage transforms a single artifact toward higher quality. The critique stage forces explicit articulation of defects before the revision stage addresses them — measurably improves nuanced outputs over single-pass with self-edit. Always pass the original prompt into the revision stage so the rewrite doesn't drift. Avoid for short/concrete outputs (single :llm is enough) or for unbounded-quality scenarios (use validation-loop instead). Distinct from validation-loop: refinement is a fixed-N polish; validation-loop is producer/validator with retry.",
+      :score 101.71784973144531,
+      :rank 8,
+      :document-id
+      ":tree-fingerprint:#uuid \"aef71f08-76bf-373c-862a-1250ef23f450\"",
+      :document-metadata
+      {:granularity :tree-fingerprint,
+       :target-id "aef71f08-76bf-373c-862a-1250ef23f450",
+       :confidence 1.0,
+       :last-update "2026-06-09T17:31:36.572470-05:00"},
+      :reasoning
+      "'Iterative refinement' focuses on improving a single artifact through a draft-critique-revise cycle. This does not align with the structural need to align and differentiate two distinct input sources (Contract A and B).",
+      :fitness-score 0.1,
+      :rerank-source :reranker}
+     {:content
+      "Model cascade is fallback-recovery where both children are :llm but at different tiers (cheap → expensive). The cheap path handles 80%+ of traffic at fractional cost; the expensive path handles hard cases. Critical refinement: insert a confidence-check between tiers — the cheap model's confidently-wrong outputs are the main risk and :fallback alone only catches outright failure. Use DIFFERENT providers for the two tiers to avoid correlated outages. Use primary-backup when the backup is deterministic (regex/template/cache); use model-cascade specifically for LLM-to-LLM escalation with cost economics.",
+      :score 111.07365417480469,
+      :rank 1,
+      :document-id
+      ":tree-fingerprint:#uuid \"24bfab75-94ed-35f8-9323-ec6e33b0440d\"",
+      :document-metadata
+      {:granularity :tree-fingerprint,
+       :target-id "24bfab75-94ed-35f8-9323-ec6e33b0440d",
+       :confidence 1.0,
+       :last-update "2026-06-09T17:31:36.574366-05:00"},
+      :reasoning
+      "'Model cascade' is a cost-optimization and reliability pattern for handling traffic tiers. It does not address the multi-source extraction or synthesis logic required to compare two legal documents.",
+      :fitness-score 0.0,
+      :rerank-source :reranker}],
+    :reasoning
+    "This candidate describes the exact task-class ('Contract-comparison') and structural requirement for the query. It specifies a :parallel per-contract structured-extraction followed by an :llm synthesis, which matches the need to compare Contract A and Contract B while avoiding the attention limits of raw text processing.",
+    :was-fresh-mint? false,
+    :parent-tree-id nil,
+    :rerank-fallback? false},
+   :outcome
+   {:direct-matched? true,
+    :walk-down-fired? true,
+    :was-fresh-mint? false,
+    :rerank-fallback? false},
+   :elapsed-ms 4252,
+   :parent-chain []}],
+ :metrics
+ {:rerank-failure-count 1,
+  :fresh-mint-rate 0.04761904761904762,
+  :walk-down-fired-rate 0.9523809523809524,
+  :parent-chain-depth-distribution {0 21},
+  :walk-down-fired-count 20,
+  :fresh-mint-count 1,
+  :direct-match-count 13,
+  :total-count 21,
+  :rerank-failure-rate 0.04761904761904762,
+  :latency-p95-ms 4812,
+  :latency-mean-ms 3832.0,
+  :latency-median-ms 3821,
+  :direct-match-rate 0.619047619047619},
+ :generated-at
+ "2026-06-09T17:33:33.777436Value(Year,4,19,EXCEEDS_PAD)'-'Value(MonthOfYear,2)'-'Value(DayOfMonth,2)'_'Value(HourOfDay,2)Value(MinuteOfHour,2)Value(SecondOfMinute,2)"}

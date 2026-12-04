@@ -1,0 +1,62 @@
+{:slug "conv-002-architecture-recommendation",
+ :envelope
+ {:assigned-tree-id #uuid "fc82d884-b2c7-38a7-9783-ac2bba41237f",
+  :confidence 0.85,
+  :reasoning
+  "The query requires a structured architectural recommendation across five distinct categories (Transport, Authority, Orchestration, Data, Observability). The ETL pipeline pattern's strength in sequential stages where content is transformed into deterministic formatting matches the need to convert raw constraints (latency, scale, budget) into specific tech choices and validation tests. The use of :output-schemas to identify mismatches is particularly useful for ensuring each recommendation section contains the four required sub-points (Decision, Why, Failure Mode, Test).",
+  :parent-tree-id nil,
+  :was-fresh-mint? false,
+  :top-candidates
+  [{:content
+    "ETL pipelines chain 2-4 sequential stages where each stage's :writes feed the next stage's :reads. The proven shape uses :llm for content transformation and :code for deterministic formatting/aggregation at the tail. Always declare :output-schemas on intermediates so shape mismatches identify the offending stage, not the downstream consumer. Collapse very short successive stages into a single :llm to save tokens. Avoid when work is per-chunk independent (use chunked-extraction) or stages can run in parallel (use :parallel).",
+    :score 93.44942474365234,
+    :rank 10,
+    :document-id
+    ":tree-fingerprint:#uuid \"fc82d884-b2c7-38a7-9783-ac2bba41237f\"",
+    :document-metadata
+    {:granularity :tree-fingerprint,
+     :target-id "fc82d884-b2c7-38a7-9783-ac2bba41237f",
+     :confidence 1.0,
+     :last-update "2026-06-09T17:31:36.572082-05:00"},
+    :reasoning
+    "The query requires a structured architectural recommendation across five distinct categories (Transport, Authority, Orchestration, Data, Observability). The ETL pipeline pattern's strength in sequential stages where content is transformed into deterministic formatting matches the need to convert raw constraints (latency, scale, budget) into specific tech choices and validation tests. The use of :output-schemas to identify mismatches is particularly useful for ensuring each recommendation section contains the four required sub-points (Decision, Why, Failure Mode, Test).",
+    :fitness-score 0.85,
+    :rerank-source :reranker}
+   {:content
+    "Comparative summary is the multi-source research-then-synthesize variant: parallel per-source extraction → :code aggregator structures extractions per source → final :llm synthesizes a structured comparison (common / differences / recommendation). Always use :parallel (not :sequence) for independent per-source stages — wall-time becomes max(per-source). CRITICAL: use IDENTICAL :output-schemas across per-source stages so comparable fields stay aligned. Limit to ~5 sources per synthesis; for more, do hierarchical comparison. Use contract-comparison (parallel-independent task-class) when the structure is exactly diff-two-versions; comparative-summary is for general N-source comparison.",
+    :score 97.49113464355469,
+    :rank 3,
+    :document-id
+    ":tree-fingerprint:#uuid \"d41af303-dcb2-3599-9198-0c006d1cc364\"",
+    :document-metadata
+    {:granularity :tree-fingerprint,
+     :target-id "d41af303-dcb2-3599-9198-0c006d1cc364",
+     :confidence 1.0,
+     :last-update "2026-06-09T17:31:36.575951-05:00"},
+    :reasoning
+    "Comparative summary is relevant because the query involves weighing multiple technical trade-offs (e.g., WebSocket vs SSE). The 'parallel per-source extraction' pattern fits the independent evaluation of the five required architecture components, and the aggregator structure aligns with synthesizing these into a final cohesive 6-month build recommendation. However, it ranks lower than ETL because the prompt implies a single expert recommendation track rather than a pure multi-source comparison.",
+    :fitness-score 0.65,
+    :rerank-source :reranker}
+   {:content
+    "Model cascade is fallback-recovery where both children are :llm but at different tiers (cheap → expensive). The cheap path handles 80%+ of traffic at fractional cost; the expensive path handles hard cases. Critical refinement: insert a confidence-check between tiers — the cheap model's confidently-wrong outputs are the main risk and :fallback alone only catches outright failure. Use DIFFERENT providers for the two tiers to avoid correlated outages. Use primary-backup when the backup is deterministic (regex/template/cache); use model-cascade specifically for LLM-to-LLM escalation with cost economics.",
+    :score 97.05045318603516,
+    :rank 5,
+    :document-id
+    ":tree-fingerprint:#uuid \"24bfab75-94ed-35f8-9323-ec6e33b0440d\"",
+    :document-metadata
+    {:granularity :tree-fingerprint,
+     :target-id "24bfab75-94ed-35f8-9323-ec6e33b0440d",
+     :confidence 1.0,
+     :last-update "2026-06-09T17:31:36.574366-05:00"},
+    :reasoning
+    "Model cascade is primarily a cost-optimization and reliability pattern for high-traffic inference. While the intent mentions scale and budget, the task itself is a complex reasoning/design task, not a request for a fallback execution strategy. There is no 'cheap/expensive' tiering required for generating this report, making this pattern a poor fit for the task's structural shape.",
+    :fitness-score 0.2,
+    :rerank-source :reranker}],
+  :rerank-fallback? false},
+ :outcome
+ {:direct-matched? false,
+  :walk-down-fired? true,
+  :was-fresh-mint? false,
+  :rerank-fallback? false},
+ :elapsed-ms 3998,
+ :parent-chain []}

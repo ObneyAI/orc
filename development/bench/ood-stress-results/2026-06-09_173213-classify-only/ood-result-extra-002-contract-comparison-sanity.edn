@@ -1,0 +1,92 @@
+{:slug "extra-002-contract-comparison-sanity",
+ :envelope
+ {:assigned-tree-id #uuid "00000000-c1c1-4001-b003-d0c0a0a0a0a3",
+  :confidence 1.0,
+  :top-candidates
+  [{:content
+    "Contract-comparison trees compare two contracts (or two versions) for key differences, similarities, and a recommendation. The proven shape: :parallel per-contract structured-extraction (:output-schemas guaranteeing typed provisions), then sequential synthesis :llm consuming the structured vectors (NOT raw text). Always extract first, then diff — feeding both raw contracts to a single synthesis :llm hits attention limits and induces hallucinated provisions.",
+    :score 104.17232513427734,
+    :rank 6,
+    :document-id
+    ":tree-fingerprint:#uuid \"00000000-c1c1-4001-b003-d0c0a0a0a0a3\"",
+    :document-metadata
+    {:granularity :tree-fingerprint,
+     :target-id "00000000-c1c1-4001-b003-d0c0a0a0a0a3",
+     :confidence 1.0,
+     :last-update "2026-06-09T17:31:36.566773-05:00"},
+    :reasoning
+    "This candidate describes the exact task-class ('Contract-comparison') and structural requirement for the query. It specifies a :parallel per-contract structured-extraction followed by an :llm synthesis, which matches the need to compare Contract A and Contract B while avoiding the attention limits of raw text processing.",
+    :fitness-score 1.0,
+    :rerank-source :reranker}
+   {:content
+    "Comparative summary is the multi-source research-then-synthesize variant: parallel per-source extraction → :code aggregator structures extractions per source → final :llm synthesizes a structured comparison (common / differences / recommendation). Always use :parallel (not :sequence) for independent per-source stages — wall-time becomes max(per-source). CRITICAL: use IDENTICAL :output-schemas across per-source stages so comparable fields stay aligned. Limit to ~5 sources per synthesis; for more, do hierarchical comparison. Use contract-comparison (parallel-independent task-class) when the structure is exactly diff-two-versions; comparative-summary is for general N-source comparison.",
+    :score 106.88888549804688,
+    :rank 4,
+    :document-id
+    ":tree-fingerprint:#uuid \"d41af303-dcb2-3599-9198-0c006d1cc364\"",
+    :document-metadata
+    {:granularity :tree-fingerprint,
+     :target-id "d41af303-dcb2-3599-9198-0c006d1cc364",
+     :confidence 1.0,
+     :last-update "2026-06-09T17:31:36.575951-05:00"},
+    :reasoning
+    "This is a strong secondary match as it describes the general 'Comparative summary' pattern (parallel extraction -> synthesis). However, it specifically notes that 'contract-comparison' should be used when the task is exactly a diff-two-versions scenario, making this a slightly less specialized fit than the top choice.",
+    :fitness-score 0.85,
+    :rerank-source :reranker}
+   {:content
+    "Chunked-extraction is THE structural pattern for processing large documents — cross-cuts every domain-specific task class involving long-document extraction. The canonical 4-stage skeleton is :chunk-document → :map-each (bounded :max-concurrency 3) → :aggregate → optional final :llm synthesis. Empirically, injecting the bounded-:max-concurrency principle changes the model's design: the emitted :map-each carries :max-concurrency 3 when the principle is in scope, and is unbounded when the principle is absent — a structurally different tree. Always bound :max-concurrency to 3 (tune higher only after measuring provider rate limits). Skip the pattern entirely for documents <5KB.",
+    :score 101.49900817871094,
+    :rank 10,
+    :document-id
+    ":tree-fingerprint:#uuid \"00000000-c1c1-4001-b005-d0c0a0a0a0a5\"",
+    :document-metadata
+    {:granularity :tree-fingerprint,
+     :target-id "00000000-c1c1-4001-b005-d0c0a0a0a0a5",
+     :confidence 1.0,
+     :last-update "2026-06-09T17:31:36.567860-05:00"},
+    :reasoning
+    "While the query involves processing text, 'Chunked-extraction' is intended for large documents exceeding 5KB. The provided contract snippets are short (under 5KB), so the overhead of chunking and mapping is unnecessary for this specific input volume.",
+    :fitness-score 0.3,
+    :rerank-source :reranker}
+   {:content
+    "Iterative refinement is a fixed-N sequence (typically 3 stages: draft → critique → revise) where each stage transforms a single artifact toward higher quality. The critique stage forces explicit articulation of defects before the revision stage addresses them — measurably improves nuanced outputs over single-pass with self-edit. Always pass the original prompt into the revision stage so the rewrite doesn't drift. Avoid for short/concrete outputs (single :llm is enough) or for unbounded-quality scenarios (use validation-loop instead). Distinct from validation-loop: refinement is a fixed-N polish; validation-loop is producer/validator with retry.",
+    :score 101.71784973144531,
+    :rank 8,
+    :document-id
+    ":tree-fingerprint:#uuid \"aef71f08-76bf-373c-862a-1250ef23f450\"",
+    :document-metadata
+    {:granularity :tree-fingerprint,
+     :target-id "aef71f08-76bf-373c-862a-1250ef23f450",
+     :confidence 1.0,
+     :last-update "2026-06-09T17:31:36.572470-05:00"},
+    :reasoning
+    "'Iterative refinement' focuses on improving a single artifact through a draft-critique-revise cycle. This does not align with the structural need to align and differentiate two distinct input sources (Contract A and B).",
+    :fitness-score 0.1,
+    :rerank-source :reranker}
+   {:content
+    "Model cascade is fallback-recovery where both children are :llm but at different tiers (cheap → expensive). The cheap path handles 80%+ of traffic at fractional cost; the expensive path handles hard cases. Critical refinement: insert a confidence-check between tiers — the cheap model's confidently-wrong outputs are the main risk and :fallback alone only catches outright failure. Use DIFFERENT providers for the two tiers to avoid correlated outages. Use primary-backup when the backup is deterministic (regex/template/cache); use model-cascade specifically for LLM-to-LLM escalation with cost economics.",
+    :score 111.07365417480469,
+    :rank 1,
+    :document-id
+    ":tree-fingerprint:#uuid \"24bfab75-94ed-35f8-9323-ec6e33b0440d\"",
+    :document-metadata
+    {:granularity :tree-fingerprint,
+     :target-id "24bfab75-94ed-35f8-9323-ec6e33b0440d",
+     :confidence 1.0,
+     :last-update "2026-06-09T17:31:36.574366-05:00"},
+    :reasoning
+    "'Model cascade' is a cost-optimization and reliability pattern for handling traffic tiers. It does not address the multi-source extraction or synthesis logic required to compare two legal documents.",
+    :fitness-score 0.0,
+    :rerank-source :reranker}],
+  :reasoning
+  "This candidate describes the exact task-class ('Contract-comparison') and structural requirement for the query. It specifies a :parallel per-contract structured-extraction followed by an :llm synthesis, which matches the need to compare Contract A and Contract B while avoiding the attention limits of raw text processing.",
+  :was-fresh-mint? false,
+  :parent-tree-id nil,
+  :rerank-fallback? false},
+ :outcome
+ {:direct-matched? true,
+  :walk-down-fired? true,
+  :was-fresh-mint? false,
+  :rerank-fallback? false},
+ :elapsed-ms 4252,
+ :parent-chain []}

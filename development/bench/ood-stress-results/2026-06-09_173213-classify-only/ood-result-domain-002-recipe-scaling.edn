@@ -1,0 +1,47 @@
+{:slug "domain-002-recipe-scaling",
+ :envelope
+ {:assigned-tree-id #uuid "cda1f7c2-978a-37c5-9ddb-3dae4e0c6891",
+  :confidence 0.85,
+  :reasoning
+  "The recipe scaling task requires synthesizing specific operational constraints (workflow, cost, timing) from a single source recipe into a new cohesive structure. ResearchThenSynthesize fits this because it maps extraction across components (ingredients, technique) and uses a final :llm synthesis to output a narrative-style response with revised techniques and mitigations, rather than just aligning parallel sources.",
+  :parent-tree-id nil,
+  :was-fresh-mint? false,
+  :top-candidates
+  [{:content
+    "ResearchThenSynthesize is a 4-stage shape: :chunk-document → :map-each [:llm extract] → :aggregate → final :llm synthesis. The final :llm integrates the aggregated per-chunk material into a cohesive narrative answer. Choose it when the answer requires reasoning across the whole document AND the output is a synthesis (briefing, summary, recommendation), not a flat extraction. Distinct from MapReduce (which uses :code for deterministic mechanical reduction) and from ChunkedExtraction (whose terminal step is the :aggregate merge). Watch the synthesis token budget — aggressive per-chunk extraction can overflow the final context — and pair with a grounding judge if claims must be traceable.",
+    :score 131.36907958984375,
+    :rank 5,
+    :document-id
+    ":tree-fingerprint:\"seed:tree:ResearchThenSynthesize\"",
+    :document-metadata
+    {:granularity :tree-fingerprint,
+     :target-id "seed:tree:ResearchThenSynthesize",
+     :confidence 1.0,
+     :last-update "2026-06-09T17:31:36.571603-05:00"},
+    :reasoning
+    "The recipe scaling task requires synthesizing specific operational constraints (workflow, cost, timing) from a single source recipe into a new cohesive structure. ResearchThenSynthesize fits this because it maps extraction across components (ingredients, technique) and uses a final :llm synthesis to output a narrative-style response with revised techniques and mitigations, rather than just aligning parallel sources.",
+    :fitness-score 0.85,
+    :rerank-source :reranker}
+   {:content
+    "Comparative summary is the multi-source research-then-synthesize variant: parallel per-source extraction → :code aggregator structures extractions per source → final :llm synthesizes a structured comparison (common / differences / recommendation). Always use :parallel (not :sequence) for independent per-source stages — wall-time becomes max(per-source). CRITICAL: use IDENTICAL :output-schemas across per-source stages so comparable fields stay aligned. Limit to ~5 sources per synthesis; for more, do hierarchical comparison. Use contract-comparison (parallel-independent task-class) when the structure is exactly diff-two-versions; comparative-summary is for general N-source comparison.",
+    :score 135.26559448242188,
+    :rank 1,
+    :document-id
+    ":tree-fingerprint:#uuid \"d41af303-dcb2-3599-9198-0c006d1cc364\"",
+    :document-metadata
+    {:granularity :tree-fingerprint,
+     :target-id "d41af303-dcb2-3599-9198-0c006d1cc364",
+     :confidence 1.0,
+     :last-update "2026-06-09T17:31:36.575951-05:00"},
+    :reasoning
+    "The comparative summary class is designed for multi-source synthesis and parallel per-source extraction using identical schemas. This task involves scaling a single recipe rather than comparing N-different sources, making the parallel extraction and structured comparison pattern a poor fit for the hierarchical scaling logic required here.",
+    :fitness-score 0.2,
+    :rerank-source :reranker}],
+  :rerank-fallback? false},
+ :outcome
+ {:direct-matched? false,
+  :walk-down-fired? true,
+  :was-fresh-mint? false,
+  :rerank-fallback? false},
+ :elapsed-ms 2638,
+ :parent-chain []}

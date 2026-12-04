@@ -1,0 +1,75 @@
+{:slug "code-002-investigate-flaky-test",
+ :envelope
+ {:assigned-tree-id #uuid "acbcf0ca-6478-3a63-8b93-31b93bf0902c",
+  :confidence 0.95,
+  :top-candidates
+  [{:content
+    "Producer/validator is the canonical validation-loop instance where one node generates a candidate and another checks it against formal rules, with an explicit retry budget. The validator should be :code (not :llm) when rules are syntactic — this provides a true correctness oracle uncorrelated with producer failures. Always pass validator :issues back to the producer on retry so the model addresses specific failures. Always cap :max-retries at 3 to bound LLM cost. Avoid for tasks with no formal validation rules (use iterative-refinement) or when validation requires deep judgment (use LLM evaluation/judge instead).",
+    :score 127.37432861328125,
+    :rank 4,
+    :document-id
+    ":tree-fingerprint:#uuid \"acbcf0ca-6478-3a63-8b93-31b93bf0902c\"",
+    :document-metadata
+    {:granularity :tree-fingerprint,
+     :target-id "acbcf0ca-6478-3a63-8b93-31b93bf0902c",
+     :confidence 1.0,
+     :last-update "2026-06-09T17:31:36.573227-05:00"},
+    :reasoning
+    "The producer/validator pattern perfectly matches the multi-step nature of the debugging task. The caller needs to 'generate' hypotheses (producer) and then 'check' them against formal symptoms and recent context changes like the library upgrade (validator). The requirement for a specific retry/loop structure to reach a ranked list of 5 hypotheses aligns with the 'explicit retry budget' and 'candidate generation' aspects of this fingerprint.",
+    :fitness-score 0.95,
+    :rerank-source :reranker}
+   {:content
+    "ValidationLoop is a producer-then-validator pattern where one node emits a candidate output and a second node checks it. The classical 'loop' form (produce → validate → conditional retry on failure) requires :condition for branching — NOT emit-able by RLM's tree-DSL today. The constrained variant the model CAN author: producer → validator emitting a :valid? flag → downstream consumer reading the flag. Always prefer :code validators with explicit schema checks over :llm validators when validation criteria are deterministic — faster, cheaper, no judgment ambiguity.",
+    :score 125.9951171875,
+    :rank 6,
+    :document-id ":tree-fingerprint:\"seed:tree:ValidationLoop\"",
+    :document-metadata
+    {:granularity :tree-fingerprint,
+     :target-id "seed:tree:ValidationLoop",
+     :confidence 1.0,
+     :last-update "2026-06-09T17:31:36.570181-05:00"},
+    :reasoning
+    "This is a strong match because the task involves a clear sequence of generating a hypothesis followed by validation (the :falsifiability-test). The caller's intent to 'find the best-matching tree-class' for a diagnostic task fits the 'producer -> validator emitting a flag' structure, though it is slightly less specific than the 'acbcf...' fingerprint regarding the handling of iterative candidates.",
+    :fitness-score 0.85,
+    :rerank-source :reranker}
+   {:content
+    "ETL pipelines chain 2-4 sequential stages where each stage's :writes feed the next stage's :reads. The proven shape uses :llm for content transformation and :code for deterministic formatting/aggregation at the tail. Always declare :output-schemas on intermediates so shape mismatches identify the offending stage, not the downstream consumer. Collapse very short successive stages into a single :llm to save tokens. Avoid when work is per-chunk independent (use chunked-extraction) or stages can run in parallel (use :parallel).",
+    :score 123.34796142578125,
+    :rank 9,
+    :document-id
+    ":tree-fingerprint:#uuid \"fc82d884-b2c7-38a7-9783-ac2bba41237f\"",
+    :document-metadata
+    {:granularity :tree-fingerprint,
+     :target-id "fc82d884-b2c7-38a7-9783-ac2bba41237f",
+     :confidence 1.0,
+     :last-update "2026-06-09T17:31:36.572082-05:00"},
+    :reasoning
+    "The ETL pipeline fingerprint fits the sequential nature of diagnostic reasoning (Information gathering -> Hypothesis generation -> Testing plan -> Final Ranking). Using :llm for the reasoning and :code for the 'deterministic formatting' of the final 5-item list matches the 'chaining sequential stages' pattern described.",
+    :fitness-score 0.7,
+    :rerank-source :reranker}
+   {:content
+    "FallbackRecovery is a :fallback of two children where the primary runs first; on :failure, the backup runs. The canonical recovery composite for graceful degradation (cost-tiered model fallback, schema-strict-then-loose, LLM-then-rule-based). NOT currently emit-able by RLM — for emit-tree! patterns wanting recovery semantics, use a single :llm with instruction-level fallback wording. Each failed primary still runs to completion before failure is detected — put the cheaper child first if its success rate is close to the primary's. Risk: silently masks bugs — pair with logging :code or a judge to surface when the backup fires.",
+    :score 125.88648223876953,
+    :rank 8,
+    :document-id ":tree-fingerprint:\"seed:tree:FallbackRecovery\"",
+    :document-metadata
+    {:granularity :tree-fingerprint,
+     :target-id "seed:tree:FallbackRecovery",
+     :confidence 1.0,
+     :last-update "2026-06-09T17:31:36.570735-05:00"},
+    :reasoning
+    "While this task involves diagnosing failure, this fingerprint is about runtime recovery (switching to a backup model) rather than generating a ranked list of diagnostic hypotheses. It is less relevant because the goal is to explain the flakiness, not to build a system that gracefully degrades when the CI fails.",
+    :fitness-score 0.3,
+    :rerank-source :reranker}],
+  :reasoning
+  "The producer/validator pattern perfectly matches the multi-step nature of the debugging task. The caller needs to 'generate' hypotheses (producer) and then 'check' them against formal symptoms and recent context changes like the library upgrade (validator). The requirement for a specific retry/loop structure to reach a ranked list of 5 hypotheses aligns with the 'explicit retry budget' and 'candidate generation' aspects of this fingerprint.",
+  :was-fresh-mint? false,
+  :parent-tree-id nil,
+  :rerank-fallback? false},
+ :outcome
+ {:direct-matched? true,
+  :walk-down-fired? true,
+  :was-fresh-mint? false,
+  :rerank-fallback? false},
+ :elapsed-ms 4288,
+ :parent-chain []}

@@ -1,0 +1,47 @@
+{:slug "data-004-streaming-aggregation",
+ :envelope
+ {:assigned-tree-id #uuid "fc82d884-b2c7-38a7-9783-ac2bba41237f",
+  :confidence 0.85,
+  :reasoning
+  "The ETL pipeline pattern is the best fit for designing a data infrastructure doc. It mirrors the requested structural shape of sequential data processing stages, specifically aligning with the requirement for deterministic aggregation (using :code nodes) and explicit output-schemas to handle the hand-off between the streaming pipeline and downstream consumers (Dashboard and Forecasting).",
+  :parent-tree-id nil,
+  :was-fresh-mint? false,
+  :top-candidates
+  [{:content
+    "ETL pipelines chain 2-4 sequential stages where each stage's :writes feed the next stage's :reads. The proven shape uses :llm for content transformation and :code for deterministic formatting/aggregation at the tail. Always declare :output-schemas on intermediates so shape mismatches identify the offending stage, not the downstream consumer. Collapse very short successive stages into a single :llm to save tokens. Avoid when work is per-chunk independent (use chunked-extraction) or stages can run in parallel (use :parallel).",
+    :score 144.65316772460938,
+    :rank 1,
+    :document-id
+    ":tree-fingerprint:#uuid \"fc82d884-b2c7-38a7-9783-ac2bba41237f\"",
+    :document-metadata
+    {:granularity :tree-fingerprint,
+     :target-id "fc82d884-b2c7-38a7-9783-ac2bba41237f",
+     :confidence 1.0,
+     :last-update "2026-06-09T17:31:36.572082-05:00"},
+    :reasoning
+    "The ETL pipeline pattern is the best fit for designing a data infrastructure doc. It mirrors the requested structural shape of sequential data processing stages, specifically aligning with the requirement for deterministic aggregation (using :code nodes) and explicit output-schemas to handle the hand-off between the streaming pipeline and downstream consumers (Dashboard and Forecasting).",
+    :fitness-score 0.85,
+    :rerank-source :reranker}
+   {:content
+    "Comparative summary is the multi-source research-then-synthesize variant: parallel per-source extraction → :code aggregator structures extractions per source → final :llm synthesizes a structured comparison (common / differences / recommendation). Always use :parallel (not :sequence) for independent per-source stages — wall-time becomes max(per-source). CRITICAL: use IDENTICAL :output-schemas across per-source stages so comparable fields stay aligned. Limit to ~5 sources per synthesis; for more, do hierarchical comparison. Use contract-comparison (parallel-independent task-class) when the structure is exactly diff-two-versions; comparative-summary is for general N-source comparison.",
+    :score 137.23489379882812,
+    :rank 4,
+    :document-id
+    ":tree-fingerprint:#uuid \"d41af303-dcb2-3599-9198-0c006d1cc364\"",
+    :document-metadata
+    {:granularity :tree-fingerprint,
+     :target-id "d41af303-dcb2-3599-9198-0c006d1cc364",
+     :confidence 1.0,
+     :last-update "2026-06-09T17:31:36.575951-05:00"},
+    :reasoning
+    "While this handles multi-source synthesis, it focuses on comparing N-sources in parallel. The user's query describes a temporal streaming problem (windows, watermarks, late-arrival) rather than a comparative research task. It lacks the sequential 'chaining' logic required to describe the flow from Kafka through Flink to dual output streams.",
+    :fitness-score 0.3,
+    :rerank-source :reranker}],
+  :rerank-fallback? false},
+ :outcome
+ {:direct-matched? false,
+  :walk-down-fired? true,
+  :was-fresh-mint? false,
+  :rerank-fallback? false},
+ :elapsed-ms 2810,
+ :parent-chain []}

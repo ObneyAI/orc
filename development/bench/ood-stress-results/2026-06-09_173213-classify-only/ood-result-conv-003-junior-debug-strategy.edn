@@ -1,0 +1,61 @@
+{:slug "conv-003-junior-debug-strategy",
+ :envelope
+ {:assigned-tree-id #uuid "5a08300e-10e3-305a-80c1-17eafea15ff7",
+  :confidence 0.95,
+  :top-candidates
+  [{:content
+    "Scheduling tasks fit a staged sequential pipeline: enumerate constraints → propose assignment → conflict-check with code → emit final + justification. The pattern separates LLM-driven proposal (good at creativity) from code-driven constraint validation (good at precision). Always use :code for the conflict-check stage — LLMs silently violate multiple hard constraints in single-pass. For high-conflict problem spaces where retry-until-feasible is needed, wrap in validation-loop instead. Examples: on-call rotation, meeting scheduling across timezones, shift assignment.",
+    :score 107.44309997558594,
+    :rank 8,
+    :document-id
+    ":tree-fingerprint:#uuid \"5a08300e-10e3-305a-80c1-17eafea15ff7\"",
+    :document-metadata
+    {:granularity :tree-fingerprint,
+     :target-id "5a08300e-10e3-305a-80c1-17eafea15ff7",
+     :confidence 1.0,
+     :last-update "2026-06-09T17:31:36.572845-05:00"},
+    :reasoning
+    "This pattern's structure (enumerate constraints → propose assignment → conflict-check with code) maps perfectly to the specific debugging strategy requested. To solve a double-charge bug, the engineer must first 'enumerate constraints' (re-read docs/logs), 'propose assignment' (break the problem into testable hypotheses), and 'conflict-check with code' (run minimum-reproducible cases or attach a debugger). The explicit separation of creative proposal and precision validation matches the shift from 'staring at code' to structured hypothesis testing.",
+    :fitness-score 0.95,
+    :rerank-source :reranker}
+   {:content
+    "FallbackRecovery is a :fallback of two children where the primary runs first; on :failure, the backup runs. The canonical recovery composite for graceful degradation (cost-tiered model fallback, schema-strict-then-loose, LLM-then-rule-based). NOT currently emit-able by RLM — for emit-tree! patterns wanting recovery semantics, use a single :llm with instruction-level fallback wording. Each failed primary still runs to completion before failure is detected — put the cheaper child first if its success rate is close to the primary's. Risk: silently masks bugs — pair with logging :code or a judge to surface when the backup fires.",
+    :score 111.53660583496094,
+    :rank 4,
+    :document-id ":tree-fingerprint:\"seed:tree:FallbackRecovery\"",
+    :document-metadata
+    {:granularity :tree-fingerprint,
+     :target-id "seed:tree:FallbackRecovery",
+     :confidence 1.0,
+     :last-update "2026-06-09T17:31:36.570735-05:00"},
+    :reasoning
+    "The fallback-recovery pattern is relevant to the issue of 'escalation' mentioned in the intent (the junior potentially falling back to the senior). The content's warning that recovery masks bugs if not paired with logging aligns with the junior's current state of adding logging to surface failures. However, it is less descriptive of the step-by-step troubleshooting process than the scheduling pattern.",
+    :fitness-score 0.45,
+    :rerank-source :reranker}
+   {:content
+    "Primary-backup is the canonical fallback-recovery instance: try the preferred path first, fall back to a deterministic alternative on detected failure. The backup MUST be :code (deterministic) to avoid doubling the failure surface. Always exactly 2 children — stacking 3+ silently masks systemic issues. Always emit a marker indicating which path produced the result so operators see the activation rate trend. Use for transient/stochastic primary failures with a known-good fallback. Use model-cascade when the backup is also an LLM (cheap → expensive escalation).",
+    :score 108.69052124023438,
+    :rank 6,
+    :document-id
+    ":tree-fingerprint:#uuid \"c1b27691-4a1b-3ee2-bb73-595b155b99be\"",
+    :document-metadata
+    {:granularity :tree-fingerprint,
+     :target-id "c1b27691-4a1b-3ee2-bb73-595b155b99be",
+     :confidence 1.0,
+     :last-update "2026-06-09T17:31:36.573980-05:00"},
+    :reasoning
+    "While this mentions 'doubling the failure surface' (symbolically similar to a double-charge) and escalating, it focuses on deterministic code backups for transient failures. It doesn't provide the structural logic for a human-led troubleshooting strategy or the hypothesis-driven workflow required by the query.",
+    :fitness-score 0.3,
+    :rerank-source :reranker}],
+  :reasoning
+  "This pattern's structure (enumerate constraints → propose assignment → conflict-check with code) maps perfectly to the specific debugging strategy requested. To solve a double-charge bug, the engineer must first 'enumerate constraints' (re-read docs/logs), 'propose assignment' (break the problem into testable hypotheses), and 'conflict-check with code' (run minimum-reproducible cases or attach a debugger). The explicit separation of creative proposal and precision validation matches the shift from 'staring at code' to structured hypothesis testing.",
+  :was-fresh-mint? false,
+  :parent-tree-id nil,
+  :rerank-fallback? false},
+ :outcome
+ {:direct-matched? true,
+  :walk-down-fired? true,
+  :was-fresh-mint? false,
+  :rerank-fallback? false},
+ :elapsed-ms 3469,
+ :parent-chain []}

@@ -1,0 +1,75 @@
+{:slug "behavioral-fresh-mint-002-melody-encoding-pi",
+ :envelope
+ {:assigned-tree-id #uuid "2ead65e6-6373-38de-81c4-ef7bf067afc9",
+  :confidence 0.92,
+  :top-candidates
+  [{:content
+    "SequentialPipeline is a :sequence of 2+ :llm/:code nodes where each step consumes the previous step's output. Natural for ETL (extract → enrich → format) and iterative refinement (draft → critique → revise). Avoid when stages are independent (use :parallel) or when 3+ small :llm steps could be one larger :llm — small successive :llm calls burn tokens that a single multi-step instruction would cover.",
+    :score 68.82341003417969,
+    :rank 7,
+    :document-id ":tree-fingerprint:\"seed:tree:SequentialPipeline\"",
+    :document-metadata
+    {:granularity :tree-fingerprint,
+     :target-id "seed:tree:SequentialPipeline",
+     :confidence 1.0,
+     :last-update "2026-06-09T17:31:36.568866-05:00"},
+    :reasoning
+    "The task is a multi-step transformation: encoding data (pi digits), mapping to musical notes (transformation), selecting rhythms (creative inference), and then synthesizing an explanation. SequentialPipeline fits this 'extract → enrich → format' or 'draft → critique → revise' pattern better than any parallel or aggregation-based pattern.",
+    :fitness-score 0.92,
+    :rerank-source :reranker}
+   {:content
+    "Parallel-sum is the pure-code MapReduce variant: chunk → :code per-chunk computation → :code arithmetic reduce. Both stages are deterministic — same input produces byte-identical output. Use higher :max-concurrency (8+) on :map-each since :code calls have no rate-limit risk. NEVER use :llm for arithmetic per-chunk work. NEVER apply non-associative reducers (median, percentile) to partial per-chunk results — they require the full set. Use parallel-classify-aggregate when the per-chunk work requires LLM judgment.",
+    :score 69.71540069580078,
+    :rank 3,
+    :document-id
+    ":tree-fingerprint:#uuid \"c38abdbd-be30-38e7-8f81-e431cdba7a07\"",
+    :document-metadata
+    {:granularity :tree-fingerprint,
+     :target-id "c38abdbd-be30-38e7-8f81-e431cdba7a07",
+     :confidence 1.0,
+     :last-update "2026-06-09T17:31:36.574772-05:00"},
+    :reasoning
+    "While the encoding of pi digits can be viewed as a mapping operation, the task is not a MapReduce problem: it requires a cohesive sequence and a final creative synthesis (explanation and tune resemblance) rather than a deterministic arithmetic reduction.",
+    :fitness-score 0.25,
+    :rerank-source :reranker}
+   {:content
+    "ChunkedExtraction is the canonical 4-stage shape for processing large documents: :chunk-document → :map-each (bounded :max-concurrency 3) → :aggregate → optional final :llm synthesis. Reusable across any domain where the input is a large document and the work is per-chunk independent. Always bound :max-concurrency on the :map-each to avoid sub-LLM rate-limit exhaustion. Skip the pattern for documents <5KB or when cross-chunk reasoning is required.",
+    :score 66.03589630126953,
+    :rank 9,
+    :document-id ":tree-fingerprint:\"seed:tree:ChunkedExtraction\"",
+    :document-metadata
+    {:granularity :tree-fingerprint,
+     :target-id "seed:tree:ChunkedExtraction",
+     :confidence 1.0,
+     :last-update "2026-06-09T17:31:36.568409-05:00"},
+    :reasoning
+    "The input (pi digits) is very small (20 digits), and the pattern explicitly recommends skipping for inputs under 5KB. Additionally, the task requires creative synthesis rather than independent extraction from large document chunks.",
+    :fitness-score 0.15,
+    :rerank-source :reranker}
+   {:content
+    "Parallel-classify-aggregate is the hybrid MapReduce variant: chunk → :llm classifier per-chunk → :code reducer for counts. The :llm scope stays narrow (single category label per chunk) while the :code reducer handles deterministic counting. Always declare :output-schemas with an :enum on the classifier to prevent label drift. Always bound :map-each :max-concurrency to 3 (LLM rate limits). The code reducer must explicitly handle nil/missing labels. Use parallel-sum when the per-chunk work is arithmetic; use chunked-extraction when cross-chunk reasoning is needed.",
+    :score 69.38736724853516,
+    :rank 5,
+    :document-id
+    ":tree-fingerprint:#uuid \"1c0f6cd8-6187-3d8e-993e-2df630968760\"",
+    :document-metadata
+    {:granularity :tree-fingerprint,
+     :target-id "1c0f6cd8-6187-3d8e-993e-2df630968760",
+     :confidence 1.0,
+     :last-update "2026-06-09T17:31:36.575181-05:00"},
+    :reasoning
+    "The task involves an LLM generating a melody, but it is not classifying or counting chunks into labels. The parallel-classify-aggregate structure is designed for counting labels, which provides no value for a sequential musical composition.",
+    :fitness-score 0.05,
+    :rerank-source :reranker}],
+  :reasoning
+  "The task is a multi-step transformation: encoding data (pi digits), mapping to musical notes (transformation), selecting rhythms (creative inference), and then synthesizing an explanation. SequentialPipeline fits this 'extract → enrich → format' or 'draft → critique → revise' pattern better than any parallel or aggregation-based pattern.",
+  :was-fresh-mint? false,
+  :parent-tree-id nil,
+  :rerank-fallback? false},
+ :outcome
+ {:direct-matched? true,
+  :walk-down-fired? true,
+  :was-fresh-mint? false,
+  :rerank-fallback? false},
+ :elapsed-ms 3719,
+ :parent-chain []}
