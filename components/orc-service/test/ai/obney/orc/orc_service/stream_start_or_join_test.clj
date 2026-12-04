@@ -5,7 +5,8 @@
    joins it, exactly as the blocking `execute` does: every joined caller
    receives the terminal result and a joined caller whose own wait expires
    times out alone."
-  (:require [clojure.test :refer [deftest is]]
+  (:require [clojure.core.async :as async]
+            [clojure.test :refer [deftest is]]
             [ai.obney.grain.event-store-v3.interface :as es]
             [ai.obney.orc.orc-service.interface :as sheet]
             [ai.obney.orc.orc-service.test-helpers :as h]))
@@ -31,6 +32,20 @@
                      :tags #{[:tick tick-id]}})))
 
 (defn- show [r] (if (map? r) (select-keys r [:status :error :outputs :trace-id :reason]) r))
+
+(defn- drain-events
+  "Take envelopes from `ch` until it closes or `wait-ms` passes. Returns
+   {:events [...] :closed? bool}."
+  [ch wait-ms]
+  (let [deadline (+ (System/currentTimeMillis) wait-ms)]
+    (loop [acc []]
+      (let [left (- deadline (System/currentTimeMillis))]
+        (if (<= left 0)
+          {:events acc :closed? false}
+          (let [[v port] (async/alts!! [ch (async/timeout left)])]
+            (cond (not= port ch) {:events acc :closed? false}
+                  (nil? v) {:events acc :closed? true}
+                  :else (recur (conj acc v)))))))))
 
 (defn- elapsed-ms [t0] (/ (- (System/nanoTime) t0) 1e6))
 
@@ -128,3 +143,44 @@
         (is (= [:success] (mapv :root-status (terminal-events ctx tick-id)))
             "the joiner's expiry wrote no terminal timeout")
         (finally (close!))))))
+
+(deftest a-streaming-joiner-of-a-finished-execution-has-its-stream-closed
+  (reset! runs 0)
+  (h/with-async-test-context [ctx]
+    (let [sheet-id (build! ctx "stream-join-finished-closes")
+          tick-id (random-uuid)
+          _ (sheet/execute ctx sheet-id {:q "x"} :tick-id tick-id :timeout-ms 8000)
+          t0 (System/nanoTime)
+          {:keys [events-ch result close!]} (sheet/execute-stream ctx sheet-id {:q "x"}
+                                                                  :tick-id tick-id :timeout-ms 8000)
+          {:keys [events closed?]} (drain-events events-ch 3000)
+          took (elapsed-ms t0)]
+      (try
+        (is (= :success (:status (deref result 1000 ::hung))))
+        (is (= [:stream-closed] (mapv :orc.stream/type events)) (pr-str (mapv :orc.stream/type events)))
+        (is (= :completed (:reason (last events))))
+        (is closed? "the events channel closed")
+        (is (< took 2500) (str "closed in " took " ms"))
+        (finally (close!))))))
+
+(deftest a-conflicting-streaming-request-does-not-disturb-the-original-stream
+  (reset! runs 0)
+  (h/with-async-test-context [ctx]
+    (let [sheet-id (build! ctx "stream-join-conflict-isolated")
+          tick-id (random-uuid)
+          s1 (sheet/execute-stream ctx sheet-id {:q "x"} :tick-id tick-id :timeout-ms 8000)
+          _ (Thread/sleep 300)
+          s2 (sheet/execute-stream ctx sheet-id {:q "DIFFERENT"} :tick-id tick-id :timeout-ms 8000)
+          r2 (deref (:result s2) 4000 ::hung)
+          r1 (deref (:result s1) 20000 ::hung)
+          {:keys [events closed?]} (drain-events (:events-ch s1) 5000)
+          types (mapv :orc.stream/type events)]
+      (try
+        (is (= :failure (:status r2)) (pr-str (show r2)))
+        (is (= :execution-identifier-conflict (:reason r2)) (pr-str (show r2)))
+        (is (= :success (:status r1)) (pr-str (show r1)))
+        (is (not-any? #{:error} types) (pr-str types))
+        (is (= [:tick-completed :stream-closed] (vec (take-last 2 types))) (pr-str types))
+        (is (= :completed (:reason (last events))))
+        (is closed?)
+        (finally ((:close! s1)) ((:close! s2)))))))

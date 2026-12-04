@@ -1090,9 +1090,12 @@
             cmd-result (commands/start-tick-with-retry start-tick! caller-tick-id?)]
         (if (:cognitect.anomalies/category cmd-result)
           (do (logic/deregister-completion! tick-id p)
-              (logic/emit! tick-id {:orc.stream/type :error
-                              :error (:cognitect.anomalies/message cmd-result)
-                              :source :command-dispatch})
+              (when-let [own (get @logic/subscriptions (:sub-id subscription))]
+                (async/put! (:src-chan own)
+                            {:orc.stream/type :error
+                             :tick-id tick-id
+                             :error (:cognitect.anomalies/message cmd-result)
+                             :source :command-dispatch}))
               ((:close! subscription))
               (deliver result-promise
                        (cond-> {:status :failure
@@ -1101,9 +1104,14 @@
                          (:reason cmd-result) (assoc :reason (:reason cmd-result)))))
           (let [joined? (commands/joined-start? caller-tick-id? cmd-result)]
             (future
-              (let [result (commands/await-terminal-result context tick-id p timeout-ms)
+              (let [finished-at-join (when joined?
+                                       (commands/durable-terminal-result context tick-id))
+                    result (or finished-at-join
+                               (commands/await-terminal-result context tick-id p timeout-ms))
                     duration-ms (- (System/currentTimeMillis) start-time)]
                 (logic/deregister-completion! tick-id p)
+                (when finished-at-join
+                  (logic/close-subscription! (:sub-id subscription) :completed))
                 (cond
                   (some? result)
                   (deliver result-promise (assoc result :duration-ms duration-ms))
