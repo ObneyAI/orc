@@ -1906,7 +1906,9 @@ rule JoinWorkflowExecution {
 }
 
 -- The same identifier with a different request is refused, so one execution's
--- result is never handed to a caller that asked for something else.
+-- result is never handed to a caller that asked for something else. The
+-- refusal reaches only that consumer: the existing execution and the callers
+-- observing it are undisturbed.
 rule RejectConflictingExecutionIdentifier {
     when: RunWorkflow(consumer, workflow, inputs, options)
     requires: options.execution_identifier != null

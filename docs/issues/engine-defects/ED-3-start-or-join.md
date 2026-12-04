@@ -9,7 +9,14 @@
   - `execute` retries a caller-supplied start once on a CAS conflict.
   - A waiter whose wait expires re-checks the durable result and never times out a succeeded execution.
   - A joined caller whose own wait expires returns `:timeout` without cancelling the shared execution.
-- **Tests:** `start-or-join-test`, 6 tests and 28 assertions. They fail with the fix reverted.
+  - `execute-stream` shares these helpers, so a streaming start joins exactly as `execute` does.
+  - A streaming caller that joins an already finished execution receives its result and a `:stream-closed` envelope with reason `:completed`. Subscriptions are live, so the finished run's `:tick-completed` would never reach it.
+  - A conflicting streaming request receives its refusal on its own subscription only. Before, the `:error` envelope reached every subscription of the tick, including the original caller's stream.
+- **Tests:**
+  - `start-or-join-test`, 6 tests and 28 assertions;
+  - `stream-start-or-join-test`, 7 tests and 35 assertions.
+
+  With the streaming source reverted, 6 of the 7 streaming tests fail (14 assertions). The seventh, a sequential join, guards behaviour that already worked.
 - **Known limits:**
   - A stored start without a fingerprint (legacy events, or the no-inputs path) joins on a sheet match alone.
   - Simultaneous starts are exercised with three threads.
