@@ -1361,6 +1361,46 @@
           (= :blocked (:root-status completion))
           (assoc :block-payload (:block-payload completion)))))))
 
+(defn start-tick-with-retry
+  "Run `start-tick!` (a thunk dispatching :sheet/tick-tree). A caller-supplied
+   execution identifier retries once on a CAS conflict, so a concurrent start
+   of the same identifier resolves into the start-or-join outcome."
+  [start-tick! caller-tick-id?]
+  (let [first-result (start-tick!)]
+    (if (and caller-tick-id?
+             (= :cognitect.anomalies/conflict
+                (:cognitect.anomalies/category first-result)))
+      (start-tick!)
+      first-result)))
+
+(defn joined-start?
+  "True when a caller-supplied identifier's start command wrote no events:
+   the caller joined an existing execution rather than starting one."
+  [caller-tick-id? cmd-result]
+  (boolean (and caller-tick-id? (empty? (:command-result/events cmd-result)))))
+
+(defn await-terminal-result
+  "Wait for the terminal result of `tick-id`: the durable terminal first, so a
+   caller joining an already finished execution never waits for a completion
+   that will not arrive, then the completion promise `p` for `timeout-ms`, then
+   the durable terminal once more before giving up. Returns nil when the wait
+   expires with no terminal result."
+  [context tick-id p timeout-ms]
+  (or (durable-terminal-result context tick-id)
+      (let [waited (deref p timeout-ms ::timeout)]
+        (if (= waited ::timeout)
+          (durable-terminal-result context tick-id)
+          waited))))
+
+(defn joined-timeout-result
+  "The result of a joined caller whose own wait expired. It times out alone:
+   the execution it joined is not expired on its behalf."
+  [tick-id duration-ms]
+  {:status :timeout
+   :trace-id tick-id
+   :error "Execution timed out"
+   :duration-ms duration-ms})
+
 (defn execute
   "Execute a sheet (behavior tree) by dispatching to async pipeline and waiting.
 
@@ -1515,12 +1555,7 @@
                               force-draft (assoc :force-draft force-draft)
                               (:tool-context context)
                               (assoc :tool-context (:tool-context context))))))
-        first-result (start-tick!)
-        cmd-result (if (and caller-tick-id?
-                            (= :cognitect.anomalies/conflict
-                               (:cognitect.anomalies/category first-result)))
-                     (start-tick!)
-                     first-result)]
+        cmd-result (start-tick-with-retry start-tick! caller-tick-id?)]
     (if (:cognitect.anomalies/category cmd-result)
       (do (logic/deregister-completion! tick-id p)
           (when-not (= :cognitect.anomalies/conflict
@@ -1530,17 +1565,13 @@
                    :error (:cognitect.anomalies/message cmd-result)
                    :duration-ms (- (System/currentTimeMillis) start-time)}
             (:reason cmd-result) (assoc :reason (:reason cmd-result))))
-      (let [joined? (and caller-tick-id? (empty? (:command-result/events cmd-result)))
-            waited (or (durable-terminal-result context tick-id)
-                       (deref p timeout-ms :ai.obney.orc.orc-service.core.runtime/timeout))
-            result (if (= waited :ai.obney.orc.orc-service.core.runtime/timeout)
-                     (or (durable-terminal-result context tick-id) waited)
-                     waited)
+      (let [joined? (joined-start? caller-tick-id? cmd-result)
+            result (await-terminal-result context tick-id p timeout-ms)
             duration-ms (- (System/currentTimeMillis) start-time)
             classification (collect-tick-classification context tick-id)]
         (logic/deregister-completion! tick-id p)
         (cond
-          (not= result :ai.obney.orc.orc-service.core.runtime/timeout)
+          (some? result)
           (cond-> (assoc (if return-references?
                            result
                            (dissoc result :output-sources))
@@ -1549,10 +1580,7 @@
             (assoc :auto-classification classification))
 
           joined?
-          {:status :timeout
-           :trace-id tick-id
-           :error "Execution timed out"
-           :duration-ms duration-ms}
+          (joined-timeout-result tick-id duration-ms)
 
           :else
           (expire-run! context sheet-id tick-id inputs duration-ms

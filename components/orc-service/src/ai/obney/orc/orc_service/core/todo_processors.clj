@@ -1052,6 +1052,7 @@
                                    include-values? true
                                    buffer logic/default-buffer}}]
   (let [correlation-id (or correlation-id (:orc/correlation-id context))
+        caller-tick-id? (some? tick-id)
         tick-id (or tick-id (random-uuid))
         subscription (subscribe-execution context tick-id
                                           :include-values? include-values?
@@ -1064,27 +1065,29 @@
       (let [result-promise (promise)
             p (logic/register-completion! tick-id)
             start-time (System/currentTimeMillis)
-            cmd-result (cp/process-command
-                        (assoc context :command
-                               (cond-> {:command/id (random-uuid)
-                                        :command/timestamp (time/now)
-                                        :command/name :sheet/tick-tree
-                                        :sheet-id sheet-id
-                                        :tick-id tick-id
-                                        :inputs (or inputs {})
-                                        :options (cond-> {:timeout-ms timeout-ms
-                                                          :execution-deadline-ms (+ start-time timeout-ms)
-                                                          :store-trace? store-trace?}
-                                                   trace? (assoc :trace? true)
-                                                   langfuse-client (assoc :langfuse-client langfuse-client)
-                                                   max-ticks (assoc :max-ticks max-ticks)
-                                                   llm-call-budget (assoc :llm-call-budget llm-call-budget))}
-                                 use-version (assoc :use-version use-version)
-                                 force-draft (assoc :force-draft force-draft)
-                                 correlation-id (assoc :correlation-id correlation-id)
-                                 (some? instructions) (assoc :instructions instructions)
-                                 (:tool-context context)
-                                 (assoc :tool-context (:tool-context context)))))]
+            start-tick! (fn []
+                          (cp/process-command
+                           (assoc context :command
+                                 (cond-> {:command/id (random-uuid)
+                                          :command/timestamp (time/now)
+                                          :command/name :sheet/tick-tree
+                                          :sheet-id sheet-id
+                                          :tick-id tick-id
+                                          :inputs (or inputs {})
+                                          :options (cond-> {:timeout-ms timeout-ms
+                                                            :execution-deadline-ms (+ start-time timeout-ms)
+                                                            :store-trace? store-trace?}
+                                                     trace? (assoc :trace? true)
+                                                     langfuse-client (assoc :langfuse-client langfuse-client)
+                                                     max-ticks (assoc :max-ticks max-ticks)
+                                                     llm-call-budget (assoc :llm-call-budget llm-call-budget))}
+                                   use-version (assoc :use-version use-version)
+                                   force-draft (assoc :force-draft force-draft)
+                                   correlation-id (assoc :correlation-id correlation-id)
+                                   (some? instructions) (assoc :instructions instructions)
+                                   (:tool-context context)
+                                   (assoc :tool-context (:tool-context context))))))
+            cmd-result (commands/start-tick-with-retry start-tick! caller-tick-id?)]
         (if (:cognitect.anomalies/category cmd-result)
           (do (logic/deregister-completion! tick-id p)
               (logic/emit! tick-id {:orc.stream/type :error
@@ -1092,22 +1095,32 @@
                               :source :command-dispatch})
               ((:close! subscription))
               (deliver result-promise
-                       {:status :failure
-                        :error (:cognitect.anomalies/message cmd-result)
-                        :duration-ms (- (System/currentTimeMillis) start-time)}))
-          (future
-            (let [result (deref p timeout-ms :ai.obney.orc.orc-service.core.streaming/timeout)
-                  duration-ms (- (System/currentTimeMillis) start-time)]
-              (logic/deregister-completion! tick-id p)
-              (if (= result :ai.obney.orc.orc-service.core.streaming/timeout)
-                (let [expired (commands/expire-run!
-                               context sheet-id tick-id inputs duration-ms
-                               {:grace-ms result-grace-ms
-                                :seam :orc.streaming/execute-stream})]
-                  (logic/close-subscription! (:sub-id subscription)
-                                       (if (:wedged? expired) :wedged :timeout))
-                  (deliver result-promise expired))
-                (deliver result-promise (assoc result :duration-ms duration-ms))))))
+                       (cond-> {:status :failure
+                                :error (:cognitect.anomalies/message cmd-result)
+                                :duration-ms (- (System/currentTimeMillis) start-time)}
+                         (:reason cmd-result) (assoc :reason (:reason cmd-result)))))
+          (let [joined? (commands/joined-start? caller-tick-id? cmd-result)]
+            (future
+              (let [result (commands/await-terminal-result context tick-id p timeout-ms)
+                    duration-ms (- (System/currentTimeMillis) start-time)]
+                (logic/deregister-completion! tick-id p)
+                (cond
+                  (some? result)
+                  (deliver result-promise (assoc result :duration-ms duration-ms))
+
+                  joined?
+                  (do (logic/close-subscription! (:sub-id subscription) :timeout)
+                      (deliver result-promise
+                               (commands/joined-timeout-result tick-id duration-ms)))
+
+                  :else
+                  (let [expired (commands/expire-run!
+                                 context sheet-id tick-id inputs duration-ms
+                                 {:grace-ms result-grace-ms
+                                  :seam :orc.streaming/execute-stream})]
+                    (logic/close-subscription! (:sub-id subscription)
+                                               (if (:wedged? expired) :wedged :timeout))
+                    (deliver result-promise expired)))))))
         {:tick-id tick-id
          :events-ch (:events-ch subscription)
          :close! (:close! subscription)
