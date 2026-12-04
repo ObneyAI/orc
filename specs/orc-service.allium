@@ -943,11 +943,12 @@ contract DelegationBoundary {
         -- in order, each with its node, instruction, status, resolved inputs and
         -- outputs, failure and tool evidence, so a consumer can read what a
         -- whole behaviour did.
-        -- On request, the family also lists each routing step that an
-        -- ephemeral evaluation summarized, in order and marked as a summary
-        -- step: its node, node kind, status, and failure or check failure, with
-        -- no inputs, outputs or timing of its own. Without the request the
-        -- family lists only independently durable node executions.
+        -- The family also lists each routing step that an ephemeral
+        -- evaluation summarized, in order and marked as a summary step: its
+        -- node, node kind, status, failure or check failure, and the instant
+        -- its summary was recorded, with no inputs, outputs or timing of its
+        -- own. A composite recorded durably appears once, as a durable node
+        -- execution.
         -- Resolved values preserve presence: a canonical explicit null remains
         -- present, as do false and zero. A missing or dangling value source
         -- cannot manufacture a null value. Seeded inputs and nested delegated
