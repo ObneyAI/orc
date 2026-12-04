@@ -197,7 +197,7 @@
               (let [result (deref p timeout-ms :ai.obney.orc.orc-service.core.rlm-tree-executor/deref-expired)]
                 (if (= :ai.obney.orc.orc-service.core.rlm-tree-executor/deref-expired result)
                   (do
-                    (logic/deregister-completion! tick-id)
+                    (logic/deregister-completion! tick-id p)
                     {:status :timeout
                      :error "Tree execution timed out"
                      :sheet-id (:sheet-id started)
@@ -552,7 +552,7 @@
               (println "[DEBUG Tree] Waiting for tick completion (timeout:" timeout-ms "ms)..."))
           result (if tick-anomaly
                    (do
-                     (logic/deregister-completion! tick-id)
+                     (logic/deregister-completion! tick-id p)
                      (println "[DEBUG Tree] tick-tree command rejected:"
                               (:cognitect.anomalies/message tick-cmd-result))
                      {:status :failure
@@ -1086,7 +1086,7 @@
                                  (:tool-context context)
                                  (assoc :tool-context (:tool-context context)))))]
         (if (:cognitect.anomalies/category cmd-result)
-          (do (logic/deregister-completion! tick-id)
+          (do (logic/deregister-completion! tick-id p)
               (logic/emit! tick-id {:orc.stream/type :error
                               :error (:cognitect.anomalies/message cmd-result)
                               :source :command-dispatch})
@@ -1098,7 +1098,7 @@
           (future
             (let [result (deref p timeout-ms :ai.obney.orc.orc-service.core.streaming/timeout)
                   duration-ms (- (System/currentTimeMillis) start-time)]
-              (logic/deregister-completion! tick-id)
+              (logic/deregister-completion! tick-id p)
               (if (= result :ai.obney.orc.orc-service.core.streaming/timeout)
                 (let [expired (commands/expire-run!
                                context sheet-id tick-id inputs duration-ms

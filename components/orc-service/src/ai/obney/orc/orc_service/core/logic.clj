@@ -9263,26 +9263,50 @@
   60000)
 
 (defn register-completion!
-  "Register a promise for a tick-id. Returns the promise."
+  "Register a promise for a tick-id and return it. Every caller waiting on one
+   tick-id keeps its own promise; registering never displaces another waiter."
   [tick-id]
   (let [p (promise)]
-    (swap! completion-registry assoc tick-id p)
+    (swap! completion-registry update tick-id (fnil conj []) p)
     p))
 
 (defn deliver-completion!
-  "Deliver a result to any waiting promise for a tick-id."
+  "Deliver a result to every waiting promise for a tick-id."
   [tick-id result]
-  (when-let [p (get @completion-registry tick-id)]
-    (deliver p result)
-    (swap! completion-registry dissoc tick-id)))
+  (let [[before _] (swap-vals! completion-registry dissoc tick-id)]
+    (doseq [p (get before tick-id)]
+      (deliver p result))))
 
 (defn deregister-completion!
-  "Remove a tick-id's promise without delivering. Use when the upstream
-   command dispatch was rejected (anomaly) and no events will ever
+  "Remove a waiter without delivering. With the waiter's own promise `p` only
+   that waiter goes; without it, every waiter of the tick-id goes. Use when the
+   upstream command dispatch was rejected (anomaly) and no events will ever
    resolve the promise — otherwise the caller hangs on (deref p timeout)
    for the full budget."
-  [tick-id]
-  (swap! completion-registry dissoc tick-id))
+  ([tick-id]
+   (swap! completion-registry dissoc tick-id))
+  ([tick-id p]
+   (swap! completion-registry
+          (fn [registry]
+            (let [remaining (filterv #(not (identical? p %)) (get registry tick-id))]
+              (if (seq remaining)
+                (assoc registry tick-id remaining)
+                (dissoc registry tick-id)))))))
+
+(defn execution-request-fingerprint
+  "A deterministic SHA-256 of an execution request, independent of map
+   ordering, so two starts of one execution identifier can be compared."
+  [request]
+  (let [canonical (walk/postwalk
+                    (fn [form]
+                      (cond
+                        (map? form) (into (sorted-map-by #(compare (pr-str %1) (pr-str %2))) form)
+                        (set? form) (into (sorted-set-by #(compare (pr-str %1) (pr-str %2))) form)
+                        :else form))
+                    request)
+        bytes (.digest (MessageDigest/getInstance "SHA-256")
+                       (.getBytes (pr-str canonical) "UTF-8"))]
+    (apply str (map #(format "%02x" %) bytes))))
 
 (defn terminal-root-status->result-status
   "Map a durable tree root status to the public result status shared by live

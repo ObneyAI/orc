@@ -1390,7 +1390,14 @@
      :langfuse-client - Langfuse client (passed to async pipeline via options)
      :store-trace? - Store trace in event store (default true, passed via options)
      :max-ticks - Override re-tick budget for this execution (defaults to *max-tick-iterations*)
-     :tick-id - Optional caller-supplied execution id for correlating live progress
+     :tick-id - Optional caller-supplied execution identifier. Starting with the
+                identifier of an existing execution and the same request joins
+                it: every joined caller receives its terminal result, and a
+                joined caller whose own wait expires times out alone without
+                cancelling the execution. The same identifier with a different
+                request is refused: {:status :failure :reason
+                :execution-identifier-conflict :error ...}. Concurrent starts
+                of one identifier run the work once.
      :parent-tick-id - Optional lineage marker when this execution is a child of
                        another tick (RLM Phase 2 trees, delegate nodes)
      :correlation-id - Optional UUID grouping independent root executions into
@@ -1447,6 +1454,7 @@
                                     result-grace-ms logic/default-result-grace-ms
                                     store-trace? true}}]
   (let [correlation-id (or correlation-id (:orc/correlation-id context))
+        caller-tick-id? (some? tick-id)
         tick-id (or tick-id (random-uuid))
         p (logic/register-completion! tick-id)
         _ (when-let [ephemeral (not-empty (select-keys context [:mcp-session :call-tool-fn]))]
@@ -1459,7 +1467,8 @@
         effective-deadline-ms (if (some? execution-deadline-ms)
                                 (min local-deadline-ms execution-deadline-ms)
                                 local-deadline-ms)
-        cmd-result (cp/process-command
+        start-tick! (fn []
+                      (cp/process-command
                      (assoc context :command
                             (cond-> {:command/id (random-uuid)
                                      :command/timestamp (time/now)
@@ -1504,28 +1513,50 @@
                               use-version (assoc :use-version use-version)
                               force-draft (assoc :force-draft force-draft)
                               (:tool-context context)
-                              (assoc :tool-context (:tool-context context)))))]
+                              (assoc :tool-context (:tool-context context))))))
+        first-result (start-tick!)
+        cmd-result (if (and caller-tick-id?
+                            (= :cognitect.anomalies/conflict
+                               (:cognitect.anomalies/category first-result)))
+                     (start-tick!)
+                     first-result)]
     (if (:cognitect.anomalies/category cmd-result)
-      (do (swap! logic/completion-registry dissoc tick-id)
-          (logic/forget-ephemeral-context! tick-id)
-          {:status :failure
-           :error (:cognitect.anomalies/message cmd-result)
-           :duration-ms (- (System/currentTimeMillis) start-time)})
-      (let [result (or (durable-terminal-result context tick-id)
+      (do (logic/deregister-completion! tick-id p)
+          (when-not (= :cognitect.anomalies/conflict
+                       (:cognitect.anomalies/category cmd-result))
+            (logic/forget-ephemeral-context! tick-id))
+          (cond-> {:status :failure
+                   :error (:cognitect.anomalies/message cmd-result)
+                   :duration-ms (- (System/currentTimeMillis) start-time)}
+            (:reason cmd-result) (assoc :reason (:reason cmd-result))))
+      (let [joined? (and caller-tick-id? (empty? (:command-result/events cmd-result)))
+            waited (or (durable-terminal-result context tick-id)
                        (deref p timeout-ms :ai.obney.orc.orc-service.core.runtime/timeout))
+            result (if (= waited :ai.obney.orc.orc-service.core.runtime/timeout)
+                     (or (durable-terminal-result context tick-id) waited)
+                     waited)
             duration-ms (- (System/currentTimeMillis) start-time)
             classification (collect-tick-classification context tick-id)]
-        (swap! logic/completion-registry dissoc tick-id)
-        (if (= result :ai.obney.orc.orc-service.core.runtime/timeout)
-          (expire-run! context sheet-id tick-id inputs duration-ms
-                       {:grace-ms result-grace-ms
-                        :seam :orc.runtime/execute})
+        (logic/deregister-completion! tick-id p)
+        (cond
+          (not= result :ai.obney.orc.orc-service.core.runtime/timeout)
           (cond-> (assoc (if return-references?
                            result
                            (dissoc result :output-sources))
                          :duration-ms duration-ms)
             classification
-            (assoc :auto-classification classification)))))))
+            (assoc :auto-classification classification))
+
+          joined?
+          {:status :timeout
+           :trace-id tick-id
+           :error "Execution timed out"
+           :duration-ms duration-ms}
+
+          :else
+          (expire-run! context sheet-id tick-id inputs duration-ms
+                       {:grace-ms result-grace-ms
+                        :seam :orc.runtime/execute}))))))
 
 ;; =============================================================================
 ;; Sheet Commands
@@ -2463,11 +2494,11 @@
                         (fn [existing]
                           (not-any? #(= :sheet/tree-tick-started (:event/type %))
                                     (into [] existing)))}
-        already-started? (and tick-id
-                              (seq (into [] (es/read (:event-store context)
-                                                    {:tenant-id (:tenant-id context)
-                                                     :types #{:sheet/tree-tick-started}
-                                                     :tags #{[:tick tick-id]}}))))
+        existing-start (when tick-id
+                         (first (into [] (es/read (:event-store context)
+                                                  {:tenant-id (:tenant-id context)
+                                                   :types #{:sheet/tree-tick-started}
+                                                   :tags #{[:tick tick-id]}}))))
         instructions (when (or (not (map? instructions)) (seq instructions))
                        instructions)
         inputs (when inputs
@@ -2476,9 +2507,23 @@
                             {} inputs))
         input-sources (reduce-kv (fn [acc k source]
                                    (assoc acc (if (string? k) (keyword k) k) source))
-                                 {} (or input-sources {}))]
-    (if already-started?
-      {:command-result/events []}
+                                 {} (or input-sources {}))
+        request-fingerprint (logic/execution-request-fingerprint
+                              {:sheet-id sheet-id
+                               :inputs inputs
+                               :use-version use-version
+                               :force-draft force-draft
+                               :instructions instructions})]
+    (if existing-start
+      (let [stored (:request-fingerprint existing-start)]
+        (if (or (not= sheet-id (:sheet-id existing-start))
+                (and stored (not= stored request-fingerprint)))
+          {:cognitect.anomalies/category :cognitect.anomalies/conflict
+           :cognitect.anomalies/message (str "Execution identifier " tick-id
+                                             " already names a different request"
+                                             " (execution-identifier-conflict)")
+           :reason :execution-identifier-conflict}
+          {:command-result/events []}))
       (if inputs
       (let [sheet-tenant-id (when (not= (:system-tenant-id context) (:tenant-id context))
                               (:system-tenant-id context))
@@ -2543,6 +2588,7 @@
               :body (cond-> {:sheet-id sheet-id
                              :tick-id new-tick-id
                              :seed-sources seed-sources
+                             :request-fingerprint request-fingerprint
                              :execution-snapshot structural-snapshot}
                       parent-tick-id (assoc :parent-tick-id parent-tick-id)
                       correlation-id (assoc :correlation-id correlation-id)
