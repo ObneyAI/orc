@@ -32,6 +32,7 @@
           result (sheet/execute ctx sheet-id {:q "x"} :use-version 99 :timeout-ms 8000)]
       (is (= :failure (:status result)) (pr-str (select-keys result [:status :error :outputs])))
       (is (str/includes? (str (:error result)) "99") (pr-str (:error result)))
+      (is (= :missing-version (:reason result)) (pr-str (select-keys result [:status :reason :error])))
       (is (nil? (:outputs result)))
       (is (zero? @runs) "the draft did not run")
       (is (zero? (started-ticks ctx)) "nothing was started"))))
@@ -41,7 +42,8 @@
     (let [sheet-id (build-and-publish! ctx "missing-version-snapshot")
           snapshot (commands/build-execution-snapshot ctx sheet-id :use-version 99)]
       (is (= :cognitect.anomalies/not-found (:cognitect.anomalies/category snapshot)))
-      (is (str/includes? (str (:cognitect.anomalies/message snapshot)) "99")))))
+      (is (str/includes? (str (:cognitect.anomalies/message snapshot)) "99"))
+      (is (= :missing-version (:reason snapshot))))))
 
 (deftest an-existing-version-and-no-version-behave-as-before
   (reset! runs 0)

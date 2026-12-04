@@ -663,6 +663,7 @@
       (and use-version (not (rm/get-version read-ctx sheet-id use-version)))
       {:cognitect.anomalies/category :cognitect.anomalies/not-found
        :cognitect.anomalies/message (str "Version " use-version " of this sheet does not exist (missing_version)")
+       :reason :missing-version
        :version-number use-version}
 
       :else
