@@ -106,13 +106,18 @@
                    :dimensions []})
     tick-id))
 
-(defn- description-events
-  ([ctx target-id]
-   (description-events ctx :living-description/node-type-description-updated target-id))
-  ([ctx event-type target-id]
-   (->> (live/events ctx event-type)
-        (filter #(= target-id (:target-id %)))
-        vec)))
+(defn- claim-decisions
+  "The claim decisions recorded for a target, oldest first: its seed or the conversion of its
+   pre-claim body, then each consolidation's answer."
+  [ctx granularity target-id]
+  (->> (live/events ctx :living-description/claim-deltas-recorded)
+       (filter #(and (= granularity (:granularity %)) (= target-id (:target-identifier %))))
+       vec))
+
+(defn- consolidation-answers
+  "The claim decisions that answer a consolidation request; each carries the model's provenance."
+  [ctx granularity target-id]
+  (filterv :request-id (claim-decisions ctx granularity target-id)))
 
 (deftest det-e2e-103-real-llm-threshold-consolidation-changes-guidance
   (live/with-real-openrouter
@@ -140,17 +145,20 @@
                 "The threshold observation must create exactly one successor")
             (let [history (ontology/get-description-history ctx :node-type target-id)
                   current (ontology/get-description ctx :node-type target-id)
-                  events (description-events ctx target-id)
-                  successor-event (last events)
-                  provenance (:model-provenance successor-event)]
+                  answers (consolidation-answers ctx :node-type target-id)
+                  answer (last answers)
+                  provenance (:model-provenance answer)]
               (is (= [1 2] (mapv (comp :version :body) history)))
               (is (= threshold (:consolidated-from-event-count current)))
               (live/assert-pinned-model! provenance)
-              (is (= (:event/id successor-event) (:event-id (last history))))
+              (is (= (:event/id answer) (:event-id (last history))))
               (is (pos? (get-in provenance [:usage :total-tokens] 0)))
-              (is (not= prior-summary (:summary current)))
-              (is (= 2 (count events)) "Only one successor may be emitted")
-              (is (= current (:body successor-event))))))))))
+              (is (every? #(#{:capability :representative-use} (:kind %)) (:deltas answer))
+                  "runs no judge scored ground only capabilities and representative uses")
+              (is (every? #(= :observed-runs (:evidence-basis %)) (:deltas answer))
+                  "and they rest on the observed runs")
+              (is (= 1 (count answers)) "Only one successor may be emitted")
+              (is (= current (:body (last history)))))))))))
 
 (deftest det-e2e-103-real-llm-threshold-consolidation-of-a-judged-node-changes-guidance
   (live/with-real-openrouter
@@ -183,22 +191,21 @@
                 "The threshold judged result must create exactly one node summary")
             (let [history (ontology/get-description-history ctx :node-instance target)
                   current (ontology/get-description ctx :node-instance target)
-                  events (description-events
-                           ctx :living-description/node-instance-description-updated target)
-                  summary-event (last events)
-                  provenance (:model-provenance summary-event)]
+                  answers (consolidation-answers ctx :node-instance target)
+                  answer (last answers)
+                  provenance (:model-provenance answer)]
               (is (= [1] (mapv (comp :version :body) history)))
               (is (= threshold (:consolidated-from-event-count current)))
               (live/assert-pinned-model! provenance)
-              (is (= (:event/id summary-event) (:event-id (last history))))
+              (is (= (:event/id answer) (:event-id (last history))))
               (is (pos? (get-in provenance [:usage :total-tokens] 0)))
               (is (string? (:summary current)))
-              (is (= 1 (count events)) "Only one node summary may be emitted")
-              (is (= current (:body summary-event)))
+              (is (= 1 (count answers)) "Only one node summary may be emitted")
+              (is (= current (:body (last history))))
               (is (nil? (ontology/get-description ctx :node-type node-type))
                   "No description is kept for the node type of a node other than the researcher")
-              (is (empty? (description-events ctx node-type))
-                  "No node-type description event is emitted for the judged node's type"))))))))
+              (is (empty? (claim-decisions ctx :node-type node-type))
+                  "No claim decision is recorded for the judged node's type"))))))))
 
 (deftest det-e2e-104-real-llm-legacy-body-consolidation-retains-history
   (live/with-real-openrouter
@@ -237,23 +244,23 @@
                            :target-id target-id
                            :on-demand? true})
             (is (h/settle-until!
-                  #(= 2 (count (ontology/get-description-history
-                                 ctx :node-type target-id)))
+                  #(seq (consolidation-answers ctx :node-type target-id))
                   :timeout-ms 180000)
-                "The legacy whole-body path must durably publish the real proposal")
-            (let [events (description-events ctx target-id)
-                  successor-event (last events)
+                "The consolidation converts the pre-claim body to claims, then records the model's decision")
+            (let [answer (last (consolidation-answers ctx :node-type target-id))
                   after (ontology/get-description ctx :node-type target-id)
                   history (ontology/get-description-history ctx :node-type target-id)
-                  provenance (:model-provenance successor-event)]
+                  provenance (:model-provenance answer)]
               (is (empty? (filter #(= target-id (:target-id %))
                                   (live/events ctx :ontology/anti-recency-rejection)))
                   "ADR 0021 removed the string-matching anti-recency rejection valve")
               (live/assert-pinned-model! provenance)
               (is (pos? (get-in provenance [:usage :total-tokens] 0)))
-              (is (= [1 2] (mapv (comp :version :body) history)))
+              (is (= [1 2 3] (mapv (comp :version :body) history))
+                  "the pre-claim body, its conversion to claims, and the model's decision")
               (is (= before (:body (first history)))
                   "The superseded historical body remains queryable")
+              (is (= (:event/id answer) (:event-id (last history))))
               (is (= 8 (:consolidated-from-event-count after)))
               (is (not= before after))
-              (is (= after (:body successor-event))))))))))
+              (is (= after (:body (last history)))))))))))

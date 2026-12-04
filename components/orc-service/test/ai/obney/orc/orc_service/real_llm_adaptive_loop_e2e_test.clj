@@ -166,9 +166,11 @@
                 successor (last history)
                 successor-body (:body successor)
                 successor-event (last (filter #(and
-                                                (contains? (sheet/name-types :living-description/node-type-description-updated)
+                                                (contains? (sheet/name-types :living-description/claim-deltas-recorded)
                                                            (:event/type %))
-                                                (= :repl-researcher (:target-id %)))
+                                                (= :node-type (:granularity %))
+                                                (= :repl-researcher (:target-identifier %))
+                                                (:request-id %))
                                               (live/events ctx)))
                 second-result (sheet/execute ctx sheet-id
                                              {:question "Explain evidence retention again."}
@@ -192,8 +194,10 @@
                 "projected learning is backed by the first durable evaluation")
             (is (str/includes? (:rendered-block injected) (:summary successor-body))
                 "the matching execution receives the exact current body")
+            (is (some? successor-event)
+                "a node type learns through a consolidation's claim decision")
             (is (str/includes? (:rendered-block injected)
-                               (str (:target-id successor-event)))
+                               (str (:target-identifier successor-event)))
                 "the injected payload retains the guidance identity")
             (is (or (nil? control-injected)
                     (and (not (str/includes? (:rendered-block control-injected)
@@ -222,6 +226,8 @@
         [ctx {:context {:llm-provider :openrouter
                         :model live/openrouter-strong-model
                         :injection-capture-rendered-block? true}}]
+        (command! ctx {:command/name :evaluation/set-learning-judges-enabled
+                       :enabled? true})
         (let [signature (str mint-sentinel " independently verified claims")
               before (ontology/classify-behaviors
                       ctx {:task-signature signature :threshold 0.75 :top-n 5
