@@ -1040,7 +1040,11 @@
      :entries (->> tick-events
                    (filter #(and (= :sheet/node-execution-completed (:event/type %))
                                  (= tick-id (:tick-id %))))
-                   (mapv #(logic/entry-for resolve-ref index tick-events tick %)))}))
+                   (mapv #(logic/entry-for resolve-ref index tick-events tick %)))
+     :step-entries (->> tick-events
+                        (filter #(and (= :sheet/ephemeral-evaluations-recorded (:event/type %))
+                                      (= tick-id (:tick-id %))))
+                        (into [] (mapcat #(logic/ephemeral-step-entries tick %))))}))
 
 (defn get-execution-family
   "Every node execution of `trace-id` and of every nested child execution
@@ -1053,6 +1057,17 @@
    tool effects for it, usage/model fields when recorded, :event-id and
    :completed-at.
 
+   Each routing step that an ephemeral evaluation summarized is listed too, in
+   routing order among the durable entries, marked :ephemeral? true. A step
+   entry carries :tick-id :parent-tick-id (child ticks only) :sheet-id :node-id
+   :node-name :node-type (:sequence, :fallback or :condition) :status
+   :trace-instance-id, :event-id and :recorded-at (the summary event's id and
+   timestamp) and :step-index (its position in that summary), plus :failure
+   {:message} when the step failed with an error and :check-failure when a
+   condition's check failed. A step has no inputs, outputs, started or
+   completed time, usage or tool keys. A composite recorded durably is listed
+   once, as a durable entry, never also as a step.
+
    Option :node-id scopes the family to the executions beneath the executions
    of that composite or delegate node (the node itself is excluded)."
   ([ctx trace-id] (get-execution-family ctx trace-id {}))
@@ -1061,9 +1076,9 @@
          read-tick (make-tick-reader ctx)
          resolve-ref (logic/resolver read-tick)
          per-tick (mapv #(tick-entries ctx read-tick resolve-ref %) tick-ids)
-         entries (into [] (mapcat :entries) per-tick)
+         entries (into [] (mapcat #(concat (:entries %) (:step-entries %))) per-tick)
          ticks (mapv :tick per-tick)
          scoped (if node-id (logic/scope-to-node entries ticks node-id) entries)]
      (->> scoped
-          (sort-by #(str (:event-id %)))
+          (sort-by (juxt #(str (:event-id %)) #(or (:step-index %) -1)))
           vec))))

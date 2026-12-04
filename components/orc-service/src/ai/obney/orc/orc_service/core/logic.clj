@@ -8888,6 +8888,32 @@
       (:completion-kind completed) (assoc :completion-kind (:completion-kind completed))
       (seq receipts) (assoc :tool-receipts receipts))))
 
+(defn ephemeral-step-entries
+  "The family entries of one :sheet/ephemeral-evaluations-recorded summary: one
+   per summarized routing step, marked :ephemeral? true. A step claims no
+   inputs, outputs, started or completed time, usage or tool evidence of its own."
+  [{:keys [tick-id sheet-id parent-tick-id nodes-by-id attributed-to]} summary]
+  (into []
+        (keep-indexed
+         (fn [i {:keys [node-id error check-failure] :as step}]
+           (when-let [node (get nodes-by-id node-id)]
+             (cond-> {:event-id (:event/id summary)
+                      :step-index i
+                      :recorded-at (:event/timestamp summary)
+                      :tick-id tick-id
+                      :sheet-id sheet-id
+                      :node-id node-id
+                      :node-name (:name node)
+                      :node-type (:node-type step)
+                      :status (:status step)
+                      :trace-instance-id (:trace-instance-id step)
+                      :ephemeral? true}
+               parent-tick-id (assoc :parent-tick-id parent-tick-id)
+               attributed-to (assoc :spawned-by-node-id attributed-to)
+               error (assoc :failure {:message error})
+               check-failure (assoc :check-failure check-failure)))))
+        (:steps summary)))
+
 (defn resolver
   "resolve-ref over {:tick-id :event-id} references, following cross-tick
    references as found-value envelopes, including explicit nil. Missing,
