@@ -2995,15 +2995,20 @@
 
    The returned function passes its arguments to the tool exactly as given:
    - One map: (tool {:query \"search term\"}) reaches the tool as that map.
-   - Positional arguments: (tool 1 2 3) reach the tool as the vector [1 2 3];
-     they are never wrapped, paired into keys and values, or dropped, so a
-     declared map contract reports them as invalid arguments.
+   - Keyword arguments: (tool :query \"search term\" :limit 2) reach the tool
+     as the map {:query \"search term\" :limit 2}. Only an even number of
+     arguments whose every key position holds a keyword is keyword arguments.
+   - Any other positional arguments: (tool 1 2 3) reach the tool as the vector
+     [1 2 3]; they are never wrapped, paired into keys and values, or dropped,
+     so a declared map contract reports them as invalid arguments.
    - No arguments: the tool receives an empty map."
   [call-tool-fn tool-name]
   (fn [& args]
     (let [args-map (cond
                      (empty? args) {}
                      (and (= 1 (count args)) (map? (first args))) (first args)
+                     (and (even? (count args)) (every? keyword? (take-nth 2 args)))
+                     (apply hash-map args)
                      :else (vec args))]
       (u/trace :ai.obney.orc.orc-service.core.sci-sandbox/sci-mcp-call {:tool tool-name :args args-map}
         (try

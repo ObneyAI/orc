@@ -36,6 +36,30 @@
     (lookup {:query "x"})
     (is (= [["lookup" {:query "x"}]] @calls))))
 
+(deftest keyword-arguments-reach-the-tool-as-their-map
+  (let [calls (atom [])
+        lookup (bound-tool calls)]
+    (lookup :query "x")
+    (lookup :query "x" :limit 2)
+    (is (= [["lookup" {:query "x"}]
+            ["lookup" {:query "x" :limit 2}]]
+           @calls)))
+  (let [calls (atom [])
+        lookup (bound-tool calls :contracts {"lookup" {:arguments [:map [:query :string]]}})]
+    (is (= {:ok true} (lookup :query "x")) "keyword arguments satisfy a map contract")
+    (is (= [["lookup" {:query "x"}]] @calls))))
+
+(deftest only-keyword-keys-make-keyword-arguments
+  (let [calls (atom [])
+        lookup (bound-tool calls)]
+    (lookup :query)
+    (lookup :query "x" "limit" 2)
+    (lookup "query" "x")
+    (is (= [["lookup" [:query]]
+            ["lookup" [:query "x" "limit" 2]]
+            ["lookup" ["query" "x"]]]
+           @calls))))
+
 (deftest a-map-contract-reports-positional-arguments-as-invalid-arguments
   (let [calls (atom [])
         lookup (bound-tool calls :contracts {"lookup" {:arguments [:map [:query :string]]}})]

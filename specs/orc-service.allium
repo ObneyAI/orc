@@ -188,6 +188,9 @@ contract LeafExecutor {
         -- given. They are never reshaped into a map, wrapped under an invented
         -- key, paired into keys and values, or dropped. A declared argument
         -- contract that expects a map reports them as invalid arguments.
+        -- Keyword arguments are named arguments, not positional ones: an
+        -- even number of arguments whose every key position holds a keyword
+        -- reaches the tool as the map of those keys and values.
 
     @invariant ToolOutcomesAreStructured
         -- Every tool call that fails its declared contract, or whose tool
